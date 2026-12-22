@@ -1,5 +1,8 @@
 import type {
   AttemptState,
+  Cause,
+  JobInput,
+  Wait,
   OidcSettings,
   OrganizationSettings,
   OrganizationRole,
@@ -422,6 +425,8 @@ export const project = pgTable(
     nextJobNumber: integer("next_job_number").notNull().default(1),
     issuePoll: text("issue_poll"),
     pausedAt: at("paused_at"),
+    /** Paused by the emergency stop, and by nobody before it. */
+    stopped: boolean("stopped").notNull().default(false),
     archivedAt: at("archived_at"),
     createdAt: created(),
   },
@@ -462,6 +467,11 @@ export const schedule = pgTable(
       .references(() => user.id, { onDelete: "cascade" }),
     nextRunAt: at("next_run_at"),
     lastRunAt: at("last_run_at"),
+    lastJobId: text("last_job_id"),
+    /** Why its last occurrence started nothing, or why it is off. */
+    problem: text("problem"),
+    /** Occurrences in a row that started nothing. */
+    skipped: integer("skipped").notNull().default(0),
     createdAt: created(),
   },
   (t) => [
@@ -488,6 +498,14 @@ export const job = pgTable(
     priority: text("priority").$type<"urgent" | "normal" | "low">().notNull().default("normal"),
     state: text("state").$type<JobState>().notNull().default("queued"),
     reason: text("reason"),
+    /** Why it does not run, when it could tell. The queue works out the rest. */
+    wait: jsonb("wait").$type<Wait | null>(),
+    /** Waiting for a person without a node. */
+    parkedAt: at("parked_at"),
+    /** Held by the emergency stop, and by nobody before it. */
+    stopped: boolean("stopped").notNull().default(false),
+    /** Why it failed. */
+    cause: text("cause").$type<Cause>(),
     authority: text("authority").$type<"shift" | "lictory">().notNull().default("shift"),
     sourceKind: text("source_kind").$type<JobSourceKind>().notNull(),
     /** Unique per project, so the same issue, delivery or occurrence never starts two jobs. */
@@ -512,7 +530,7 @@ export const job = pgTable(
     /** Why the next attempt runs, and what it is told besides the task. */
     nextReason: text("next_reason").$type<AttemptReason>().notNull().default("start"),
     handoff: text("handoff"),
-    /** Attempts lost to machines since a person last touched the job. */
+    /** Attempts lost in a row, for no known reason and without saving anything new. */
     recoveries: integer("recoveries").notNull().default(0),
     followUps: integer("follow_ups").notNull().default(0),
     checkpointRef: text("checkpoint_ref"),
@@ -554,7 +572,14 @@ export const job = pgTable(
     index("job_recent").on(t.organizationId, t.updatedAt),
   ],
 );
-export type AttemptReason = "start" | "retry" | "recovery" | "follow_up" | "review" | "publish";
+export type AttemptReason =
+  | "start"
+  | "retry"
+  | "recovery"
+  | "follow_up"
+  | "review"
+  | "publish"
+  | "answer";
 
 /** One durable inbox and log cursor per upstream session. A null lease closes the binding. */
 export const lictorySession = pgTable(
@@ -599,6 +624,12 @@ export const attempt = pgTable(
     leaseHash: text("lease_hash").notNull(),
     leaseExpiresAt: at("lease_expires_at").notNull(),
     deadline: at("deadline").notNull(),
+    /** The clock stands still from here: it waits for a person, or publishes. */
+    clockStoppedAt: at("clock_stopped_at"),
+    /** Its job was held or canceled. It may save what it has, and nothing else. */
+    stopping: boolean("stopping").notNull().default(false),
+    /** What its last model call failed with. Gone with the next one that works. */
+    trouble: jsonb("trouble").$type<Wait | null>(),
     acceptedSeq: integer("accepted_seq").notNull().default(0),
     /** Inputs up to this sequence belonged to earlier attempts. */
     inputCursor: integer("input_cursor").notNull(),
@@ -608,6 +639,7 @@ export const attempt = pgTable(
     publication: text("publication").$type<Publication>(),
     startSha: text("start_sha"),
     headSha: text("head_sha"),
+    cause: text("cause").$type<Cause>(),
     error: text("error"),
     startedAt: at("started_at"),
     endedAt: at("ended_at"),
@@ -680,7 +712,7 @@ export const jobInput = pgTable(
       .references(() => job.id, { onDelete: "cascade" }),
     seq: integer("seq").notNull(),
     organizationId: org(),
-    kind: text("kind").$type<"message" | "interrupt" | "finish" | "answer">().notNull(),
+    kind: text("kind").$type<JobInput["kind"]>().notNull(),
     data: jsonb("data").$type<Record<string, unknown>>().notNull(),
     userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
     createdAt: created(),
@@ -712,6 +744,8 @@ export const jobRequest = pgTable(
     } | null>(),
     answeredBy: text("answered_by").references(() => user.id, { onDelete: "set null" }),
     answeredAt: at("answered_at"),
+    /** Answered while no agent was there. The same question from the next attempt gets this answer once. */
+    carried: boolean("carried").notNull().default(false),
     createdAt: created(),
   },
   (t) => [
@@ -874,6 +908,27 @@ export const auditSeal = pgTable(
     hash: text("hash").notNull(),
   },
   (t) => [primaryKey({ columns: [t.organizationId, t.seq] })],
+);
+
+/** A model connection or code host that keeps failing. Without a row it works. */
+export const breaker = pgTable(
+  "breaker",
+  {
+    organizationId: org(),
+    kind: text("kind").$type<"model" | "host">().notNull(),
+    /** The connection's id, or the project's for a repository without one. */
+    key: text("key").notNull(),
+    cause: text("cause").$type<Cause>().notNull(),
+    text: text("text").notNull(),
+    since: at("since").notNull(),
+    failures: integer("failures").notNull(),
+    /** Nothing uses it before this time. Null: it failed, but not often enough. */
+    until: at("until"),
+    /** The one job that finds out whether it works again. */
+    probeJobId: text("probe_job_id"),
+    probeUntil: at("probe_until"),
+  },
+  (t) => [primaryKey({ columns: [t.organizationId, t.kind, t.key] })],
 );
 
 export const workerPass = pgTable("worker_pass", {

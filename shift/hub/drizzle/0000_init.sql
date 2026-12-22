@@ -117,12 +117,16 @@ CREATE TABLE "attempt" (
 	"lease_hash" text NOT NULL,
 	"lease_expires_at" timestamp with time zone NOT NULL,
 	"deadline" timestamp with time zone NOT NULL,
+	"clock_stopped_at" timestamp with time zone,
+	"stopping" boolean DEFAULT false NOT NULL,
+	"trouble" jsonb,
 	"accepted_seq" integer DEFAULT 0 NOT NULL,
 	"input_cursor" integer NOT NULL,
 	"input_acked" integer NOT NULL,
 	"publication" text,
 	"start_sha" text,
 	"head_sha" text,
+	"cause" text,
 	"error" text,
 	"started_at" timestamp with time zone,
 	"ended_at" timestamp with time zone,
@@ -167,6 +171,20 @@ CREATE TABLE "auth_limit" (
 	"key" text PRIMARY KEY NOT NULL,
 	"attempts" integer NOT NULL,
 	"expires_at" timestamp with time zone NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE "breaker" (
+	"organization_id" text NOT NULL,
+	"kind" text NOT NULL,
+	"key" text NOT NULL,
+	"cause" text NOT NULL,
+	"text" text NOT NULL,
+	"since" timestamp with time zone NOT NULL,
+	"failures" integer NOT NULL,
+	"until" timestamp with time zone,
+	"probe_job_id" text,
+	"probe_until" timestamp with time zone,
+	CONSTRAINT "breaker_organization_id_kind_key_pk" PRIMARY KEY("organization_id","kind","key")
 );
 --> statement-breakpoint
 CREATE TABLE "budget" (
@@ -278,6 +296,10 @@ CREATE TABLE "job" (
 	"priority" text DEFAULT 'normal' NOT NULL,
 	"state" text DEFAULT 'queued' NOT NULL,
 	"reason" text,
+	"wait" jsonb,
+	"parked_at" timestamp with time zone,
+	"stopped" boolean DEFAULT false NOT NULL,
+	"cause" text,
 	"authority" text DEFAULT 'shift' NOT NULL,
 	"source_kind" text NOT NULL,
 	"source_key" text,
@@ -364,6 +386,7 @@ CREATE TABLE "job_request" (
 	"answer" jsonb,
 	"answered_by" text,
 	"answered_at" timestamp with time zone,
+	"carried" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
@@ -506,6 +529,7 @@ CREATE TABLE "project" (
 	"next_job_number" integer DEFAULT 1 NOT NULL,
 	"issue_poll" text,
 	"paused_at" timestamp with time zone,
+	"stopped" boolean DEFAULT false NOT NULL,
 	"archived_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
@@ -530,6 +554,9 @@ CREATE TABLE "schedule" (
 	"owner_user_id" text NOT NULL,
 	"next_run_at" timestamp with time zone,
 	"last_run_at" timestamp with time zone,
+	"last_job_id" text,
+	"problem" text,
+	"skipped" integer DEFAULT 0 NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
@@ -627,6 +654,7 @@ ALTER TABLE "attempt" ADD CONSTRAINT "attempt_job_id_job_id_fk" FOREIGN KEY ("jo
 ALTER TABLE "attempt" ADD CONSTRAINT "attempt_node_id_node_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."node"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "audit_webhook" ADD CONSTRAINT "audit_webhook_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "audit_webhook" ADD CONSTRAINT "audit_webhook_secret_id_secret_id_fk" FOREIGN KEY ("secret_id") REFERENCES "public"."secret"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "breaker" ADD CONSTRAINT "breaker_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "budget" ADD CONSTRAINT "budget_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "budget" ADD CONSTRAINT "budget_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "change" ADD CONSTRAINT "change_job_id_job_id_fk" FOREIGN KEY ("job_id") REFERENCES "public"."job"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint

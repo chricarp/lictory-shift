@@ -13,6 +13,7 @@ export const nodeEventTypes = [
   "request_withdrawn",
   "error",
   "status",
+  "undelivered",
   "checkpoint",
 ] as const;
 export const hubEventTypes = [
@@ -20,6 +21,7 @@ export const hubEventTypes = [
   "assigned",
   "person_message",
   "request_answered",
+  "interrupted",
   "state",
   "change",
   "evidence",
@@ -99,7 +101,11 @@ export const nodeEventData = {
   status: z.object({
     phase: z.enum(["preparing", "setup", "working", "idle", "publishing"]),
     message: z.string().max(1000).optional(),
+    /** With `idle`: the turn ended in an error. */
+    failed: z.boolean().optional(),
   }),
+  /** The engine refused what a person sent, by its sequence. The hub opens the question again. */
+  undelivered: z.object({ input: z.number().int().positive(), message: z.string().max(1000) }),
   checkpoint: z.object({ ref: z.string().max(400), sha: z.string().regex(/^[0-9a-f]{40,64}$/) }),
 } satisfies Record<NodeEventType, z.ZodType>;
 

@@ -92,7 +92,7 @@ test("a job given back on purpose waits for nothing and never runs out of tries"
       leaseToken: given.leaseToken,
       reason: "Update",
       lastSeq: 0,
-      planned: true,
+      cause: "node",
     });
   }
   const [row] = await hub.db.select().from(job).where(eq(job.id, made.job.id));

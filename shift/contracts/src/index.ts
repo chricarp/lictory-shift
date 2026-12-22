@@ -1,6 +1,7 @@
 export * from "./access.ts";
 export * from "./api.ts";
 export * from "./causes.ts";
+export * from "./environment.ts";
 export * from "./events.ts";
 export * from "./floor.ts";
 export * from "./machines.ts";

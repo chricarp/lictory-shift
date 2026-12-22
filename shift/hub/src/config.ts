@@ -17,6 +17,11 @@ export const configSchema = z.object({
     .string()
     .regex(/^[0-9a-f]{64}$/)
     .describe("Encrypts stored credentials. 64 hex characters."),
+  SHIFT_ENCRYPTION_KEY_OLD: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional()
+    .describe("The key before this one. Needed until `rotate-key` has encrypted everything again."),
   SHIFT_PORT: z.coerce.number().int().default(4800).describe("Port the hub listens on."),
   SHIFT_HOST: z.string().default("127.0.0.1").describe("Address the hub listens on."),
   SHIFT_ROLE: z
@@ -33,10 +38,24 @@ export const configSchema = z.object({
     .min(3)
     .default(90)
     .describe("How long a job stays with a node that went silent."),
+  SHIFT_PARK_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .default(300)
+    .describe(
+      "How long a job that waits for a person keeps its machine. Then it is saved and waits without one.",
+    ),
   SHIFT_NODE_BUNDLE: z
     .string()
     .default(fileURLToPath(new URL("../../install", import.meta.url)))
     .describe("Folder with the node that `/install.sh` puts on machines. The hub's image has it."),
+  SHIFT_LOCALHOST: z
+    .string()
+    .optional()
+    .describe(
+      "Name under which a hub in a container reaches its own machine. Model servers entered as localhost are asked there.",
+    ),
   SHIFT_LOCAL_REPOSITORIES: flag.describe(
     "Accepts `file://` repositories. For development and tests.",
   ),
@@ -61,9 +80,6 @@ export const configSchema = z.object({
     .describe(
       "Reverse proxies in front of the hub. Above 0, rate limits read the caller from X-Forwarded-For, so the hub must be reachable only through them.",
     ),
-  SHIFT_SIGNUP: flag.describe(
-    "Lets anyone with the address create an account. Off: accounts come from invitations and single sign-on.",
-  ),
 });
 export type Config = z.infer<typeof configSchema>;
 

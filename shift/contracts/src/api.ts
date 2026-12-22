@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { changeStates, jobStates, requestStates } from "./machines.ts";
 import { usage } from "./events.ts";
+import { causes, waitView } from "./causes.ts";
 
 // Request bodies and response shapes of the public API (`/api/v1`). The console, the CLI and
 // customers' own automation use the same endpoints.
@@ -21,11 +22,17 @@ export const startJobInput = z.object({
   task: z.string().trim().min(1).max(50_000),
   profileId: z.string().nullable().default(null),
   baseBranch: z.string().max(250).nullable().default(null),
-  /** A workspace a person drives. It ends when they finish it, not when a turn does. */
+  /** Kept open: it ends when a person finishes it, not when a turn does. Can change while the job lives. */
   interactive: z.boolean().default(false),
   priority: z.enum(["urgent", "normal", "low"]).default("normal"),
 });
 export const messageInput = z.object({ text: z.string().trim().min(1).max(50_000) });
+/** What a person may change when they run a failed or canceled job again. */
+export const retryInput = z.object({
+  message: z.string().trim().min(1).max(50_000).nullable().default(null),
+  profileId: z.string().nullable().default(null),
+  baseBranch: z.string().max(250).nullable().default(null),
+});
 export const answerInput = z.object({
   decision: z.enum(["approve", "deny", "answer"]),
   optionId: z.string().max(200).nullable().default(null),
@@ -33,7 +40,13 @@ export const answerInput = z.object({
 });
 
 export const personRef = z.object({ id: z.string(), name: z.string() });
-export const changeDecision = z.enum(["approve", "withdraw-approval", "merge", "rerun-review", "override-review"]);
+export const changeDecision = z.enum([
+  "approve",
+  "withdraw-approval",
+  "merge",
+  "rerun-review",
+  "override-review",
+]);
 export type ChangeDecision = z.infer<typeof changeDecision>;
 export const changeView = z.object({
   state: z.enum(changeStates),
@@ -52,12 +65,21 @@ export const changeView = z.object({
   fourEyes: z.boolean().optional(),
   reviewJobId: z.string().nullable().optional(),
   missingChecks: z.array(z.string()).optional(),
-  evidence: z.array(z.object({
-    kind: z.enum(["check","review","agent_review","approval"]),
-    name: z.string(), conclusion: z.enum(["pending","success","failure","neutral"]),
-    userId: z.string().nullable(), url: z.string().nullable(), detail: z.string().nullable(),
-    at: z.string(), required: z.boolean(), discounted: z.string().nullable()
-  })).optional(),
+  evidence: z
+    .array(
+      z.object({
+        kind: z.enum(["check", "review", "agent_review", "approval"]),
+        name: z.string(),
+        conclusion: z.enum(["pending", "success", "failure", "neutral"]),
+        userId: z.string().nullable(),
+        url: z.string().nullable(),
+        detail: z.string().nullable(),
+        at: z.string(),
+        required: z.boolean(),
+        discounted: z.string().nullable(),
+      }),
+    )
+    .optional(),
   mergedSha: z.string().nullable(),
   /** The last thing the host refused, with what to do. */
   problem: z.string().nullable(),
@@ -67,7 +89,11 @@ export const jobView = z.object({
   name: z.string(),
   title: z.string(),
   state: z.enum(jobStates),
-  /** Why a queued or held job is not running. */
+  /** The only reason to show for a job that does not run. Null: it runs, or has ended. */
+  wait: waitView.nullable(),
+  /** Why a failed job failed. */
+  cause: z.enum(causes).nullable(),
+  /** The text of `wait`, or why someone canceled it. */
   reason: z.string().nullable(),
   projectId: z.string(),
   interactive: z.boolean(),
@@ -108,6 +134,7 @@ export const jobDetail = jobView.extend({
       node: z.string(),
       startedAt: z.string().nullable(),
       endedAt: z.string().nullable(),
+      cause: z.enum(causes).nullable(),
       error: z.string().nullable(),
     }),
   ),
@@ -145,6 +172,8 @@ export type JobEventView = z.infer<typeof jobEventView>;
 export const apiErrorKinds = [
   "unauthenticated",
   "forbidden",
+  /** Signed in with a password, where the organization also asks for a second factor. */
+  "second_factor",
   "not_found",
   "invalid",
   "conflict",
@@ -156,6 +185,7 @@ export type ApiError = { error: { kind: ApiErrorKind; message: string } };
 
 /** Topics of the organization's live stream. A client refetches what a topic names. */
 export type LiveEvent = {
+  states?: JobView["state"][];
   topic: "job" | "log" | "usage" | "request" | "node" | "project" | "settings";
   id: string;
   projectId?: string;

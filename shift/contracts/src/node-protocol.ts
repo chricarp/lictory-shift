@@ -58,6 +58,7 @@ export const enrollResponse = z.object({
 });
 
 export const heartbeatRequest = z.object({
+  refusing: z.boolean().optional(),
   machine: machineReport,
   attempts: z.array(z.object({ attemptId: z.string(), leaseToken: z.string() })).max(128),
   lastError: z

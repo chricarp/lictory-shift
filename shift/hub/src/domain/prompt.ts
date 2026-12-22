@@ -31,6 +31,8 @@ export function firstPrompt(input: {
     follow_up:
       job.handoff && `Your work on this branch was sent back:\n${cut(job.handoff, 20_000)}`,
     review: job.handoff,
+    answer: null,
+    publish: null,
   }[job.nextReason];
   return [
     project.instructions.trim() &&

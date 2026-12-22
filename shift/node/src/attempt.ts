@@ -351,7 +351,7 @@ export class Attempt {
       this.#closing = false;
       await engine.message(input.text);
     } else if (input.kind === "interrupt") await engine.interrupt();
-    else await engine.answer(input);
+    else if (input.kind === "answer") await engine.answer(input);
   }
 
   async #idle(result: Result) {
@@ -437,7 +437,7 @@ export class Attempt {
         {
           reason: this.#redact.text(ending.reason).slice(0, 400),
           lastSeq: this.#outbox.lastSeq,
-          planned: ending.planned ?? false,
+          ...(ending.planned && { cause: "node" as const }),
         },
         { retry: false },
       );

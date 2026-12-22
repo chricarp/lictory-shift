@@ -79,11 +79,19 @@ export const jobMachine = machine("job", jobStates, {
     automatic: true,
     refused: "This job is not waiting.",
   },
+  // From `assigned` it can only fail: its workspace could not be prepared.
   finish: {
-    from: ["running", "waiting"],
+    from: ["assigned", "running", "waiting"],
     to: ["completed", "failed"],
     automatic: true,
     refused: "This job is not running.",
+  },
+  // A node that was away comes back with the work, and nobody else has begun.
+  readopt: {
+    from: ["queued", "waiting"],
+    to: ["assigned", "running", "waiting"],
+    automatic: true,
+    refused: "This job is not queued.",
   },
   // The node disappeared, or handed the job back.
   requeue: {
@@ -109,9 +117,15 @@ export const jobMachine = machine("job", jobStates, {
     refused: "This job has ended. Send it back instead.",
   },
   interrupt: {
-    from: ["running"],
-    to: ["running", "waiting"],
+    from: ["assigned", "running", "waiting"],
+    to: ["assigned", "running", "waiting"],
     refused: "Only a running job can be interrupted.",
+  },
+  // Any job can stay open for more messages, or go back to ending by itself.
+  keepOpen: {
+    from: ["queued", "held", "assigned", "running", "waiting"],
+    to: jobStates,
+    refused: "This job has ended. Send it back instead.",
   },
   cancel: {
     from: ["queued", "held", "assigned", "running", "waiting"],
@@ -186,6 +200,13 @@ export const requestMachine = machine("request", requestStates, {
     refused: "This request was already answered or has expired.",
   },
   expire: { from: ["open"], to: ["expired"], automatic: true, refused: "This request is closed." },
+  // The answer never reached the agent.
+  reopen: {
+    from: ["answered"],
+    to: ["open"],
+    automatic: true,
+    refused: "This request is not answered.",
+  },
 });
 
 export const nodeStates = ["active", "draining", "quarantined", "removed"] as const;
