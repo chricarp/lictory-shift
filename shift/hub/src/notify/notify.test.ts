@@ -268,3 +268,82 @@ test("chat formats stay inert and a refused test leaves no credentials in the er
     await changeChannel(hub, owner, id, "remove");
   }
 });
+
+test("the project channel follows a change by head and drops an obsolete review", async () => {
+  const { owner, project, organizationId } = await addOrganization(hub, {
+    policy: { requireHumanReview: false },
+  });
+  const { id } = await addChannel(
+    hub,
+    owner,
+    { ...webhook, projectId: project.id },
+    { ...prefs, kinds: ["change_ready", "change_blocked", "merged", "completed", "schedule"] },
+  );
+  const { job } = await startJob(hub, owner, {
+    projectId: project.id,
+    title: "private",
+    task: "private",
+  });
+  const start = received.length;
+  await sql`update job set state='completed',state_since=now() where id=${job.id}`;
+  await sql`update change set state='open',head_sha=repeat('a',40),number=22,observed_at=now() where job_id=${job.id}`;
+  await scan();
+  await sql`update change set merge_issue='private conflict' where job_id=${job.id}`;
+  await drain();
+  await scan();
+  await drain();
+  await sql`update change set merge_issue=null,head_sha=repeat('b',40) where job_id=${job.id}`;
+  await scan();
+  await drain();
+  await scan();
+  await drain();
+  await sql`update change set state='merged',merged_at=now() where job_id=${job.id}`;
+  await sql`insert into schedule(id,organization_id,project_id,title,task,cron,time_zone,owner_user_id,problem)
+ values('morning',${organizationId},${project.id},'private','private','0 8 * * *','UTC',${owner.userId},'private')`;
+  await scan();
+  await drain();
+  await scan();
+  await drain();
+  const slice = received.slice(start);
+  expect(slice.map((r) => JSON.parse(r.body.toString()).kind).toSorted()).toEqual([
+    "change_blocked",
+    "change_ready",
+    "completed",
+    "merged",
+    "schedule",
+  ]);
+  for (const event of slice) expect(event.body.toString()).not.toContain("private");
+  await changeChannel(hub, owner, id, "remove");
+});
+
+test("delivery failures go to another channel once and disappear on recovery", async () => {
+  const { owner } = await addOrganization(hub);
+  const observer = await addChannel(hub, owner, webhook, { ...prefs, kinds: ["delivery"] });
+  const slack = await addChannel(
+    hub,
+    owner,
+    { method: "slack", url: "https://hook.test/chat", projectId: null },
+    { ...prefs, kinds: [] },
+  );
+  const before = received.length;
+  const fail = async () => {
+    vi.mocked(guardedFetch).mockRejectedValueOnce(new Error("private"));
+    await expect(changeChannel(hub, owner, slack.id, "test")).rejects.toMatchObject({
+      kind: "unavailable",
+    });
+    await scan();
+  };
+  await fail();
+  await drain();
+  await scan();
+  await drain();
+  expect(received).toHaveLength(before + 1);
+  expect(JSON.parse(received.at(-1)!.body.toString())).toMatchObject({ kind: "delivery" });
+  await changeChannel(hub, owner, slack.id, "test");
+  await scan();
+  await fail();
+  await changeChannel(hub, owner, slack.id, "test");
+  await drain();
+  expect(received).toHaveLength(before + 3);
+  for (const { id } of [observer, slack]) await changeChannel(hub, owner, id, "remove");
+});

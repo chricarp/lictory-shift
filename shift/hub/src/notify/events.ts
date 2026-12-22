@@ -19,7 +19,7 @@ import { listBudgets } from "../domain/budgets.ts";
 import { can, readableProjects, type Person } from "../domain/access.ts";
 import { own, type Hub } from "../domain/core.ts";
 import { jobName } from "../domain/jobs.ts";
-import type { Channel } from "./channels.ts";
+import { personal, type Channel } from "./channels.ts";
 import type { Notice } from "./send.ts";
 
 type Item = Notice["items"][number];
@@ -107,7 +107,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
           (b.project?.name ?? "Organization") +
             " · " +
             (b.spent ? "Budget spent" : "80% of budget used"),
-          "/settings/usage",
+          "/settings/budgets",
         );
     }
   }
@@ -152,7 +152,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
           ),
         )
         .limit(1);
-      if (failed) status("delivery", "effects", "Delivery failing", "/");
+      if (failed) status("delivery", "effects", "Delivery failing", "/settings/deliveries");
       const [other] = await hub.db
         .select({ id: notification.id })
         .from(notification)
@@ -211,7 +211,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
           eq(modelConnection.enabled, true),
           or(
             shared ? isNull(modelConnection.ownerUserId) : undefined,
-            eq(modelConnection.ownerUserId, p.userId),
+            personal(c.method) ? eq(modelConnection.ownerUserId, p.userId) : undefined,
           ),
         ),
       ))

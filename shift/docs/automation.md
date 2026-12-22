@@ -80,3 +80,25 @@ done
 ```
 
 Open `/api` for the HTTP reference or `/openapi.json` for tools. MCP clients POST to `/mcp` with a bearer token. Use `list_projects`, `list_agents`, `start_job`, `list_jobs` with its cursor, `read_job`, `diff_job`, `message_job` and `cancel_job`. Reviews and merges stay with people.
+
+## Notifications
+
+In **Settings → Notifications**, enable push on each device or email to your sign-in address.
+On iPhone, use Safari’s **Add to Home Screen**, then open Shift from there. Push requires HTTPS
+and access to the browser’s push service. To enable email, set `SHIFT_SMTP_URL` (for example
+`smtps://relay.example.com:465`) and `SHIFT_SMTP_FROM` on the hub and workers. Keep relay
+credentials in the deployment secrets.
+
+Administrators can add a Slack or Teams incoming webhook or a signed JSON webhook. Choose one
+project or all projects the person setting it up can read. A channel follows that person’s access.
+Removing the person removes the channel. Test it with **Send a test**. Quiet hours defer alerts
+until the end of the interval. The daily report skips days without activity. Links take you to Shift
+to read and answer questions or inspect commands.
+
+For a signed webhook, verify `X-Shift-Signature` against `sha256=` followed by the lowercase
+hex HMAC-SHA256 of the raw request body under the signing secret. Compare in constant time.
+Deduplicate by `Idempotency-Key`, also sent as `id`. Return a 2xx response. A lost response
+can result in a retry. The body includes `kind`, `title`, `link` and `items`. Each item has a
+`name` and `link`. Job items carry `projectId` and `jobId`, plus `requestId` for questions
+or permissions and `cause` for grouped failures. See [event kinds](../contracts/src/notifications.ts)
+and allow for `test` and `report`.

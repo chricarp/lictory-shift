@@ -1,5 +1,6 @@
 import { and, eq, inArray, or, isNull, exists } from "drizzle-orm";
 import { type Preferences, type Receiver, receiver } from "@lictory/shift-contracts/notifications";
+import type { Executor } from "../db/client.ts";
 import { user, member } from "../db/auth-schema.ts";
 import { notification as channel, project } from "../db/schema.ts";
 import {
@@ -12,23 +13,14 @@ import {
   type Principal,
   type Person,
 } from "../domain/access.ts";
-import {
-  ShiftError,
-  write,
-  own,
-  hash,
-  newId,
-  notFound,
-  type Hub,
-  type Write,
-} from "../domain/core.ts";
+import { ShiftError, write, own, hash, newId, notFound, type Hub } from "../domain/core.ts";
 import { requireSession } from "../domain/organizations.ts";
 import { readSecret, deleteSecret, storeSecret } from "../domain/secrets.ts";
 import { send, type Notice } from "./send.ts";
 
 export type Channel = typeof channel.$inferSelect;
 export const personal = (method: Channel["method"]) => method === "push" || method === "email";
-const visible = (hub: Hub | Write, p: Person) =>
+const visible = (db: Executor, p: Person) =>
   and(
     eq(channel.organizationId, p.organizationId),
     or(
@@ -39,7 +31,7 @@ const visible = (hub: Hub | Write, p: Person) =>
             or(
               isNull(channel.projectId),
               exists(
-                ("db" in hub ? hub.db : hub.tx)
+                db
                   .select({ id: project.id })
                   .from(project)
                   .where(and(readableProjects(p), eq(project.id, channel.projectId))),
@@ -61,7 +53,7 @@ export async function listChannels(hub: Hub, p: Principal) {
       createdAt: channel.createdAt,
     })
     .from(channel)
-    .where(visible(hub, requireSession(p)))
+    .where(visible(hub.db, requireSession(p)))
     .orderBy(channel.createdAt);
   return { channels: rows, email: !!(hub.config.SHIFT_SMTP_FROM && hub.config.SHIFT_SMTP_URL) };
 }
@@ -118,6 +110,7 @@ export function addChannel(hub: Hub, p: Principal, to: Receiver, preferences: Pr
       { kind: "notification", id, name: to.method },
       { projectId },
     );
+    if (!personal(to.method)) await w.notify("settings", organizationId);
     return saved;
   });
 }
@@ -133,7 +126,7 @@ export async function changeChannel(
     const [row] = await w.tx
       .select()
       .from(channel)
-      .where(and(visible(w, person), eq(channel.id, id)))
+      .where(and(visible(w.tx, person), eq(channel.id, id)))
       .for("update");
     if (!row) throw notFound("notification");
     if (update === "test") return row;
@@ -155,6 +148,7 @@ export async function changeChannel(
       { kind: "notification", id, name: row.method },
       { projectId: row.projectId },
     );
+    if (!personal(row.method)) await w.notify("settings", w.organizationId);
     return row;
   });
   if (update === "test")
