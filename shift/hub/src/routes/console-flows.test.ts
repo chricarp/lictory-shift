@@ -82,17 +82,20 @@ test("both GitHub redirects follow the starting membership and recheck it", asyn
     role: "admin",
     organizationId,
     userId: user.id,
-    createdAt: new Date(),
+    // Password sessions use the first membership. A header cannot switch organizations.
+    createdAt: new Date(0),
   });
   const base = "v1/connections/github/";
   const start = await post(
     base + "manifest",
     { baseUrl: "https://github.example.test", name: "Test" },
-    { cookie, "x-shift-organization": organizationId },
+    { cookie, "x-shift-organization": first.organizationId },
   );
+  expect(start.status).toBe(200);
   const state = new URL((await start.json()).action).searchParams.get("state")!;
   const exchange = vi.spyOn(github, "exchangeManifest").mockResolvedValue({
     appId: "1",
+    slug: "demo",
     privateKey: newSecret("key"),
     webhookSecret: newSecret("hook"),
     installUrl: "https://github.example.test/?state=",
