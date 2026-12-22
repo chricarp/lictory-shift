@@ -1,0 +1,172 @@
+name: Shift release
+
+# A tag like shift-v1.2.0, which must match the version in shift/hub/package.json.
+on:
+  push:
+    tags: ["shift-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shift-release
+  cancel-in-progress: false
+
+env:
+  HUB: ghcr.io/${{ github.repository_owner }}/lictory-shift
+  ENGINE: ghcr.io/${{ github.repository_owner }}/lictory-shift-engine
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: shift
+          persist-credentials: false
+      - id: version
+        run: |
+          version=${GITHUB_REF_NAME#shift-v}
+          for part in hub node; do
+            [ "$(jq -r .version "shift/$part/package.json")" = "$version" ] || {
+              echo "::error::shift/$part/package.json does not say $version."; exit 1; }
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  engine:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 26.14.0
+          # A release takes nothing from caches other runs could fill.
+          package-manager-cache: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build the engine
+        run: |
+          npm install --global pnpm@12.26.0
+          pnpm install --frozen-lockfile --filter "t3..." --filter "@t3tools/web..." --filter "@t3tools/monorepo" --filter "@t3tools/scripts..."
+          node_modules/.bin/vp run --filter t3 build
+      - run: node shift/deploy/engine/build.ts "$ENGINE:$VERSION-$ARCH" --push --provenance=false
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+
+  engine-image:
+    needs: [version, engine]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      attestations: write
+      id-token: write
+      packages: write
+    outputs:
+      digest: ${{ steps.join.outputs.digest }}
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: join
+        run: |
+          docker buildx imagetools create --tag "$ENGINE:$VERSION" "$ENGINE:$VERSION-amd64" "$ENGINE:$VERSION-arm64"
+          echo "digest=$(docker buildx imagetools inspect "$ENGINE:$VERSION" --format '{{.Manifest.Digest}}')" >> "$GITHUB_OUTPUT"
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.ENGINE }}
+          subject-digest: ${{ steps.join.outputs.digest }}
+          push-to-registry: true
+
+  hub:
+    needs: [version, engine-image]
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: shift
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # Nodes get exactly the engine built with this version.
+      - run: >-
+          docker build --push --provenance=false --file shift/deploy/hub/Dockerfile
+          --build-arg "ENGINE_IMAGE=$ENGINE@$DIGEST" --tag "$HUB:$VERSION-$ARCH" shift
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          DIGEST: ${{ needs.engine-image.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+
+  publish:
+    needs: [version, engine-image, hub]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      attestations: write
+      contents: write
+      id-token: write
+      packages: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DIGEST: ${{ needs.engine-image.outputs.digest }}
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: join
+        run: |
+          docker buildx imagetools create --tag "$HUB:$VERSION" "$HUB:$VERSION-amd64" "$HUB:$VERSION-arm64"
+          echo "digest=$(docker buildx imagetools inspect "$HUB:$VERSION" --format '{{.Manifest.Digest}}')" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.HUB }}
+          subject-digest: ${{ steps.join.outputs.digest }}
+          push-to-registry: true
+      # Last, so `latest` never names half a release.
+      - run: |
+          case "$VERSION" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          if [ -z "$pre" ]; then
+            docker buildx imagetools create --tag "$ENGINE:latest" "$ENGINE@$DIGEST"
+            docker buildx imagetools create --tag "$HUB:latest" "$HUB:$VERSION"
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Lictory Shift $VERSION" --generate-notes $pre
+        env:
+          GH_TOKEN: ${{ github.token }}
