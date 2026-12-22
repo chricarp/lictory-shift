@@ -18,11 +18,14 @@ const signature = (hub: Hub, org: string, id: string, value: string) =>
 // The supervisor gets a credential bound to one live attempt, one repository and one service.
 export function leaseCredential(hub: Hub, p: ProjectRow, attemptId: string, purpose: Purpose) {
   if (!p.connectionId) return null;
+  return gitTicket(hub, p.organizationId, p.id, attemptId, purpose);
+}
+export function gitTicket(hub: Hub, org: string, id: string, attemptId: string, purpose: Purpose) {
   const expires = Date.now() + 5 * 60000;
   const value = [attemptId, purpose, expires].join(".");
   return {
     username: "shift",
-    password: value + "." + signature(hub, p.organizationId, p.id, value),
+    password: value + "." + signature(hub, org, id, value),
     expiresAt: new Date(expires).toISOString(),
   };
 }
@@ -33,16 +36,15 @@ async function upstream(hub: Hub, p: ProjectRow, purpose: Purpose) {
     "Basic " + Buffer.from(credential.username + ":" + credential.password).toString("base64");
   return { authorization, url: p.cloneUrl.endsWith(".git") ? p.cloneUrl : p.cloneUrl + ".git" };
 }
-export const refusedPush = () =>
-  new Response("Shift takes only this job's branch.\n", { status: 403 });
+const refusedPush = () => new Response("Shift takes only this job's branch.\n", { status: 403 });
 /** A large repository takes its time, as its large files do. */
-export const gitTimeout = (req: Request, info: boolean) =>
+const gitTimeout = (req: Request, info: boolean) =>
   AbortSignal.any([req.signal, AbortSignal.timeout(info ? 60_000 : 3_600_000)]);
 /**
  * What a push may change: its job's branch and checkpoints. Whoever takes a node's credential gets no
  * further. Reads the commands ahead of the pack and returns the whole body again, or null.
  */
-export async function pushOf(row: { jobId: string; branch: string | null }, req: Request) {
+async function pushOf(row: { jobId: string; branch: string | null }, req: Request) {
   const allowed = (ref: string) =>
     ref === `refs/heads/${row.branch}` || ref.startsWith(`refs/lictory-shift/${row.jobId}/`);
   if (!req.body || req.headers.has("content-encoding")) return null;
@@ -74,6 +76,50 @@ export async function pushOf(row: { jobId: string; branch: string | null }, req:
   })();
 }
 export async function serveGit(hub: Hub, org: string, id: string, req: Request) {
+  return proxyGit(hub, org, id, req, async (attemptId, purpose) => {
+    const [row] = await hub.db
+      .select({ project, source: job.sourceKind, jobId: job.id, branch: job.branch })
+      .from(project)
+      .innerJoin(
+        job,
+        and(eq(job.projectId, project.id), eq(job.organizationId, org), eq(job.authority, "shift")),
+      )
+      .innerJoin(
+        attempt,
+        and(
+          eq(attempt.jobId, job.id),
+          eq(attempt.organizationId, org),
+          eq(attempt.generation, job.generation),
+        ),
+      )
+      .where(
+        and(
+          eq(project.organizationId, org),
+          eq(project.id, id),
+          eq(attempt.id, attemptId),
+          inArray(attempt.state, [...liveAttemptStates]),
+          gt(attempt.leaseExpiresAt, sql`now()`),
+        ),
+      );
+    if (!row || !row.project.connectionId || (row.source === "review" && purpose === "publish"))
+      return null;
+    const remote = await upstream(hub, row.project, purpose);
+    return { jobId: row.jobId, branch: row.branch, remote };
+  });
+}
+
+type Binding = {
+  jobId: string;
+  branch: string | null;
+  remote: { url: string; authorization?: string | undefined };
+};
+export async function proxyGit(
+  hub: Hub,
+  org: string,
+  id: string,
+  req: Request,
+  resolve: (attemptId: string, purpose: Purpose) => Promise<Binding | null>,
+) {
   const denied = () =>
     new Response(null, { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Shift"' } });
   const auth = req.headers.get("authorization")?.match(/^Basic (\S+)$/i)?.[1];
@@ -103,40 +149,16 @@ export async function serveGit(hub: Hub, org: string, id: string, req: Request) 
   if (service !== "git-upload-pack" && service !== "git-receive-pack") return denied();
   const purpose = service === "git-upload-pack" ? "read" : "publish";
   if (purpose === "publish" && match[3] !== "publish") return denied();
-  const [row] = await hub.db
-    .select({ project, source: job.sourceKind, jobId: job.id, branch: job.branch })
-    .from(project)
-    .innerJoin(
-      job,
-      and(eq(job.projectId, project.id), eq(job.organizationId, org), eq(job.authority, "shift")),
-    )
-    .innerJoin(
-      attempt,
-      and(
-        eq(attempt.jobId, job.id),
-        eq(attempt.organizationId, org),
-        eq(attempt.generation, job.generation),
-      ),
-    )
-    .where(
-      and(
-        eq(project.organizationId, org),
-        eq(project.id, id),
-        eq(attempt.id, match[2]!),
-        inArray(attempt.state, [...liveAttemptStates]),
-        gt(attempt.leaseExpiresAt, sql`now()`),
-      ),
-    );
-  if (!row || !row.project.connectionId || (row.source === "review" && purpose === "publish"))
-    return denied();
-  const remote = await upstream(hub, row.project, purpose);
+  const binding = await resolve(match[2]!, purpose);
+  if (!binding) return denied();
+  const { remote, ...row } = binding;
   if (lfs) return serveLfs(hub.config.SHIFT_URL, remote, lfs, req);
   const body = info || purpose === "read" ? req.body : await pushOf(row, req);
   if (!info && !body) return refusedPush();
   const res = await send(remote.url + (info ? "/info/refs?service=" : "/") + service, {
     method: req.method,
     headers: {
-      authorization: remote.authorization,
+      ...(remote.authorization && { authorization: remote.authorization }),
       ...(req.headers.get("git-protocol") === "version=2" && { "git-protocol": "version=2" }),
       ...(!info &&
         req.headers.get("content-encoding") === "gzip" && { "content-encoding": "gzip" }),
