@@ -1,0 +1,606 @@
+import type {
+  AttemptState,
+  ChangeState,
+  Harness,
+  JobEventType,
+  JobState,
+  MachineReport,
+  ModelEntry,
+  ModelWire,
+  NodeState,
+  ProjectPolicy,
+  ProjectRole,
+  RequestState,
+  RuntimeMode,
+  TokenScope,
+  CredentialKind,
+  ModelProvider,
+  JobSourceKind,
+} from "@lictory/shift-contracts";
+import { sql } from "drizzle-orm";
+import {
+  bigint,
+  boolean,
+  customType,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+import { organization, user } from "./auth-schema.ts";
+
+// Every table an organization owns carries `organization_id`, and every query names it.
+
+const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
+const at = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
+const created = () => at("created_at").notNull().defaultNow();
+const org = () =>
+  text("organization_id")
+    .notNull()
+    .references(() => organization.id, { onDelete: "cascade" });
+
+/** Encrypted with SHIFT_ENCRYPTION_KEY, bound to its row by `purpose`. Read only through `domain/secrets.ts`. */
+export const secret = pgTable("secret", {
+  id: text("id").primaryKey(),
+  organizationId: org(),
+  purpose: text("purpose").notNull(),
+  ciphertext: bytea("ciphertext").notNull(),
+  createdAt: created(),
+});
+
+export const apiToken = pgTable("api_token", {
+  id: text("id").primaryKey(),
+  organizationId: org(),
+  name: text("name").notNull(),
+  hash: text("hash").notNull().unique(),
+  /** Null: a service account, which acts as itself. */
+  userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+  scopes: jsonb("scopes").$type<TokenScope[]>().notNull(),
+  /** Null: every project its owner reaches. A service account always names its projects. */
+  projectIds: jsonb("project_ids").$type<string[] | null>(),
+  createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+  createdAt: created(),
+  expiresAt: at("expires_at"),
+  revokedAt: at("revoked_at"),
+  lastUsedAt: at("last_used_at"),
+});
+
+// ------------------------------------------------------------------ fleet
+
+export const pool = pgTable(
+  "pool",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    name: text("name").notNull(),
+    /** Work without a named pool runs here. */
+    isDefault: boolean("is_default").notNull().default(false),
+    /** Null: any project. Otherwise only these, which is how teams that must not meet are kept apart. */
+    projectIds: jsonb("project_ids").$type<string[] | null>(),
+    createdAt: created(),
+  },
+  (t) => [
+    uniqueIndex("pool_name").on(t.organizationId, t.name),
+    uniqueIndex("pool_default")
+      .on(t.organizationId)
+      .where(sql`${t.isDefault}`),
+  ],
+);
+
+export const enrollmentToken = pgTable("enrollment_token", {
+  id: text("id").primaryKey(),
+  organizationId: org(),
+  poolId: text("pool_id")
+    .notNull()
+    .references(() => pool.id, { onDelete: "cascade" }),
+  hash: text("hash").notNull().unique(),
+  createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+  createdAt: created(),
+  expiresAt: at("expires_at").notNull(),
+  usedAt: at("used_at"),
+});
+
+export const node = pgTable(
+  "node",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    poolId: text("pool_id")
+      .notNull()
+      .references(() => pool.id),
+    name: text("name").notNull(),
+    state: text("state").$type<NodeState>().notNull().default("active"),
+    credentialHash: text("credential_hash").notNull().unique(),
+    machine: jsonb("machine").$type<MachineReport>().notNull(),
+    lastSeenAt: at("last_seen_at").notNull(),
+    lastError: jsonb("last_error").$type<{ message: string; at: string } | null>(),
+    createdAt: created(),
+  },
+  (t) => [index("node_org").on(t.organizationId)],
+);
+
+// ----------------------------------------------------------------- models
+
+export const modelConnection = pgTable(
+  "model_connection",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    name: text("name").notNull(),
+    provider: text("provider").$type<ModelProvider>().notNull(),
+    credentialKind: text("credential_kind").$type<CredentialKind>().notNull(),
+    /** Set for `person`: the only one whose own work may use it. */
+    ownerUserId: text("owner_user_id").references(() => user.id, { onDelete: "cascade" }),
+    wires: jsonb("wires").$type<ModelWire[]>().notNull(),
+    baseUrl: text("base_url"),
+    secretId: text("secret_id").references(() => secret.id, { onDelete: "set null" }),
+    models: jsonb("models").$type<ModelEntry[]>().notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    createdAt: created(),
+  },
+  (t) => [uniqueIndex("model_connection_name").on(t.organizationId, t.name)],
+);
+
+export const profile = pgTable(
+  "profile",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    name: text("name").notNull(),
+    harness: text("harness").$type<Harness>().notNull(),
+    connectionId: text("connection_id").references(() => modelConnection.id),
+    model: text("model"),
+    options: jsonb("options").$type<Record<string, string | boolean>>().notNull().default({}),
+    runtimeMode: text("runtime_mode").$type<RuntimeMode>().notNull(),
+    command: jsonb("command").$type<string[] | null>(),
+    poolId: text("pool_id").references(() => pool.id),
+    maxMinutes: integer("max_minutes").notNull().default(120),
+    archivedAt: at("archived_at"),
+    createdAt: created(),
+  },
+  (t) => [
+    uniqueIndex("profile_name")
+      .on(t.organizationId, t.name)
+      .where(sql`${t.archivedAt} is null`),
+  ],
+);
+
+/** One virtual key per attempt. The gateway accepts it only while the attempt is live. */
+export const gatewayKey = pgTable("gateway_key", {
+  hash: text("hash").primaryKey(),
+  organizationId: org(),
+  attemptId: text("attempt_id")
+    .notNull()
+    .references(() => attempt.id, { onDelete: "cascade" }),
+  connectionId: text("connection_id")
+    .notNull()
+    .references(() => modelConnection.id, { onDelete: "cascade" }),
+  createdAt: created(),
+});
+
+/** One row per model call that went through the gateway, or per usage report of a harness that signs in by itself. */
+export const usageRecord = pgTable(
+  "usage_record",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    projectId: text("project_id").notNull(),
+    jobId: text("job_id").notNull(),
+    attemptId: text("attempt_id").notNull(),
+    model: text("model"),
+    source: text("source").$type<"gateway" | "harness">().notNull(),
+    inputTokens: bigint("input_tokens", { mode: "number" }).notNull(),
+    cachedInputTokens: bigint("cached_input_tokens", { mode: "number" }).notNull(),
+    outputTokens: bigint("output_tokens", { mode: "number" }).notNull(),
+    /** Null: the price is unknown. Never treated as zero. */
+    costMicroUsd: bigint("cost_micro_usd", { mode: "number" }),
+    at: created(),
+  },
+  (t) => [index("usage_org_at").on(t.organizationId, t.at), index("usage_job").on(t.jobId)],
+);
+
+export const budget = pgTable(
+  "budget",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    projectId: text("project_id").references(() => project.id, { onDelete: "cascade" }),
+    period: text("period").$type<"day" | "month">().notNull(),
+    limitMicroUsd: bigint("limit_micro_usd", { mode: "number" }),
+    limitTokens: bigint("limit_tokens", { mode: "number" }),
+    createdAt: created(),
+  },
+  (t) => [index("budget_org").on(t.organizationId)],
+);
+
+// --------------------------------------------------------------- projects
+
+/** A code host or a Lictory server. `config` holds what is not secret (app id, base URL, installation). */
+export const connection = pgTable(
+  "connection",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    kind: text("kind").$type<"github" | "gitlab" | "lictory">().notNull(),
+    name: text("name").notNull(),
+    config: jsonb("config").$type<Record<string, unknown>>().notNull(),
+    secretId: text("secret_id").references(() => secret.id, { onDelete: "set null" }),
+    webhookSecretId: text("webhook_secret_id").references(() => secret.id, {
+      onDelete: "set null",
+    }),
+    problem: text("problem"),
+    createdAt: created(),
+  },
+  (t) => [uniqueIndex("connection_name").on(t.organizationId, t.name)],
+);
+
+export const project = pgTable(
+  "project",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    name: text("name").notNull(),
+    key: text("key").notNull(),
+    visibility: text("visibility").$type<"organization" | "private">().notNull(),
+    connectionId: text("connection_id").references(() => connection.id),
+    repository: text("repository").notNull(),
+    cloneUrl: text("clone_url").notNull(),
+    defaultBranch: text("default_branch").notNull(),
+    defaultProfileId: text("default_profile_id").references(() => profile.id),
+    instructions: text("instructions").notNull().default(""),
+    setupCommand: text("setup_command"),
+    policy: jsonb("policy").$type<ProjectPolicy>().notNull(),
+    /** Every policy change adds one. A merge names the version and the person it acted under. */
+    policyVersion: integer("policy_version").notNull().default(1),
+    policyChangedBy: text("policy_changed_by").references(() => user.id, { onDelete: "set null" }),
+    /** Set: Lictory decides about this project's work, and Shift starts nothing here by itself. */
+    lictoryConnectionId: text("lictory_connection_id").references(() => connection.id),
+    nextJobNumber: integer("next_job_number").notNull().default(1),
+    pausedAt: at("paused_at"),
+    archivedAt: at("archived_at"),
+    createdAt: created(),
+  },
+  (t) => [uniqueIndex("project_key").on(t.organizationId, t.key)],
+);
+
+export const projectMember = pgTable(
+  "project_member",
+  {
+    projectId: text("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    role: text("role").$type<ProjectRole>().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.projectId, t.userId] })],
+);
+
+export const schedule = pgTable(
+  "schedule",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    task: text("task").notNull(),
+    profileId: text("profile_id").references(() => profile.id),
+    cron: text("cron").notNull(),
+    timeZone: text("time_zone").notNull(),
+    enabled: boolean("enabled").notNull().default(true),
+    /** The accountable person. Its jobs stop when they lose access. */
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    nextRunAt: at("next_run_at"),
+    lastRunAt: at("last_run_at"),
+    createdAt: created(),
+  },
+  (t) => [
+    index("schedule_due")
+      .on(t.nextRunAt)
+      .where(sql`${t.enabled}`),
+  ],
+);
+
+// ------------------------------------------------------------------- jobs
+
+export const job = pgTable(
+  "job",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    number: integer("number").notNull(),
+    title: text("title").notNull(),
+    task: text("task").notNull(),
+    interactive: boolean("interactive").notNull().default(false),
+    priority: text("priority").$type<"urgent" | "normal" | "low">().notNull().default("normal"),
+    state: text("state").$type<JobState>().notNull().default("queued"),
+    reason: text("reason"),
+    authority: text("authority").$type<"shift" | "lictory">().notNull().default("shift"),
+    sourceKind: text("source_kind").$type<JobSourceKind>().notNull(),
+    /** Unique per project, so the same issue, delivery or occurrence never starts two jobs. */
+    sourceKey: text("source_key"),
+    sourceUrl: text("source_url"),
+    sourceLabel: text("source_label"),
+    /** The person accountable for this job. */
+    requestedBy: text("requested_by").references(() => user.id, { onDelete: "set null" }),
+    requestedByToken: text("requested_by_token").references(() => apiToken.id, {
+      onDelete: "set null",
+    }),
+    profileId: text("profile_id")
+      .notNull()
+      .references(() => profile.id),
+    baseBranch: text("base_branch").notNull(),
+    baseSha: text("base_sha"),
+    branch: text("branch").notNull(),
+    /** Raised by every assignment. An older generation can change nothing. */
+    generation: integer("generation").notNull().default(0),
+    /** Why the next attempt runs, and what it is told besides the task. */
+    nextReason: text("next_reason").$type<AttemptReason>().notNull().default("start"),
+    handoff: text("handoff"),
+    /** Attempts lost to machines since a person last touched the job. */
+    recoveries: integer("recoveries").notNull().default(0),
+    followUps: integer("follow_ups").notNull().default(0),
+    checkpointRef: text("checkpoint_ref"),
+    checkpointSha: text("checkpoint_sha"),
+    notBefore: at("not_before"),
+    lastEventSeq: integer("last_event_seq").notNull().default(0),
+    lastInputSeq: integer("last_input_seq").notNull().default(0),
+    summary: text("summary"),
+    error: text("error"),
+    inputTokens: bigint("input_tokens", { mode: "number" }).notNull().default(0),
+    cachedInputTokens: bigint("cached_input_tokens", { mode: "number" }).notNull().default(0),
+    outputTokens: bigint("output_tokens", { mode: "number" }).notNull().default(0),
+    costMicroUsd: bigint("cost_micro_usd", { mode: "number" }).default(0),
+    createdAt: created(),
+    startedAt: at("started_at"),
+    endedAt: at("ended_at"),
+    updatedAt: at("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("job_number").on(t.projectId, t.number),
+    uniqueIndex("job_source")
+      .on(t.projectId, t.sourceKind, t.sourceKey)
+      .where(sql`${t.sourceKey} is not null`),
+    index("job_queue")
+      .on(t.organizationId, t.createdAt)
+      .where(sql`${t.state} = 'queued'`),
+    index("job_recent").on(t.organizationId, t.updatedAt),
+  ],
+);
+export type AttemptReason = "start" | "retry" | "recovery" | "follow_up" | "review";
+
+export const attempt = pgTable(
+  "attempt",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    jobId: text("job_id")
+      .notNull()
+      .references(() => job.id, { onDelete: "cascade" }),
+    generation: integer("generation").notNull(),
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => node.id),
+    state: text("state").$type<AttemptState>().notNull().default("assigned"),
+    reason: text("reason").$type<AttemptReason>().notNull(),
+    leaseHash: text("lease_hash").notNull(),
+    leaseExpiresAt: at("lease_expires_at").notNull(),
+    deadline: at("deadline").notNull(),
+    acceptedSeq: integer("accepted_seq").notNull().default(0),
+    /** Inputs up to this sequence belonged to earlier attempts. */
+    inputCursor: integer("input_cursor").notNull(),
+    /** Inputs up to this sequence have reached the engine. */
+    inputAcked: integer("input_acked").notNull(),
+    error: text("error"),
+    startedAt: at("started_at"),
+    endedAt: at("ended_at"),
+    createdAt: created(),
+  },
+  (t) => [
+    uniqueIndex("attempt_generation").on(t.jobId, t.generation),
+    uniqueIndex("attempt_live")
+      .on(t.jobId)
+      .where(sql`${t.state} in ('assigned','running','waiting')`),
+    index("attempt_node_live")
+      .on(t.nodeId)
+      .where(sql`${t.state} in ('assigned','running','waiting')`),
+  ],
+);
+
+export const jobEvent = pgTable(
+  "job_event",
+  {
+    jobId: text("job_id")
+      .notNull()
+      .references(() => job.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    organizationId: org(),
+    generation: integer("generation").notNull(),
+    type: text("type").$type<JobEventType>().notNull(),
+    data: jsonb("data").$type<Record<string, unknown>>().notNull(),
+    at: at("at").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.jobId, t.seq] })],
+);
+
+export const jobInput = pgTable(
+  "job_input",
+  {
+    jobId: text("job_id")
+      .notNull()
+      .references(() => job.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    organizationId: org(),
+    kind: text("kind").$type<"message" | "interrupt" | "finish" | "answer">().notNull(),
+    data: jsonb("data").$type<Record<string, unknown>>().notNull(),
+    userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+    createdAt: created(),
+  },
+  (t) => [primaryKey({ columns: [t.jobId, t.seq] })],
+);
+
+export const jobRequest = pgTable(
+  "job_request",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    jobId: text("job_id")
+      .notNull()
+      .references(() => job.id, { onDelete: "cascade" }),
+    generation: integer("generation").notNull(),
+    /** The engine's own id, unique within the attempt. */
+    externalId: text("external_id").notNull(),
+    kind: text("kind").$type<"permission" | "question">().notNull(),
+    title: text("title").notNull(),
+    detail: text("detail"),
+    action: jsonb("action"),
+    options: jsonb("options").$type<{ id: string; label: string }[]>().notNull(),
+    state: text("state").$type<RequestState>().notNull().default("open"),
+    answer: jsonb("answer").$type<{
+      decision: "approve" | "deny" | "answer";
+      optionId: string | null;
+      text: string | null;
+    } | null>(),
+    answeredBy: text("answered_by").references(() => user.id, { onDelete: "set null" }),
+    answeredAt: at("answered_at"),
+    createdAt: created(),
+  },
+  (t) => [
+    uniqueIndex("job_request_external").on(t.jobId, t.generation, t.externalId),
+    index("job_request_open")
+      .on(t.organizationId)
+      .where(sql`${t.state} = 'open'`),
+  ],
+);
+
+/** The pull request a job delivers. One per job, for the life of the job. */
+export const change = pgTable(
+  "change",
+  {
+    jobId: text("job_id")
+      .primaryKey()
+      .references(() => job.id, { onDelete: "cascade" }),
+    organizationId: org(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    state: text("state").$type<ChangeState>().notNull().default("none"),
+    branch: text("branch").notNull(),
+    headSha: text("head_sha"),
+    files: jsonb("files").$type<string[]>().notNull().default([]),
+    number: integer("number"),
+    url: text("url"),
+    mergedSha: text("merged_sha"),
+    /** The person or policy version a merge was asked under. */
+    mergeRequestedBy: jsonb("merge_requested_by").$type<
+      | { kind: "person"; userId: string }
+      | { kind: "policy"; version: number; userId: string | null }
+      | null
+    >(),
+    problem: text("problem"),
+    observedAt: at("observed_at"),
+    updatedAt: at("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("change_number")
+      .on(t.projectId, t.number)
+      .where(sql`${t.number} is not null`),
+  ],
+);
+
+/** What a trusted source said about one commit. Append-only; the newest per name counts, for the current head only. */
+export const evidence = pgTable(
+  "evidence",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    jobId: text("job_id")
+      .notNull()
+      .references(() => job.id, { onDelete: "cascade" }),
+    headSha: text("head_sha").notNull(),
+    /** check: CI on the host. review: a person on the host. agent_review: the review profile. approval: a person in Shift. */
+    kind: text("kind").$type<"check" | "review" | "agent_review" | "approval">().notNull(),
+    name: text("name").notNull(),
+    conclusion: text("conclusion").$type<"pending" | "success" | "failure" | "neutral">().notNull(),
+    url: text("url"),
+    detail: text("detail"),
+    userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
+    at: created(),
+  },
+  (t) => [index("evidence_head").on(t.jobId, t.headSha)],
+);
+
+// ------------------------------------------------------------- operations
+
+/** Effects on other systems, written with the change that caused them and run by the worker. */
+export const outbox = pgTable(
+  "outbox",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    kind: text("kind").notNull(),
+    /** The same effect is queued once. */
+    key: text("key").notNull().unique(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+    state: text("state")
+      .$type<"queued" | "running" | "done" | "failed">()
+      .notNull()
+      .default("queued"),
+    attempts: integer("attempts").notNull().default(0),
+    runAt: at("run_at").notNull().defaultNow(),
+    leaseUntil: at("lease_until"),
+    error: text("error"),
+    createdAt: created(),
+  },
+  (t) => [
+    index("outbox_due")
+      .on(t.runAt)
+      .where(sql`${t.state} in ('queued','running')`),
+  ],
+);
+
+export const webhookDelivery = pgTable(
+  "webhook_delivery",
+  {
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => connection.id, { onDelete: "cascade" }),
+    deliveryId: text("delivery_id").notNull(),
+    receivedAt: created(),
+  },
+  (t) => [primaryKey({ columns: [t.connectionId, t.deliveryId] })],
+);
+
+/** Who did what, append-only: a trigger refuses updates and deletes. */
+export const auditEntry = pgTable(
+  "audit_entry",
+  {
+    id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    organizationId: text("organization_id").notNull(),
+    actor: jsonb("actor")
+      .$type<{
+        kind: "person" | "service" | "system" | "node";
+        id: string;
+        name: string;
+        tokenId?: string;
+      }>()
+      .notNull(),
+    action: text("action").notNull(),
+    target: jsonb("target").$type<{ kind: string; id: string; name?: string }>().notNull(),
+    data: jsonb("data").$type<Record<string, unknown>>().notNull(),
+    at: created(),
+  },
+  (t) => [index("audit_org").on(t.organizationId, t.id)],
+);

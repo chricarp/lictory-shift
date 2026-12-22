@@ -1,0 +1,132 @@
+import { z } from "zod";
+
+// What a job's log holds. Nodes write the first group, the hub writes the second.
+export const nodeEventTypes = [
+  "message",
+  "reasoning",
+  "tool",
+  "command",
+  "file_change",
+  "plan",
+  "subagent",
+  "request",
+  "error",
+  "status",
+  "checkpoint",
+] as const;
+export const hubEventTypes = [
+  "created",
+  "assigned",
+  "person_message",
+  "request_answered",
+  "state",
+  "change",
+  "evidence",
+  "lost",
+] as const;
+export type NodeEventType = (typeof nodeEventTypes)[number];
+export type JobEventType = NodeEventType | (typeof hubEventTypes)[number];
+
+export const eventLimits = {
+  batch: 200,
+  batchBytes: 512 * 1024,
+  eventBytes: 16 * 1024,
+  text: 12_000,
+} as const;
+const text = z.string().max(eventLimits.text * 2);
+
+export const nodeEventData = {
+  message: z.object({ itemId: z.string().max(300), text }),
+  reasoning: z.object({ itemId: z.string().max(300), text }),
+  tool: z.object({
+    itemId: z.string().max(300),
+    name: z.string().max(400),
+    input: z.unknown().optional(),
+    output: text.optional(),
+    status: z.enum(["running", "completed", "failed"]),
+  }),
+  command: z.object({
+    itemId: z.string().max(300),
+    command: text,
+    output: text.optional(),
+    exitCode: z.number().int().nullable().optional(),
+    status: z.enum(["running", "completed", "failed"]),
+  }),
+  file_change: z.object({
+    files: z
+      .array(
+        z.object({
+          path: z.string().max(1000),
+          kind: z.enum(["add", "modify", "delete", "rename"]),
+          additions: z.number().int().nonnegative(),
+          deletions: z.number().int().nonnegative(),
+        }),
+      )
+      .max(500),
+  }),
+  plan: z.object({ itemId: z.string().max(300), text }),
+  subagent: z.object({
+    itemId: z.string().max(300),
+    title: z.string().max(400),
+    harness: z.string().max(80).optional(),
+    status: z.string().max(40),
+  }),
+  request: z.object({
+    requestId: z.string().min(1).max(300),
+    kind: z.enum(["permission", "question"]),
+    title: z.string().min(1).max(400),
+    detail: text.optional(),
+    action: z.unknown().optional(),
+    options: z
+      .array(z.object({ id: z.string().max(200), label: z.string().max(400) }))
+      .max(20)
+      .default([]),
+  }),
+  error: z.object({ message: z.string().max(4000), retryable: z.boolean().default(false) }),
+  status: z.object({
+    phase: z.enum(["preparing", "setup", "working", "idle", "publishing"]),
+    message: z.string().max(1000).optional(),
+  }),
+  checkpoint: z.object({ ref: z.string().max(400), sha: z.string().regex(/^[0-9a-f]{40,64}$/) }),
+} satisfies Record<NodeEventType, z.ZodType>;
+
+export const nodeEvent = z.object({
+  /** The node's sequence within this attempt: 1, 2, 3, without gaps. */
+  seq: z.number().int().positive(),
+  type: z.enum(nodeEventTypes),
+  at: z.iso.datetime(),
+  data: z.record(z.string(), z.unknown()),
+});
+export type NodeEvent = z.infer<typeof nodeEvent>;
+
+export const usage = z.object({
+  inputTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative().default(0),
+  outputTokens: z.number().int().nonnegative(),
+});
+export type Usage = z.infer<typeof usage>;
+
+const cut = (value: string, max: number) =>
+  value.length > max ? `${value.slice(0, max)}\n… (${value.length - max} more characters)` : value;
+
+/** Bounds every string and the payload as a whole, so one runaway output never bloats the log. */
+export function boundEvent(data: Record<string, unknown>): Record<string, unknown> {
+  const walk = (value: unknown, max: number, depth: number): unknown => {
+    if (typeof value === "string") return cut(value, max);
+    if (depth > 6) return "…";
+    if (Array.isArray(value)) return value.slice(0, 500).map((v) => walk(v, max, depth + 1));
+    if (value && typeof value === "object")
+      return Object.fromEntries(
+        Object.entries(value)
+          .slice(0, 100)
+          .map(([k, v]) => [k.slice(0, 100), walk(v, max, depth + 1)]),
+      );
+    return value;
+  };
+  for (const max of [eventLimits.text, 3000, 600, 80]) {
+    const bounded = walk(data, max, 0) as Record<string, unknown>;
+    if (JSON.stringify(bounded).length <= eventLimits.eventBytes)
+      return max === eventLimits.text ? bounded : { ...bounded, truncated: true };
+  }
+  return { truncated: true };
+}

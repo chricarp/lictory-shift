@@ -1,0 +1,70 @@
+import { z } from "zod";
+
+/** The same three words Lictory uses, with the same meaning. */
+export const autonomyLevels = ["assist", "build", "autopilot"] as const;
+export type AutonomyLevel = (typeof autonomyLevels)[number];
+
+export const projectPolicy = z.object({
+  /**
+   * assist: a person starts every job. build: matching intake starts jobs; people merge.
+   * autopilot: as build, and Shift merges when every gate passes on the current commit.
+   */
+  autonomy: z.enum(autonomyLevels).default("assist"),
+  maxConcurrentJobs: z.number().int().min(1).max(100).default(3),
+  /** Check names that must report success on the head commit. */
+  requiredChecks: z.array(z.string().min(1).max(200)).max(50).default([]),
+  /** A person must approve the head commit before a merge, on the host or in Shift. */
+  requireHumanReview: z.boolean().default(true),
+  /** A second agent reviews each head commit with this profile. */
+  reviewProfileId: z.string().nullable().default(null),
+  /** How often red checks or requested changes send the agent back by itself. */
+  maxFollowUps: z.number().int().min(0).max(10).default(3),
+  /** Paths whose change always needs a person, whatever the autonomy level. Globs. */
+  protectedPaths: z.array(z.string().min(1).max(300)).max(50).default([".github/workflows/**"]),
+  intake: z
+    .object({
+      /** Issues carrying one of these labels, applied by someone on the host with write access. */
+      labels: z.array(z.string().min(1).max(100)).max(20).default([]),
+    })
+    .default({ labels: [] }),
+});
+export type ProjectPolicy = z.infer<typeof projectPolicy>;
+
+export const projectInput = z.object({
+  name: z.string().trim().min(1).max(80),
+  /** Short uppercase key used in job names: PAY-12. */
+  key: z.string().regex(/^[A-Z][A-Z0-9]{1,9}$/),
+  visibility: z.enum(["organization", "private"]).default("organization"),
+  repository: z.object({
+    connectionId: z.string().nullable(),
+    /** owner/name on the host. */
+    fullName: z.string().min(1).max(300),
+    cloneUrl: z.string().min(1).max(500),
+    defaultBranch: z.string().min(1).max(250).default("main"),
+  }),
+  defaultProfileId: z.string().nullable().default(null),
+  /** Standing instructions every job of the project starts with. */
+  instructions: z.string().max(20_000).default(""),
+  setupCommand: z.string().max(4000).nullable().default(null),
+  policy: projectPolicy.default(projectPolicy.parse({})),
+});
+export type ProjectInput = z.infer<typeof projectInput>;
+
+export const budgetInput = z.object({
+  /** Null: the whole organization. */
+  projectId: z.string().nullable(),
+  period: z.enum(["day", "month"]),
+  limitMicroUsd: z.number().int().positive().nullable(),
+  limitTokens: z.number().int().positive().nullable(),
+});
+
+export const scheduleInput = z.object({
+  projectId: z.string(),
+  title: z.string().trim().min(1).max(200),
+  task: z.string().trim().min(1).max(50_000),
+  profileId: z.string().nullable().default(null),
+  /** Five-field cron, read in `timeZone`. */
+  cron: z.string().min(9).max(100),
+  timeZone: z.string().min(1).max(60).default("UTC"),
+  enabled: z.boolean().default(true),
+});

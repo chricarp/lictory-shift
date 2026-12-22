@@ -1,0 +1,97 @@
+import { jobStates } from "@lictory/shift-contracts";
+import { answerInput, messageInput, startJobInput } from "@lictory/shift-contracts/api";
+import { z } from "zod";
+import {
+  answerRequest,
+  cancelJob,
+  finishJob,
+  followUpJob,
+  holdJob,
+  interruptJob,
+  messageJob,
+  resumeJob,
+  retryJob,
+  startJob,
+} from "../domain/jobs.ts";
+import { listJobs, listRequests, readJob, readJobEvents } from "../domain/views.ts";
+import { body, done, query, router } from "./kit.ts";
+
+const listQuery = z.object({
+  projectId: z.string().optional(),
+  /** Comma-separated job states. */
+  states: z
+    .string()
+    .transform((v) => v.split(","))
+    .pipe(z.array(z.enum(jobStates)))
+    .optional(),
+  before: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  search: z.string().max(200).optional(),
+  mine: z.stringbool().optional(),
+});
+const eventsQuery = z.object({
+  after: z.coerce.number().int().min(0).optional(),
+  before: z.coerce.number().int().min(0).optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+});
+const steps = {
+  hold: holdJob,
+  resume: resumeJob,
+  cancel: cancelJob,
+  retry: retryJob,
+  interrupt: interruptJob,
+  finish: finishJob,
+};
+
+export const jobs = router()
+  .get("/jobs", query(listQuery), async (c) =>
+    c.json(await listJobs(c.var.hub, c.var.principal, c.req.valid("query"))),
+  )
+  .post("/jobs", body(startJobInput), async (c) => {
+    const { job, created } = await startJob(
+      c.var.hub,
+      c.var.principal,
+      c.req.valid("json"),
+      c.req.header("idempotency-key")?.slice(0, 200),
+    );
+    return c.json(await readJob(c.var.hub, c.var.principal, job.id), created ? 201 : 200);
+  })
+  .get("/jobs/:id", async (c) =>
+    c.json(await readJob(c.var.hub, c.var.principal, c.req.param("id"))),
+  )
+  .get("/jobs/:id/events", query(eventsQuery), async (c) =>
+    c.json({
+      events: await readJobEvents(
+        c.var.hub,
+        c.var.principal,
+        c.req.param("id"),
+        c.req.valid("query"),
+      ),
+    }),
+  )
+  .post("/jobs/:id/messages", body(messageInput), async (c) => {
+    await messageJob(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json").text);
+    return c.json(done);
+  })
+  .post("/jobs/:id/follow-ups", body(messageInput), async (c) => {
+    await followUpJob(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json").text);
+    return c.json(done);
+  })
+  .post(
+    "/jobs/:id/steps",
+    body(z.object({ step: z.enum(Object.keys(steps) as [keyof typeof steps]) })),
+    async (c) => {
+      await steps[c.req.valid("json").step](c.var.hub, c.var.principal, c.req.param("id"));
+      return c.json(done);
+    },
+  )
+  .get(
+    "/requests",
+    query(z.object({ jobId: z.string().optional(), open: z.stringbool().optional() })),
+    async (c) =>
+      c.json({ requests: await listRequests(c.var.hub, c.var.principal, c.req.valid("query")) }),
+  )
+  .post("/requests/:id/answer", body(answerInput), async (c) => {
+    await answerRequest(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
+    return c.json(done);
+  });

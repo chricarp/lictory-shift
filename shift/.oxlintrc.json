@@ -1,0 +1,12 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": { "correctness": "error", "suspicious": "error" },
+  "ignorePatterns": ["**/dist/**", "**/drizzle/**", "hub/src/db/auth-schema.ts"],
+  "rules": {
+    "no-shadow": "off",
+    "unicorn/consistent-function-scoping": "off",
+    "no-await-in-loop": "off",
+    "no-underscore-dangle": "off",
+    "eslint/no-unmodified-loop-condition": "off"
+  }
+}

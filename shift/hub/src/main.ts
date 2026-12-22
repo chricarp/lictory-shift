@@ -1,0 +1,50 @@
+import { serve } from "@hono/node-server";
+import { createApp } from "./app.ts";
+import { createAuth } from "./auth/auth.ts";
+import { readConfig } from "./config.ts";
+import { connect } from "./db/client.ts";
+import { migrateDatabase } from "./db/migrate.ts";
+import { openBus } from "./live/bus.ts";
+import { startWorker } from "./worker/worker.ts";
+
+const config = readConfig();
+await migrateDatabase(config.SHIFT_DATABASE_URL);
+const connection = connect(config.SHIFT_DATABASE_URL, 20);
+const hub = { db: connection.db, config, bus: await openBus(connection.sql) };
+const stopWorker = config.SHIFT_ROLE === "api" ? null : startWorker(hub);
+const app = createApp(hub, createAuth(config, connection.db));
+const server =
+  config.SHIFT_ROLE === "worker"
+    ? null
+    : serve({ fetch: app.fetch, port: config.SHIFT_PORT, hostname: config.SHIFT_HOST }, (at) =>
+        console.log(
+          JSON.stringify({
+            level: "info",
+            message: "Lictory Shift is ready",
+            url: config.SHIFT_URL,
+            port: at.port,
+            role: config.SHIFT_ROLE,
+          }),
+        ),
+      );
+
+let stopping = false;
+async function stop() {
+  if (stopping) return;
+  stopping = true;
+  // Open streams and long polls would hold the server forever; their clients reconnect.
+  setTimeout(() => process.exit(0), 10_000).unref();
+  await stopWorker?.();
+  if (server)
+    await new Promise(
+      (resolve) => (
+        server.close(resolve),
+        "closeAllConnections" in server && server.closeAllConnections()
+      ),
+    );
+  await hub.bus.close();
+  await connection.close();
+  process.exit(0);
+}
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);

@@ -1,0 +1,59 @@
+import { z } from "zod";
+import {
+  createEnrollment,
+  createPool,
+  deletePool,
+  emergencyStop,
+  moveNode,
+  readFleet,
+  setNode,
+  updatePool,
+} from "../domain/fleet.ts";
+import { body, done, router } from "./kit.ts";
+
+const poolInput = z.object({
+  name: z.string().trim().min(1).max(80),
+  projectIds: z.array(z.string()).max(500).nullable().default(null),
+});
+
+export const fleet = router()
+  .get("/fleet", async (c) => c.json(await readFleet(c.var.hub, c.var.principal)))
+  .post("/pools", body(poolInput), async (c) =>
+    c.json({ id: (await createPool(c.var.hub, c.var.principal, c.req.valid("json"))).id }, 201),
+  )
+  .put("/pools/:id", body(poolInput), async (c) => {
+    await updatePool(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
+    return c.json(done);
+  })
+  .delete("/pools/:id", async (c) => {
+    await deletePool(c.var.hub, c.var.principal, c.req.param("id"));
+    return c.json(done);
+  })
+  .post("/pools/:id/enrollments", async (c) => {
+    const { token, expiresAt } = await createEnrollment(
+      c.var.hub,
+      c.var.principal,
+      c.req.param("id"),
+    );
+    return c.json(
+      { token, expiresAt: expiresAt.toISOString(), url: c.var.hub.config.SHIFT_URL },
+      201,
+    );
+  })
+  .put(
+    "/nodes/:id",
+    body(z.object({ name: z.string().trim().min(1).max(80), poolId: z.string() })),
+    async (c) => {
+      await moveNode(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
+      return c.json(done);
+    },
+  )
+  .post(
+    "/nodes/:id/steps",
+    body(z.object({ step: z.enum(["drain", "resume", "quarantine", "remove"]) })),
+    async (c) => {
+      await setNode(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json").step);
+      return c.json(done);
+    },
+  )
+  .post("/stop", async (c) => c.json(await emergencyStop(c.var.hub, c.var.principal)));

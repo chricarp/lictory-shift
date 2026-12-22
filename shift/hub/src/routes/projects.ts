@@ -1,0 +1,59 @@
+import { projectInput, projectRole } from "@lictory/shift-contracts";
+import { z } from "zod";
+import {
+  createProject,
+  listProjects,
+  readProject,
+  setProjectArchived,
+  setProjectMember,
+  setProjectPaused,
+  updateProject,
+} from "../domain/projects.ts";
+import { body, done, query, router } from "./kit.ts";
+
+export const projects = router()
+  .get("/projects", query(z.object({ archived: z.stringbool().optional() })), async (c) =>
+    c.json({
+      projects: await listProjects(c.var.hub, c.var.principal, c.req.valid("query").archived),
+    }),
+  )
+  .post("/projects", body(projectInput), async (c) => {
+    const { id } = await createProject(c.var.hub, c.var.principal, c.req.valid("json"));
+    return c.json(await readProject(c.var.hub, c.var.principal, id), 201);
+  })
+  .get("/projects/:id", async (c) =>
+    c.json(await readProject(c.var.hub, c.var.principal, c.req.param("id"))),
+  )
+  .put("/projects/:id", body(projectInput), async (c) => {
+    await updateProject(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
+    return c.json(await readProject(c.var.hub, c.var.principal, c.req.param("id")));
+  })
+  .post(
+    "/projects/:id/steps",
+    body(z.object({ step: z.enum(["pause", "resume", "archive", "restore"]) })),
+    async (c) => {
+      const { step } = c.req.valid("json");
+      const change = step === "pause" || step === "resume" ? setProjectPaused : setProjectArchived;
+      await change(
+        c.var.hub,
+        c.var.principal,
+        c.req.param("id"),
+        step === "pause" || step === "archive",
+      );
+      return c.json(done);
+    },
+  )
+  .put(
+    "/projects/:id/members/:userId",
+    body(z.object({ role: projectRole.nullable() })),
+    async (c) => {
+      await setProjectMember(
+        c.var.hub,
+        c.var.principal,
+        c.req.param("id"),
+        c.req.param("userId"),
+        c.req.valid("json").role,
+      );
+      return c.json(done);
+    },
+  );

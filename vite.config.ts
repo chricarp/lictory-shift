@@ -275,6 +275,8 @@ const EFFECT_RULES = {
 } as const;
 
 export const lintIgnorePatterns = [
+  // Lictory Shift has its own workspace, rules and checks.
+  "shift/**",
   ".repos",
   ".repos/**",
   "infra/task-cache/vendor/**",

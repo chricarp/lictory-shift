@@ -1,0 +1,411 @@
+import { and, eq, sql } from "drizzle-orm";
+import { beforeEach, describe, expect, test } from "vitest";
+import { member } from "../db/auth-schema.ts";
+import {
+  attempt,
+  auditEntry,
+  change,
+  job,
+  jobInput,
+  modelConnection,
+  node,
+  outbox,
+  profile,
+  project,
+} from "../db/schema.ts";
+import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
+import { newId } from "./core.ts";
+import { emergencyStop, setNode } from "./fleet.ts";
+import {
+  answerRequest,
+  cancelJob,
+  followUpJob,
+  holdJob,
+  messageJob,
+  retryJob,
+  startJob,
+} from "./jobs.ts";
+import {
+  appendEvents,
+  claim,
+  finished,
+  heartbeat,
+  MAX_RECOVERIES,
+  readInputs,
+  recoverLost,
+  released,
+  started,
+  type NodeRow,
+} from "./leases.ts";
+import { listJobs, listRequests, readJob } from "./views.ts";
+
+const { hub } = await openWorld();
+let org: Awaited<ReturnType<typeof addOrganization>>;
+let runner: NodeRow;
+beforeEach(async () => {
+  org = await addOrganization(hub);
+  runner = (await addNode(hub, org.owner, org.poolId)).node;
+});
+
+const sha = "a".repeat(40);
+const start = async (over: Partial<Parameters<typeof startJob>[2]> = {}, key?: string) =>
+  (
+    await startJob(
+      hub,
+      org.owner,
+      {
+        projectId: org.project.id,
+        title: "Fix the rounding",
+        task: "Totals are off by a cent.",
+        ...over,
+      },
+      key,
+    )
+  ).job;
+const status = (jobId: string) => readJob(hub, org.owner, jobId);
+const event = (
+  seq: number,
+  type: "message" | "status" | "request" | "checkpoint",
+  data: Record<string, unknown>,
+) => ({ seq, type, at: new Date().toISOString(), data });
+async function run(jobId?: string, by = runner) {
+  const given = (await claim(hub, by))!;
+  if (jobId) expect(given.job.id).toBe(jobId);
+  await started(hub, by, given.attemptId, { leaseToken: given.leaseToken, baseSha: sha });
+  return given;
+}
+const finish = (
+  given: { attemptId: string; leaseToken: string },
+  over: Partial<Parameters<typeof finished>[3]> = {},
+  by = runner,
+) =>
+  finished(hub, by, given.attemptId, {
+    leaseToken: given.leaseToken,
+    outcome: "completed",
+    summary: "Done.",
+    error: null,
+    pushed: null,
+    lastSeq: 0,
+    usage: null,
+    ...over,
+  });
+const expire = (attemptId: string) =>
+  hub.db
+    .update(attempt)
+    .set({ leaseExpiresAt: sql`now() - interval '1 second'` })
+    .where(eq(attempt.id, attemptId));
+
+describe("starting", () => {
+  test("a repeated request starts one job", async () => {
+    const [a, b] = await Promise.all([start({}, "k1"), start({}, "k1")]);
+    expect(a.id).toBe(b.id);
+  });
+  test("numbers count up without gaps under concurrency", async () => {
+    const jobs = await Promise.all(Array.from({ length: 6 }, () => start()));
+    expect(jobs.map((j) => j.number).toSorted()).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+  test("a viewer cannot start one, and a stranger cannot see the project", async () => {
+    const viewer = await addMember(hub, org.organizationId, "viewer");
+    await expect(
+      startJob(hub, viewer, { projectId: org.project.id, title: "x", task: "x" }),
+    ).rejects.toMatchObject({ kind: "forbidden" });
+    const other = await addOrganization(hub);
+    await expect(
+      startJob(hub, other.owner, { projectId: org.project.id, title: "x", task: "x" }),
+    ).rejects.toMatchObject({ kind: "not_found" });
+  });
+  test("a person's subscription serves only work they start themselves", async () => {
+    const anna = await addMember(hub, org.organizationId, "member", "Anna");
+    const connectionId = newId("con");
+    await hub.db
+      .insert(modelConnection)
+      .values({
+        id: connectionId,
+        organizationId: org.organizationId,
+        name: "Anna's plan",
+        provider: "harness-login",
+        credentialKind: "person",
+        ownerUserId: anna.userId,
+        wires: [],
+        models: [],
+      });
+    const profileId = newId("prof");
+    await hub.db
+      .insert(profile)
+      .values({
+        id: profileId,
+        organizationId: org.organizationId,
+        name: "Anna",
+        harness: "claude",
+        connectionId,
+        runtimeMode: "auto-accept-edits",
+      });
+    await expect(start({ profileId })).rejects.toMatchObject({ kind: "invalid" });
+    await expect(
+      startJob(hub, anna, { projectId: org.project.id, title: "x", task: "x", profileId }),
+    ).resolves.toMatchObject({ created: true });
+  });
+  test("never works on the base branch", async () => {
+    await expect(start({ baseBranch: "--upload-pack=evil" })).rejects.toMatchObject({
+      kind: "invalid",
+    });
+  });
+});
+
+describe("claiming", () => {
+  test("concurrent nodes never get the same job, and the project limit holds", async () => {
+    await hub.db
+      .update(project)
+      .set({ policy: { ...org.project.policy, maxConcurrentJobs: 2 } })
+      .where(eq(project.id, org.project.id));
+    await Promise.all(Array.from({ length: 5 }, () => start()));
+    const nodes = await Promise.all(
+      [1, 2, 3, 4].map((n) => addNode(hub, org.owner, org.poolId, {}, `n${n}`)),
+    );
+    const given = (await Promise.all(nodes.map((n) => claim(hub, n.node)))).filter(
+      (a) => a !== null,
+    );
+    expect(given).toHaveLength(2);
+    expect(new Set(given.map((g) => g.job.id)).size).toBe(2);
+    const queued = await listJobs(hub, org.owner, { states: ["queued"] });
+    expect(queued.jobs[0]!.reason).toContain("2 of 2");
+  });
+  test("a node of another organization, a drained one and one without the harness get nothing", async () => {
+    await start();
+    const other = await addOrganization(hub);
+    expect(await claim(hub, (await addNode(hub, other.owner, other.poolId)).node)).toBeNull();
+    expect(
+      await claim(
+        hub,
+        (
+          await addNode(
+            hub,
+            org.owner,
+            org.poolId,
+            { harnesses: [{ id: "codex", version: "1" }] },
+            "codex",
+          )
+        ).node,
+      ),
+    ).toBeNull();
+    await setNode(hub, org.owner, runner.id, "drain");
+    expect(await claim(hub, runner)).toBeNull();
+    await setNode(hub, org.owner, runner.id, "resume");
+    expect(await claim(hub, runner)).not.toBeNull();
+  });
+  test("work of someone who lost access is held, not run", async () => {
+    const anna = await addMember(hub, org.organizationId, "member", "Anna");
+    const { job: row } = await startJob(hub, anna, {
+      projectId: org.project.id,
+      title: "x",
+      task: "x",
+    });
+    await hub.db.delete(member).where(and(eq(member.userId, anna.userId)));
+    expect(await claim(hub, runner)).toBeNull();
+    expect(await status(row.id)).toMatchObject({ state: "held" });
+  });
+  test("a paused project starts nothing", async () => {
+    await start();
+    await hub.db
+      .update(project)
+      .set({ pausedAt: new Date() })
+      .where(eq(project.id, org.project.id));
+    expect(await claim(hub, runner)).toBeNull();
+  });
+});
+
+describe("running", () => {
+  test("a job runs, pushes once and queues one publication", async () => {
+    const row = await start();
+    const given = await run(row.id);
+    await appendEvents(hub, runner, given.attemptId, {
+      leaseToken: given.leaseToken,
+      events: [event(1, "message", { itemId: "a", text: "Looking." })],
+      usage: { inputTokens: 10, cachedInputTokens: 0, outputTokens: 5 },
+    });
+    const result = { lastSeq: 1, pushed: { branch: row.branch, headSha: sha, files: ["a.ts"] } };
+    await finish(given, result);
+    // The answer was lost and the node asks again.
+    await finish(given, result);
+    const view = await status(row.id);
+    expect(view).toMatchObject({
+      state: "completed",
+      summary: "Done.",
+      change: { state: "pushed", headSha: sha },
+      usage: { inputTokens: 10, outputTokens: 5, costMicroUsd: null },
+    });
+    expect(
+      await hub.db
+        .select()
+        .from(outbox)
+        .where(
+          and(eq(outbox.organizationId, org.organizationId), eq(outbox.kind, "change.publish")),
+        ),
+    ).toHaveLength(1);
+  });
+  test("events are taken once and never with a gap", async () => {
+    const given = await run((await start()).id);
+    const send = (...events: ReturnType<typeof event>[]) =>
+      appendEvents(hub, runner, given.attemptId, { leaseToken: given.leaseToken, events });
+    await send(
+      event(1, "message", { itemId: "a", text: "1" }),
+      event(2, "message", { itemId: "a", text: "2" }),
+    );
+    expect(
+      await send(
+        event(2, "message", { itemId: "a", text: "2" }),
+        event(3, "message", { itemId: "a", text: "3" }),
+      ),
+    ).toEqual({ acked: 3 });
+    await expect(send(event(5, "message", { itemId: "a", text: "5" }))).rejects.toMatchObject({
+      kind: "sequence_gap",
+      detail: { acked: 3 },
+    });
+    await expect(finish(given, { lastSeq: 9 })).rejects.toMatchObject({ kind: "sequence_gap" });
+  });
+  test("a request waits for a person, is answered once and reaches the engine", async () => {
+    const row = await start();
+    const given = await run(row.id);
+    await appendEvents(hub, runner, given.attemptId, {
+      leaseToken: given.leaseToken,
+      events: [
+        event(1, "request", { requestId: "r1", kind: "permission", title: "Run npm install" }),
+      ],
+    });
+    expect(await status(row.id)).toMatchObject({ state: "waiting", openRequests: 1 });
+    const [request] = await listRequests(hub, org.owner, { open: true });
+    const answers = await Promise.allSettled([
+      answerRequest(hub, org.owner, request!.id, { decision: "approve" }),
+      answerRequest(hub, org.owner, request!.id, { decision: "deny" }),
+    ]);
+    expect(answers.filter((a) => a.status === "fulfilled")).toHaveLength(1);
+    expect(await status(row.id)).toMatchObject({ state: "running", openRequests: 0 });
+    const { inputs } = await readInputs(hub, runner, given.attemptId, given.leaseToken, 0);
+    expect(inputs).toMatchObject([{ kind: "answer", requestId: "r1" }]);
+  });
+  test("a message sent while the agent finishes sends it back", async () => {
+    const row = await start();
+    const given = await run(row.id);
+    await messageJob(hub, org.owner, row.id, "Also cover refunds.");
+    await finish(given);
+    expect(await status(row.id)).toMatchObject({ state: "queued" });
+    expect((await claim(hub, runner))!.job.prompt).toContain("Also cover refunds.");
+  });
+  test("a canceled job's node can change nothing more", async () => {
+    const row = await start();
+    const given = await run(row.id);
+    await cancelJob(hub, org.owner, row.id);
+    await expect(
+      finish(given, { pushed: { branch: row.branch, headSha: sha, files: [] } }),
+    ).rejects.toMatchObject({ kind: "lease_lost" });
+    expect(await status(row.id)).toMatchObject({ state: "canceled", change: { state: "none" } });
+    expect(
+      (
+        await heartbeat(hub, runner, {
+          machine: runner.machine,
+          attempts: [given],
+          lastError: null,
+        })
+      ).attempts[0]!.held,
+    ).toBe(false);
+  });
+});
+
+describe("recovering", () => {
+  test("a silent node's job continues elsewhere from its checkpoint, and the old node is fenced", async () => {
+    const row = await start();
+    const given = await run(row.id);
+    const ref = `refs/lictory-shift/${row.id}/1/1`;
+    await appendEvents(hub, runner, given.attemptId, {
+      leaseToken: given.leaseToken,
+      events: [
+        event(1, "checkpoint", { ref, sha }),
+        event(2, "checkpoint", { ref: "refs/heads/main", sha }),
+      ],
+    });
+    await expire(given.attemptId);
+    expect(await Promise.all([recoverLost(hub), recoverLost(hub)]).then(([a, b]) => a + b)).toBe(1);
+    expect(await status(row.id)).toMatchObject({ state: "queued" });
+    await hub.db.update(job).set({ notBefore: null }).where(eq(job.id, row.id));
+    const second = await addNode(hub, org.owner, org.poolId, {}, "node-2");
+    const next = await run(row.id, second.node);
+    expect(next).toMatchObject({ generation: 2, repository: { resumeRef: ref } });
+    await expect(
+      finish(given, {
+        lastSeq: 2,
+        pushed: { branch: row.branch, headSha: "b".repeat(40), files: [] },
+      }),
+    ).rejects.toMatchObject({ kind: "lease_lost" });
+    await finish(next, { pushed: { branch: row.branch, headSha: sha, files: [] } }, second.node);
+    expect(await status(row.id)).toMatchObject({
+      state: "completed",
+      change: { headSha: sha },
+      attempts: [{ state: "lost" }, { state: "completed" }],
+    });
+  });
+  test("stops after losing several machines in a row", async () => {
+    const row = await start();
+    for (let i = 0; i <= MAX_RECOVERIES; i++) {
+      await hub.db.update(job).set({ notBefore: null }).where(eq(job.id, row.id));
+      const given = await run(row.id);
+      await released(hub, runner, given.attemptId, {
+        leaseToken: given.leaseToken,
+        reason: "The disk is full.",
+        lastSeq: 0,
+      });
+    }
+    expect(await status(row.id)).toMatchObject({ state: "failed" });
+    await retryJob(hub, org.owner, row.id);
+    expect(await status(row.id)).toMatchObject({ state: "queued" });
+  });
+  test("a quarantined node loses its jobs at once", async () => {
+    const row = await start();
+    await run(row.id);
+    await setNode(hub, org.owner, runner.id, "quarantine");
+    await recoverLost(hub);
+    expect(await status(row.id)).toMatchObject({ state: "queued" });
+  });
+});
+
+describe("after the end", () => {
+  test("a finished job can be sent back until its change merged", async () => {
+    const row = await start();
+    await finish(await run(row.id));
+    await followUpJob(hub, org.owner, row.id, "Use banker's rounding.");
+    const given = await run(row.id);
+    expect(given.job.prompt).toContain("banker's rounding");
+    await finish(given);
+    await hub.db.update(change).set({ state: "merged" }).where(eq(change.jobId, row.id));
+    await expect(followUpJob(hub, org.owner, row.id, "More")).rejects.toMatchObject({
+      kind: "conflict",
+    });
+  });
+  test("steps outside the state machine are refused", async () => {
+    const row = await start();
+    await holdJob(hub, org.owner, row.id);
+    await expect(holdJob(hub, org.owner, row.id)).rejects.toMatchObject({ kind: "conflict" });
+    await expect(retryJob(hub, org.owner, row.id)).rejects.toMatchObject({ kind: "conflict" });
+  });
+  test("the emergency stop ends everything that runs and pauses the projects", async () => {
+    const row = await start();
+    await run(row.id);
+    expect(await emergencyStop(hub, org.owner)).toEqual({ projects: 1, jobs: 1 });
+    expect(await status(row.id)).toMatchObject({ state: "canceled" });
+    await start();
+    expect(await claim(hub, runner)).toBeNull();
+  });
+  test("the audit log cannot be rewritten", async () => {
+    await start();
+    await expect(
+      hub.db.delete(auditEntry).where(eq(auditEntry.organizationId, org.organizationId)),
+    ).rejects.toThrow();
+  });
+  test("nothing of a job is written without its organization", async () => {
+    const row = await start();
+    const rows = await hub.db.select().from(jobInput).where(eq(jobInput.jobId, row.id));
+    expect(rows.every((r) => r.organizationId === org.organizationId)).toBe(true);
+    expect(
+      await hub.db.select().from(node).where(eq(node.organizationId, org.organizationId)),
+    ).toHaveLength(1);
+  });
+});
