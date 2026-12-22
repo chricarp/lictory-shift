@@ -31,9 +31,7 @@ export const Chip = ({
   <span
     className={cn(
       "inline-flex h-5 max-w-full shrink-0 items-center gap-1 rounded-sm px-1.5 text-xs leading-none font-medium whitespace-nowrap [&_svg]:size-3 [&_svg]:shrink-0",
-      tone === "neutral"
-        ? "bg-muted text-muted-foreground shadow-edge"
-        : `tone ${toneVariable[tone]}`,
+      tone === "neutral" ? "bg-muted text-muted-foreground" : `tone ${toneVariable[tone]}`,
       className,
     )}
   >
@@ -157,7 +155,7 @@ export function Segmented<T extends string>({
   options: readonly { value: T; label: string; icon?: ReactNode }[];
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="inline-flex rounded-full bg-muted p-0.5">
+    <div role="radiogroup" aria-label={label} className="inline-flex rounded-lg bg-muted p-0.5">
       {options.map((option, i) => {
         const checked = option.value === value;
         return (
@@ -177,7 +175,7 @@ export function Segmented<T extends string>({
               (event.currentTarget.parentElement!.children[next] as HTMLElement).focus();
             }}
             className={cn(
-              "inline-flex h-6 items-center gap-1.5 rounded-full px-3 text-xs font-medium touch:h-9 [&_svg]:size-3.5",
+              "inline-flex h-6 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium touch:h-9 [&_svg]:size-3.5",
               checked
                 ? "bg-card text-foreground shadow-edge inset-ring inset-ring-input/50"
                 : "text-muted-foreground hover:text-foreground",

@@ -4,6 +4,7 @@ import { Failure, send } from "../lib/api.ts";
 import { openLive, type LiveState } from "../lib/live.ts";
 import { applyLive, refetchAll } from "../lib/queries.ts";
 import { createStore } from "../lib/store.ts";
+import { clearFailures } from "../ui/toast.tsx";
 
 export const connection = createStore<LiveState>("connecting");
 
@@ -31,7 +32,10 @@ export function useConnection() {
         onEvent: applyLive,
         onState: (state, missed) => {
           connection.set(state);
-          if (state === "live" && missed) refetchAll();
+          if (state === "live" && missed) {
+            clearFailures();
+            refetchAll();
+          }
         },
       });
     let live = document.hidden ? null : start();

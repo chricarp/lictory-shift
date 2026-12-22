@@ -4,109 +4,121 @@
 /* Text fields are 16px on touch devices, or iOS zooms the page when they take focus. */
 @custom-variant touch (@media (any-pointer: coarse));
 
+/* Drawn to be told apart when tired: 0 and O, 1, l and I never look alike, also in a job's name. */
 @font-face {
-  font-family: Geist;
-  src: url("@fontsource-variable/geist/files/geist-latin-wght-normal.woff2")
+  font-family: "Atkinson";
+  src: url("@fontsource-variable/atkinson-hyperlegible-next/files/atkinson-hyperlegible-next-latin-wght-normal.woff2")
     format("woff2-variations");
-  font-weight: 100 900;
+  font-weight: 200 800;
   font-display: swap;
   unicode-range:
     U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
     U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 @font-face {
-  font-family: Geist;
-  src: url("@fontsource-variable/geist/files/geist-latin-ext-wght-normal.woff2")
+  font-family: "Atkinson";
+  src: url("@fontsource-variable/atkinson-hyperlegible-next/files/atkinson-hyperlegible-next-latin-ext-wght-normal.woff2")
     format("woff2-variations");
-  font-weight: 100 900;
+  font-weight: 200 800;
   font-display: swap;
   unicode-range:
     U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F,
     U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 @font-face {
-  font-family: Geist;
-  src: url("@fontsource-variable/geist/files/geist-cyrillic-wght-normal.woff2")
+  font-family: "Atkinson Mono";
+  src: url("@fontsource-variable/atkinson-hyperlegible-mono/files/atkinson-hyperlegible-mono-latin-wght-normal.woff2")
     format("woff2-variations");
-  font-weight: 100 900;
+  font-weight: 200 800;
   font-display: swap;
-  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 @font-face {
-  font-family: "Geist Mono";
-  src: url("@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2")
+  font-family: "Atkinson Mono";
+  src: url("@fontsource-variable/atkinson-hyperlegible-mono/files/atkinson-hyperlegible-mono-latin-ext-wght-normal.woff2")
     format("woff2-variations");
-  font-weight: 100 900;
+  font-weight: 200 800;
   font-display: swap;
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F,
+    U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
-/* Lictory's default palette: cool grays, white surfaces on a gray shell, ink text. Orange is the
-   brand and the one primary action of a screen; blue is focus and motion. */
+/* The night shift. The frame is night in both themes; the sheet is daylight, or a lit room at night.
+   Machines at work are cool. The one warm light, the lamp (`brand`, and `warning` as text), stands
+   only where a person is needed: never use it for decoration. Crimson is what broke. */
 :root {
   color-scheme: light;
-  --shell: #f2f3f5;
-  --tray: #f6f7f8;
+  --shell: #141a26;
+  --tray: #f6f7f9;
   --background: #ffffff;
-  --foreground: #111214;
+  --foreground: #161b26;
   --card: #ffffff;
   --popover: #ffffff;
-  --muted: #f4f4f6;
-  --muted-foreground: #63666e;
-  --accent: #f1f2f4;
-  --ink: #111214;
+  --muted: #f1f3f7;
+  --muted-foreground: #5b6475;
+  --accent: #eaedf3;
+  --ink: #1f2838;
   --ink-foreground: #ffffff;
-  --brand: #ea6a2f;
-  --brand-hover: #f07a42;
-  --brand-foreground: #17100c;
-  --success: #15803d;
-  --warning: #b45309;
-  --destructive: #c81e1e;
+  --brand: #f0732e;
+  --brand-hover: #f58546;
+  --brand-foreground: #1a0d05;
+  --success: #10725a;
+  --warning: #ad430c;
+  --destructive: #bd1c47;
   --destructive-foreground: #ffffff;
-  --merged: #7c3aed;
-  --border: #e7e8eb;
+  --merged: #46598a;
+  --border: #e3e7ee;
   /* The edge of a control: 3:1 or more on every surface. */
-  --input: #898a8e;
-  --ring: #3b5bdb;
+  --input: #828b9c;
+  --ring: #2f62cf;
   --selected: #ffffff;
-  --code: #f6f7f8;
-  --chip-tint: 9%;
-  --chip-edge: 26%;
-  --edge: inset 0 0 0 1px rgb(17 18 20 / 0.08), 0 1px 2px -1px rgb(17 18 20 / 0.06);
-  --edge-hover: inset 0 0 0 1px rgb(17 18 20 / 0.14), 0 2px 4px -1px rgb(17 18 20 / 0.08);
-  --panel:
-    0 0 0 1px rgb(17 18 20 / 0.06), 0 1px 2px rgb(17 18 20 / 0.04),
-    0 20px 48px -24px rgb(17 18 20 / 0.18);
+  --code: #f4f6f9;
+  /* The band: bars on a sky that is darker where it was night. */
+  --sky: #f4f6fa;
+  --sky-night: #d5dcea;
+  --bar-done: #95a3bb;
+  --chip-tint: 10%;
+  --lamplight: rgb(240 115 46 / 0.1);
+  --edge: inset 0 0 0 1px rgb(22 27 38 / 0.12);
+  --edge-hover: inset 0 0 0 1px rgb(22 27 38 / 0.22);
+  --panel: 0 0 0 1px rgb(22 27 38 / 0.08), 0 16px 40px -20px rgb(22 27 38 / 0.35);
 }
 .dark {
   color-scheme: dark;
-  --shell: #0c0d0f;
-  --tray: #17181b;
-  --background: #141518;
-  --foreground: #eceef1;
-  --card: #1b1c20;
-  --popover: #212226;
-  --muted: #1f2024;
-  --muted-foreground: #a9acb4;
-  --accent: #26272c;
-  --ink: #f2f3f5;
-  --ink-foreground: #111214;
-  --brand: #f0773a;
-  --brand-hover: #f58a53;
-  --success: #4ade80;
-  --warning: #fbbf24;
-  --destructive: #f87171;
-  --destructive-foreground: #1a0b0b;
-  --merged: #a78bfa;
-  --border: #26282d;
-  --input: #6c6e73;
-  --ring: #7c93ff;
-  --selected: #1f2024;
-  --code: #0f1012;
+  --shell: #0b0e15;
+  --tray: #171d29;
+  --background: #121722;
+  --foreground: #e8ecf4;
+  --card: #181e2b;
+  --popover: #1c2331;
+  --muted: #1d2433;
+  --muted-foreground: #9ba5b8;
+  --accent: #252d3e;
+  --ink: #e8ecf4;
+  --ink-foreground: #121722;
+  --brand: #f5803d;
+  --brand-hover: #f99459;
+  --success: #62cda9;
+  --warning: #ff9f66;
+  --destructive: #ff7894;
+  --destructive-foreground: #1f060c;
+  --merged: #a5b8e2;
+  --border: #242c3b;
+  --input: #6a758a;
+  --ring: #82a8ff;
+  --selected: #1d2433;
+  --code: #0d111a;
+  --sky: #1a2130;
+  --sky-night: #0a0d14;
+  --bar-done: #5d6c86;
   --chip-tint: 15%;
-  --chip-edge: 40%;
-  --edge: inset 0 0 0 1px rgb(255 255 255 / 0.08);
-  --edge-hover: inset 0 0 0 1px rgb(255 255 255 / 0.14);
-  --panel: 0 0 0 1px rgb(255 255 255 / 0.07), 0 20px 48px -24px rgb(0 0 0 / 0.7);
+  --lamplight: rgb(245 128 61 / 0.13);
+  --edge: inset 0 0 0 1px rgb(214 226 255 / 0.12);
+  --edge-hover: inset 0 0 0 1px rgb(214 226 255 / 0.22);
+  --panel: 0 0 0 1px rgb(214 226 255 / 0.09), 0 20px 48px -24px rgb(0 0 0 / 0.8);
 }
 
 @theme inline {
@@ -134,15 +146,18 @@
   --color-ring: var(--ring);
   --color-selected: var(--selected);
   --color-code: var(--code);
+  --color-sky: var(--sky);
+  --color-sky-night: var(--sky-night);
+  --color-bar-done: var(--bar-done);
   --shadow-edge: var(--edge);
   --shadow-edge-hover: var(--edge-hover);
   --shadow-panel: var(--panel);
-  --font-sans: Geist, ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, monospace;
-  --radius-sm: 0.375rem;
-  --radius-md: 0.5rem;
-  --radius-lg: 0.625rem;
-  --radius-xl: 0.875rem;
+  --font-sans: Atkinson, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Atkinson Mono", ui-monospace, monospace;
+  --radius-sm: 0.25rem;
+  --radius-md: 0.375rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
 }
 
 @layer base {
@@ -156,8 +171,7 @@
   }
   body {
     @apply overflow-hidden bg-shell font-sans text-[13px] leading-5 text-foreground antialiased;
-    letter-spacing: -0.006em;
-    /* Whole-pixel glyph advances make medium and semibold words run together in Chromium on Linux. */
+    /* Whole-pixel glyph advances make words run together in Chromium on Linux. */
     text-rendering: geometricPrecision;
   }
   button,
@@ -196,9 +210,9 @@
   }
 }
 @utility field {
-  @apply w-full rounded-md border border-input/60 bg-card px-2.5 text-[13px] text-foreground transition-[border-color,box-shadow] duration-150 touch:text-base;
+  @apply w-full rounded-md border border-input bg-card px-2.5 text-[13px] text-foreground transition-[border-color,box-shadow] duration-150 touch:text-base;
   &:hover:not(:disabled) {
-    border-color: var(--input);
+    border-color: var(--muted-foreground);
   }
   &:focus-visible {
     border-color: var(--ring);
@@ -237,7 +251,15 @@
 @utility tone {
   color: color-mix(in oklab, var(--tone) 80%, var(--foreground));
   background: color-mix(in srgb, var(--tone) var(--chip-tint), transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) var(--chip-edge), transparent);
+}
+/* Light from the side, on what waits for a person. */
+@utility lamplit {
+  background: linear-gradient(90deg, var(--lamplight), transparent min(28rem, 70%));
+}
+/* The lamp itself: a small lit window. */
+@utility lamp {
+  @apply inline-block size-2 shrink-0 rounded-[2px] bg-brand;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 22%, transparent);
 }
 @utility skeleton {
   @apply rounded-md bg-muted;
@@ -266,5 +288,30 @@
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+  }
+}
+/* Edges and states are drawn with shadows and backgrounds, which forced colors remove. */
+@media (forced-colors: active) {
+  button,
+  kbd,
+  [role="switch"],
+  [class*="shadow-edge"],
+  [class*="shadow-panel"],
+  .tone,
+  .lamp {
+    border: 1px solid ButtonBorder;
+  }
+  [aria-checked="true"],
+  [aria-pressed="true"],
+  [aria-current="page"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+  [role="switch"] > *,
+  [role="meter"] > *,
+  [data-bar] {
+    forced-color-adjust: none;
+    background: CanvasText;
   }
 }

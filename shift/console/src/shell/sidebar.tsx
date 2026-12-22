@@ -14,8 +14,7 @@ import {
   Sun,
   WifiOff,
 } from "lucide-react";
-import dark from "../../../docs/brand/lictory-shift-dark.svg";
-import light from "../../../docs/brand/lictory-shift-light.svg";
+import logo from "../../../docs/brand/lictory-shift-dark.svg";
 import { useProjects } from "../lib/queries.ts";
 import { signOut, useMe } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
@@ -28,11 +27,9 @@ import { useNeedsYou } from "../work/needs.ts";
 import { connection } from "./connection.ts";
 import { newJob, palette } from "./new-job-state.ts";
 
+/** Stands on the frame, which is night in both themes. */
 export const Logo = ({ className }: { className?: string }) => (
-  <>
-    <img src={light} alt="Lictory Shift" className={`${className} dark:hidden`} />
-    <img src={dark} alt="Lictory Shift" className={`${className} hidden dark:block`} />
-  </>
+  <img src={logo} alt="Lictory Shift" className={className} />
 );
 
 const pages = [
@@ -59,7 +56,7 @@ export function Sidebar() {
   const waiting = useNeedsYou().count;
   const projects = useProjects();
   return (
-    <aside className="hidden w-58 shrink-0 flex-col md:flex">
+    <aside className="dark hidden text-foreground w-58 shrink-0 flex-col md:flex">
       <div className="flex h-14 items-center px-4 pt-1">
         <Link to="/" aria-label="Lictory Shift, work" className="rounded-md">
           <Logo className="h-[18px] w-auto" />
@@ -70,7 +67,7 @@ export function Sidebar() {
           type="button"
           onClick={() => palette.set(true)}
           aria-keyshortcuts="Control+K Meta+K"
-          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full bg-card pr-2 pl-3 text-muted-foreground shadow-edge transition-shadow hover:shadow-edge-hover"
+          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-card pr-2 pl-3 text-muted-foreground shadow-edge transition-shadow hover:shadow-edge-hover"
         >
           <Search className="size-3.5" aria-hidden />
           <span className="flex-1 text-left">Search</span>
@@ -99,7 +96,7 @@ export function Sidebar() {
             <Icon aria-hidden />
             <span className="flex-1">{label}</span>
             {to === "/" && waiting > 0 && (
-              <span className="rounded-full bg-ink px-1.5 text-[11px] leading-[18px] font-semibold text-ink-foreground tabular-nums">
+              <span className="rounded-[5px] bg-brand px-1.5 text-[11px] leading-[18px] font-bold text-brand-foreground tabular-nums">
                 {waiting}
                 <span className="sr-only"> need you</span>
               </span>
@@ -201,7 +198,7 @@ export function BottomBar() {
   const waiting = useNeedsYou().count;
   const state = useStore(connection);
   return (
-    <div className="shrink-0 bg-shell md:hidden">
+    <div className="dark shrink-0 bg-shell text-foreground md:hidden">
       <div role="status">
         {state === "offline" && (
           <p className="appear flex items-center justify-center gap-2 border-t py-1.5 text-xs text-warning">
@@ -225,7 +222,7 @@ export function BottomBar() {
             <Icon className="size-5" aria-hidden />
             {label}
             {to === "/" && waiting > 0 && (
-              <span className="absolute top-1.5 left-1/2 ml-1.5 rounded-full bg-ink px-1 text-[10px] leading-4 font-semibold text-ink-foreground">
+              <span className="absolute top-1.5 left-1/2 ml-1.5 rounded-[4px] bg-brand px-1 text-[10px] leading-4 font-bold text-brand-foreground">
                 {waiting}
                 <span className="sr-only"> need you</span>
               </span>

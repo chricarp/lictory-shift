@@ -217,7 +217,7 @@ export function SettingsForm<T>({
       {dirty && (
         <div
           data-unsaved
-          className="appear sticky bottom-3 z-10 flex items-center gap-2 rounded-full bg-popover py-1.5 pr-1.5 pl-4 shadow-panel max-md:bottom-16"
+          className="appear sticky bottom-3 z-10 flex items-center gap-2 rounded-xl bg-popover py-1.5 pr-1.5 pl-4 shadow-panel max-md:bottom-16"
         >
           <span className="min-w-0 flex-1 truncate text-muted-foreground">Unsaved changes</span>
           <Button

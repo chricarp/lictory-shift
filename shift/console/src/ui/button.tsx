@@ -6,8 +6,7 @@ type Variant = "primary" | "solid" | "secondary" | "ghost" | "danger";
 type Size = "sm" | "md" | "lg" | "icon";
 const variants: Record<Variant, string> = {
   /** The one main action of a screen or dialog. */
-  primary:
-    "bg-brand text-brand-foreground hover:bg-brand-hover shadow-[inset_0_1px_0_rgb(255_255_255/0.2),0_1px_2px_rgb(0_0_0/0.14)]",
+  primary: "bg-brand text-brand-foreground hover:bg-brand-hover",
   solid: "bg-ink text-ink-foreground hover:opacity-88",
   secondary: "bg-card text-foreground shadow-edge hover:bg-muted hover:shadow-edge-hover",
   ghost:
@@ -15,9 +14,9 @@ const variants: Record<Variant, string> = {
   danger: "bg-destructive text-destructive-foreground hover:opacity-90",
 };
 const sizes: Record<Size, string> = {
-  sm: "h-7 px-3 text-xs touch:h-9",
-  md: "h-8 px-3.5 text-[13px] touch:h-10",
-  lg: "h-10 px-5 text-sm",
+  sm: "h-7 px-2.5 text-xs touch:h-10",
+  md: "h-8 px-3 text-[13px] touch:h-11",
+  lg: "h-10 px-4 text-sm touch:h-11",
   icon: "size-7 touch:size-10 [&_svg]:size-4",
 };
 export const buttonClass = (
@@ -26,7 +25,7 @@ export const buttonClass = (
   className?: string,
 ) =>
   cn(
-    "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-full font-medium whitespace-nowrap transition-[background-color,color,box-shadow,scale,opacity] duration-150 select-none active:not-disabled:not-aria-disabled:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress [&_svg]:size-3.5 [&_svg]:shrink-0",
+    "inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap transition-[background-color,color,box-shadow,scale,opacity] duration-150 select-none active:not-disabled:not-aria-disabled:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-progress [&_svg]:size-3.5 [&_svg]:shrink-0",
     variants[variant],
     sizes[size],
     className,

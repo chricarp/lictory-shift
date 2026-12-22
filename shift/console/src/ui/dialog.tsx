@@ -7,23 +7,31 @@ import { messageOf } from "../lib/api.ts";
 import { Button, buttonClass } from "./button.tsx";
 import { Problem } from "./states.tsx";
 
-/** What had focus in the page itself. Dialogs and menus live outside of it. */
-let last: HTMLElement | null = null;
+/** What had the focus, newest last. */
+const trail: HTMLElement[] = [];
 document.addEventListener("focusin", ({ target }) => {
-  if (target instanceof HTMLElement && document.getElementById("root")?.contains(target))
-    last = target;
+  if (target instanceof HTMLElement && trail.push(target) > 30) trail.shift();
 });
 /** Closing gives focus back to where it came from, also when the caller stops rendering the dialog. */
 function useReturnFocus(open: boolean) {
   useEffect(() => {
     if (!open) return;
     return () => {
-      const back = last;
       setTimeout(() => {
-        const lost = document.activeElement;
-        if (lost && lost !== document.body) return;
+        // A dialog below this one still covers the page, so the focus stays in it.
+        const below = [
+          ...document.querySelectorAll<HTMLElement>(
+            "[role=dialog][data-open], [role=alertdialog][data-open]",
+          ),
+        ].at(-1);
+        const place = below ?? document.getElementById("root")!;
+        if (document.activeElement !== document.body && place.contains(document.activeElement))
+          return;
         // What opened it may be gone, such as the row it removed.
-        (back?.isConnected ? back : document.querySelector<HTMLElement>("#main h1"))?.focus();
+        (
+          trail.findLast((e) => e.isConnected && place.contains(e) && !e.matches(":disabled")) ??
+          place.querySelector<HTMLElement>(below ? "button, a[href], input" : "#main h1")
+        )?.focus();
       }, 50);
     };
   }, [open]);
@@ -160,7 +168,7 @@ export function Confirm({
       setProblem(messageOf(error));
     }
   };
-  const ready = !typed || word.trim().toLowerCase() === typed;
+  const ready = !typed || word.trim().toLowerCase() === typed.toLowerCase();
   return (
     <AlertDialog.Root open={open} onOpenChange={(next) => !next && close()}>
       <AlertDialog.Portal>

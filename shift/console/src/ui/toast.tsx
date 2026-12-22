@@ -32,6 +32,10 @@ export const copy = (text: string, done: string) =>
     () => toast("The browser did not allow copying.", true),
   );
 
+/** What failed because the hub was away is no news once it is back. */
+export const clearFailures = () => items.set((all) => all.filter((t) => !t.failed));
+
+/** In the frame, over nothing one could press: beside the page, or on a phone below its header. */
 export function Toasts() {
   const all = useStore(items);
   return (
@@ -39,7 +43,7 @@ export function Toasts() {
       role="log"
       aria-label="Notices"
       aria-live="polite"
-      className="pointer-events-none fixed right-4 bottom-4 z-60 flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2 max-md:bottom-[calc(4.25rem+env(safe-area-inset-bottom))] [body:has([data-unsaved])_&]:bottom-18 max-md:[body:has([data-unsaved])_&]:bottom-[calc(7.75rem+env(safe-area-inset-bottom))]"
+      className="pointer-events-none fixed inset-x-3 top-[calc(3.5rem+env(safe-area-inset-top))] z-60 flex flex-col gap-2 md:inset-x-auto md:top-auto md:bottom-16 md:left-2 md:w-54"
     >
       {all.map(({ id, text, failed }) => (
         <div

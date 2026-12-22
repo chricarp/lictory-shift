@@ -44,7 +44,7 @@ export function Root() {
           <SignIn />
         </Suspense>
       ) : (
-        <div className="grid h-full place-items-center">
+        <div className="dark grid h-full place-items-center text-foreground">
           <div>
             <Failed error={error} retry={refetch} />
             {error instanceof Failure && error.kind === "forbidden" && (
@@ -60,7 +60,7 @@ export function Root() {
   );
 }
 const Splash = () => (
-  <div role="status" aria-label="Loading" className="grid h-full place-items-center">
+  <div role="status" aria-label="Loading" className="dark grid h-full place-items-center">
     <Mark className="size-8 animate-[breathe_1.6s_ease-in-out_infinite] text-muted-foreground" />
   </div>
 );
@@ -74,7 +74,7 @@ function Shell() {
     <div className="flex h-full min-h-0 flex-col md:flex-row">
       <a
         href="#main"
-        className="fixed top-2 left-2 z-60 -translate-y-20 rounded-full bg-ink px-4 py-2 text-ink-foreground focus:translate-y-0"
+        className="fixed top-2 left-2 z-60 -translate-y-20 rounded-lg bg-ink px-4 py-2 text-ink-foreground focus:translate-y-0"
       >
         Skip to content
       </a>
@@ -82,7 +82,7 @@ function Shell() {
       <main
         id="main"
         tabIndex={-1}
-        className="min-h-0 min-w-0 flex-1 overflow-hidden bg-background outline-none md:my-2 md:mr-2 md:rounded-xl md:shadow-panel"
+        className="min-h-0 min-w-0 flex-1 overflow-hidden bg-background outline-none md:my-1.5 md:mr-1.5 md:rounded-xl"
       >
         <Outlet />
       </main>
