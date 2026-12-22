@@ -380,6 +380,16 @@ CREATE TABLE "job_event" (
 	CONSTRAINT "job_event_job_id_seq_pk" PRIMARY KEY("job_id","seq")
 );
 --> statement-breakpoint
+CREATE TABLE "job_file" (
+	"id" text PRIMARY KEY NOT NULL,
+	"organization_id" text NOT NULL,
+	"job_id" text NOT NULL,
+	"name" text NOT NULL,
+	"size" integer NOT NULL,
+	"content" "bytea" NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "job_input" (
 	"job_id" text NOT NULL,
 	"seq" integer NOT NULL,
@@ -747,6 +757,8 @@ ALTER TABLE "job_change" ADD CONSTRAINT "job_change_job_id_job_id_fk" FOREIGN KE
 ALTER TABLE "job_change" ADD CONSTRAINT "job_change_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "job_event" ADD CONSTRAINT "job_event_job_id_job_id_fk" FOREIGN KEY ("job_id") REFERENCES "public"."job"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "job_event" ADD CONSTRAINT "job_event_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "job_file" ADD CONSTRAINT "job_file_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "job_file" ADD CONSTRAINT "job_file_job_id_job_id_fk" FOREIGN KEY ("job_id") REFERENCES "public"."job"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "job_input" ADD CONSTRAINT "job_input_job_id_job_id_fk" FOREIGN KEY ("job_id") REFERENCES "public"."job"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "job_input" ADD CONSTRAINT "job_input_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "job_input" ADD CONSTRAINT "job_input_user_id_user_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
@@ -836,6 +848,7 @@ CREATE INDEX "job_pending" ON "job" USING btree ("organization_id","created_at" 
 CREATE INDEX "job_attention" ON "job" USING btree ("organization_id","requested_by") WHERE "job"."state" in ('failed','waiting');--> statement-breakpoint
 CREATE INDEX "job_recent" ON "job" USING btree ("organization_id","updated_at");--> statement-breakpoint
 CREATE INDEX "job_group" ON "job" USING btree ("group_id") WHERE "job"."group_id" is not null;--> statement-breakpoint
+CREATE INDEX "job_file_job" ON "job_file" USING btree ("job_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "job_request_external" ON "job_request" USING btree ("job_id","generation","external_id");--> statement-breakpoint
 CREATE INDEX "job_request_open" ON "job_request" USING btree ("organization_id") WHERE "job_request"."state" = 'open';--> statement-breakpoint
 CREATE UNIQUE INDEX "lictory_job" ON "lictory_session" USING btree ("job_id");--> statement-breakpoint

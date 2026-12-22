@@ -779,6 +779,23 @@ export const jobSession = pgTable("job_session", {
   createdAt: created(),
 });
 
+/** What people sent along with a message, encrypted. */
+export const jobFile = pgTable(
+  "job_file",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    jobId: text("job_id")
+      .notNull()
+      .references(() => job.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    size: integer("size").notNull(),
+    content: bytea("content").notNull(),
+    createdAt: created(),
+  },
+  (t) => [index("job_file_job").on(t.jobId)],
+);
+
 export const jobEvent = pgTable(
   "job_event",
   {

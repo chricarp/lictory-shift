@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Cause } from "@lictory/shift-contracts/causes";
 import { serviceVariables } from "@lictory/shift-contracts/environment";
 import { storable } from "@lictory/shift-contracts/events";
+import { fileLinks } from "@lictory/shift-contracts/files";
 import type { Assignment, JobInput } from "@lictory/shift-contracts/node-protocol";
 import { REGISTRIES } from "@lictory/shift-contracts/network";
 import { Clock } from "./clock.ts";
@@ -79,6 +80,8 @@ export class Attempt {
   #quiet = false;
   /** What the agent asked and nobody answered yet. */
   readonly #asked = new Set<string>();
+  /** Files of messages that are in the sandbox. */
+  readonly #placed = new Set<string>();
   #parking: NodeJS.Timeout | null = null;
   #interrupted = false;
   /** The hub is away since, or was until, this time. */
@@ -375,14 +378,40 @@ export class Attempt {
     this.#unfit = true;
     await engine.start(
       assignment,
-      say(job.prompt),
+      // Also for a conversation that goes on: it knows the files of earlier messages by these paths.
+      say(await this.#files(job.prompt)),
       shared,
       signal,
-      kept && { archive: kept, prompt: say(job.continuation!) },
+      kept && { archive: kept, prompt: say(await this.#files(job.continuation!)) },
     );
     this.#unfit = false;
     this.#worked = true;
     await this.#listen(engine);
+  }
+
+  /** Puts the files a text links to into the sandbox, and says where they are instead. */
+  async #files(text: string): Promise<string> {
+    const { assignment, hub } = this.#in;
+    const { run, paths } = await this.#sandbox!;
+    for (const [link, name, jobId, id] of text.matchAll(fileLinks())) {
+      if (jobId !== assignment.job.id) continue;
+      const path = `${paths.root}/files/${id}/${name}`;
+      if (!this.#placed.has(path)) {
+        const content = await hub.file(id!).catch((error) => {
+          if (isHubError(error, "invalid")) return null;
+          throw error;
+        });
+        if (!content) continue;
+        const { code, stderr } = await run(
+          ["sh", "-c", 'mkdir -p "${1%/*}" && cat > "$1"', "sh", path],
+          { cwd: paths.root, stdin: content, timeoutMs: 60_000 },
+        );
+        if (code !== 0) throw new Error(`Could not store ${name}: ${stderr.trim().slice(-300)}`);
+        this.#placed.add(path);
+      }
+      text = text.replace(link, () => path);
+    }
+    return text;
   }
 
   /** Null: this machine lets jobs reach everything, and the project does not say otherwise. */
@@ -505,9 +534,10 @@ export class Attempt {
   ) {
     if (input.kind === "message") {
       this.#closing = this.#interrupted = false;
-      await engine.message(input.text, id);
+      await engine.message(await this.#files(input.text), id);
     } else if (input.kind === "answer") {
-      await engine.answer(input, id);
+      const text = input.text && (await this.#files(input.text));
+      await engine.answer({ ...input, text }, id);
       this.#ask(input.requestId, false);
     } else if (input.kind === "interrupt") {
       this.#interrupted = true;

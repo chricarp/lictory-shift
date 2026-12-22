@@ -3,6 +3,7 @@ import {
   diffRequest,
   enrollRequest,
   eventsRequest,
+  fileReadRequest,
   finishRequest,
   gitCredentialRequest,
   heartbeatRequest,
@@ -19,6 +20,7 @@ import {
 import { and, eq } from "drizzle-orm";
 import { bodyLimit } from "hono/body-limit";
 import { project } from "../db/schema.ts";
+import { fileFor } from "../domain/files.ts";
 import { enroll, nodeByCredential } from "../domain/fleet.ts";
 import {
   appendEvents,
@@ -162,6 +164,13 @@ export const nodeRoutes = router()
   .post("/attempts/:id/work/read", body(workReadRequest), async (c) => {
     const lease = { attemptId: c.req.param("id"), leaseToken: c.req.valid("json").leaseToken };
     return c.body(new Uint8Array(await readWork(c.var.hub, c.var.node, lease)), 200, {
+      "Content-Type": "application/octet-stream",
+    });
+  })
+  .post("/attempts/:id/files/read", body(fileReadRequest), async (c) => {
+    const { leaseToken, id } = c.req.valid("json");
+    const lease = { attemptId: c.req.param("id"), leaseToken };
+    return c.body(new Uint8Array(await fileFor(c.var.hub, c.var.node, lease, id)), 200, {
       "Content-Type": "application/octet-stream",
     });
   })

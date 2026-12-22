@@ -242,6 +242,7 @@ export const workRequest = leased.extend({
   head: commit,
 });
 export const workReadRequest = leased;
+export const fileReadRequest = leased.extend({ id: z.string().max(100) });
 /**
  * The agents' own files of their conversations: this as one line of JSON, then the archive. An empty
  * archive takes back the one before.

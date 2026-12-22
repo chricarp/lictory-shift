@@ -30,6 +30,7 @@ import {
   job,
   jobChange,
   jobEvent,
+  jobFile,
   jobInput,
   jobRequest,
   jobSession,
@@ -81,7 +82,7 @@ export async function expireDetails(hub: Hub, batch = 200): Promise<number> {
             .where(and(due, eq(job.id, id)))
             .for("update");
           if (!still) return;
-          for (const table of [jobEvent, jobInput, jobRequest, jobSession, jobWork])
+          for (const table of [jobEvent, jobFile, jobInput, jobRequest, jobSession, jobWork])
             await tx
               .delete(table)
               .where(and(eq(table.organizationId, organizationId), eq(table.jobId, id)));

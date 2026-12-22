@@ -1,3 +1,4 @@
+import { API } from "@lictory/shift-contracts/api";
 import { Lexer, type Token, type Tokens } from "marked";
 import { Fragment, memo, type ReactNode } from "react";
 import { visibleText, webLink } from "../lib/format.ts";
@@ -6,9 +7,11 @@ import { CopyButton } from "../ui/bits.tsx";
 
 // Agents write Markdown, and what they write may come from a repository nobody trusts. Tokens become
 // React elements, so there is no HTML to sanitize: tags show as text, images as links that load
-// nothing, and only web and mail addresses can be followed.
+// nothing, and only web and mail addresses and a job's files can be followed.
 
+const ownFile = new RegExp(`^${API}/jobs/\\w+/files/\\w+$`);
 export function safeHref(href: string): string | null {
+  if (ownFile.test(href)) return href;
   const url = URL.parse(href);
   return url?.protocol === "mailto:" ? url.href : webLink(href);
 }

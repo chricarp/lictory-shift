@@ -1,5 +1,6 @@
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileLink } from "@lictory/shift-contracts/files";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { expect, test, vi } from "vitest";
 import { Attempt } from "./attempt.ts";
@@ -19,6 +20,7 @@ type Finish = Parameters<AttemptHub["finish"]>[0];
 /** One attempt with a hub that only takes notes. */
 function attempt(over: {
   setup?: string;
+  prompt?: string;
   deadlineMs?: number;
   environment?: Record<string, string>;
   secrets?: Assignment["environment"]["secrets"];
@@ -42,6 +44,7 @@ function attempt(over: {
     diff: async () => ({}),
     keepWork: async () => ({}),
     keptWork: async () => Buffer.alloc(0),
+    file: async () => Buffer.alloc(0),
     keepSession: async () => ({}),
     keptSession: async () => Buffer.alloc(0),
     ...over.hub,
@@ -70,7 +73,7 @@ function attempt(over: {
         id: "job1",
         name: "PAY-1",
         title: "Pay",
-        prompt: "Do it.",
+        prompt: over.prompt ?? "Do it.",
         interactive: false,
         readOnly: false,
       },
@@ -131,6 +134,37 @@ test("a machine that cannot do the job gives it back", async () => {
   await a.running.run();
   expect(a.ends).toMatchObject([["release", expect.any(String)]]);
   expect(a.running.problem).not.toBeNull();
+});
+
+test("files of a message are in the sandbox before the agent starts, and only this job's", async () => {
+  const picture = Buffer.from([0x89, 0, 255, 10]);
+  const asked: string[] = [];
+  let found: Buffer | null = null;
+  const a = attempt({
+    prompt: `${fileLink("job1", { id: "fil1", name: "wrong-page.png" })} ${fileLink("job2", { id: "fil2", name: "other.png" })}`,
+    hub: {
+      file: async (id) => {
+        asked.push(id);
+        return picture;
+      },
+    },
+    host: (host) => ({
+      ...host,
+      async open(...given) {
+        const sandbox = await host.open(...given);
+        return {
+          ...sandbox,
+          async start(...args) {
+            found = readFileSync(join(sandbox.paths.root, "files/fil1/wrong-page.png"));
+            return sandbox.start(...args);
+          },
+        };
+      },
+    }),
+  });
+  await a.running.run();
+  expect(found).toEqual(picture);
+  expect(asked).toEqual(["fil1"]);
 });
 
 test("after its lease is lost an attempt tells the hub nothing", async () => {

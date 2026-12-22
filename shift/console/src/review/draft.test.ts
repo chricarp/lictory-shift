@@ -11,7 +11,7 @@ const comment: Comment = {
   code: "b();\nc();",
   text: "Why both?",
 };
-const draft = { text: "", comments: [], quotes: [], open: null };
+const draft = { text: "", comments: [], quotes: [], files: [], open: null };
 
 test("words alone go as they are", () => {
   expect(compose({ ...draft, text: " Go on. " }, "a".repeat(40))).toBe("Go on.");

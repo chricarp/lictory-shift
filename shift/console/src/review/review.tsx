@@ -436,7 +436,7 @@ const nothing: Store<Draft> = {
   set: () => {},
   subscribe: () => () => {},
 };
-const empty: Draft = { text: "", comments: [], quotes: [], open: null };
+const empty: Draft = { text: "", comments: [], quotes: [], files: [], open: null };
 const codeOf = (hunks: readonly Hunk[], side: Comment["side"], from: number, to: number) =>
   (linesOf(hunks, { side, from, to }) ?? []).map((l) => l.text).join("\n");
 

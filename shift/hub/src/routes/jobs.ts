@@ -2,7 +2,11 @@ import { changeStates, jobStates } from "@lictory/shift-contracts";
 import { answerInput, messageInput, retryInput, startJobInput } from "@lictory/shift-contracts/api";
 import { batchInput } from "@lictory/shift-contracts/automation";
 import { startBatch, collectBatch } from "../domain/batches.ts";
+import { MAX_FILE } from "@lictory/shift-contracts/files";
+import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
+import { ShiftError } from "../domain/core.ts";
+import { addFile, readFile } from "../domain/files.ts";
 import {
   answerRequest,
   cancelJob,
@@ -46,6 +50,22 @@ const eventsQuery = z.object({
   before: z.coerce.number().int().min(0).optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });
+const fileQuery = z.object({ name: z.string().min(1).max(300) });
+/** What a browser may show. Anything else is only downloaded: it could be a page. */
+const images: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+const upTo = (maxSize: number) =>
+  bodyLimit({
+    maxSize,
+    onError: () => {
+      throw new ShiftError("invalid", `Send files up to ${maxSize / 2 ** 20} MB each.`);
+    },
+  });
 const steps = {
   hold: holdJob,
   resume: resumeJob,
@@ -114,6 +134,33 @@ export const jobs = router()
     return c.body(new Uint8Array(patch), 200, {
       "Content-Type": "application/octet-stream",
       "Content-Disposition": `attachment; filename="${name}"`,
+    });
+  })
+  // The file itself is the body.
+  .post("/jobs/:id/files", query(fileQuery), upTo(MAX_FILE), async (c) =>
+    c.json(
+      await addFile(
+        c.var.hub,
+        c.var.principal,
+        c.req.param("id"),
+        c.req.valid("query").name,
+        Buffer.from(await c.req.arrayBuffer()),
+      ),
+      201,
+    ),
+  )
+  .get("/jobs/:id/files/:file", async (c) => {
+    const { hub, principal } = c.var;
+    const { name, content } = await readFile(
+      hub,
+      principal,
+      c.req.param("id"),
+      c.req.param("file"),
+    );
+    const image = images[name.slice(name.lastIndexOf(".") + 1).toLowerCase()];
+    return c.body(new Uint8Array(content), 200, {
+      "Content-Type": image ?? "application/octet-stream",
+      "Content-Disposition": `${image ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`,
     });
   })
   .post("/jobs/:id/messages", body(messageInput), async (c) => {

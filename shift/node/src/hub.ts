@@ -189,6 +189,8 @@ export class HubClient {
           { signal, timeoutMs: 10 * 60_000 },
         ),
       keptWork: () => post("work/read", {}, z.instanceof(Buffer), { timeoutMs: 10 * 60_000 }),
+      file: (id: string) =>
+        post("files/read", { id }, z.instanceof(Buffer), { timeoutMs: 5 * 60_000 }),
       /** Has the hub keep the agents' conversations for a later attempt. */
       keepSession: (about: Without<typeof sessionRequest>, archive: Buffer) =>
         this.#call(
