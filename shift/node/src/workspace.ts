@@ -17,6 +17,7 @@ import {
   sendObjects,
   Verified,
 } from "./lfs.ts";
+import { Packages } from "./packages.ts";
 import { INCOMING, OBJECTS, type Pointer } from "./pointer.ts";
 import type { RunOptions } from "./proc.ts";
 import type { Sandbox } from "./sandbox/sandbox.ts";
@@ -257,6 +258,7 @@ export class Workspace {
   /** The host said no to a checkpoint. It is not asked again about every one. */
   #declined = false;
   #last = "";
+  #saved: string | null = null;
 
   constructor(input: {
     mirror: Mirror;
@@ -498,9 +500,12 @@ export class Workspace {
    */
   async setup(run: () => Promise<void>): Promise<void> {
     const { base, start } = this.#start!;
+    const packages = new Packages(this.#sandbox!, this.#mirror.dir, this.#signal);
+    await packages.unpack();
     await this.#inside(BEFORE_SETUP, []);
     try {
       await run();
+      if (start === base) await packages.keep();
       await this.#inside(AFTER_SETUP, []);
     } catch (error) {
       if (!(error instanceof JobError) || start === base) throw error;
@@ -598,9 +603,11 @@ export class Workspace {
 
   /** Brings the work to the job's branch, and only there. */
   async publish(): Promise<Outcome> {
-    const { base, branch, start } = this.#start!;
+    const { base, branch } = this.#start!;
     const mirror = this.#mirror;
-    const headSha = this.#sandbox ? await this.#take("head") : start;
+    const headSha = this.#sandbox
+      ? await this.#take("head")
+      : (this.#saved ??= await this.#whole());
     const fork = await mirror.mergeBase(base, headSha);
     if (!fork)
       throw new JobError(
@@ -653,6 +660,14 @@ export class Workspace {
       },
       held,
     };
+  }
+  /** Saved work, with a commit of its own for what the agent had not committed. */
+  async #whole(): Promise<string> {
+    const { start, undo } = this.#start!;
+    if (!undo) return start;
+    const { tree, parents } = await this.#mirror.commit(start);
+    const { title, trailers = [] } = this.#work.job;
+    return this.#mirror.commitTree(tree, parents, [title, trailers.join("\n")].join("\n\n").trim());
   }
   async #push(sha: string) {
     const { branch } = this.#start!;

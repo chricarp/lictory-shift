@@ -1,8 +1,12 @@
+import { once } from "node:events";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { NODE_API, type Assignment } from "@lictory/shift-contracts/node-protocol";
 import type { DiffFile, Publication } from "@lictory/shift-contracts/work";
 import { eq } from "drizzle-orm";
-import { beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, onTestFinished, test } from "vitest";
 import { breaker, change, job, jobWork, outbox } from "../db/schema.ts";
+import { gitTicket, proxyGit } from "../hosts/git.ts";
 import { addNode, addOrganization, openWorld } from "../test/world.ts";
 import { locked, readiness } from "./changes.ts";
 import { write } from "./core.ts";
@@ -174,6 +178,39 @@ test("a later checkpoint on the host replaces what the hub kept", async () => {
   await event(3, { ref, sha: B });
   await call(first, "release", { reason: "Restart.", cause: "node", lastSeq: 3 });
   expect((await take()).repository).toMatchObject({ resumeRef: ref, resumeSha: B });
+});
+
+test("the node learns whether the code host said no or is only away", async () => {
+  let status = 0;
+  const host = createServer((_, res) => res.writeHead(status).end()).listen(0, "127.0.0.1");
+  onTestFinished(() => void host.close());
+  await once(host, "listening");
+  const url = `http://127.0.0.1:${(host.address() as AddressInfo).port}/pay.git`;
+  const { password } = gitTicket(hub, org.organizationId, org.project.id, "att1", "publish");
+  const ask = () =>
+    proxyGit(
+      hub,
+      org.organizationId,
+      org.project.id,
+      new Request("http://shift.test/x/info/refs?service=git-receive-pack", {
+        headers: {
+          authorization: `Basic ${Buffer.from(`shift:${password}`).toString("base64")}`,
+        },
+      }),
+      async () => ({ jobId: "job1", branch: "b", remote: { url } }),
+    );
+  // Its own credential is fine, so a 401 would mislead it.
+  for (const [said, told] of [
+    [401, 403],
+    [403, 403],
+    [404, 404],
+    [429, 429],
+  ]) {
+    status = said!;
+    expect((await ask()).status).toBe(told);
+  }
+  status = 502;
+  await expect(ask()).rejects.toMatchObject({ kind: "unavailable" });
 });
 
 const file = (path: string, more: Partial<DiffFile> = {}): DiffFile => ({

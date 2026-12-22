@@ -293,6 +293,38 @@ test("half-written work that breaks setup does not end the job", async () => {
   await expect(broken.workspace.setup(install(broken))).rejects.toThrow(JobError);
 });
 
+test("what setup downloads is there for the next job, and nothing an agent left", async () => {
+  const repo = withSetup();
+  const mirror = new Mirror(join(folder(), "copy.git"));
+  const job = async (branch: string, over = {}) => {
+    const a = await attempt(repo, { branch, ...over }, mirror);
+    await a.workspace.prepare(signal);
+    const cache = join(a.sandbox.paths.home, ".cache/tool");
+    const found: string[] = [];
+    await a.workspace.setup(async () => {
+      for (const name of ["base", ...(a.has("extra") ? ["extra"] : [])])
+        if (existsSync(join(cache, name))) found.push(name);
+        else {
+          mkdirSync(cache, { recursive: true });
+          writeFileSync(join(cache, name), "downloaded");
+        }
+    });
+    return { ...a, found, cache };
+  };
+  const first = await job("shift/pay-1");
+  expect(first.found).toEqual([]);
+  // Neither the agent's own files there nor what its branch needs reach another job.
+  writeFileSync(join(first.cache, "trap"), "x");
+  first.commit("extra", "1");
+  await first.publish();
+  const resumed = await job("shift/pay-1");
+  expect(resumed.found).toEqual(["base"]);
+  const second = await job("shift/pay-2");
+  expect(second.found).toEqual(["base"]);
+  expect(existsSync(join(second.cache, "trap"))).toBe(false);
+  expect(existsSync(join(second.cache, "extra"))).toBe(false);
+});
+
 test("a repository inside the folder is saved with its files", async () => {
   const repo = repository();
   const a = await attempt(repo);
@@ -507,6 +539,26 @@ test("work the host refused is published later without the agent", async () => {
     pushed: { files: ["one.txt", "two.txt"] },
   });
   expect(repo.has(`refs/heads/${BRANCH}`)).toBe(keeper.head);
+
+  // From a checkpoint, what the agent had not committed becomes a commit like any other.
+  const drafting = await attempt(repo, { branch: "shift/pay-2" });
+  await drafting.workspace.prepare(signal);
+  drafting.commit("one.txt", "1");
+  drafting.write("two.txt", "2");
+  const { ref, sha } = (await drafting.workspace.checkpoint())!;
+  const finished = await attempt(repo, {
+    branch: "shift/pay-2",
+    resumeRef: ref,
+    resumeSha: sha,
+    publishOnly: true,
+    trailers: ["Shift-Job: PAY-2"],
+  });
+  await finished.workspace.prepare(signal);
+  const whole = await finished.workspace.publish();
+  expect(await finished.workspace.publish()).toEqual(whole);
+  expect(git(repo.bare, "log", "--format=%B", "main..shift/pay-2")).toBe(
+    "Pay\n\nShift-Job: PAY-2\n\none.txt",
+  );
 
   // Without the agent nobody can bring two changes together.
   repo.commit(BRANCH, "theirs.txt", "1");
