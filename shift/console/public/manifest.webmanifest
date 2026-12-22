@@ -1,0 +1,9 @@
+{
+  "name": "Lictory Shift",
+  "short_name": "Shift",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f2f3f5",
+  "theme_color": "#f2f3f5",
+  "icons": [{ "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

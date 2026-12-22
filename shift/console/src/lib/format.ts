@@ -1,0 +1,63 @@
+const units = [
+  ["d", 86_400],
+  ["h", 3600],
+  ["m", 60],
+] as const;
+
+/** 45s, 3m, 2h 5m, 3d 4h. */
+export function duration(ms: number): string {
+  let seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const parts: string[] = [];
+  for (const [name, size] of units) {
+    const n = Math.floor(seconds / size);
+    seconds -= n * size;
+    if (n) parts.push(`${n}${name}`);
+    else if (parts.length) break;
+    if (parts.length === 2) break;
+  }
+  return parts.join(" ");
+}
+export function ago(iso: string, now = Date.now()): string {
+  const seconds = (now - Date.parse(iso)) / 1000;
+  if (seconds < 45) return "now";
+  for (const [name, size] of units)
+    if (seconds >= size * (name === "m" ? 0.75 : 1)) {
+      const n = Math.max(1, Math.round(seconds / size));
+      if (name === "d" && n > 13)
+        return new Date(iso).toLocaleDateString(undefined, {
+          day: "numeric",
+          month: "short",
+          ...(new Date(iso).getFullYear() !== new Date(now).getFullYear() && { year: "numeric" }),
+        });
+      return `${n}${name}`;
+    }
+  return "now";
+}
+export const fullTime = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
+export const clock = (iso: string) =>
+  new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+
+const short = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+export const compact = (n: number) => short.format(n);
+export const count = (n: number) => (n < 10_000 ? n.toLocaleString("en") : compact(n));
+/** An unknown price is said, never shown as zero. */
+export function cost(micro: number | null): string {
+  if (micro === null) return "Unknown";
+  const dollars = micro / 1e6;
+  if (dollars > 0 && dollars < 0.01) return "< $0.01";
+  return dollars.toLocaleString("en-US", { style: "currency", currency: "USD" });
+}
+export const gigabytes = (mb: number) =>
+  `${(mb / 1024).toLocaleString("en", { maximumFractionDigits: mb < 10_240 ? 1 : 0 })} GB`;
+export const plural = (n: number, one: string, many = `${one}s`) =>
+  `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
+export const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((word) => [...word][0]!)
+    .filter((_, i, all) => i === 0 || i === all.length - 1)
+    .join("")
+    .toUpperCase();

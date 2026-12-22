@@ -89,7 +89,7 @@ export const harnessOptions: Record<Harness, readonly HarnessOption[] | null> = 
   copilot: null,
   opencode: [
     { id: "variant", label: "Reasoning", values: ["low", "medium", "high", "xhigh"] },
-    { id: "agent", label: "Agent", values: ["build", "plan"] },
+    { id: "agent", label: "Mode", values: ["build", "plan"] },
   ],
   antigravity: null,
   grok: null,

@@ -1,0 +1,47 @@
+import type { ProjectInput } from "@lictory/shift-contracts";
+import type { Project } from "../lib/queries.ts";
+
+/** A project as the API takes it back: every save sends the whole of it. */
+export const inputOf = ({
+  name,
+  key,
+  visibility,
+  repository,
+  defaultProfileId,
+  instructions,
+  setupCommand,
+  policy,
+}: Pick<Project, keyof ProjectInput>): ProjectInput => ({
+  name,
+  key,
+  visibility,
+  repository,
+  defaultProfileId,
+  instructions,
+  setupCommand,
+  policy,
+});
+
+/** PAY from “Payments”, WEBA from “Web app”: something short a person would have typed. */
+export function keyFrom(name: string): string {
+  const words = name
+    .normalize("NFKD")
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter(Boolean);
+  const initials =
+    words.length > 2
+      ? words.map((w) => w[0]).join("")
+      : words.join("").slice(0, words.length > 1 ? 4 : 3);
+  const key = initials.replace(/^[0-9]+/, "").slice(0, 10);
+  return key.length > 1 ? key : "";
+}
+
+/** owner/name from the address of a repository, whatever host it is on. */
+export function fullNameFrom(address: string): string {
+  try {
+    return new URL(address).pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+  } catch {
+    return "";
+  }
+}

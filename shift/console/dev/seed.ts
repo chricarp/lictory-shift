@@ -1,0 +1,999 @@
+// Fills an empty database with a synthetic organization, made by the hub's own domain functions.
+//   SHIFT_DATABASE_URL=… SEED_PASSWORD=… node dev/seed.ts [--live | --empty]
+// `--empty` stops after the organization and its owner, for the first-run path.
+// `--live` keeps the nodes online and the running jobs talking until it is stopped.
+// Run the hub beside it with SHIFT_ROLE=api: a worker would try to reach the invented code host.
+import { createHash, randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { projectPolicy, type MachineReport, type NodeEventType } from "@lictory/shift-contracts";
+import { createAuth } from "../../hub/src/auth/auth.ts";
+import { readConfig } from "../../hub/src/config.ts";
+import { member } from "../../hub/src/db/auth-schema.ts";
+import { connect } from "../../hub/src/db/client.ts";
+import { migrateDatabase } from "../../hub/src/db/migrate.ts";
+import { connection as link, pool, usageRecord } from "../../hub/src/db/schema.ts";
+import { createToken } from "../../hub/src/auth/tokens.ts";
+import { loadPerson, type Person } from "../../hub/src/domain/access.ts";
+import { createBudget } from "../../hub/src/domain/budgets.ts";
+import { applyObservation, decideChange, locked } from "../../hub/src/domain/changes.ts";
+import { saveConnection } from "../../hub/src/domain/connections.ts";
+import { newId, write, type Hub } from "../../hub/src/domain/core.ts";
+import {
+  createEnrollment,
+  createPool,
+  enroll,
+  nodeByCredential,
+  setNode,
+} from "../../hub/src/domain/fleet.ts";
+import { cancelJob, holdJob, messageJob, startJob } from "../../hub/src/domain/jobs.ts";
+import { appendEvents, claim, finished, heartbeat, started } from "../../hub/src/domain/leases.ts";
+import { createConnection, createProfile } from "../../hub/src/domain/models.ts";
+import {
+  createOrganization,
+  invite,
+  needsSetup,
+  newUser,
+} from "../../hub/src/domain/organizations.ts";
+import { createProject } from "../../hub/src/domain/projects.ts";
+import { storeSecret } from "../../hub/src/domain/secrets.ts";
+import { saveSchedule } from "../../hub/src/domain/schedules.ts";
+import type { Proof } from "../../hub/src/hosts/port.ts";
+import { openBus } from "../../hub/src/live/bus.ts";
+
+const config = readConfig({
+  SHIFT_URL: "http://127.0.0.1:4800",
+  SHIFT_SECRET: "x".repeat(32),
+  SHIFT_ENCRYPTION_KEY: "0".repeat(64),
+  ...process.env,
+});
+await migrateDatabase(config.SHIFT_DATABASE_URL);
+const connection = connect(config.SHIFT_DATABASE_URL, 5);
+const hub: Hub = { db: connection.db, config, bus: await openBus(connection.sql) };
+if (!(await needsSetup(hub.db)))
+  throw new Error("This database is not empty. The seed fills a new one.");
+
+const password = process.env.SEED_PASSWORD ?? randomBytes(12).toString("base64url");
+const passwordHash = await (await createAuth(config, hub.db).$context).password.hash(password);
+const sha = (text: string) => createHash("sha1").update(text).digest("hex");
+const minutes = (n: number) => new Date(Date.now() - n * 60_000);
+/** For what no domain function does on purpose: moving things into the past. */
+const { sql } = connection;
+
+// -------------------------------------------------------------- organization
+
+const organizationId = newId("org");
+const people = await write(hub, organizationId, async (w) => {
+  const olivia = await newUser(w, "olivia@example.test", "Olivia Okafor", passwordHash);
+  const by = { kind: "person" as const, id: olivia.id, name: olivia.name };
+  await createOrganization(w, { name: "Northwind", slug: "northwind", ownerUserId: olivia.id }, by);
+  const ids = [olivia.id];
+  if (process.argv.includes("--empty")) return ids;
+  for (const [name, role] of [
+    ["Mateo Lindqvist", "member"],
+    ["Priya Raman", "member"],
+    ["Jonas Weber", "admin"],
+    ["Viewing Vera", "viewer"],
+  ] as const) {
+    const added = await newUser(
+      w,
+      `${name.split(" ")[0]!.toLowerCase()}@example.test`,
+      name,
+      passwordHash,
+    );
+    await w.tx
+      .insert(member)
+      .values({ id: newId("mem"), organizationId, userId: added.id, role, createdAt: new Date() });
+    ids.push(added.id);
+  }
+  return ids;
+});
+const load = async (id: string): Promise<Person> => (await loadPerson(hub.db, organizationId, id))!;
+if (people.length === 1) {
+  console.log("Seeded an empty organization. Sign in as olivia@example.test.");
+  process.exit();
+}
+const [olivia, mateo, priya] = (await Promise.all(people.map(load))) as [Person, Person, Person];
+
+const price = (input: number, cachedInput: number, output: number) => ({
+  input: input * 1e6,
+  cachedInput: cachedInput * 1e6,
+  output: output * 1e6,
+});
+const anthropic = await createConnection(hub, olivia, {
+  name: "Anthropic",
+  provider: "anthropic",
+  credentialKind: "workload",
+  secret: "synthetic",
+  models: [
+    { id: "large-synthetic", price: price(5, 0.5, 25) },
+    { id: "swift-synthetic", price: price(1, 0.1, 5) },
+  ],
+});
+const openai = await createConnection(hub, olivia, {
+  name: "OpenAI",
+  provider: "openai",
+  credentialKind: "workload",
+  secret: "synthetic",
+  models: [{ id: "code-synthetic", price: price(2, 0.2, 12) }, { id: "code-synthetic-next" }],
+});
+const gpu = await createConnection(hub, olivia, {
+  name: "Our GPUs",
+  provider: "self-hosted",
+  credentialKind: "private",
+  wires: ["openai-chat"],
+  baseUrl: process.env.SEED_MODEL_URL ?? "http://127.0.0.1:4879/v1",
+  models: [{ id: "small-synthetic" }],
+});
+const mine = await createConnection(hub, olivia, {
+  name: "My Claude subscription",
+  provider: "harness-login",
+  harness: "claude",
+  credentialKind: "person",
+  secret: "synthetic",
+});
+const makeProfile = async (over: Parameters<typeof createProfile>[2]) => ({
+  ...over,
+  model: over.model ?? "synthetic",
+  id: await createProfile(hub, olivia, over),
+});
+const careful = await makeProfile({
+  name: "Claude, careful",
+  harness: "claude",
+  connectionId: anthropic,
+  model: "large-synthetic",
+  additionalModels: ["swift-synthetic"],
+  options: { effort: "high" },
+  runtimeMode: "approval-required",
+});
+const codex = await makeProfile({
+  name: "Codex",
+  harness: "codex",
+  connectionId: openai,
+  model: "code-synthetic",
+  options: { reasoningEffort: "medium" },
+});
+const small = await makeProfile({
+  name: "OpenCode, small jobs",
+  harness: "opencode",
+  connectionId: gpu,
+  model: "small-synthetic",
+  runtimeMode: "auto",
+  maxMinutes: 30,
+});
+await makeProfile({ name: "Mine", harness: "claude", connectionId: mine, model: null });
+await makeProfile({
+  name: "Pi, trial",
+  harness: "pi",
+  connectionId: gpu,
+  model: "small-synthetic",
+});
+
+const github = await saveConnection(hub, olivia, {
+  name: "GitHub",
+  kind: "github",
+  config: { baseUrl: "https://git.example.test" },
+  secret: "synthetic",
+  webhookSecret: "synthetic-webhook-secret",
+});
+await saveConnection(hub, olivia, {
+  name: "GitLab, platform team",
+  kind: "gitlab",
+  config: { baseUrl: "https://gitlab.example.test" },
+  secret: "synthetic",
+});
+
+const make = (
+  name: string,
+  key: string,
+  repository: string,
+  over: object = {},
+  policy: object = {},
+) =>
+  createProject(hub, olivia, {
+    name,
+    key,
+    repository: {
+      connectionId: github.id,
+      fullName: `northwind/${repository}`,
+      cloneUrl: `https://git.example.test/northwind/${repository}.git`,
+    },
+    defaultProfileId: careful.id,
+    policy: projectPolicy.parse({
+      maxConcurrentJobs: 20,
+      requiredChecks: ["test", "lint"],
+      ...policy,
+    }),
+    ...over,
+  });
+const payments = await make("Payments", "PAY", "payments", {
+  instructions: "Money is an integer of the smallest unit. Every migration is additive.",
+  setupCommand: "pnpm install --frozen-lockfile",
+});
+const storefront = await make("Storefront", "WEB", "storefront", {}, { autonomy: "autopilot" });
+const infra = await make(
+  "Infrastructure",
+  "OPS",
+  "infrastructure",
+  { visibility: "private" },
+  { autonomy: "build" },
+);
+
+// --------------------------------------------------------------------- fleet
+
+const machine: MachineReport = {
+  protocol: 1,
+  version: "0.3.0",
+  engineVersion: "0.1.17",
+  hostname: "builder-1.example.test",
+  os: "linux",
+  arch: "x64",
+  cpus: 32,
+  memoryMb: 128_000,
+  freeMemoryMb: 71_400,
+  freeDiskMb: 812_000,
+  slots: 8,
+  isolation: "container",
+  harnesses: [
+    { id: "claude", version: "2.4.1" },
+    { id: "codex", version: "0.92.0" },
+    { id: "opencode", version: "1.8.3" },
+  ],
+};
+const [main] = await hub.db.select().from(pool);
+await createPool(hub, olivia, { name: "Production access", projectIds: [infra.id] });
+const secure = (await hub.db.select().from(pool)).find((p) => p.id !== main!.id)!;
+const guarded = await makeProfile({
+  name: "Claude, production",
+  harness: "claude",
+  connectionId: anthropic,
+  model: "large-synthetic",
+  runtimeMode: "approval-required",
+  poolId: secure.id,
+});
+const join = async (name: string, poolId: string, over: Partial<MachineReport> = {}) => {
+  const { token } = await createEnrollment(hub, olivia, poolId);
+  const report = { ...machine, hostname: `${name}.example.test`, ...over };
+  const { credential } = await enroll(hub, { token, name, machine: report });
+  return { report, row: await nodeByCredential(hub, credential) };
+};
+const builder = await join("builder-1", main!.id);
+const second = await join("builder-2", main!.id, {
+  arch: "arm64",
+  freeMemoryMb: 9_300,
+  freeDiskMb: 41_000,
+  slots: 4,
+});
+const vault = await join("vault-1", secure.id, {
+  slots: 2,
+  harnesses: machine.harnesses.slice(0, 1),
+});
+const old = await join("mac-mini-office", main!.id, {
+  os: "darwin",
+  arch: "arm64",
+  version: "0.2.4",
+  slots: 2,
+  isolation: "process",
+  harnesses: [],
+});
+await setNode(hub, olivia, old.row.id, "drain");
+
+// ---------------------------------------------------------------------- jobs
+
+type Line = readonly [NodeEventType, Record<string, unknown>];
+type Run = {
+  on: typeof builder;
+  attemptId: string;
+  leaseToken: string;
+  jobId: string;
+  branch: string;
+  seq: number;
+};
+let item = 0;
+const id = () => `item-${++item}`;
+const say = (text: string): Line => ["message", { itemId: id(), text }];
+const think = (text: string): Line => ["reasoning", { itemId: id(), text }];
+const run = (command: string, output = "", exitCode = 0): Line => [
+  "command",
+  { itemId: id(), command, output, exitCode, status: exitCode ? "failed" : "completed" },
+];
+const tool = (name: string, input: object, output = ""): Line => [
+  "tool",
+  { itemId: id(), name, input, output, status: "completed" },
+];
+const edit = (
+  ...files: [string, number, number, ("add" | "modify" | "delete" | "rename")?][]
+): Line => [
+  "file_change",
+  {
+    files: files.map(([path, additions, deletions, kind = "modify"]) => ({
+      path,
+      additions,
+      deletions,
+      kind,
+    })),
+  },
+];
+
+async function begin(
+  who: Person,
+  where: { id: string },
+  title: string,
+  task: string,
+  over: { profileId?: string; interactive?: boolean; on?: typeof builder } = {},
+): Promise<Run> {
+  const { on = builder, ...input } = over;
+  const { job: row } = await startJob(hub, who, {
+    projectId: where.id,
+    title,
+    task,
+    priority: "urgent",
+    ...input,
+  });
+  const given = await claim(hub, on.row);
+  if (given?.job.id !== row.id) throw new Error(`${title} was not the job the node got`);
+  const lease = { attemptId: given.attemptId, leaseToken: given.leaseToken };
+  await started(hub, on.row, given.attemptId, { ...lease, baseSha: sha("base") });
+  return { on, ...lease, jobId: row.id, branch: row.branch, seq: 0 };
+}
+/** Events, spread over the minutes before now. */
+async function emit(r: Run, lines: readonly Line[], from = 0, to = 0) {
+  for (let i = 0; i < lines.length; i += 200) {
+    const events = lines.slice(i, i + 200).map(([type, data], n) => ({
+      seq: ++r.seq,
+      type,
+      data,
+      at: minutes(from + ((to - from) * (i + n)) / lines.length).toISOString(),
+    }));
+    await appendEvents(hub, r.on.row, r.attemptId, { leaseToken: r.leaseToken, events });
+  }
+}
+const head = (r: Run) => sha(`${r.jobId}:head`);
+async function end(r: Run, summary: string, files: string[] | null, error: string | null = null) {
+  await finished(hub, r.on.row, r.attemptId, {
+    leaseToken: r.leaseToken,
+    outcome: error ? "failed" : "completed",
+    summary: error ? null : summary,
+    error,
+    pushed: files && { branch: r.branch, headSha: head(r), files },
+    lastSeq: r.seq,
+    usage: null,
+  });
+}
+let pulls = 411;
+const check = (
+  name: string,
+  conclusion: Proof["conclusion"],
+  detail: string | null = null,
+): Proof => ({
+  kind: "check",
+  name,
+  conclusion,
+  url: "https://git.example.test/checks/1",
+  detail,
+});
+async function observe(r: Run, proof: Proof[], files: string[], state: "open" | "merged" = "open") {
+  await write(hub, organizationId, async (w) => {
+    const ctx = await locked(w, r.jobId);
+    const number = ctx.c.number ?? ++pulls;
+    const url = `https://git.example.test/${ctx.p.repository}/pull/${number}`;
+    const pull = {
+      number,
+      url,
+      headSha: head(r),
+      state,
+      mergedSha: state === "merged" ? sha(url) : null,
+      draft: false,
+    };
+    await applyObservation(w, ctx, { pull, proof, files, diff: null });
+  });
+}
+const age = async (r: Pick<Run, "jobId">, created: number, updated = created) => {
+  const [from, begun, to] = [created, created - 0.5, updated].map((n) =>
+    minutes(n).toISOString(),
+  ) as [string, string, string];
+  await sql`update job set created_at = ${from}, updated_at = ${to},
+    started_at = case when started_at is null then null else ${begun}::timestamptz end,
+    ended_at = case when ended_at is null then null else ${to}::timestamptz end
+    where id = ${r.jobId}`;
+  await sql`update attempt set created_at = ${from}, started_at = ${begun},
+    ended_at = case when ended_at is null then null else ${to}::timestamptz end
+    where job_id = ${r.jobId}`;
+  await sql`update job_request set created_at = ${to} where job_id = ${r.jobId}`;
+  // What the hub wrote itself carries the time of the seed.
+  await sql`update job_event e set at = least(greatest(coalesce(
+      (select max(b.at) from job_event b where b.job_id = e.job_id and b.seq < e.seq and b.at <= ${to}),
+      ${from}::timestamptz), ${from}::timestamptz), ${to}::timestamptz)
+    where e.job_id = ${r.jobId} and (e.at > ${to}::timestamptz or e.at < ${from}::timestamptz)`;
+};
+const allow = (autonomy: "assist" | "autopilot") =>
+  sql`update project set policy = jsonb_set(policy, '{autonomy}', to_jsonb(${autonomy}::text)) where id = ${storefront.id}`;
+/** One model call, some minutes ago, in the record, the job and what budgets count. */
+async function spend(
+  r: Pick<Run, "jobId" | "attemptId">,
+  where: { id: string },
+  model: string,
+  input: number,
+  output: number,
+  costMicroUsd: number | null,
+  ago = 1,
+) {
+  const cached = Math.round(input * 0.8);
+  const at = minutes(ago);
+  await hub.db.insert(usageRecord).values({
+    id: newId("use"),
+    organizationId,
+    projectId: where.id,
+    jobId: r.jobId,
+    attemptId: r.attemptId,
+    model,
+    source: "gateway",
+    inputTokens: input,
+    cachedInputTokens: cached,
+    outputTokens: output,
+    costMicroUsd,
+    at,
+  });
+  await sql`update job set input_tokens = input_tokens + ${input},
+    cached_input_tokens = cached_input_tokens + ${cached},
+    output_tokens = output_tokens + ${output},
+    cost_micro_usd = cost_micro_usd + ${costMicroUsd}::bigint where id = ${r.jobId}`;
+  await sql`insert into usage_day (organization_id, project_id, day, tokens, micro_usd)
+    values (${organizationId}, ${where.id}, ${at.toISOString().slice(0, 10)}, ${input + output}, ${costMicroUsd ?? 0})
+    on conflict (organization_id, day, project_id) do update set
+      tokens = usage_day.tokens + excluded.tokens, micro_usd = usage_day.micro_usd + excluded.micro_usd`;
+}
+
+const testOutput = ` RUN  v5.1.2 /workspace
+
+ ✓ src/refunds/partial.test.ts (14 tests) 212ms
+ ✓ src/refunds/ledger.test.ts (31 tests) 488ms
+ ✓ src/api/refunds.test.ts (22 tests) 1204ms
+
+ Test Files  3 passed (3)
+      Tests  67 passed (67)`;
+const preparing: Line[] = [
+  ["status", { phase: "preparing" }],
+  ["status", { phase: "setup", message: "pnpm install --frozen-lockfile" }],
+  ["status", { phase: "working" }],
+];
+const refundWork: Line[] = [
+  ...preparing,
+  think(
+    "The refund endpoint takes a full amount only. The ledger already stores signed entries, so a partial refund is another entry.",
+  ),
+  say("I'll look at how refunds reach the ledger first."),
+  tool(
+    "Read",
+    { file_path: "src/refunds/refund.ts" },
+    "export async function refund(payment: Payment) {\n  …\n}",
+  ),
+  tool(
+    "Grep",
+    { pattern: "refundedAmount", path: "src" },
+    "src/refunds/refund.ts:18\nsrc/ledger/entries.ts:44",
+  ),
+  run(
+    "git log --oneline -5 -- src/refunds",
+    "9f2c1ab Record the refund reason\n1b77e02 Move refunds to the ledger",
+  ),
+  [
+    "plan",
+    {
+      itemId: id(),
+      text: "- [x] Read the refund path\n- [x] Add `amount` to the endpoint\n- [ ] Refuse more than what is left\n- [ ] Cover two refunds at the same time",
+    },
+  ],
+  say(
+    "`refund()` always takes the whole payment. I'll add an `amount`, and check what is left **under the payment's row lock** so two refunds at the same moment cannot give back more than was paid.",
+  ),
+  edit(
+    ["src/refunds/refund.ts", 41, 12],
+    ["src/api/refunds.ts", 18, 4],
+    ["src/refunds/partial.test.ts", 126, 0, "add"],
+  ),
+  run(
+    "pnpm test src/refunds",
+    " ✗ src/refunds/partial.test.ts > refuses more than what is left\n   AssertionError: expected 200 to be 409\n\n Tests  1 failed | 13 passed",
+    1,
+  ),
+  think("The check reads the payment before the lock. It has to read again after."),
+  edit(["src/refunds/refund.ts", 6, 5]),
+  run("pnpm test", testOutput),
+  [
+    "subagent",
+    { itemId: id(), title: "Check the API documentation", harness: "claude", status: "completed" },
+  ],
+  edit(["docs/api/refunds.md", 22, 3]),
+  ["checkpoint", { ref: "", sha: sha("checkpoint") }],
+];
+const refundSummary = `Refunds accept an \`amount\`. Without one, everything that is left is refunded, as before.
+
+- The remaining amount is checked under the payment's row lock.
+- More than what is left answers \`409\` with the amount still refundable.
+- The webhook payload gained \`refund.remaining\`.
+
+| Case | Before | Now |
+| --- | --- | --- |
+| Full refund | 200 | 200 |
+| Partial refund | 400 | 200 |
+| Two at once | both | one |
+
+\`\`\`ts
+await refund(payment, { amount: 1250 });
+\`\`\``;
+const refundFiles = [
+  "src/refunds/refund.ts",
+  "src/api/refunds.ts",
+  "src/refunds/partial.test.ts",
+  "docs/api/refunds.md",
+];
+const passed = [check("test", "success"), check("lint", "success"), check("build", "success")];
+const reviewed: Proof = {
+  kind: "review",
+  name: "priya-r",
+  conclusion: "success",
+  url: null,
+  detail: null,
+};
+
+/** Merged work of the past days, so lists have a past. */
+const history: (Run & { project: { id: string }; by: { model: string } })[] = [];
+for (const [i, title] of [
+  "Round fees to the smallest unit once",
+  "Retry webhook deliveries with backoff",
+  "Remove the legacy card form",
+  "Show the VAT number on invoices",
+  "Speed up the monthly statement query",
+  "Fix the time zone of payout dates",
+  "Add an index for open disputes",
+  "Localize the receipt email",
+].entries()) {
+  const at = 60 * 24 + i * 700;
+  const r = await begin(
+    [olivia, mateo, priya][i % 3]!,
+    i % 3 === 2 ? storefront : payments,
+    title,
+    `${title}.`,
+    { profileId: [careful, codex, small][i % 3]!.id },
+  );
+  await emit(
+    r,
+    [...preparing, say(`Done: ${title.toLowerCase()}.`), run("pnpm test", testOutput)],
+    at,
+    at - 20,
+  );
+  await end(r, `${title}. Covered by tests.`, ["src/index.ts"]);
+  await observe(r, [...passed, reviewed], ["src/index.ts"]);
+  await observe(r, [], ["src/index.ts"], "merged");
+  await age(r, at, at - 25);
+  history.push({
+    ...r,
+    project: i % 3 === 2 ? storefront : payments,
+    by: [careful, codex, small][i % 3]!,
+  });
+}
+
+// Six weeks of model calls: quieter on weekends, and the GPUs have no price.
+for (let day = 44; day >= 0; day--) {
+  const weekend = [0, 6].includes(minutes(day * 1440).getUTCDay());
+  for (const [i, h] of history.entries()) {
+    if ((day * 7 + i * 5) % (weekend ? 6 : 3)) continue;
+    const size = 180_000 + ((day * 7919 + i * 104_729) % 900_000);
+    await spend(
+      h,
+      h.project,
+      h.by.model,
+      size,
+      Math.round(size / 45),
+      h.by.model === small.model
+        ? null
+        : Math.round(size * (h.by.model === careful.model ? 1.9 : 0.8)),
+      day * 1440 + 30,
+    );
+  }
+}
+
+const refund = await begin(
+  olivia,
+  payments,
+  "Allow partial refunds",
+  "A refund gives back the whole payment today. Let the API take an amount. Two refunds at the same time must never give back more than was paid.",
+);
+await emit(
+  refund,
+  refundWork.filter(([type]) => type !== "checkpoint"),
+  96,
+  62,
+);
+await end(refund, refundSummary, refundFiles);
+await observe(refund, [...passed, reviewed], refundFiles);
+await decideChange(hub, olivia, refund.jobId, head(refund), "approve");
+await age(refund, 97, 61);
+await spend(refund, payments, careful.model, 1_840_000, 31_200, 2_410_000);
+
+const flaky = await begin(
+  mateo,
+  storefront,
+  "Keep the cart when the session renews",
+  "The cart empties when the session cookie rotates. Keep it.",
+  { profileId: codex.id },
+);
+await emit(
+  flaky,
+  [
+    ...preparing,
+    say("The cart is keyed by the session ID, which changes on renewal."),
+    edit(["app/cart/store.ts", 34, 19], ["app/session.ts", 8, 2]),
+  ],
+  300,
+  250,
+);
+await end(flaky, "The cart is keyed by the visitor, not the session.", [
+  "app/cart/store.ts",
+  "app/session.ts",
+]);
+// Autopilot would send the job back at once; the seed wants the red pull request to stay.
+await allow("assist");
+await observe(
+  flaky,
+  [
+    check("test", "failure", "2 of 418 tests failed"),
+    check("lint", "success"),
+    {
+      kind: "review",
+      name: "mateo-l",
+      conclusion: "failure",
+      url: null,
+      detail: "Guests lose the cart too.",
+    },
+  ],
+  ["app/cart/store.ts", "app/session.ts"],
+);
+await allow("autopilot");
+await age(flaky, 305, 240);
+
+const pending = await begin(
+  priya,
+  payments,
+  "Reject expired cards before the charge",
+  "Check the expiry date before we call the processor.",
+  { profileId: codex.id },
+);
+await emit(
+  pending,
+  [
+    ...preparing,
+    say("Added the check in front of the processor call."),
+    edit(["src/charge.ts", 12, 1]),
+  ],
+  40,
+  28,
+);
+await end(pending, "Expired cards answer `402` without a call to the processor.", [
+  "src/charge.ts",
+]);
+await observe(pending, [check("test", "pending"), check("lint", "success")], ["src/charge.ts"]);
+await age(pending, 41, 27);
+
+const broken = await begin(
+  olivia,
+  infra,
+  "Upgrade the ingress controller",
+  "Move to the current major version.",
+  { on: vault, profileId: guarded.id },
+);
+await emit(
+  broken,
+  [
+    ...preparing,
+    run("terraform plan", "Error: the provider does not support this resource type", 1),
+    ["error", { message: "The model endpoint answered 529 five times.", retryable: true }],
+  ],
+  190,
+  170,
+);
+await end(broken, "", null, "The model endpoint answered 529 five times. Try again later.");
+await age(broken, 191, 169);
+
+const nothing = await begin(
+  olivia,
+  payments,
+  "Look for unused feature flags",
+  "List flags nobody reads, and change nothing.",
+  { profileId: small.id },
+);
+await emit(nothing, [...preparing, run("rg -n 'flag\\(' src | wc -l", "148")], 420, 410);
+await end(nothing, "Three flags are never read: `old_checkout`, `beta_tax`, `fast_path`.", null);
+await age(nothing, 421, 409);
+
+const wrong = await begin(priya, storefront, "Rewrite the search page", "Rewrite it.", {
+  profileId: codex.id,
+});
+await emit(wrong, [...preparing, say("Starting with the query parser.")], 500, 498);
+await cancelJob(hub, priya, wrong.jobId);
+await age(wrong, 501, 497);
+
+/** Ten thousand events, to prove the transcript stays smooth. */
+const long = await begin(
+  mateo,
+  payments,
+  "Move 312 handlers to the new router",
+  "Move every handler of src/http to the new router, one at a time, with its tests.",
+  { profileId: codex.id },
+);
+const marathon: Line[] = [...preparing];
+for (let n = 1; marathon.length < 10_000; n++) {
+  const file = `src/http/${["orders", "payouts", "disputes", "customers"][n % 4]}/handler-${n}.ts`;
+  marathon.push(
+    think(`Handler ${n} reads the body twice. The new router gives a parsed one.`),
+    tool("Read", { file_path: file }, `export const handler${n} = …`),
+    edit([file, 14 + (n % 30), 9 + (n % 12)]),
+    run(
+      `pnpm vitest run ${file.replace(".ts", ".test.ts")}`,
+      n % 17
+        ? ` Tests  ${3 + (n % 9)} passed`
+        : " ✗ answers 404 for a missing order\n   expected 500 to be 404",
+      n % 17 ? 0 : 1,
+    ),
+    say(
+      n % 17
+        ? `Handler ${n} moved.`
+        : `Handler ${n} answered \`500\` for a missing order. I'll map the error first.\n\n1. Read the error class\n2. Map it to a status\n3. Run the test again`,
+    ),
+  );
+}
+await emit(long, marathon.slice(0, 10_000), 420, 1);
+await age(long, 425, 1);
+await spend(long, payments, codex.model, 4_200_000, 61_000, 4_100_000);
+
+const asks = await begin(
+  olivia,
+  payments,
+  "Rotate the signing keys",
+  "Rotate the webhook signing keys and keep the old ones valid for a week.",
+);
+await emit(
+  asks,
+  [
+    ...preparing,
+    say(
+      "The old key stays in `keys.previous` for seven days. I need to run the migration to test this against real rows.",
+    ),
+    edit(["src/keys/rotate.ts", 58, 0, "add"]),
+    [
+      "request",
+      {
+        requestId: "ask-1",
+        kind: "permission",
+        title: "Run a command",
+        detail: "pnpm db:migrate --to 0042_signing_keys",
+        action: { command: "pnpm db:migrate --to 0042_signing_keys", cwd: "/workspace" },
+        options: [
+          { id: "allow", label: "Allow once" },
+          { id: "always", label: "Always allow" },
+          { id: "deny", label: "Deny" },
+        ],
+      },
+    ],
+  ],
+  14,
+  6,
+);
+await age(asks, 15, 6);
+
+const question = await begin(
+  olivia,
+  infra,
+  "Set up log retention",
+  "Keep logs as long as we must, and no longer.",
+  { on: vault, profileId: guarded.id },
+);
+await emit(
+  question,
+  [
+    ...preparing,
+    [
+      "request",
+      {
+        requestId: "ask-2",
+        kind: "question",
+        title: "How long should access logs stay?",
+        detail: "The policy document names 90 days, the contract with Contoso 180.",
+        options: [
+          { id: "90", label: "90 days" },
+          { id: "180", label: "180 days" },
+        ],
+      },
+    ],
+  ],
+  34,
+  22,
+);
+await age(question, 35, 22);
+
+const pair = await begin(
+  priya,
+  storefront,
+  "Pair on the new checkout",
+  "Let's build the new checkout together.",
+  { profileId: careful.id, interactive: true, on: second },
+);
+await emit(
+  pair,
+  [
+    ...preparing,
+    say("The three steps render. Which payment methods come first?"),
+    ["status", { phase: "idle" }],
+  ],
+  50,
+  12,
+);
+await age(pair, 51, 12);
+
+const busy = await begin(
+  olivia,
+  storefront,
+  "Load product images lazily",
+  "Images below the fold load too early.",
+  { on: second, profileId: codex.id },
+);
+await emit(
+  busy,
+  [...preparing, say("I'll measure first."), run("pnpm build", "✓ built in 4.21s")],
+  4,
+  1,
+);
+await messageJob(hub, olivia, busy.jobId, "Keep the hero image eager, please.");
+await age(busy, 5, 0);
+
+const queued = async (
+  who: Person,
+  where: { id: string },
+  title: string,
+  priority: "urgent" | "normal" | "low",
+) => (await startJob(hub, who, { projectId: where.id, title, task: `${title}.`, priority })).job.id;
+await queued(mateo, payments, "Export disputes as CSV", "urgent");
+await queued(priya, storefront, "Write the empty state of the wishlist", "low");
+const held = await queued(olivia, payments, "Drop the unused audit columns", "normal");
+await holdJob(hub, olivia, held);
+await setNode(hub, olivia, vault.row.id, "drain");
+await sql`update node set last_seen_at = ${minutes(60 * 26).toISOString()},
+  last_error = jsonb_build_object('message', 'Docker is not running.', 'at', ${minutes(60 * 26).toISOString()}::text) where id = ${old.row.id}`;
+await sql`update change set updated_at = ${minutes(60).toISOString()} where job_id = ${refund.jobId}`;
+
+await createToken(hub, mateo, {
+  name: "Mateo's laptop",
+  service: false,
+  scopes: ["jobs:read"],
+  projectIds: null,
+  expiresAt: null,
+});
+const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+await createToken(hub, olivia, {
+  name: "Command line",
+  service: false,
+  scopes: ["jobs:read", "jobs:write"],
+  projectIds: null,
+  expiresAt: inDays(90),
+});
+const editor = await createToken(hub, olivia, {
+  name: "Editor (MCP)",
+  service: false,
+  scopes: ["jobs:read", "jobs:write"],
+  projectIds: [payments.id],
+  expiresAt: inDays(30),
+});
+await sql`update api_token set last_used_at = ${minutes(130).toISOString()} where id = ${editor.id}`;
+await createToken(hub, olivia, {
+  name: "Release pipeline",
+  service: true,
+  scopes: ["jobs:read", "jobs:write"],
+  projectIds: [payments.id, storefront.id],
+  expiresAt: inDays(365),
+});
+await invite(hub, olivia, { email: "noor@example.test", role: "member" });
+await invite(hub, olivia, { email: "sam@example.test", role: "viewer" });
+for (const [title, cron, enabled] of [
+  ["Update dependencies", "0 6 * * 1", true],
+  ["Look for flaky tests", "30 2 * * 1-5", true],
+  ["Check the API documentation", "0 9 1 * *", false],
+] as const)
+  await saveSchedule(hub, olivia, {
+    projectId: payments.id,
+    title,
+    task: `${title}. Open one pull request, or none when there is nothing to do.`,
+    profileId: null,
+    cron,
+    timeZone: "Europe/Berlin",
+    enabled,
+  });
+await createBudget(hub, olivia, {
+  projectId: null,
+  period: "day",
+  limitMicroUsd: null,
+  limitTokens: 12_000_000,
+});
+await createBudget(hub, olivia, {
+  projectId: payments.id,
+  period: "month",
+  limitMicroUsd: 60_000_000,
+  limitTokens: null,
+});
+await createBudget(hub, olivia, {
+  projectId: infra.id,
+  period: "month",
+  limitMicroUsd: 25_000_000,
+  limitTokens: null,
+});
+// Enrolling asks a Lictory server, and there is none here.
+const lictoryId = newId("lic");
+const lictorySecret = await hub.db.transaction((tx) =>
+  storeSecret(tx, config, organizationId, `lictory:${lictoryId}`, "synthetic"),
+);
+await hub.db.insert(link).values({
+  id: lictoryId,
+  organizationId,
+  kind: "lictory",
+  name: "Lictory Shift",
+  config: {
+    url: "https://lictory.example.test",
+    runnerId: "runner-synthetic",
+    runnerName: "Shift",
+    organizationId: "org-synthetic",
+    autoMap: true,
+    permitted: {},
+    freeSlots: 5,
+    harnesses: ["claude", "codex", "opencode"],
+    lastSeenAt: new Date().toISOString(),
+  },
+  secretId: lictorySecret,
+  problem: null,
+});
+
+console.log(
+  `Seeded Northwind. Sign in as olivia@example.test with ${process.env.SEED_PASSWORD ? "SEED_PASSWORD" : password}.`,
+);
+console.log(
+  JSON.stringify({
+    refund: refund.jobId,
+    long: long.jobId,
+    asks: asks.jobId,
+    pair: pair.jobId,
+    busy: busy.jobId,
+    flaky: flaky.jobId,
+    payments: payments.id,
+    storefront: storefront.id,
+  }),
+);
+
+// ---------------------------------------------------------------------- live
+
+if (process.argv.includes("--live")) {
+  let on = true;
+  process.once("SIGINT", () => (on = false)).once("SIGTERM", () => (on = false));
+  const runs = [long, busy, asks, question, pair];
+  for (let tick = 0; on; tick++) {
+    if (tick % 8 === 0)
+      for (const n of [builder, second, vault])
+        await heartbeat(hub, n.row, {
+          machine: n.report,
+          attempts: runs
+            .filter((r) => r.on === n)
+            .map(({ attemptId, leaseToken }) => ({ attemptId, leaseToken })),
+          lastError: null,
+        });
+    if (tick % 8 === 0)
+      await sql`update connection set config = jsonb_set(config, '{lastSeenAt}', to_jsonb(${new Date().toISOString()}::text)) where id = ${lictoryId}`;
+    for (const r of [long, busy])
+      await emit(r, [
+        run(`pnpm vitest run src/live-${tick}.test.ts`, ` Tests  ${tick % 9} passed`),
+        say(`Step ${tick} is done.`),
+      ]).catch(
+        // Someone canceled it from the console. The others go on.
+        (error: unknown) => console.log(String(error)),
+      );
+    await sleep(2000);
+  }
+}
+await hub.bus.close();
+await connection.close();

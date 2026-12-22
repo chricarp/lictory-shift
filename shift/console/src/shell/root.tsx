@@ -1,0 +1,122 @@
+import { useQuery } from "@tanstack/react-query";
+import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
+import { lazy, Suspense, useEffect, useState } from "react";
+import { meQuery, signOut } from "../lib/session.ts";
+import { Failure } from "../lib/api.ts";
+import { useStore } from "../lib/store.ts";
+import { Button } from "../ui/button.tsx";
+import { Mark } from "../ui/mark.tsx";
+import { Failed } from "../ui/states.tsx";
+import { act, Toasts } from "../ui/toast.tsx";
+import { useConnection } from "./connection.ts";
+import { newJob, palette } from "./new-job-state.ts";
+import { BottomBar, Sidebar } from "./sidebar.tsx";
+import { useGlobalShortcuts } from "./shortcuts.ts";
+
+const SignIn = lazy(() => import("../auth/sign-in.tsx"));
+const LinkPage = lazy(() => import("../auth/links.tsx"));
+const NewJob = lazy(() => import("../work/new-job.tsx"));
+const Palette = lazy(() => import("./palette.tsx"));
+
+/** The app for whoever is signed in, or the sign-in page at the same address. */
+export function Root() {
+  const path = useRouterState({ select: (s) => s.location.pathname });
+  // These links work for whoever holds them, signed in or not.
+  const link = path === "/setup" || path === "/invite" || path === "/reset-password" ? path : null;
+  const { data: me, error, refetch, isPending } = useQuery(meQuery);
+  return (
+    <>
+      {link ? (
+        <Suspense fallback={<Splash />}>
+          <LinkPage path={link} />
+        </Suspense>
+      ) : isPending ? (
+        <Splash />
+      ) : me ? (
+        <Shell key={`${me.person.id} ${me.organization.id}`} />
+      ) : me === null ? (
+        <Suspense fallback={<Splash />}>
+          <SignIn />
+        </Suspense>
+      ) : (
+        <div className="grid h-full place-items-center">
+          <div>
+            <Failed error={error} retry={refetch} />
+            {error instanceof Failure && error.kind === "forbidden" && (
+              <div className="text-center">
+                <Button onClick={() => act(signOut)}>Sign out</Button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      <Toasts />
+    </>
+  );
+}
+const Splash = () => (
+  <div role="status" aria-label="Loading" className="grid h-full place-items-center">
+    <Mark className="size-8 animate-[breathe_1.6s_ease-in-out_infinite] text-muted-foreground" />
+  </div>
+);
+
+function Shell() {
+  useConnection();
+  useGlobalShortcuts();
+  const composing = useStore(newJob);
+  const searching = useStore(palette);
+  return (
+    <div className="flex h-full min-h-0 flex-col md:flex-row">
+      <a
+        href="#main"
+        className="fixed top-2 left-2 z-60 -translate-y-20 rounded-full bg-ink px-4 py-2 text-ink-foreground focus:translate-y-0"
+      >
+        Skip to content
+      </a>
+      <Sidebar />
+      <main
+        id="main"
+        tabIndex={-1}
+        className="min-h-0 min-w-0 flex-1 overflow-hidden bg-background outline-none md:my-2 md:mr-2 md:rounded-xl md:shadow-panel"
+      >
+        <Outlet />
+      </main>
+      <BottomBar />
+      <RouteFocus />
+      <Suspense>
+        {composing && <NewJob />}
+        {searching && <Palette />}
+      </Suspense>
+    </div>
+  );
+}
+
+/** After a navigation, focus moves to the new page's heading and its name is announced. */
+function RouteFocus() {
+  const router = useRouter();
+  const [name, setName] = useState("");
+  useEffect(
+    () =>
+      router.subscribe("onRendered", ({ pathChanged, fromLocation }) => {
+        if (!pathChanged || !fromLocation) return;
+        let frames = 0;
+        const arrive = () => {
+          const main = document.getElementById("main");
+          // A tab of the same page keeps focus where it was used.
+          if (main?.contains(document.activeElement) && document.activeElement !== main) return;
+          const heading = main?.querySelector<HTMLElement>("h1");
+          (heading ?? main)?.focus({ preventScroll: true });
+          // The page's own code may still be on its way.
+          if (heading) setName(document.title.split(" · ")[0]!);
+          else if (frames++ < 300) requestAnimationFrame(arrive);
+        };
+        requestAnimationFrame(arrive);
+      }),
+    [router],
+  );
+  return (
+    <p role="status" className="sr-only">
+      {name}
+    </p>
+  );
+}

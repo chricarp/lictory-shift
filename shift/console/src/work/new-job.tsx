@@ -1,0 +1,242 @@
+import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { ArrowDown, ArrowUp, Bot, Box, Equal, GitBranch, SquareTerminal } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { api, messageOf, read } from "../lib/api.ts";
+import { client, queries, useProjects } from "../lib/queries.ts";
+import { harnessLabel } from "../lib/labels.ts";
+import { storage } from "../lib/store.ts";
+import { newJob } from "../shell/new-job-state.ts";
+import { Kbd } from "../ui/bits.tsx";
+import { Button, buttonClass } from "../ui/button.tsx";
+import { Dialog } from "../ui/dialog.tsx";
+import { Select } from "../ui/select.tsx";
+import { Problem } from "../ui/states.tsx";
+import { toast } from "../ui/toast.tsx";
+
+type Draft = { title: string; task: string };
+type Choices = {
+  projectId: string | null;
+  /** By project, because a profile or branch that fits one seldom fits another. */
+  profiles: Record<string, string>;
+  priority: "urgent" | "normal" | "low";
+  interactive: boolean;
+};
+const empty: Draft = { title: "", task: "" };
+const DRAFT = "job.draft";
+const CHOICES = "job.choices";
+/** The first line says what the job is about, unless the person writes a title. */
+const titleFrom = (task: string) => {
+  const line = task
+    .trim()
+    .split("\n")[0]!
+    .replace(/^[#>*\-\s]+/, "")
+    .trim();
+  return line.length > 80 ? `${line.slice(0, 79).replace(/\s+\S*$/, "")}…` : line;
+};
+
+export default function NewJob() {
+  const navigate = useNavigate();
+  const projects = useProjects();
+  const { data: profiles } = useQuery(queries.profiles());
+  const startable = projects.list.filter(
+    (p) => p.capabilities.includes("startJob") && p.managedBy === "shift",
+  );
+  const [asked] = useState(() => newJob.get()?.projectId);
+  const [draft, setDraft] = useState(() => storage.read<Draft>(DRAFT, empty));
+  const [choices, setChoices] = useState(() =>
+    storage.read<Choices>(CHOICES, {
+      projectId: null,
+      profiles: {},
+      priority: "normal",
+      interactive: false,
+    }),
+  );
+  const [picked, setPicked] = useState<string | null>(asked ?? null);
+  const [branch, setBranch] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const task = useRef<HTMLTextAreaElement>(null);
+  // One key per draft: a start whose answer was lost and is sent again never makes a second job.
+  const attempt = useRef<{ body: string; key: string } | null>(null);
+
+  const project =
+    startable.find((p) => p.id === picked) ??
+    startable.find((p) => p.id === choices.projectId) ??
+    startable[0];
+  const usable = profiles?.filter((p) => !p.problem) ?? [];
+  const remembered = project && choices.profiles[project.id];
+  const profileId =
+    usable.find((p) => p.id === remembered)?.id ??
+    usable.find((p) => p.id === project?.defaultProfileId)?.id ??
+    (usable.length === 1 ? usable[0]!.id : null);
+
+  useEffect(() => storage.write(DRAFT, draft.title || draft.task ? draft : null), [draft]);
+  const close = () => newJob.set(null);
+  const choose = (patch: Partial<Choices>) => {
+    const next = { ...choices, ...patch };
+    setChoices(next);
+    storage.write(CHOICES, next);
+  };
+
+  const submit = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (busy) return;
+    if (!project) return setProblem("You cannot start jobs in any project.");
+    if (!draft.task.trim()) {
+      setProblem("Say what the agent should do.");
+      task.current?.focus();
+      return;
+    }
+    if (!profileId) return setProblem("Choose an agent profile.");
+    const json = {
+      projectId: project.id,
+      title: draft.title.trim() || titleFrom(draft.task),
+      task: draft.task.trim(),
+      profileId,
+      baseBranch: branch.trim() || null,
+      priority: choices.priority,
+      interactive: choices.interactive,
+    };
+    const body = JSON.stringify(json);
+    if (attempt.current?.body !== body) attempt.current = { body, key: crypto.randomUUID() };
+    setBusy(true);
+    setProblem(null);
+    try {
+      const job = await read(
+        api.jobs.$post({ json }, { headers: { "idempotency-key": attempt.current.key } }),
+      );
+      storage.write(DRAFT, null);
+      choose({ projectId: project.id });
+      client.setQueryData(queries.job(job.id).queryKey, job);
+      void client.invalidateQueries({ queryKey: ["jobs"] });
+      close();
+      toast(`${job.name} queued`);
+      void navigate({ to: "/jobs/$jobId", params: { jobId: job.id } });
+    } catch (error) {
+      setProblem(messageOf(error));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open onClose={close} title="New job" hideTitle width="max-w-2xl" initialFocus={task}>
+      <form
+        onSubmit={submit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void submit();
+          }
+        }}
+      >
+        <div className="px-5 pt-4">
+          <input
+            value={draft.title}
+            onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+            aria-label="Title, optional"
+            placeholder={titleFrom(draft.task) || "Title"}
+            maxLength={200}
+            className="w-full rounded-sm bg-transparent py-1 text-base font-semibold outline-none!"
+          />
+          <textarea
+            ref={task}
+            value={draft.task}
+            onChange={(e) => setDraft({ ...draft, task: e.target.value })}
+            aria-label="Task"
+            aria-invalid={problem && !draft.task.trim() ? true : undefined}
+            placeholder="What should the agent do?"
+            className="mt-1 block field-sizing-content max-h-[46dvh] min-h-36 w-full resize-none rounded-sm bg-transparent text-sm leading-6 outline-none! touch:text-base"
+          />
+          {problem && <Problem className="pb-2">{problem}</Problem>}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 px-4 pb-3">
+          <Select
+            look="pill"
+            label="Project"
+            placeholder="Project"
+            icon={<Box aria-hidden />}
+            value={project?.id ?? null}
+            onChange={(id) => setPicked(id)}
+            options={startable.map((p) => ({
+              value: p.id,
+              label: p.name,
+              note: p.repository.fullName,
+              icon: <Box aria-hidden />,
+            }))}
+          />
+          <Select
+            look="pill"
+            label="Agent profile"
+            placeholder={profiles && !usable.length ? "No profile can run" : "Agent profile"}
+            icon={<Bot aria-hidden />}
+            value={profileId}
+            onChange={(id) =>
+              project && choose({ profiles: { ...choices.profiles, [project.id]: id } })
+            }
+            options={(profiles ?? []).map((p) => ({
+              value: p.id,
+              label: p.name,
+              note: p.problem ?? [harnessLabel[p.harness], p.model].filter(Boolean).join(" · "),
+              icon: <Bot aria-hidden />,
+              disabled: Boolean(p.problem),
+            }))}
+          />
+          <label
+            className={buttonClass(
+              "secondary",
+              "sm",
+              "focus-within:shadow-[inset_0_0_0_1.5px_var(--ring)] px-2.5!",
+            )}
+          >
+            <GitBranch aria-hidden />
+            <span className="sr-only">Base branch</span>
+            <input
+              value={branch}
+              onChange={(e) => setBranch(e.target.value)}
+              placeholder={project?.repository.defaultBranch ?? "main"}
+              spellCheck={false}
+              autoCapitalize="off"
+              className="field-sizing-content max-w-40 min-w-10 bg-transparent font-normal outline-none! placeholder:text-foreground focus:placeholder:text-muted-foreground"
+            />
+          </label>
+          <Select
+            look="pill"
+            label="Priority"
+            value={choices.priority}
+            onChange={(priority) => choose({ priority })}
+            options={[
+              {
+                value: "urgent",
+                label: "Urgent",
+                icon: <ArrowUp className="text-destructive" aria-hidden />,
+              },
+              { value: "normal", label: "Normal", icon: <Equal aria-hidden /> },
+              { value: "low", label: "Low", icon: <ArrowDown aria-hidden /> },
+            ]}
+          />
+          <Button
+            size="sm"
+            aria-pressed={choices.interactive}
+            title="Stays open until you finish it"
+            className="px-2.5! aria-pressed:bg-ink aria-pressed:text-ink-foreground"
+            onClick={() => choose({ interactive: !choices.interactive })}
+          >
+            <SquareTerminal aria-hidden />
+            Interactive
+          </Button>
+        </div>
+        <div className="flex items-center justify-end gap-2 border-t px-4 py-3">
+          <Button variant="ghost" onClick={close}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" busy={busy}>
+            Start
+            <span className="touch:hidden" aria-hidden>
+              <Kbd keys="mod+↵" />
+            </span>
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

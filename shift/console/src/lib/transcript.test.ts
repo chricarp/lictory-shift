@@ -1,0 +1,76 @@
+import type { JobEventView } from "@lictory/shift-contracts/api";
+import { expect, test } from "vitest";
+import { createReader, layOut, plain, requestKey } from "./transcript.ts";
+
+let seq = 0;
+const event = (
+  type: JobEventView["type"],
+  data: Record<string, unknown>,
+  generation = 1,
+): JobEventView => ({ seq: ++seq, generation, type, data, at: new Date(seq * 1000).toISOString() });
+const command = (itemId: string, status: string, output = "", generation = 1) =>
+  event("command", { itemId, command: itemId, status, output }, generation);
+const say = (itemId: string, text = itemId) => event("message", { itemId, text });
+
+test("an item that is written again changes in place and keeps its first time", () => {
+  const events = [command("test", "running"), say("a"), command("test", "completed", "ok")];
+  const entries = createReader("")(events);
+  expect(entries).toHaveLength(2);
+  expect(entries[0]).toMatchObject({ status: "completed", output: "ok", at: events[0]!.at });
+});
+test("another attempt that reuses an item's name is another entry", () => {
+  const entries = createReader("")([command("1", "failed"), command("1", "running", "", 2)]);
+  expect(entries.map((e) => "status" in e && e.status)).toEqual(["failed", "running"]);
+});
+test("what did not change is the same object, so its row does not render again", () => {
+  const reader = createReader("");
+  const events = [say("a"), command("x", "running")];
+  const before = reader(events);
+  const after = reader([...events, command("x", "completed")]);
+  expect(after[0]).toBe(before[0]);
+  expect(after[1]).not.toBe(before[1]);
+});
+test("answers go to the requests they answer, the oldest of one title first", () => {
+  const ask = (requestId: string) => event("request", { requestId, title: "Run a command" });
+  const reply = (decision: string) =>
+    event("request_answered", { title: "Run a command", decision, by: { name: "Priya" } });
+  const entries = createReader("")([ask("1"), ask("2"), reply("approve"), reply("deny"), ask("3")]);
+  expect(entries.map((e) => e.kind === "request" && [e.requestKey, e.answer?.decision])).toEqual([
+    [requestKey(1, "1"), "approve"],
+    [requestKey(1, "2"), "deny"],
+    [requestKey(1, "3"), undefined],
+  ]);
+});
+test("events nobody knows yet and broken data do not break the page", () => {
+  const strange = event("message", { itemId: 5, text: { no: "text" } });
+  const unknown = { ...event("message", {}), type: "from_a_newer_hub" } as never;
+  expect(
+    createReader("")([strange, unknown, event("file_change", { files: "x" }), say("a")]),
+  ).toHaveLength(1);
+});
+test("terminal colors and links are taken out, the words stay", () => {
+  expect(plain("\u001B[31mred\u001B[0m \u001B]8;;https://x.test\u0007link\u001B]8;;\u0007")).toBe(
+    "red link",
+  );
+});
+
+test("finished steps fold, the running ones show their end, and a toggle opens all", () => {
+  const steps = Array.from({ length: 8 }, (_, i) => command(`s${i}`, "completed"));
+  const more = Array.from({ length: 7 }, (_, i) => command(`t${i}`, "completed"));
+  const entries = createReader("")([...steps, say("a"), ...more]);
+  const kinds = (rows: ReturnType<typeof layOut>) => rows.map((r) => r.type);
+  const live = layOut(entries, { live: true, toggled: new Set() });
+  expect(kinds(live)).toEqual(["group", "entry", "group", ...Array(5).fill("step")]);
+  const ended = layOut(entries, { live: false, toggled: new Set() });
+  expect(kinds(ended)).toEqual(["group", "entry", "group"]);
+  const opened = layOut(entries, { live: false, toggled: new Set([ended[0]!.key]) });
+  expect(opened).toHaveLength(3 + 8);
+  expect(new Set(opened.map((r) => r.key)).size).toBe(opened.length);
+});
+test("a hidden step that failed is counted by its group", () => {
+  const entries = createReader("")([command("a", "failed"), command("b", "completed")]);
+  const [group] = layOut(entries, { live: false, toggled: new Set() });
+  expect(group?.type === "group" && group.steps.filter((s) => s.status === "failed")).toHaveLength(
+    1,
+  );
+});

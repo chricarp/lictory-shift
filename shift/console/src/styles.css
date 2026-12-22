@@ -1,0 +1,270 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+/* Text fields are 16px on touch devices, or iOS zooms the page when they take focus. */
+@custom-variant touch (@media (any-pointer: coarse));
+
+@font-face {
+  font-family: Geist;
+  src: url("@fontsource-variable/geist/files/geist-latin-wght-normal.woff2")
+    format("woff2-variations");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: Geist;
+  src: url("@fontsource-variable/geist/files/geist-latin-ext-wght-normal.woff2")
+    format("woff2-variations");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F,
+    U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: Geist;
+  src: url("@fontsource-variable/geist/files/geist-cyrillic-wght-normal.woff2")
+    format("woff2-variations");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2")
+    format("woff2-variations");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+/* Lictory's default palette: cool grays, white surfaces on a gray shell, ink text. Orange is the
+   brand and the one primary action of a screen; blue is focus and motion. */
+:root {
+  color-scheme: light;
+  --shell: #f2f3f5;
+  --tray: #f6f7f8;
+  --background: #ffffff;
+  --foreground: #111214;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --muted: #f4f4f6;
+  --muted-foreground: #63666e;
+  --accent: #f1f2f4;
+  --ink: #111214;
+  --ink-foreground: #ffffff;
+  --brand: #ea6a2f;
+  --brand-hover: #f07a42;
+  --brand-foreground: #17100c;
+  --success: #15803d;
+  --warning: #b45309;
+  --destructive: #c81e1e;
+  --destructive-foreground: #ffffff;
+  --merged: #7c3aed;
+  --border: #e7e8eb;
+  /* The edge of a control: 3:1 or more on every surface. */
+  --input: #898a8e;
+  --ring: #3b5bdb;
+  --selected: #ffffff;
+  --code: #f6f7f8;
+  --chip-tint: 9%;
+  --chip-edge: 26%;
+  --edge: inset 0 0 0 1px rgb(17 18 20 / 0.08), 0 1px 2px -1px rgb(17 18 20 / 0.06);
+  --edge-hover: inset 0 0 0 1px rgb(17 18 20 / 0.14), 0 2px 4px -1px rgb(17 18 20 / 0.08);
+  --panel:
+    0 0 0 1px rgb(17 18 20 / 0.06), 0 1px 2px rgb(17 18 20 / 0.04),
+    0 20px 48px -24px rgb(17 18 20 / 0.18);
+}
+.dark {
+  color-scheme: dark;
+  --shell: #0c0d0f;
+  --tray: #17181b;
+  --background: #141518;
+  --foreground: #eceef1;
+  --card: #1b1c20;
+  --popover: #212226;
+  --muted: #1f2024;
+  --muted-foreground: #a9acb4;
+  --accent: #26272c;
+  --ink: #f2f3f5;
+  --ink-foreground: #111214;
+  --brand: #f0773a;
+  --brand-hover: #f58a53;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --destructive: #f87171;
+  --destructive-foreground: #1a0b0b;
+  --merged: #a78bfa;
+  --border: #26282d;
+  --input: #6c6e73;
+  --ring: #7c93ff;
+  --selected: #1f2024;
+  --code: #0f1012;
+  --chip-tint: 15%;
+  --chip-edge: 40%;
+  --edge: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+  --edge-hover: inset 0 0 0 1px rgb(255 255 255 / 0.14);
+  --panel: 0 0 0 1px rgb(255 255 255 / 0.07), 0 20px 48px -24px rgb(0 0 0 / 0.7);
+}
+
+@theme inline {
+  --color-shell: var(--shell);
+  --color-tray: var(--tray);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-popover: var(--popover);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-ink: var(--ink);
+  --color-ink-foreground: var(--ink-foreground);
+  --color-brand: var(--brand);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-merged: var(--merged);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-selected: var(--selected);
+  --color-code: var(--code);
+  --shadow-edge: var(--edge);
+  --shadow-edge-hover: var(--edge-hover);
+  --shadow-panel: var(--panel);
+  --font-sans: Geist, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply overflow-hidden bg-shell font-sans text-[13px] leading-5 text-foreground antialiased;
+    letter-spacing: -0.006em;
+    /* Whole-pixel glyph advances make medium and semibold words run together in Chromium on Linux. */
+    text-rendering: geometricPrecision;
+  }
+  button,
+  a,
+  input,
+  textarea,
+  select {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:not(:disabled),
+  [role="option"],
+  [role="menuitem"] {
+    cursor: default;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::selection {
+    @apply bg-ring/30;
+  }
+  ::placeholder {
+    color: var(--muted-foreground);
+    opacity: 1;
+  }
+  input[type="search"]::-webkit-search-cancel-button {
+    display: none;
+  }
+}
+
+/* For rows and fields that touch a clipping edge. */
+@utility focus-inset {
+  &:focus-visible {
+    outline-offset: -2px;
+  }
+}
+@utility field {
+  @apply w-full rounded-md border border-input/60 bg-card px-2.5 text-[13px] text-foreground transition-[border-color,box-shadow] duration-150 touch:text-base;
+  &:hover:not(:disabled) {
+    border-color: var(--input);
+  }
+  &:focus-visible {
+    border-color: var(--ring);
+    outline: 3px solid color-mix(in srgb, var(--ring) 22%, transparent);
+    outline-offset: 0;
+  }
+  &[aria-invalid="true"] {
+    border-color: var(--destructive);
+  }
+  &:disabled {
+    opacity: 0.6;
+  }
+}
+@utility popup {
+  @apply z-50 rounded-lg bg-popover text-foreground shadow-panel outline-none transition-[opacity,scale] duration-100;
+  transform-origin: var(--transform-origin);
+  &[data-starting-style],
+  &[data-ending-style] {
+    opacity: 0;
+    scale: 0.98;
+  }
+}
+@utility popup-item {
+  @apply flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] outline-none select-none touch:min-h-10;
+  &[data-highlighted] {
+    background: var(--accent);
+  }
+  &[data-disabled] {
+    opacity: 0.5;
+  }
+  & > svg {
+    @apply size-4 shrink-0 text-muted-foreground;
+  }
+}
+/* Text in a status color, leaning toward the foreground so that 12px keeps 4.5:1 on its tint. */
+@utility tone {
+  color: color-mix(in oklab, var(--tone) 80%, var(--foreground));
+  background: color-mix(in srgb, var(--tone) var(--chip-tint), transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) var(--chip-edge), transparent);
+}
+@utility skeleton {
+  @apply rounded-md bg-muted;
+  animation:
+    appear 200ms ease-out 150ms both,
+    breathe 1.6s ease-in-out 350ms infinite;
+}
+@utility appear {
+  animation: appear 160ms ease-out both;
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.55;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
