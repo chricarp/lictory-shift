@@ -123,7 +123,8 @@ USER shift
 
 The last line matters: a node does not start with an image whose user is root.
 
-Claude Code, Codex, Copilot, OpenCode and Pi are in the image, each with a pinned version you can change or leave out:
+Claude Code, Codex, Copilot, OpenCode and Pi are in the image, each with a pinned version you can change or leave out.
+With all five it is 1.2 GB to download and 4.1 GB on disk:
 `node deploy/engine/build.ts my-engine --build-arg CODEX= --build-arg KIRO=1`. Kiro and Antigravity are off by default.
 
 ## When something goes wrong

@@ -1,8 +1,8 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { profile } from "@lictory/shift-hub/db/schema";
@@ -40,7 +40,7 @@ export async function until<T>(
 }
 
 /** A hub in its own process, a bare repository and as many nodes as a test starts. */
-export async function openFactory(leaseSeconds: number) {
+export async function openFactory(leaseSeconds: number, env: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "shift-e2e-"));
   const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
@@ -118,7 +118,12 @@ export async function openFactory(leaseSeconds: number) {
     });
     return server.child;
   };
-  let server = await serve();
+  let server = await serve(env);
+  const end = async (signal: NodeJS.Signals) => {
+    const gone = new Promise((resolve) => server.once("exit", resolve));
+    server.kill(signal);
+    await gone;
+  };
 
   const repository = join(dir, "payments.git");
   const git = (...args: string[]) =>
@@ -162,10 +167,24 @@ export async function openFactory(leaseSeconds: number) {
     engines,
     /** Another hub on the same address and database, as after an upgrade. */
     async restartHub(more: Record<string, string>) {
-      const gone = new Promise((resolve) => server.once("exit", resolve));
-      server.kill("SIGTERM");
-      await gone;
-      server = await serve(more);
+      await end("SIGTERM");
+      server = await serve({ ...env, ...more });
+    },
+    /** Kills the hub. The answer starts it again. */
+    async loseHub() {
+      await end("SIGKILL");
+      return async () => void (server = await serve(env));
+    },
+    /** Puts files on the base branch, as a person who merges does. */
+    commit(files: Record<string, string>) {
+      git("-C", seed, "pull", "--quiet", repository, "main");
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(seed, name)), { recursive: true });
+        writeFileSync(join(seed, name), text);
+      }
+      git("-C", seed, "add", "--all");
+      git("-C", seed, "commit", "--quiet", "--message", "Change");
+      git("-C", seed, "push", "--quiet", repository, "HEAD:main");
     },
     /** Runs git on the host's copy of the repository. */
     git: (...args: (string | null)[]) => git("-C", repository, ...args.map(String)),

@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { assignedEnvironment } from "@lictory/shift-contracts/environment";
 import type { ModelWire } from "@lictory/shift-contracts/profiles";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { readConfig } from "@lictory/shift-node/config";
@@ -78,7 +79,9 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
           command: null,
           gateway: { baseUrl: hub, key: KEY, wires: [wire] },
           environment: {},
+          helpers: [],
         },
+        environment: assignedEnvironment.parse({}),
       } as unknown as Assignment;
       const timer = setTimeout(() => over.reject(new Error("No answer.")), 75_000);
       try {
@@ -89,8 +92,8 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
         expect(asked.length).toBeGreaterThan(0);
         for (const { key } of asked) expect(key).toBe(KEY);
         for (const a of asked) if (a.model) expect(a.model).toBe(model);
-        // Copilot tells the engine nothing about tokens. The gateway counts them.
-        if (harness !== "copilot") expect(engine.usage?.inputTokens).toBeGreaterThan(0);
+        // The gateway counts these calls. The node counting them, too, would charge them twice.
+        expect(engine.usage).toBeNull();
       } catch (error) {
         console.log(
           harness,
