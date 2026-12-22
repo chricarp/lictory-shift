@@ -21,7 +21,8 @@ export function Pinned({
   if (!shown) return null;
   const key = requestKey(shown.generation, shown.externalId);
   const entry = entries.find((e) => e.kind === "request" && e.requestKey === key);
-  const answer = entry?.kind === "request" ? entry.answer : null;
+  const asked = entry?.kind === "request" ? entry : null;
+  const answer = asked?.answer;
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-2 md:px-6">
       <section
@@ -54,7 +55,7 @@ export function Pinned({
                   ? `${{ approve: "Allowed", deny: "Denied" }[answer.decision] ?? "Answered"} by ${answer.by}: `
                   : "No longer open: "}
                 <span className="text-muted-foreground">
-                  {visibleText(answer?.words ?? shown.title)}
+                  {visibleText(answer?.words ?? asked?.code?.split("\n")[0] ?? shown.title)}
                 </span>
               </p>
             )}

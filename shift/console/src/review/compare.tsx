@@ -59,13 +59,7 @@ export function Compare({ job }: { job: JobDetail }) {
           const local = proofs[i]?.data;
           const failedToLoad = proofs[i]?.isError;
           return (
-            <li
-              key={p.id}
-              className={cn(
-                "flex flex-col rounded-xl bg-card shadow-edge",
-                p.choice === "dropped" && "opacity-65",
-              )}
-            >
+            <li key={p.id} className="flex flex-col rounded-xl bg-card shadow-edge">
               <div className="flex min-h-11 items-center gap-2 border-b px-4">
                 <h2 className="min-w-0 flex-1 truncate font-semibold">{visibleText(p.agent)}</h2>
                 {p.choice ? (

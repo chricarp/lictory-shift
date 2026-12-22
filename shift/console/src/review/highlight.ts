@@ -121,15 +121,23 @@ export function useTokens(path: string, hunks: readonly Hunk[]): Tokens | null {
   useEffect(() => {
     if (known.has(hunks)) return;
     let left = false;
-    highlight(path, hunks).then(
-      (tokens) => {
-        if (!tokens) return;
-        known.set(hunks, tokens);
-        if (!left) arrived((n) => n + 1);
-      },
-      () => {},
+    // Files that only fly past while someone scrolls are not worth the work.
+    const timer = setTimeout(
+      () =>
+        highlight(path, hunks).then(
+          (tokens) => {
+            if (!tokens) return;
+            known.set(hunks, tokens);
+            if (!left) arrived((n) => n + 1);
+          },
+          () => {},
+        ),
+      80,
     );
-    return () => void (left = true);
+    return () => {
+      left = true;
+      clearTimeout(timer);
+    };
   }, [path, hunks]);
   return known.get(hunks) ?? null;
 }

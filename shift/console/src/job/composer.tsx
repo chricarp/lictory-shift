@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowUp, Bot, MessageSquare, Square, X } from "lucide-react";
 import { useState, type FormEvent, type RefObject } from "react";
 import { api, read } from "../lib/api.ts";
+import { cn } from "../lib/cn.ts";
 import { plural, visibleText } from "../lib/format.ts";
 import { queries, refreshJob } from "../lib/queries.ts";
 import { useStore, type Store } from "../lib/store.ts";
@@ -79,7 +80,11 @@ export function Composer({
   return (
     <form
       onSubmit={submit}
-      className="mx-auto w-full max-w-3xl px-4 pb-3 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))] md:px-6"
+      className={cn(
+        "mx-auto w-full max-w-3xl px-4 pb-3 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))] md:px-6",
+        // A phone with its keyboard open has room for one field.
+        now.open && "max-md:hidden",
+      )}
     >
       <div className="rounded-xl bg-card shadow-edge transition-shadow focus-within:shadow-[inset_0_0_0_1px_var(--ring),0_0_0_3px_color-mix(in_srgb,var(--ring)_18%,transparent)]">
         {(comments > 0 || quotes.length > 0) && (

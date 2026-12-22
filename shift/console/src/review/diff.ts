@@ -206,7 +206,8 @@ export function fileTree(files: readonly DiffFile[]): Folder {
     }
     at.files.push(file);
   }
-  const byName = (a: { path: string }, b: { path: string }) => a.path.localeCompare(b.path);
+  const byName = (a: { path: string }, b: { path: string }) =>
+    a.path.localeCompare(b.path, "en", { numeric: true });
   const close = (open: Open, name: string, path: string): Folder => {
     const [only] = open.folders;
     if (only && open.folders.size === 1 && !open.files.length && path)

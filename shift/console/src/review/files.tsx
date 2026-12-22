@@ -19,6 +19,10 @@ export const Lines = ({ added, deleted }: { added: number; deleted: number }) =>
   </span>
 );
 
+const indent = (depth: number) => ({ paddingLeft: 8 + depth * 12 });
+const rowClass =
+  "flex min-h-7 w-full items-center gap-1.5 rounded-md pr-2 text-left text-xs hover:bg-muted touch:min-h-9 focus-inset";
+
 type Props = {
   current: string | null;
   viewed: (file: DiffFile) => boolean;
@@ -40,9 +44,6 @@ export const FileTree = memo(function FileTree({
 function Branch({ folder, depth, ...props }: Props & { folder: Folder; depth: number }) {
   const { current, viewed, comments, open } = props;
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set());
-  const indent = { paddingLeft: 8 + depth * 12 };
-  const row =
-    "flex min-h-7 w-full items-center gap-1.5 rounded-md pr-2 text-left text-xs hover:bg-muted touch:min-h-9 focus-inset";
   return (
     <ul>
       {folder.folders.map((inner) => {
@@ -52,8 +53,8 @@ function Branch({ folder, depth, ...props }: Props & { folder: Folder; depth: nu
             <button
               type="button"
               aria-expanded={!shut}
-              className={cn(row, "text-muted-foreground")}
-              style={indent}
+              className={cn(rowClass, "text-muted-foreground")}
+              style={indent(depth)}
               onClick={() => {
                 const next = new Set(closed);
                 if (!next.delete(inner.path)) next.add(inner.path);
@@ -72,42 +73,66 @@ function Branch({ folder, depth, ...props }: Props & { folder: Folder; depth: nu
           </li>
         );
       })}
-      {folder.files.map((file) => {
-        const [letter, color] = statusLetter[file.status];
-        const said = comments.filter((c) => c.path === file.path).length;
-        const seen = viewed(file);
-        return (
-          <li key={file.path}>
-            <button
-              type="button"
-              aria-current={current === file.path || undefined}
-              title={visibleText(file.path)}
-              className={cn(row, "aria-[current]:bg-accent aria-[current]:font-medium")}
-              style={indent}
-              onClick={() => open(file.path)}
-            >
-              <span className={cn("w-3 shrink-0 text-center font-mono", color)}>
-                <span aria-hidden>{letter}</span>
-                <span className="sr-only">{file.status}</span>
-              </span>
-              <span className={cn("min-w-0 flex-1 truncate", seen && "text-muted-foreground")}>
-                {visibleText(file.path.split("/").at(-1)!)}
-              </span>
-              {said > 0 && (
-                <span className="flex items-center gap-0.5 text-warning tabular-nums">
-                  <MessageSquare className="size-3" aria-label="Comments" />
-                  {said}
-                </span>
-              )}
-              {seen ? (
-                <Check className="size-3.5 shrink-0 text-success" aria-label="Viewed" />
-              ) : (
-                <Lines added={file.additions} deleted={file.deletions} />
-              )}
-            </button>
-          </li>
-        );
-      })}
+      {folder.files.map((file) => (
+        <FileRow
+          key={file.path}
+          file={file}
+          depth={depth}
+          current={current === file.path}
+          viewed={viewed(file)}
+          said={comments.filter((c) => c.path === file.path).length}
+          open={open}
+        />
+      ))}
     </ul>
   );
 }
+/** Its own component, so that scrolling through hundreds of files renders two of them again. */
+const FileRow = memo(function FileRow({
+  file,
+  depth,
+  current,
+  viewed,
+  said,
+  open,
+}: {
+  file: DiffFile;
+  depth: number;
+  current: boolean;
+  viewed: boolean;
+  said: number;
+  open: (path: string) => void;
+}) {
+  const [letter, color] = statusLetter[file.status];
+  return (
+    <li>
+      <button
+        type="button"
+        aria-current={current || undefined}
+        title={visibleText(file.path)}
+        className={cn(rowClass, "aria-[current]:bg-accent aria-[current]:font-medium")}
+        style={indent(depth)}
+        onClick={() => open(file.path)}
+      >
+        <span className={cn("w-3 shrink-0 text-center font-mono", color)}>
+          <span aria-hidden>{letter}</span>
+          <span className="sr-only">{file.status}</span>
+        </span>
+        <span className={cn("min-w-0 flex-1 truncate", viewed && "text-muted-foreground")}>
+          {visibleText(file.path.split("/").at(-1)!)}
+        </span>
+        {said > 0 && (
+          <span className="flex items-center gap-0.5 text-warning tabular-nums">
+            <MessageSquare className="size-3" aria-label="Comments" />
+            {said}
+          </span>
+        )}
+        {viewed ? (
+          <Check className="size-3.5 shrink-0 text-success" aria-label="Viewed" />
+        ) : (
+          <Lines added={file.additions} deleted={file.deletions} />
+        )}
+      </button>
+    </li>
+  );
+});

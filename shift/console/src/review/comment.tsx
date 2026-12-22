@@ -10,8 +10,12 @@ const lines = ({ from, to }: Comment) => (from === to ? `Line ${from}` : `Lines 
 
 export function CommentEditor({ comment, draft }: { comment: Comment; draft: Store<Draft> }) {
   const field = useRef<HTMLTextAreaElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const at = `${comment.path}:${comment.side}:${comment.to}`;
-  useEffect(() => field.current?.focus({ preventScroll: true }), [at]);
+  useEffect(() => {
+    field.current?.focus({ preventScroll: true });
+    box.current?.scrollIntoView({ block: "nearest" });
+  }, [at]);
   const back = () =>
     document
       .querySelector<HTMLElement>(
@@ -27,7 +31,7 @@ export function CommentEditor({ comment, draft }: { comment: Comment; draft: Sto
     back();
   };
   return (
-    <div className="p-2.5">
+    <div ref={box} className="p-2.5">
       <div className="rounded-lg bg-card shadow-edge focus-within:shadow-[inset_0_0_0_1px_var(--ring)]">
         <textarea
           ref={field}

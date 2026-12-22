@@ -18,8 +18,16 @@ export function doingNow(entries: readonly Entry[]): Doing | null {
     (e) => isStep(e) && e.status === "running" && e.kind !== "subagent",
   );
   const last =
-    open ?? entries.findLast((e) => isStep(e) || e.kind === "agent" || e.kind === "marker");
+    open ??
+    entries.findLast((e) => isStep(e) || ["agent", "marker", "request", "person"].includes(e.kind));
   if (!last) return null;
+  // It has what it asked for, and has not said what it does with it.
+  if (last.kind === "person" || last.kind === "request")
+    return {
+      words: "Working",
+      what: null,
+      at: (last.kind === "request" && last.answer?.at) || last.at,
+    };
   if (last.kind === "marker") return { words: last.text, what: null, at: last.at };
   if (last.kind === "agent") return { words: "Wrote a message", what: null, at: last.at };
   if (!isStep(last)) return null;

@@ -1,6 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowDown, ArrowUp, Bot, Box, Equal, GitBranch, SquareTerminal } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Bot,
+  Box,
+  Equal,
+  GitBranch,
+  Plus,
+  SquareTerminal,
+  X,
+} from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, messageOf, read } from "../lib/api.ts";
 import { client, queries, useProjects } from "../lib/queries.ts";
@@ -9,7 +19,7 @@ import { useMe } from "../lib/session.ts";
 import { storage } from "../lib/store.ts";
 import { newJob } from "../shell/new-job-state.ts";
 import { Kbd } from "../ui/bits.tsx";
-import { Button, buttonClass } from "../ui/button.tsx";
+import { Button, buttonClass, IconButton } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { Select } from "../ui/select.tsx";
 import { Problem } from "../ui/states.tsx";
@@ -57,6 +67,8 @@ export default function NewJob() {
       interactive: false,
     }),
   );
+  /** Other agents that do the same task beside it, for a person to choose from. */
+  const [also, setAlso] = useState<readonly string[]>([]);
   const { projectId: selected, branch } = draft;
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -107,7 +119,8 @@ export default function NewJob() {
       profileId,
       baseBranch: branch.trim() || null,
       priority: choices.priority,
-      interactive: choices.interactive,
+      interactive: choices.interactive && !also.length,
+      alsoProfileIds: [...also],
     };
     const body = JSON.stringify(json);
     if (attempt.current?.body !== body) attempt.current = { body, key: crypto.randomUUID() };
@@ -122,7 +135,7 @@ export default function NewJob() {
       client.setQueryData(queries.job(job.id).queryKey, job);
       void client.invalidateQueries({ queryKey: ["jobs"] });
       close();
-      toast(`${job.name} queued`);
+      toast(also.length ? `${also.length + 1} jobs queued` : `${job.name} queued`);
       void navigate({ to: "/jobs/$jobId", params: { jobId: job.id } });
     } catch (error) {
       setProblem(messageOf(error));
@@ -186,6 +199,7 @@ export default function NewJob() {
             value={project?.id ?? null}
             onChange={(id) => {
               setDraft({ ...draft, projectId: id, branch: "" });
+              setAlso([]);
             }}
             options={startable.map((p) => ({
               value: p.id,
@@ -215,6 +229,44 @@ export default function NewJob() {
               disabled: Boolean(p.problem),
             }))}
           />
+          {also.map((id, i) => (
+            <span key={i} className="inline-flex items-center">
+              <Select
+                disabled={busy}
+                look="pill"
+                label={`Agent ${i + 2}`}
+                value={id}
+                onChange={(next) => setAlso(also.with(i, next))}
+                options={usable.map((p) => ({
+                  value: p.id,
+                  label: p.name,
+                  icon: <Bot aria-hidden />,
+                }))}
+              />
+              <IconButton
+                label={`Remove agent ${i + 2}`}
+                disabled={busy}
+                onClick={() => setAlso(also.filter((_, n) => n !== i))}
+              >
+                <X aria-hidden />
+              </IconButton>
+            </span>
+          ))}
+          {profileId && usable.length > 0 && also.length < 2 && (
+            <Button
+              size="sm"
+              disabled={busy}
+              title="Several agents do the task. You keep one result."
+              className="px-2.5!"
+              onClick={() => {
+                const next = usable.find((p) => p.id !== profileId && !also.includes(p.id));
+                setAlso([...also, (next ?? usable[0]!).id]);
+              }}
+            >
+              <Plus aria-hidden />
+              {also.length ? "Another" : "Compare agents"}
+            </Button>
+          )}
           <label
             className={buttonClass(
               "secondary",
@@ -252,8 +304,8 @@ export default function NewJob() {
           />
           <Button
             size="sm"
-            disabled={busy}
-            aria-pressed={choices.interactive}
+            disabled={busy || also.length > 0}
+            aria-pressed={choices.interactive && !also.length}
             title="Stays open until you finish it"
             className="px-2.5! aria-pressed:bg-ink aria-pressed:text-ink-foreground"
             onClick={() => choose({ interactive: !choices.interactive })}
@@ -273,6 +325,7 @@ export default function NewJob() {
             disabled={!choice || !!choice.problem}
           >
             {choice?.wait ? "Queue" : "Start"}
+            {also.length > 0 && ` ${also.length + 1}`}
             <span className="touch:hidden" aria-hidden>
               <Kbd keys="mod+↵" />
             </span>
