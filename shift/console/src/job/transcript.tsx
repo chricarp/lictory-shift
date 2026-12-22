@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../lib/cn.ts";
-import { clock, fullTime } from "../lib/format.ts";
+import { visibleText, clock, fullTime } from "../lib/format.ts";
 import type { JobLog } from "../lib/job-log.ts";
 import { useStore } from "../lib/store.ts";
 import {
@@ -296,8 +296,9 @@ function StepRow({
   const more = Boolean(
     step.output ||
     step.input !== undefined ||
-    (step.files?.length ?? 0) > 1 ||
-    step.title.includes("\n"),
+    step.title.includes("\n") ||
+    step.kind === "command" ||
+    step.kind === "files",
   );
   const totals = step.files?.reduce<readonly [number, number]>(
     ([added, removed], f) => [added + f.additions, removed + f.deletions],
@@ -314,9 +315,9 @@ function StepRow({
           step.kind !== "thinking" && step.kind !== "checkpoint" && "text-foreground",
         )}
       >
-        {step.title.split("\n")[0]}
+        {visibleText(step.title.split("\n")[0]!)}
       </span>
-      {side && <span className="min-w-0 truncate font-mono text-xs">{side}</span>}
+      {side && <span className="min-w-0 truncate font-mono text-xs">{visibleText(side)}</span>}
       {totals && totals[0] + totals[1] > 0 && (
         <span className="shrink-0 font-mono text-xs tabular-nums">
           <span className="text-success">+{totals[0]}</span>{" "}
@@ -379,8 +380,8 @@ function StepDetail({ step }: { step: Step }) {
       <ul className="space-y-0.5 pb-2 pl-5.5 font-mono text-xs">
         {step.files.map((f) => (
           <li key={f.path} className="flex gap-3">
-            <span className="min-w-0 truncate" title={f.path}>
-              {f.path}
+            <span className="min-w-0 wrap-anywhere" title={visibleText(f.path)}>
+              {visibleText(f.path)}
             </span>
             <span className="shrink-0 text-muted-foreground">
               {f.kind === "add"
@@ -401,13 +402,13 @@ function StepDetail({ step }: { step: Step }) {
     );
   return (
     <div className="mb-2 ml-5.5 overflow-hidden rounded-lg bg-code font-mono text-xs leading-5 shadow-edge">
-      {(step.input !== undefined || step.title.includes("\n")) && (
+      {(step.input !== undefined || step.title.includes("\n") || step.kind === "command") && (
         <pre
           tabIndex={0}
           aria-label="Input"
           className="max-h-48 overflow-auto border-b px-3 py-2 whitespace-pre-wrap break-words text-muted-foreground last:border-0"
         >
-          {step.input === undefined ? step.title : inputText(step.input)}
+          {visibleText(step.input === undefined ? step.title : inputText(step.input))}
         </pre>
       )}
       {step.output && (
@@ -416,7 +417,7 @@ function StepDetail({ step }: { step: Step }) {
           aria-label="Output"
           className="max-h-80 overflow-auto px-3 py-2 whitespace-pre-wrap break-words"
         >
-          {step.output}
+          {visibleText(step.output)}
         </pre>
       )}
     </div>
@@ -485,7 +486,7 @@ function EntryView({
     case "request":
       return (
         <section
-          aria-label={`Request: ${entry.title}`}
+          aria-label={`Request: ${visibleText(entry.title)}`}
           className={cn(
             "my-2.5 rounded-xl px-4 py-3",
             request
@@ -506,7 +507,7 @@ function EntryView({
               <Clock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
             )}
             <div className="min-w-0 flex-1">
-              <p className="font-medium break-words">{entry.title}</p>
+              <p className="font-medium break-words">{visibleText(entry.title)}</p>
               {request ? (
                 <RequestAnswer request={request} className="mt-2.5" />
               ) : (

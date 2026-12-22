@@ -4,7 +4,7 @@ import { ArrowDown, ArrowUp } from "lucide-react";
 import { memo, type KeyboardEvent } from "react";
 import { ChangeChip } from "../job/change-chip.tsx";
 import { StateIcon } from "../job/state-icon.tsx";
-import { cost } from "../lib/format.ts";
+import { visibleText, cost } from "../lib/format.ts";
 import { Avatar, Time } from "../ui/bits.tsx";
 
 const rows = () => [...document.querySelectorAll<HTMLElement>("#main [data-row]")];
@@ -57,7 +57,9 @@ export const JobRow = memo(function JobRow({ job, note }: { job: JobView; note?:
                   aria-label="Low priority"
                 />
               ))}
-            <span className="min-w-0 truncate font-medium">{job.title}</span>
+            <span className="min-w-0 truncate font-medium" title={visibleText(job.title)}>
+              {visibleText(job.title)}
+            </span>
           </span>
           <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground md:flex-1">
             <span className="shrink-0 font-mono md:hidden">{job.name}</span>

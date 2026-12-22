@@ -36,7 +36,11 @@ export const refreshFleet = () => client.invalidateQueries({ queryKey: ["fleet"]
 export function FleetPage() {
   const { can } = useMe();
   const manage = can("manageFleet");
-  const { data, error, refetch } = useQuery(queries.fleet());
+  const { data, error, refetch } = useQuery({
+    ...queries.fleet(),
+    refetchInterval: 15000,
+    refetchOnWindowFocus: "always",
+  });
   const [adding, setAdding] = useState<string | null>(null);
   const [pool, setPool] = useState<Pool | "new" | null>(null);
   const [stopping, setStopping] = useState(false);
@@ -123,11 +127,13 @@ export function FleetPage() {
         run={async () => {
           const { projects, jobs } = await read(api.stop.$post());
           await client.invalidateQueries();
-          toast(`Stopped ${plural(jobs, "job")} and paused ${plural(projects, "project")}`);
+          toast(
+            `Stopped ${plural(jobs, "job")} and paused ${plural(projects, "project")}. Resume from Projects.`,
+          );
         }}
       >
-        Every running job of the organization is canceled now, and every project is paused until
-        someone resumes it.
+        Running jobs are canceled. Resume each paused project from Projects. Queued jobs will start
+        again.
       </Confirm>
     </Page>
   );
@@ -243,15 +249,15 @@ function NodeRow({ node, pools, manage }: { node: Node; pools: readonly Pool[]; 
   const share = Math.min(1, node.running / machine.slots);
   const has = (step: Node["steps"][number]) => manage && node.steps.includes(step);
   return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 border-b px-4 py-3 last:border-b-0 lg:grid-cols-[minmax(0,1.3fr)_8.5rem_minmax(0,1.4fr)_9.5rem_5rem]">
+    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 border-b px-4 py-3 last:border-b-0 xl:grid-cols-[minmax(0,1.3fr)_8.5rem_minmax(0,1.4fr)_9.5rem_5rem]">
       <div className="min-w-0">
-        <p className="flex items-center gap-2">
+        <p className="flex flex-wrap items-center gap-2">
           <span
             className={cn("size-2 shrink-0 rounded-full", node.online ? "bg-success" : "bg-input")}
             aria-hidden
           />
-          <span className="truncate font-medium">{node.name}</span>
-          <span className="sr-only">{node.online ? "Online" : "Offline"}</span>
+          <span className="min-w-0 wrap-anywhere font-medium">{node.name}</span>
+          {node.online ? <span className="sr-only">Online</span> : <Chip>Offline</Chip>}
           {state !== "active" && <Chip tone={stateTone[state]}>{nodeStateLabel[state]}</Chip>}
         </p>
         <p className="mt-0.5 truncate pl-4 text-xs text-muted-foreground">
@@ -259,7 +265,7 @@ function NodeRow({ node, pools, manage }: { node: Node; pools: readonly Pool[]; 
           {machine.os} {machine.arch} · {machine.version}
         </p>
       </div>
-      <div className="max-lg:order-4 max-lg:col-span-2 max-lg:pl-4">
+      <div className="max-xl:order-4 max-xl:col-span-2 max-xl:pl-4">
         <div
           role="meter"
           aria-label={`Load of ${node.name}`}
@@ -277,23 +283,23 @@ function NodeRow({ node, pools, manage }: { node: Node; pools: readonly Pool[]; 
           {node.running} of {plural(machine.slots, "slot")}
         </p>
       </div>
-      <p className="min-w-0 text-xs text-muted-foreground max-lg:order-5 max-lg:col-span-2 max-lg:pl-4">
+      <p className="min-w-0 text-xs text-muted-foreground max-xl:order-5 max-xl:col-span-2 max-xl:pl-4">
         {machine.harnesses.length
           ? machine.harnesses
               .map((h) => `${harnessLabel[h.id]}${h.version ? ` ${h.version}` : ""}`)
               .join(", ")
           : "No agents installed"}
       </p>
-      <p className="text-xs text-muted-foreground tabular-nums max-lg:order-6 max-lg:col-span-2 max-lg:pl-4">
+      <p className="text-xs text-muted-foreground tabular-nums max-xl:order-6 max-xl:col-span-2 max-xl:pl-4">
         {node.online && (
           <>
-            <span className="lg:block">{gigabytes(machine.freeMemoryMb)} memory free</span>
-            <span className="lg:hidden"> · </span>
-            <span className="lg:block">{gigabytes(machine.freeDiskMb)} disk free</span>
+            <span className="xl:block">{gigabytes(machine.freeMemoryMb)} memory free</span>
+            <span className="xl:hidden"> · </span>
+            <span className="xl:block">{gigabytes(machine.freeDiskMb)} disk free</span>
           </>
         )}
       </p>
-      <div className="flex items-center justify-end gap-1.5 max-lg:order-2">
+      <div className="flex items-center justify-end gap-1.5 max-xl:order-2">
         {!node.online && <Time at={node.lastSeenAt} className="text-xs" />}
         {manage && (
           <Menu
@@ -306,7 +312,7 @@ function NodeRow({ node, pools, manage }: { node: Node; pools: readonly Pool[]; 
             {has("resume") && (
               <MenuItem
                 icon={<CirclePlay aria-hidden />}
-                onSelect={() => take("resume", `${node.name} takes work again`)}
+                onSelect={() => take("resume", `${node.name} can take work when online`)}
               >
                 Resume
               </MenuItem>
@@ -337,7 +343,7 @@ function NodeRow({ node, pools, manage }: { node: Node; pools: readonly Pool[]; 
         )}
       </div>
       {node.lastError && (
-        <p className="col-span-full flex gap-2 pl-4 text-xs text-destructive max-lg:order-7">
+        <p className="col-span-full flex gap-2 pl-4 text-xs text-destructive max-xl:order-7">
           <span className="min-w-0 break-words">{node.lastError.message}</span>
           <Time at={node.lastError.at} />
         </p>

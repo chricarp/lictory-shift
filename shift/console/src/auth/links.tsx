@@ -8,7 +8,7 @@ import { useTitle } from "../shell/page.tsx";
 import { Button } from "../ui/button.tsx";
 import { Field, TextInput } from "../ui/form.tsx";
 import { useSubmit } from "../ui/form-dialog.tsx";
-import { Problem } from "../ui/states.tsx";
+import { Failed, Problem, RowsLoading } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
 import { organizationOf, takeToken } from "./link.ts";
 import { AuthFrame } from "./sign-in.tsx";
@@ -167,6 +167,14 @@ export function Invitation() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   useTitle("Join");
+  const check = useQuery({
+    queryKey: ["invitation"],
+    queryFn: () => read(api.invitations.check.$post({ json: { token: token! } })),
+    enabled: !!token,
+    gcTime: 0,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+  });
   const { submit, busy, problem } = useSubmit(async () => {
     const address = me ? me.person.email : email.trim();
     const { organizationId } = await read(
@@ -182,6 +190,22 @@ export function Invitation() {
     return (
       <Unusable title="Open the whole link">
         An invitation link ends in a token. Open it again from the message you got.
+      </Unusable>
+    );
+  if (!check.data)
+    return (
+      <AuthFrame title="Checking invitation">
+        {check.error ? (
+          <Failed error={check.error} retry={check.refetch} />
+        ) : (
+          <RowsLoading rows={1} />
+        )}
+      </AuthFrame>
+    );
+  if (!check.data.available)
+    return (
+      <Unusable title="Invitation unavailable">
+        This link was used, revoked or expired. Sign in or ask for a new invitation.
       </Unusable>
     );
   const provider = instance?.signIn.oidc.find((p) => p.id === organizationOf(token));

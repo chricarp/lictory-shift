@@ -3,6 +3,7 @@ import { ArrowUp, CirclePlay, RotateCw, Square } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../lib/api.ts";
 import { refreshJob } from "../lib/queries.ts";
+import { useMe } from "../lib/session.ts";
 import { storage } from "../lib/store.ts";
 import { Button } from "../ui/button.tsx";
 import { Problem } from "../ui/states.tsx";
@@ -13,7 +14,8 @@ const touch = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
 
 /** Talks to the agent while it works, and sends it back to its branch after it finished. */
 export function Composer({ job }: { job: JobDetail }) {
-  const key = `draft.${job.id}`;
+  const { me } = useMe();
+  const key = `draft.${me?.person.id}.${job.id}`;
   const [text, setText] = useState(() => storage.read(key, "", "session"));
   const [busy, setBusy] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -54,6 +56,7 @@ export function Composer({ job }: { job: JobDetail }) {
       <div className="rounded-xl bg-card shadow-edge transition-shadow focus-within:shadow-[inset_0_0_0_1px_var(--ring),0_0_0_3px_color-mix(in_srgb,var(--ring)_18%,transparent)]">
         <textarea
           ref={field}
+          readOnly={busy}
           value={text}
           rows={1}
           aria-label={sendBack ? "Send the agent back" : "Message to the agent"}

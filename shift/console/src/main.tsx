@@ -6,7 +6,14 @@ import { createRoot } from "react-dom/client";
 import { client } from "./lib/queries.ts";
 import "./lib/theme.ts";
 import { router } from "./router.tsx";
+import { toast } from "./ui/toast.tsx";
 import "./styles.css";
+
+const error = new URLSearchParams(location.search).get("error");
+if (error === "sso") toast("Single sign-on failed. Try again or contact your administrator.", true);
+if (error === "github") toast("GitHub setup failed. Check your organization and reconnect.", true);
+if (error === "sso" || error === "github")
+  history.replaceState(history.state, "", location.pathname + location.hash);
 
 // A new release removes the old one's files; a page still running the old one loads the new.
 window.addEventListener("vite:preloadError", (event) => {

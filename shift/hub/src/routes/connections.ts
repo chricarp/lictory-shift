@@ -1,9 +1,13 @@
 import { scheduleInput } from "@lictory/shift-contracts";
 import { hostInput, manifestInput, changeInput } from "@lictory/shift-contracts/hosts";
 import { z } from "zod";
+import { sessionPerson } from "../auth/principal.ts";
+import { notFound, type Hub } from "../domain/core.ts";
+import type { Principal } from "../domain/access.ts";
 import { decideChange } from "../domain/changes.ts";
 import {
   finishManifest,
+  manifestOrganization,
   listConnections,
   readConnection,
   listRepositories,
@@ -21,6 +25,14 @@ import {
 } from "../domain/schedules.ts";
 import { body, done, query, router } from "./kit.ts";
 
+// A browser redirect carries no organization header. Preserve the session's SSO boundary.
+async function returning(hub: Hub, p: Principal, state: string) {
+  if (p.kind !== "person" || p.token) throw notFound("setup");
+  const org = manifestOrganization(hub, state);
+  const person = await sessionPerson(hub, p.userId, p.federated ? p.organizationId : null, org);
+  if (!person) throw notFound("setup");
+  return person;
+}
 const state = z.string().min(20).max(200);
 export const connections = router()
   .get("/connections", async (c) =>
@@ -56,7 +68,11 @@ export const connections = router()
     query(z.object({ state, code: z.string().regex(/^[\w-]{1,300}$/) })),
     async (c) => {
       const { state, code } = c.req.valid("query");
-      return c.redirect(await finishManifest(c.var.hub, c.var.principal, state, { code }));
+      return c.redirect(
+        await finishManifest(c.var.hub, await returning(c.var.hub, c.var.principal, state), state, {
+          code,
+        }),
+      );
     },
   )
   .get(
@@ -64,11 +80,10 @@ export const connections = router()
     query(z.object({ state, installation_id: z.string().regex(/^[1-9]\d*$/) })),
     async (c) => {
       const { state, installation_id } = c.req.valid("query");
-      return c.redirect(
-        await finishManifest(c.var.hub, c.var.principal, state, {
-          installationId: installation_id,
-        }),
-      );
+      await finishManifest(c.var.hub, await returning(c.var.hub, c.var.principal, state), state, {
+        installationId: installation_id,
+      });
+      return c.redirect("/settings/code-hosts");
     },
   )
   .post("/jobs/:id/approve", body(changeInput), async (c) => {

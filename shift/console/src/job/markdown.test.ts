@@ -45,3 +45,9 @@ test("text that is only half there renders while it streams", () => {
     "# Title\n\n- [x] one\n- `two`\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n```ts\nconst a = 1;\n```\n[x](https://e.test)";
   for (let i = 0; i <= whole.length; i++) expect(() => html(whole.slice(0, i))).not.toThrow();
 });
+
+test("oversized messages fall back to readable text without parsing links", () => {
+  const out = html("[open](https://example.test/)" + "x".repeat(90000));
+  expect(out).not.toContain("<a ");
+  expect(out).toContain("x".repeat(90000));
+});

@@ -203,6 +203,8 @@ export function useProjects() {
   const { data } = useQuery(queries.projects());
   return {
     list: data ?? [],
+    startable:
+      data?.filter((p) => p.managedBy === "shift" && p.capabilities.includes("startJob")) ?? [],
     ready: data !== undefined,
     byId: (id: string) => data?.find((p) => p.id === id),
     may: (id: string, capability: ProjectCapability) =>
@@ -254,10 +256,17 @@ export function applyLive({ topic, id }: LiveEvent): void {
     case "project":
       stale("projects");
       stale("project", id);
+      stale("requests");
+      stale("job");
       stale("jobs");
       return;
     case "settings":
       stale("me");
+      stale("requests");
+      stale("jobs");
+      stale("project");
+      stale("projects");
+      stale("job");
       stale("settings");
       stale("usage");
   }

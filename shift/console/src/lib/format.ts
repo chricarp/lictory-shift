@@ -61,3 +61,19 @@ export const initials = (name: string) =>
     .filter((_, i, all) => i === 0 || i === all.length - 1)
     .join("")
     .toUpperCase();
+
+// Show controls that could reorder, erase or disguise a command or path. Keep line breaks.
+export const visibleText = (value: string) =>
+  value.replace(
+    /[^\P{Cc}\n]|\p{Cf}|\p{Default_Ignorable_Code_Point}/gu,
+    (char) => "⟦U+" + char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0") + "⟧",
+  );
+export const webLink = (value: string | null) => {
+  const url = value ? URL.parse(value) : null;
+  return url &&
+    (url.protocol === "https:" || url.protocol === "http:") &&
+    !url.username &&
+    !url.password
+    ? url.href
+    : null;
+};

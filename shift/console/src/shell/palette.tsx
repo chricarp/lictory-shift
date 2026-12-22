@@ -16,6 +16,7 @@ import {
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { StateIcon } from "../job/state-icon.tsx";
 import { takeStep, type PlainStep } from "../job/steps.ts";
+import { visibleText } from "../lib/format.ts";
 import { queries, useProjects } from "../lib/queries.ts";
 import { signOut, useMe } from "../lib/session.ts";
 import { theme } from "../lib/theme.ts";
@@ -81,7 +82,7 @@ export default function Palette() {
         : [];
     });
     const actions: Command[] = [
-      ...(projects.list.some((p) => p.capabilities.includes("startJob"))
+      ...(projects.startable.length > 0
         ? [
             {
               id: "new",
@@ -156,7 +157,7 @@ export default function Palette() {
     const jobs = (found?.jobs ?? []).map((j) => ({
       id: j.id,
       group: "Jobs",
-      label: j.title,
+      label: visibleText(j.title),
       hint: j.name,
       icon: <StateIcon state={j.state} />,
       run: () => navigate({ to: "/jobs/$jobId", params: { jobId: j.id } }),

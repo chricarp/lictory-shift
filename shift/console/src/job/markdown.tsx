@@ -1,5 +1,6 @@
 import { Lexer, type Token, type Tokens } from "marked";
 import { Fragment, memo, type ReactNode } from "react";
+import { visibleText, webLink } from "../lib/format.ts";
 import { cn } from "../lib/cn.ts";
 import { CopyButton } from "../ui/bits.tsx";
 
@@ -8,12 +9,8 @@ import { CopyButton } from "../ui/bits.tsx";
 // nothing, and only web and mail addresses can be followed.
 
 export function safeHref(href: string): string | null {
-  try {
-    const url = new URL(href);
-    return ["http:", "https:", "mailto:"].includes(url.protocol) ? url.href : null;
-  } catch {
-    return null;
-  }
+  const url = URL.parse(href);
+  return url?.protocol === "mailto:" ? url.href : webLink(href);
 }
 const entities: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
 const decode = (text: string) =>
@@ -226,14 +223,22 @@ export const Markdown = memo(function Markdown({
   text: string;
   className?: string;
 }) {
+  const content = visibleText(text);
+  let body: ReactNode;
+  try {
+    if (content.length <= 64000)
+      body = new Lexer({ gfm: true, breaks: true }).lex(content).map(block);
+  } catch {
+    // Deeply nested Markdown can exceed the parser's stack.
+  }
   return (
     <div
       className={cn(
-        "text-sm leading-6 break-words [&>:first-child]:mt-0 [&>:last-child]:mb-0",
+        "text-sm leading-6 wrap-anywhere [&>:first-child]:mt-0 [&>:last-child]:mb-0",
         className,
       )}
     >
-      {new Lexer({ gfm: true, breaks: true }).lex(text).map(block)}
+      {body ?? <p className="whitespace-pre-wrap">{content}</p>}
     </div>
   );
 });

@@ -28,6 +28,7 @@ export function useNeedsYou(filter: JobFilter = {}) {
   const changes = (open.data?.jobs ?? [])
     .filter(
       (j) =>
+        j.authority === "shift" &&
         may(j.projectId, "mergeChange") &&
         (j.change.checks !== "pending" || changeSummary(j.change)?.tone === "danger"),
     )

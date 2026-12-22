@@ -3,14 +3,16 @@ import { ChevronRight, Download, X } from "lucide-react";
 import { useDeferredValue, useId, useState } from "react";
 import { api, read, send } from "../lib/api.ts";
 import { fullTime } from "../lib/format.ts";
-import { queries } from "../lib/queries.ts";
+import { client, queries } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { Time } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
-import { Panel } from "../ui/form.tsx";
+import { Confirm, Dialog } from "../ui/dialog.tsx";
+import { FormDialog } from "../ui/form-dialog.tsx";
+import { Field, Panel, TextInput } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
-import { act } from "../ui/toast.tsx";
+import { act, toast } from "../ui/toast.tsx";
 import { More } from "../work/work.tsx";
 import { auditQuery, type AuditFilter } from "./audit-query.ts";
 import { SettingsActions } from "./settings.tsx";
@@ -62,6 +64,7 @@ export default function Audit() {
   return (
     <Panel>
       <SettingsActions>
+        {can("manageOrganization") && <Webhook />}
         <Button onClick={() => act(save)}>
           <Download aria-hidden />
           Export
@@ -198,5 +201,105 @@ export default function Audit() {
         </>
       )}
     </Panel>
+  );
+}
+
+function Webhook() {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>Webhook</Button>
+      {open && <WebhookSettings close={() => setOpen(false)} />}
+    </>
+  );
+}
+
+function WebhookSettings({ close }: { close: () => void }) {
+  const hook = useQuery({
+    queryKey: ["settings", "audit-webhook"],
+    queryFn: () => read(api.audit.webhook.$get()),
+    gcTime: 0,
+    staleTime: 0,
+  });
+  return hook.data ? (
+    <WebhookForm initial={hook.data.webhook?.url} close={close} />
+  ) : (
+    <Dialog open title="Audit webhook" onClose={close}>
+      {hook.error ? <Failed error={hook.error} retry={hook.refetch} /> : <RowsLoading rows={2} />}
+    </Dialog>
+  );
+}
+
+function WebhookForm({ initial, close }: { initial: string | undefined; close: () => void }) {
+  const [url, setUrl] = useState(initial ?? "");
+  const [secret, setSecret] = useState("");
+  const [removing, setRemoving] = useState(false);
+  async function saved(message: string) {
+    toast(message);
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ["audit"] }),
+      client.invalidateQueries({ queryKey: ["settings", "audit-webhook"] }),
+    ]);
+    close();
+  }
+  return (
+    <FormDialog
+      title="Audit webhook"
+      action="Save"
+      onClose={close}
+      run={async () => {
+        await api.audit.webhook.$put({ json: { url, secret } });
+        await saved("Audit webhook saved");
+      }}
+    >
+      <Field label="Delivery URL" hint="Shift sends each audit entry here.">
+        {(wiring) => (
+          <TextInput
+            wiring={wiring}
+            required
+            type="url"
+            pattern="https://.*"
+            placeholder="https://"
+            value={url}
+            maxLength={2048}
+            onChange={(e) => setUrl(e.target.value)}
+          />
+        )}
+      </Field>
+      <Field
+        label={initial ? "New signing secret" : "Signing secret"}
+        hint="At least 32 characters. Verify X-Shift-Signature with HMAC-SHA256."
+      >
+        {(wiring) => (
+          <TextInput
+            wiring={wiring}
+            required
+            type="password"
+            autoComplete="new-password"
+            minLength={32}
+            maxLength={4096}
+            value={secret}
+            onChange={(e) => setSecret(e.target.value)}
+          />
+        )}
+      </Field>
+      {initial && (
+        <Button variant="ghost" className="text-destructive!" onClick={() => setRemoving(true)}>
+          Remove webhook
+        </Button>
+      )}
+      <Confirm
+        open={removing}
+        onClose={() => setRemoving(false)}
+        title="Stop audit delivery?"
+        action="Remove webhook"
+        run={async () => {
+          await api.audit.webhook.$delete();
+          await saved("Audit webhook removed");
+        }}
+      >
+        The audit log stays in Shift.
+      </Confirm>
+    </FormDialog>
   );
 }

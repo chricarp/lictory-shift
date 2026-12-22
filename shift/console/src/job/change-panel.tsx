@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
+import { visibleText, webLink } from "../lib/format.ts";
 import { refreshJob } from "../lib/queries.ts";
 import { CopyButton } from "../ui/bits.tsx";
 import { Button } from "../ui/button.tsx";
@@ -19,7 +20,7 @@ import { ChangeChip } from "./change-chip.tsx";
 
 const checks = {
   none: { label: "No checks", icon: Minus, className: "text-muted-foreground" },
-  pending: { label: "Checks running", icon: Clock, className: "text-muted-foreground" },
+  pending: { label: "Checks pending", icon: Clock, className: "text-muted-foreground" },
   passed: { label: "Checks passed", icon: CircleCheck, className: "text-success" },
   failed: { label: "Checks failed", icon: CircleAlert, className: "text-destructive" },
 };
@@ -41,6 +42,7 @@ export function ChangePanel({ job }: { job: JobDetail }) {
   const headSha = change.headSha;
   const settled = change.state === "merged" || change.state === "closed";
   const mayMerge = job.steps.includes("merge");
+  const url = webLink(change.url);
   const approve = () =>
     act(
       () =>
@@ -51,9 +53,9 @@ export function ChangePanel({ job }: { job: JobDetail }) {
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
         <ChangeChip change={change} />
-        {change.url && (
+        {url && (
           <a
-            href={change.url}
+            href={url}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 rounded-sm font-medium hover:underline"
@@ -74,10 +76,13 @@ export function ChangePanel({ job }: { job: JobDetail }) {
       {change.branch && (
         <div className="-mt-1.5 flex items-center gap-1.5 text-muted-foreground">
           <GitBranch className="size-3.5 shrink-0" aria-hidden />
-          <span className="min-w-0 flex-1 truncate font-mono text-xs" title={change.branch}>
-            {change.branch}
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-xs"
+            title={visibleText(change.branch)}
+          >
+            {visibleText(change.branch)}
           </span>
-          <CopyButton text={change.branch} label="Copy branch" />
+          <CopyButton text={visibleText(change.branch)} label="Copy branch" />
         </div>
       )}
       {!settled && change.state !== "pushed" && (
@@ -98,7 +103,7 @@ export function ChangePanel({ job }: { job: JobDetail }) {
           <ul className="mt-1 space-y-1 text-muted-foreground">
             {change.blockers.map((b) => (
               <li key={b} className="break-words">
-                {b}
+                {visibleText(b)}
               </li>
             ))}
           </ul>
@@ -107,7 +112,7 @@ export function ChangePanel({ job }: { job: JobDetail }) {
       {change.problem && (
         <p className="flex gap-2 text-destructive">
           <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-          <span className="min-w-0 break-words">{change.problem}</span>
+          <span className="min-w-0 break-words">{visibleText(change.problem)}</span>
         </p>
       )}
       {mayMerge && headSha && (
@@ -121,7 +126,7 @@ export function ChangePanel({ job }: { job: JobDetail }) {
             <GitMerge aria-hidden />
             Merge
           </Button>
-          {change.review !== "approved" && (
+          {job.steps.includes("approve") && change.review !== "approved" && (
             <Button className="flex-1" onClick={approve}>
               Approve
             </Button>
@@ -129,7 +134,7 @@ export function ChangePanel({ job }: { job: JobDetail }) {
         </div>
       )}
       <Confirm
-        open={asking}
+        open={asking && mayMerge && !change.blockers.length}
         onClose={() => setAsking(false)}
         title={`Merge ${job.name}?`}
         action="Merge"

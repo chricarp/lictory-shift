@@ -12,8 +12,8 @@ import {
   RotateCw,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { api, read } from "../lib/api.ts";
-import { cost, count, duration, fullTime } from "../lib/format.ts";
+import { api, Failure, read } from "../lib/api.ts";
+import { visibleText, webLink, cost, count, duration, fullTime } from "../lib/format.ts";
 import { createJobLog } from "../lib/job-log.ts";
 import {
   attemptReasonLabel,
@@ -42,7 +42,7 @@ const route = getRouteApi("/jobs/$jobId");
 export function JobPage() {
   const { jobId } = route.useParams();
   const { data: job, error, refetch } = useQuery(queries.job(jobId));
-  if (!job)
+  if (!job || (error instanceof Failure && ["not_found", "forbidden"].includes(error.kind)))
     return error ? (
       <Page title="Job" back={<BackLink to="/" label="Back to work" />}>
         <Failed error={error} retry={refetch} />
@@ -81,7 +81,7 @@ function Job({ job }: { job: JobDetail }) {
   const live = job.endedAt === null && job.startedAt !== null;
   return (
     <Page
-      title={`${job.name} ${job.title}`}
+      title={`${job.name} ${visibleText(job.title)}`}
       scroll={false}
       back={<BackLink to="/" label="Back to work" />}
       heading={
@@ -89,8 +89,8 @@ function Job({ job }: { job: JobDetail }) {
           <span className="shrink-0 font-mono text-xs font-normal text-muted-foreground max-sm:hidden">
             {job.name}
           </span>
-          <span className="min-w-0 truncate" title={job.title}>
-            {job.title}
+          <span className="min-w-0 truncate" title={visibleText(job.title)}>
+            {visibleText(job.title)}
           </span>
         </span>
       }
@@ -98,7 +98,7 @@ function Job({ job }: { job: JobDetail }) {
         <>
           <Elapsed job={job} />
           <StateChip state={job.state} />
-          <JobMenu job={job} />
+          <JobMenu key={job.generation} job={job} />
           <IconButton label="Details" className="lg:hidden" onClick={() => setDetails(true)}>
             <PanelRight aria-hidden />
           </IconButton>
@@ -113,7 +113,7 @@ function Job({ job }: { job: JobDetail }) {
           >
             <ChangeChip change={job.change} />
             <span className="min-w-0 flex-1 truncate">
-              {job.change.blockers[0] ?? job.change.branch}
+              {job.change.blockers[0] ?? visibleText(job.change.branch ?? "")}
             </span>
             Details
           </button>
@@ -217,7 +217,7 @@ function JobMenu({ job }: { job: JobDetail }) {
         )}
       </Menu>
       <Confirm
-        open={asking}
+        open={asking && active}
         onClose={() => setAsking(false)}
         title={`Cancel ${job.name}?`}
         action="Cancel job"
@@ -248,7 +248,7 @@ function Details({ job }: { job: JobDetail }) {
   return (
     <>
       <Part title="Change">
-        <ChangePanel job={job} />
+        <ChangePanel key={`${job.change.headSha}:${job.change.blockers.length}`} job={job} />
       </Part>
       <Part title="Properties">
         {job.reason && <p className="mb-2 rounded-lg bg-muted px-3 py-2">{job.reason}</p>}
@@ -291,9 +291,9 @@ function Details({ job }: { job: JobDetail }) {
           </Fact>
           {job.source.kind !== "person" && (
             <Fact name="Source">
-              {job.source.url ? (
+              {webLink(job.source.url) ? (
                 <a
-                  href={job.source.url}
+                  href={webLink(job.source.url)!}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="truncate hover:underline"

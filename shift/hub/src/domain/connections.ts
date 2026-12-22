@@ -1,3 +1,4 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { hostConfig, type hostInput, type manifestInput } from "@lictory/shift-contracts/hosts";
 import { and, eq, ne } from "drizzle-orm";
 import type { z } from "zod";
@@ -172,6 +173,24 @@ export async function listRepositories(hub: Hub, p: Principal, id: string) {
   }
 }
 
+const signState = (hub: Hub, value: string) =>
+  createHmac("sha256", hub.config.SHIFT_SECRET)
+    .update("github:" + value)
+    .digest("base64url");
+function manifestState(hub: Hub, id: string, org: string, step: string) {
+  const value = [id, org, newSecret(step)].join(".");
+  return value + "." + signState(hub, value);
+}
+export function manifestOrganization(hub: Hub, state: string) {
+  const [id, org, nonce, signature, extra] = state.split(".");
+  if (id && org && nonce && signature && extra === undefined) {
+    const expected = Buffer.from(signState(hub, [id, org, nonce].join(".")));
+    const actual = Buffer.from(signature);
+    if (actual.length === expected.length && timingSafeEqual(actual, expected)) return org;
+  }
+  throw new ShiftError("invalid", "Start GitHub setup again.");
+}
+
 const pending = (by: string, state: string) => ({
   by,
   state: hash(state),
@@ -182,7 +201,7 @@ export function startManifest(hub: Hub, p: Principal, input: z.output<typeof man
   return write(hub, p.organizationId, async (w) => {
     const by = await admin(w, p);
     const id = newId("host");
-    const state = id + "." + newSecret("app");
+    const state = manifestState(hub, id, w.organizationId, "app");
     const hubUrl = hub.config.SHIFT_URL;
     await w.tx.insert(connection).values({
       id,
@@ -230,7 +249,7 @@ export async function finishManifest(
     verify(await locked(w, id));
     const org = w.organizationId;
     if (app) {
-      const next = id + "." + newSecret("install");
+      const next = manifestState(hub, id, org, "install");
       await w.tx
         .update(connection)
         .set({

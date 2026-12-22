@@ -34,7 +34,9 @@ export function changeSummary(
       if (change.review === "changes_requested")
         return { label: "Changes requested", tone: "danger", icon: CircleAlert };
       if (change.checks === "pending")
-        return { label: "Checks running", tone: "neutral", icon: Clock };
+        return { label: "Checks pending", tone: "neutral", icon: Clock };
+      if (change.problem) return { label: "Merge issue", tone: "attention", icon: GitPullRequest };
+      if (!change.headSha) return { label: "Blocked", tone: "attention", icon: GitPullRequest };
       if (!change.blockers.length)
         return { label: "Ready to merge", tone: "success", icon: CircleCheck };
       if (change.review === "none") return { label: "Needs review", tone: "attention", icon: Hand };

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { organization, send } from "../lib/api.ts";
+import { Failure, organization, send } from "../lib/api.ts";
 import { openLive, type LiveState } from "../lib/live.ts";
 import { applyLive, refetchAll } from "../lib/queries.ts";
 import { createStore } from "../lib/store.ts";
@@ -11,8 +11,16 @@ export function useConnection() {
   useEffect(() => {
     const start = () =>
       openLive({
-        open: (signal) =>
-          send("/api/v1/live", { signal, headers: { accept: "text/event-stream" } }),
+        open: async (signal) => {
+          try {
+            return await send("/api/v1/live", { signal, headers: { accept: "text/event-stream" } });
+          } catch (error) {
+            // Access was revoked while this page was open. Drop cached organization data.
+            if (error instanceof Failure && error.kind === "forbidden" && !signal.aborted)
+              location.reload();
+            throw error;
+          }
+        },
         onEvent: applyLive,
         onState: (state, missed) => {
           connection.set(state);

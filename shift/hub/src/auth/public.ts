@@ -1,8 +1,14 @@
 import { acceptInvitationInput, resetPasswordInput, setupInput } from "@lictory/shift-contracts";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Hub } from "../domain/core.ts";
-import { acceptInvitation, instance, resetPassword, setup } from "../domain/organizations.ts";
-import { body, done, router } from "../routes/kit.ts";
+import {
+  acceptInvitation,
+  instance,
+  invitationAvailable,
+  resetPassword,
+  setup,
+} from "../domain/organizations.ts";
+import { body, done, router, type Env } from "../routes/kit.ts";
 import { limited } from "./http.ts";
 import { beginSso, finishSso } from "./oidc.ts";
 
@@ -14,10 +20,31 @@ const cookieOptions = (hub: Hub) => ({
 });
 const flowName = (hub: Hub) => (cookieOptions(hub).secure ? "__Host-shift.oidc" : "shift.oidc");
 
+// Include failures before the handler, such as missing cookies or invalid query parameters.
+const browserFailure =
+  (location: string): import("hono").MiddlewareHandler<Env> =>
+  async (c, next) => {
+    await next();
+    if (
+      c.req.method === "GET" &&
+      c.res.status >= 400 &&
+      c.req.header("accept")?.includes("text/html")
+    )
+      c.res = c.redirect(location);
+  };
 export const publicIdentity = router()
+  .use("/sso/:id/*", browserFailure("/?error=sso"))
+  .use("/connections/github/*", browserFailure("/settings/code-hosts?error=github"))
   .get("/instance", async (c) => c.json(await instance(c.var.hub)))
   .post("/setup", limited("setup"), body(setupInput), async (c) =>
     c.json(await setup(c.var.hub, c.req.valid("json")), 201),
+  )
+  .post(
+    "/invitations/check",
+    limited("invitation-check"),
+    body(acceptInvitationInput.pick({ token: true })),
+    async (c) =>
+      c.json({ available: await invitationAvailable(c.var.hub, c.req.valid("json").token) }),
   )
   .post("/invitations/accept", limited("invitation"), body(acceptInvitationInput), async (c) => {
     const current = await c.var.auth.api.getSession({ headers: c.req.raw.headers });

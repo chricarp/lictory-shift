@@ -439,6 +439,24 @@ async function linkOrganization(hub: Hub, token: string) {
   return found.id;
 }
 
+export async function invitationAvailable(hub: Hub, token: string) {
+  const org = token.slice(0, token.lastIndexOf("."));
+  const [row] = await hub.db
+    .select({ createdBy: accessLink.createdBy, role: accessLink.role })
+    .from(accessLink)
+    .where(
+      and(
+        eq(accessLink.organizationId, org),
+        eq(accessLink.hash, hash(token)),
+        gt(accessLink.expiresAt, sql`now()`),
+        isNull(accessLink.membershipId),
+      ),
+    );
+  if (!row) return false;
+  const by = await loadPerson(hub.db, org, row.createdBy);
+  return !!by && can(by, "manageMembers") && (!ownerRole(row.role) || can(by, "manageOwners"));
+}
+
 async function consume(w: Write, token: string, reset: boolean) {
   await lockOrganization(w);
   const [row] = await w.tx

@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { ArrowRight, Boxes, Hand, ListPlus, Plus, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { visibleText } from "../lib/format.ts";
 import { useShortcuts } from "../lib/keys.ts";
 import { queries, useProjects, type JobFilter } from "../lib/queries.ts";
 import type { WorkSearch } from "../router.tsx";
@@ -48,7 +49,7 @@ export function Work() {
   });
 
   const filter: JobFilter = { ...(project && { projectId: project }), ...(mine && { mine }) };
-  const canStart = projects.list.some((p) => p.capabilities.includes("startJob"));
+  const canStart = projects.startable.some((p) => !project || p.id === project);
   const noProjects = projects.ready && !projects.list.length;
   const start = () => newJob.set(project ? { projectId: project } : {});
   return (
@@ -307,7 +308,7 @@ function RequestRow({ request }: { request: RequestView }) {
       <Hand className="mt-0.5 size-4 text-warning" aria-hidden />
       <div className="min-w-0 max-w-3xl">
         <div className="flex items-start gap-3">
-          <h3 className="min-w-0 flex-1 font-medium break-words">{request.title}</h3>
+          <h3 className="min-w-0 flex-1 font-medium break-words">{visibleText(request.title)}</h3>
           <Time at={request.createdAt} className="text-xs" />
         </div>
         <Link
@@ -317,7 +318,7 @@ function RequestRow({ request }: { request: RequestView }) {
           className="mt-0.5 mb-2.5 inline-flex max-w-full items-center gap-1.5 rounded-sm text-xs text-muted-foreground hover:text-foreground"
         >
           <span className="font-mono">{request.jobName}</span>
-          <span className="truncate">{request.jobTitle}</span>
+          <span className="truncate">{visibleText(request.jobTitle)}</span>
           <ArrowRight className="size-3 shrink-0" aria-hidden />
         </Link>
         <RequestAnswer request={request} />

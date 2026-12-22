@@ -36,7 +36,8 @@ async function failureOf(response: Response): Promise<Failure> {
 export async function send(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   const organizationId = organization.get();
-  if (organizationId) headers.set("x-shift-organization", organizationId);
+  if (organizationId && !headers.has("x-shift-organization"))
+    headers.set("x-shift-organization", organizationId);
   let response: Response;
   try {
     response = await fetch(input, { ...init, headers });

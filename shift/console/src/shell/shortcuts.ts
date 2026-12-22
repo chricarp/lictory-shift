@@ -1,4 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
+import { useProjects } from "../lib/queries.ts";
+import { useMe } from "../lib/session.ts";
 import { useShortcuts } from "../lib/keys.ts";
 import { createStore, storage } from "../lib/store.ts";
 import { newJob, palette } from "./new-job-state.ts";
@@ -19,16 +21,18 @@ export const shortcutList: readonly [string, string][] = [
 ];
 
 export function useGlobalShortcuts() {
+  const { startable } = useProjects();
+  const { can } = useMe();
   const navigate = useNavigate();
   const on = (run: () => void) => () => {
     if (letters.get()) run();
   };
   useShortcuts({
     "mod+k": () => palette.set((open) => !open),
-    n: on(() => newJob.set({})),
+    n: startable.length ? on(() => newJob.set({})) : undefined,
     "1": on(() => void navigate({ to: "/" })),
     "2": on(() => void navigate({ to: "/projects" })),
-    "3": on(() => void navigate({ to: "/fleet" })),
+    "3": can("readFleet") ? on(() => void navigate({ to: "/fleet" })) : undefined,
     "4": on(() => void navigate({ to: "/settings" })),
   });
 }

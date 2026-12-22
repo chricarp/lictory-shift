@@ -2,10 +2,11 @@ import { Link, Outlet, useNavigate, useParams } from "@tanstack/react-router";
 import { createContext, Suspense, use, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../lib/cn.ts";
+import { useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { Column, NotFound, Page, useTitle } from "../shell/page.tsx";
 import { Select } from "../ui/select.tsx";
-import { RowsLoading } from "../ui/states.tsx";
+import { Empty, RowsLoading } from "../ui/states.tsx";
 import { sections } from "./sections.ts";
 
 const Slot = createContext<HTMLElement | null>(null);
@@ -15,11 +16,20 @@ export function SettingsActions({ children }: { children: ReactNode }) {
   return slot && createPortal(children, slot);
 }
 
+function useSections() {
+  const { can } = useMe();
+  const projects = useProjects();
+  const starter =
+    can("manageProfiles") ||
+    can("createProject") ||
+    projects.list.some((p) => p.capabilities.includes("startJob"));
+  return sections.filter((s) => (!s.needs || can(s.needs)) && (s.id !== "profiles" || starter));
+}
+
 export function SettingsPage() {
   const navigate = useNavigate();
-  const { can } = useMe();
+  const visible = useSections();
   const { section } = useParams({ strict: false });
-  const visible = sections.filter((s) => !s.needs || can(s.needs));
   const current = section ?? visible[0]?.id;
   return (
     <Page title="Settings" scroll={false}>
@@ -31,7 +41,8 @@ export function SettingsPage() {
           <div className="md:hidden">
             <Select
               label="Section"
-              value={current ?? null}
+              placeholder="Choose a section"
+              value={visible.some((s) => s.id === current) ? (current ?? null) : null}
               onChange={(id) =>
                 void navigate({ to: "/settings/$section", params: { section: id } })
               }
@@ -79,12 +90,20 @@ export function SettingsPage() {
 }
 
 export function SettingsSection() {
-  const { can } = useMe();
+  const visible = useSections();
   const { section: id } = useParams({ strict: false });
   const section = id ? sections.find((s) => s.id === id) : sections[0];
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   useTitle(section && `${section.title} settings`);
-  if (!section || (section.needs && !can(section.needs))) return <NotFound />;
+  if (!section) return <NotFound />;
+  if (!visible.includes(section))
+    return (
+      <Empty title={`No access to ${section.title}`}>
+        {id === "profiles"
+          ? "Ask a project maintainer for permission to start jobs."
+          : "Ask an organization administrator for access."}
+      </Empty>
+    );
   const Content = section.page;
   return (
     <Column wide={section.wide ?? false}>

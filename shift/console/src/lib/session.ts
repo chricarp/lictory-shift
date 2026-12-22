@@ -3,21 +3,39 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { api, Failure, onSignedOut, organization, read, send } from "./api.ts";
 import { client } from "./queries.ts";
 
-const fetchMe = () => read(api.me.$get());
-export type Me = Awaited<ReturnType<typeof fetchMe>>;
+const current = (signal: AbortSignal) => read(api.me.$get({}, { init: { signal } }));
+export type Me = Awaited<ReturnType<typeof current>>;
+const fetchMe = async (signal: AbortSignal) => {
+  const me = await current(signal);
+  signal.throwIfAborted();
+  const previous = client.getQueryData<Me>(["me"]);
+  if (
+    previous &&
+    (previous.person.id !== me.person.id || previous.organization.id !== me.organization.id)
+  )
+    forget();
+  // Pin even the default membership. Its removal must never redirect writes to a different tenant.
+  organization.set(me.organization.id);
+  return me;
+};
+
 /** Who is signed in, in which organization, with which rights. Null: nobody. */
 export const meQuery = queryOptions({
   queryKey: ["me"],
-  queryFn: async (): Promise<Me | null> => {
+  queryFn: async ({ signal }): Promise<Me | null> => {
     try {
-      return await fetchMe();
+      return await fetchMe(signal);
     } catch (error) {
       if (!(error instanceof Failure)) throw error;
       if (error.kind === "unauthenticated") return null;
       // The organization this browser remembers may be one the person has left.
       if (error.kind !== "forbidden" || !organization.get()) throw error;
+      if (client.getQueryData(["me"])) {
+        location.reload();
+        throw error;
+      }
       organization.set(null);
-      return fetchMe();
+      return fetchMe(signal);
     }
   },
 });
@@ -73,7 +91,10 @@ export async function signOut(): Promise<void> {
   forget();
 }
 export async function switchOrganization(id: string): Promise<void> {
-  organization.set(id);
+  // Until the switch succeeds, every control still belongs to the organization on screen.
+  const next = await read(api.me.$get({}, { headers: { "x-shift-organization": id } }));
+  await client.cancelQueries({ queryKey: ["me"] });
   forget();
-  await client.fetchQuery({ ...meQuery, staleTime: 0 });
+  organization.set(next.organization.id);
+  client.setQueryData(meQuery.queryKey, next);
 }

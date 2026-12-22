@@ -76,14 +76,16 @@ export function Sidebar() {
           <span className="flex-1 text-left">Search</span>
           <Kbd keys="mod+K" />
         </button>
-        <IconButton
-          label="New job (N)"
-          variant="secondary"
-          className="size-8!"
-          onClick={() => newJob.set({})}
-        >
-          <Plus aria-hidden />
-        </IconButton>
+        {projects.startable.length > 0 && (
+          <IconButton
+            label="New job (N)"
+            variant="secondary"
+            className="size-8!"
+            onClick={() => newJob.set({})}
+          >
+            <Plus aria-hidden />
+          </IconButton>
+        )}
       </div>
       <nav aria-label="Main" className="space-y-0.5 px-2">
         {shown.map(({ to, label, icon: Icon }) => (

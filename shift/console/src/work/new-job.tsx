@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, messageOf, read } from "../lib/api.ts";
 import { client, queries, useProjects } from "../lib/queries.ts";
 import { harnessLabel } from "../lib/labels.ts";
+import { useMe } from "../lib/session.ts";
 import { storage } from "../lib/store.ts";
 import { newJob } from "../shell/new-job-state.ts";
 import { Kbd } from "../ui/bits.tsx";
@@ -14,7 +15,7 @@ import { Select } from "../ui/select.tsx";
 import { Problem } from "../ui/states.tsx";
 import { toast } from "../ui/toast.tsx";
 
-type Draft = { title: string; task: string };
+type Draft = { title: string; task: string; branch: string; projectId?: string };
 type Choices = {
   projectId: string | null;
   /** By project, because a profile or branch that fits one seldom fits another. */
@@ -22,9 +23,8 @@ type Choices = {
   priority: "urgent" | "normal" | "low";
   interactive: boolean;
 };
-const empty: Draft = { title: "", task: "" };
-const DRAFT = "job.draft";
-const CHOICES = "job.choices";
+const empty: Draft = { title: "", task: "", branch: "" };
+
 /** The first line says what the job is about, unless the person writes a title. */
 const titleFrom = (task: string) => {
   const line = task
@@ -37,33 +37,36 @@ const titleFrom = (task: string) => {
 
 export default function NewJob() {
   const navigate = useNavigate();
+  const { me } = useMe();
+  const key = `${me?.organization.id}.${me?.person.id}`;
+  const draftKey = "job.draft." + key;
+  const choicesKey = "job.choices." + key;
   const projects = useProjects();
   const { data: profiles } = useQuery(queries.profiles());
-  const startable = projects.list.filter(
-    (p) => p.capabilities.includes("startJob") && p.managedBy === "shift",
-  );
-  const [asked] = useState(() => newJob.get()?.projectId);
-  const [draft, setDraft] = useState(() => storage.read<Draft>(DRAFT, empty));
+  const { startable } = projects;
+  const [draft, setDraft] = useState(() => {
+    const saved = storage.read<Draft>(draftKey, empty);
+    const asked = newJob.get()?.projectId;
+    return asked && asked !== saved.projectId ? { ...saved, projectId: asked, branch: "" } : saved;
+  });
   const [choices, setChoices] = useState(() =>
-    storage.read<Choices>(CHOICES, {
+    storage.read<Choices>(choicesKey, {
       projectId: null,
       profiles: {},
       priority: "normal",
       interactive: false,
     }),
   );
-  const [picked, setPicked] = useState<string | null>(asked ?? null);
-  const [branch, setBranch] = useState("");
+  const { projectId: selected, branch } = draft;
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const task = useRef<HTMLTextAreaElement>(null);
   // One key per draft: a start whose answer was lost and is sent again never makes a second job.
   const attempt = useRef<{ body: string; key: string } | null>(null);
 
-  const project =
-    startable.find((p) => p.id === picked) ??
-    startable.find((p) => p.id === choices.projectId) ??
-    startable[0];
+  const project = selected
+    ? startable.find((p) => p.id === selected)
+    : (startable.find((p) => p.id === choices.projectId) ?? startable[0]);
   const usable = profiles?.filter((p) => !p.problem) ?? [];
   const remembered = project && choices.profiles[project.id];
   const profileId =
@@ -71,17 +74,23 @@ export default function NewJob() {
     usable.find((p) => p.id === project?.defaultProfileId)?.id ??
     (usable.length === 1 ? usable[0]!.id : null);
 
-  useEffect(() => storage.write(DRAFT, draft.title || draft.task ? draft : null), [draft]);
+  useEffect(
+    () => storage.write(draftKey, draft.title || draft.task ? draft : null),
+    [draft, draftKey],
+  );
+  const updateDraft = (patch: Partial<Draft>) =>
+    setDraft({ ...draft, ...(project && { projectId: project.id }), ...patch });
   const close = () => newJob.set(null);
   const choose = (patch: Partial<Choices>) => {
     const next = { ...choices, ...patch };
     setChoices(next);
-    storage.write(CHOICES, next);
+    storage.write(choicesKey, next);
   };
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     if (busy) return;
+    if (selected && !project) return setProblem("Choose a project for this draft.");
     if (!project) return setProblem("You cannot start jobs in any project.");
     if (!draft.task.trim()) {
       setProblem("Say what the agent should do.");
@@ -106,7 +115,7 @@ export default function NewJob() {
       const job = await read(
         api.jobs.$post({ json }, { headers: { "idempotency-key": attempt.current.key } }),
       );
-      storage.write(DRAFT, null);
+      storage.write(draftKey, null);
       choose({ projectId: project.id });
       client.setQueryData(queries.job(job.id).queryKey, job);
       void client.invalidateQueries({ queryKey: ["jobs"] });
@@ -119,11 +128,20 @@ export default function NewJob() {
     }
   };
   return (
-    <Dialog open onClose={close} title="New job" hideTitle width="max-w-2xl" initialFocus={task}>
+    <Dialog
+      open
+      onClose={() => {
+        if (!busy) close();
+      }}
+      title="New job"
+      hideTitle
+      width="max-w-2xl"
+      initialFocus={task}
+    >
       <form
         onSubmit={submit}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          if (!e.nativeEvent.isComposing && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             void submit();
           }
@@ -131,8 +149,9 @@ export default function NewJob() {
       >
         <div className="px-5 pt-4">
           <input
+            readOnly={busy}
             value={draft.title}
-            onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+            onChange={(e) => updateDraft({ title: e.target.value })}
             aria-label="Title, optional"
             placeholder={titleFrom(draft.task) || "Title"}
             maxLength={200}
@@ -140,8 +159,9 @@ export default function NewJob() {
           />
           <textarea
             ref={task}
+            readOnly={busy}
             value={draft.task}
-            onChange={(e) => setDraft({ ...draft, task: e.target.value })}
+            onChange={(e) => updateDraft({ task: e.target.value })}
             aria-label="Task"
             aria-invalid={problem && !draft.task.trim() ? true : undefined}
             placeholder="What should the agent do?"
@@ -151,12 +171,15 @@ export default function NewJob() {
         </div>
         <div className="flex flex-wrap items-center gap-1.5 px-4 pb-3">
           <Select
+            disabled={busy}
             look="pill"
             label="Project"
             placeholder="Project"
             icon={<Box aria-hidden />}
             value={project?.id ?? null}
-            onChange={(id) => setPicked(id)}
+            onChange={(id) => {
+              setDraft({ ...draft, projectId: id, branch: "" });
+            }}
             options={startable.map((p) => ({
               value: p.id,
               label: p.name,
@@ -165,6 +188,7 @@ export default function NewJob() {
             }))}
           />
           <Select
+            disabled={busy}
             look="pill"
             label="Agent profile"
             placeholder={profiles && !usable.length ? "No profile can run" : "Agent profile"}
@@ -192,7 +216,8 @@ export default function NewJob() {
             <span className="sr-only">Base branch</span>
             <input
               value={branch}
-              onChange={(e) => setBranch(e.target.value)}
+              readOnly={busy}
+              onChange={(e) => updateDraft({ branch: e.target.value })}
               placeholder={project?.repository.defaultBranch ?? "main"}
               spellCheck={false}
               autoCapitalize="off"
@@ -200,6 +225,7 @@ export default function NewJob() {
             />
           </label>
           <Select
+            disabled={busy}
             look="pill"
             label="Priority"
             value={choices.priority}
@@ -216,6 +242,7 @@ export default function NewJob() {
           />
           <Button
             size="sm"
+            disabled={busy}
             aria-pressed={choices.interactive}
             title="Stays open until you finish it"
             className="px-2.5! aria-pressed:bg-ink aria-pressed:text-ink-foreground"
@@ -226,7 +253,7 @@ export default function NewJob() {
           </Button>
         </div>
         <div className="flex items-center justify-end gap-2 border-t px-4 py-3">
-          <Button variant="ghost" onClick={close}>
+          <Button variant="ghost" disabled={busy} onClick={close}>
             Cancel
           </Button>
           <Button type="submit" variant="primary" busy={busy}>
