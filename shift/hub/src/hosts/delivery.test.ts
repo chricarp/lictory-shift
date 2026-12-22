@@ -4,8 +4,17 @@ import type { AddressInfo } from "node:net";
 import { projectPolicy, scheduleInput, type ProjectPolicy } from "@lictory/shift-contracts";
 import { and, eq, sql } from "drizzle-orm";
 import { afterEach, expect, test } from "vitest";
-import { member } from "../db/auth-schema.ts";
-import { change, evidence, job, outbox, project, schedule, webhookDelivery } from "../db/schema.ts";
+import { account, member } from "../db/auth-schema.ts";
+import {
+  breaker,
+  change,
+  evidence,
+  job,
+  outbox,
+  project,
+  schedule,
+  webhookDelivery,
+} from "../db/schema.ts";
 import { decideChange } from "../domain/changes.ts";
 import {
   finishManifest,
@@ -15,8 +24,9 @@ import {
   startManifest,
 } from "../domain/connections.ts";
 import { pollIssues } from "../domain/intake.ts";
-import { startJob } from "../domain/jobs.ts";
-import { claim, finished, released, started } from "../domain/leases.ts";
+import { readJob } from "../domain/views.ts";
+import { cancelJob, followUpJob, startJob } from "../domain/jobs.ts";
+import { claim, finished, readInputs, released, started } from "../domain/leases.ts";
 import { updateProject } from "../domain/projects.ts";
 import { nextRuns, runNow, runSchedules, saveSchedule } from "../domain/schedules.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
@@ -36,9 +46,23 @@ afterEach(() => {
     s.closeAllConnections();
   }
 });
+// Loopback fixtures follow https://docs.github.com/en/rest/actions/workflow-jobs,
+// https://docs.github.com/en/rest/checks/runs and https://docs.github.com/en/graphql/reference/pulls.
+// GitLab: https://docs.gitlab.com/api/merge_requests/ , https://docs.gitlab.com/api/merge_request_approvals/ ,
+// https://docs.gitlab.com/api/discussions/ , https://docs.gitlab.com/api/commits/ and https://docs.gitlab.com/api/jobs/ .
 async function fake() {
   const state = {
     head: A,
+    base: B,
+    conflict: false,
+    queue: false,
+    enqueued: "",
+    reject: 0,
+    thread: false,
+    mention: "",
+    trace: false,
+    status: [] as Record<string, string>[],
+    approvedAt: "",
     creates: 0,
     branch: "",
     lost: false,
@@ -107,7 +131,47 @@ async function fake() {
       res.writeHead(403, { "Retry-After": String(state.limited) });
       return res.end("{}");
     }
+    if (path === "/api/v4/projects/acme%2Fgroup%2Fdemo") return reply({ merge_method: "ff" });
     if (path.startsWith("/api/v4/projects/acme%2Fgroup%2Fdemo/")) {
+      if (path.endsWith("/12/discussions"))
+        return reply(
+          state.thread
+            ? [
+                {
+                  notes: [
+                    {
+                      id: 23,
+                      author: { id: 4, username: "sam" },
+                      body: "Review this",
+                      system: false,
+                      resolvable: true,
+                      resolved: false,
+                      position: {
+                        new_path: "regular",
+                        old_path: "sensitive",
+                        old_line: 1,
+                        new_line: null,
+                      },
+                    },
+                  ],
+                },
+              ]
+            : [],
+        );
+      if (path.endsWith("/12/approvals"))
+        return reply({
+          approved_by: state.approvedAt
+            ? [{ user: { id: 4, username: "sam" }, approved_at: state.approvedAt }]
+            : [],
+        });
+      if (path.endsWith("/12/versions"))
+        return reply([{ head_commit_sha: A, created_at: "2026-01-01T10:00:00Z" }]);
+      if (path.endsWith("/jobs/25/trace"))
+        return res.end("TOKEN=sensitive-value\nfailed assertion");
+      if (path.includes("/statuses/")) {
+        state.status.push(body);
+        return reply({}, 201);
+      }
       if (!req.headers["private-token"]) return reply({}, 401);
       if (path.endsWith("/merge_requests")) {
         if (req.method === "GET") return reply([]);
@@ -126,11 +190,14 @@ async function fake() {
           state: "opened",
           draft: false,
           changes_count: "1",
+          detailed_merge_status: state.conflict ? "conflict" : "mergeable",
           merge_commit_sha: null,
           squash_commit_sha: null,
         });
       if (path.endsWith("/12/diffs"))
-        return reply([{ old_path: "sensitive", new_path: "regular", diff: "-test" }]);
+        return reply([
+          { old_path: "sensitive", new_path: "regular", diff: "@@ -1 +0,0 @@\n-test" },
+        ]);
       if (path.endsWith("/12/reviewers"))
         return reply([{ user: { id: 4, username: "sam" }, state: state.lab.review }]);
       if (path.endsWith("/12/notes"))
@@ -182,7 +249,9 @@ async function fake() {
     const pr = {
       number: 1,
       head: { ref: state.branch, repo: { full_name: "acme/demo" }, sha: state.head },
-      base: { ref: "main" },
+      base: { ref: "main", sha: state.base },
+      node_id: "pr1",
+      mergeable: !state.conflict,
       html_url: baseUrl + "/pull/1",
       draft: false,
       state: state.merged || state.closedPull ? "closed" : "open",
@@ -192,6 +261,7 @@ async function fake() {
     };
     if (path === "/pulls" && req.method === "POST") {
       state.creates++;
+      state.closedPull = false;
       state.branch = body.head;
       if (state.lost) return res.destroy();
       return reply({ number: 1 });
@@ -199,7 +269,68 @@ async function fake() {
     if (path === "/pulls")
       return reply([...(state.earlier ? [state.earlier] : []), ...(state.creates ? [pr] : [])]);
     if (path === "/pulls/1") return reply(pr);
+
+    if (path.startsWith("/statuses/")) {
+      state.status.push(body);
+      return reply({}, 201);
+    }
+    if (path === "/check-runs/51/annotations")
+      return reply([{ path: "test.ts", start_line: 12, message: "Expected 42" }]);
+    if (path === "/actions/jobs/51/logs") {
+      res.writeHead(302, { Location: "/logs" });
+      return res.end();
+    }
+    if (path === "/logs")
+      return res.end(
+        "install".repeat(12000) +
+          "\nPASSWORD=sensitive-value\nassertion failed\n##[error]exit 1\n" +
+          "cleanup".repeat(1500),
+      );
+    if (path === "/pulls/1/comments")
+      return reply(
+        state.thread
+          ? [1, 2].map((id) => ({
+              id,
+              path: "src/a.ts",
+              line: id,
+              diff_hunk: "+let a=" + id,
+              body: "inline " + id,
+              user: { login: "sam", type: "User" },
+            }))
+          : [],
+      );
+    if (path === "/issues/1/comments")
+      return reply(
+        state.mention
+          ? [{ id: 44, body: state.mention, user: { login: "sam", type: "User" } }]
+          : [],
+      );
+    if (path === "/api/graphql" && body.query?.includes("reviewThreads"))
+      return reply({
+        data: {
+          repository: {
+            pullRequest: {
+              reviewThreads: {
+                nodes: [1, 2].map((id) => ({
+                  isResolved: id === 2,
+                  comments: { nodes: [{ databaseId: id }] },
+                })),
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      });
+    if (path === "/api/graphql" && body.query?.includes("isInMergeQueue"))
+      return reply({
+        data: { node: { isInMergeQueue: !!state.enqueued, isMergeQueueEnabled: state.queue } },
+      });
+    if (path === "/api/graphql" && body.query?.includes("enqueuePullRequest")) {
+      state.enqueued = body.variables.sha;
+      return reply({ data: { enqueuePullRequest: { mergeQueueEntry: { id: "queued" } } } });
+    }
     if (path === "/pulls/1/merge") {
+      if (state.reject) return reply({}, state.reject);
       state.merges.push(body);
       if (state.refuse) state.head = B;
       if (body.sha !== state.head) return reply({}, 409);
@@ -217,7 +348,13 @@ async function fake() {
                 conclusion: state.check,
                 head_sha: state.head,
                 html_url: baseUrl + "/ci",
-                output: { summary: "trace ".repeat(800) },
+                ...(state.trace
+                  ? {
+                      id: 51,
+                      app: { slug: "github-actions" },
+                      output: { summary: null, text: null },
+                    }
+                  : { output: { summary: "trace ".repeat(800) } }),
               },
             ]
           : [],
@@ -312,6 +449,7 @@ async function setup(policy: Partial<ProjectPolicy> = {}) {
       name: p.name,
       key: p.key,
       defaultProfileId: profileId,
+      setupCommand: "pnpm install --frozen-lockfile",
       repository: {
         connectionId: connection.id,
         fullName: "acme/demo",
@@ -324,12 +462,14 @@ async function setup(policy: Partial<ProjectPolicy> = {}) {
   const start = async () => {
     const a = (await claim(hub, node))!;
     await started(hub, node, a.attemptId, { leaseToken: a.leaseToken, baseSha: B });
+    if (a.inputCursor) await readInputs(hub, node, a.attemptId, a.leaseToken, a.inputCursor);
     return a;
   };
   const finish = async (
     a: Awaited<ReturnType<typeof start>>,
     summary = "Checked.",
     pushed = false,
+    publication?: "updated" | "unchanged",
   ) =>
     finished(hub, node, a.attemptId, {
       leaseToken: a.leaseToken,
@@ -338,7 +478,10 @@ async function setup(policy: Partial<ProjectPolicy> = {}) {
       summary,
       lastSeq: 0,
       usage: null,
-      pushed: pushed ? { branch: a.repository.branch, headSha: state.head, files: [] } : null,
+      publication,
+      pushed: pushed
+        ? { branch: a.repository.branch, headSha: state.head, files: ["src/a.ts"] }
+        : null,
     });
   const release = (a: Awaited<ReturnType<typeof start>>) =>
     released(hub, node, a.attemptId, { leaseToken: a.leaseToken, reason: "Gone.", lastSeq: 0 });
@@ -460,7 +603,7 @@ test.each([
     await expect(t.effect("change.merge")).rejects.toMatchObject({ kind: "unavailable" });
   }
   await t.effect("change.merge");
-  const success = which === "ok" || which === "lost receipt";
+  const success = which === "ok" || which === "lost receipt" || which === "revocation";
   expect((await t.current()).state).toBe(success ? "merged" : "open");
   if (!success) expect((await t.current()).problem).toBeTruthy();
   expect(t.state.merges).toEqual(
@@ -661,6 +804,9 @@ test("manifest binds both callbacks, signs a JWT and narrows GitHub tokens by re
   };
   for (const purpose of ["read", "publish"] as const)
     expect((await gitCredential(hub, p, purpose))?.expiresAt).toBeTruthy();
+  await gitCredential(hub, p, "read");
+  expect(init.manifest.hook_attributes).toBeUndefined();
+  expect(init.manifest.default_permissions).toMatchObject({ actions: "read", statuses: "write" });
   const [h, b, s] = t.state.jwt.split(".");
   expect(
     verify("RSA-SHA256", Buffer.from(h + "." + b), keys.publicKey, Buffer.from(s!, "base64url")),
@@ -734,8 +880,24 @@ test("GitLab handles nested namespaces, both sides of renames, and SHA-condition
   expect(await host.editors(9, labeled!.at)).toEqual(["8"]);
   t.state.lab.labeler = "project_3_bot_a1b2";
   expect(await host.labeler(9, "ready")).toBeNull();
+  t.state.lab.review = "approved";
+  t.state.approvedAt = "2025-12-01T10:00:00Z";
+  expect((await host.reviews(number, A))[0]?.conclusion).toBe("neutral");
+  t.state.approvedAt = "2026-01-02T10:00:00Z";
+  t.state.thread = true;
+  const reviews = await host.reviews(number, A);
+  expect(reviews[0]?.conclusion).toBe("success");
+  expect(reviews[1]?.detail).toContain("-test");
+  t.state.lab.statuses = [{ id: 25, name: "unit", sha: A, status: "failed" }];
+  const check = (await host.checks(A))[1]!;
+  expect(check.detail).toContain("failed assertion");
+  expect(check.detail).not.toContain("sensitive-value");
+  await host.status(A, false, t.baseUrl);
+  expect(t.state.status[0]).toMatchObject({ name: "Lictory Shift", state: "failed" });
   await host.merge(number, A, "squash");
   expect(t.state.merges).toEqual([{ sha: A, squash: true }]);
+  await host.merge(number, A, "rebase");
+  expect(t.state.merges[1]).toEqual({ sha: A, squash: false });
 });
 test("GitLab accepts signed raw deliveries only and rejects stale timestamps", async () => {
   const t = await setup();
@@ -934,7 +1096,7 @@ test("work finished after its pull was merged is reported, not refused", async (
   expect((await jobRow(t)).state).toBe("completed");
   expect(await t.current()).toMatchObject({ state: "merged", problem: expect.any(String) });
 });
-test("a passing hiccup after an earlier refusal does not stop Autopilot on a new commit", async () => {
+test("Autopilot needs a person for an outside head even after the host recovers", async () => {
   const t = await setup({ autonomy: "autopilot", requireHumanReview: false });
   await t.push();
   await t.sync();
@@ -948,6 +1110,17 @@ test("a passing hiccup after an earlier refusal does not stop Autopilot on a new
   await expect(t.sync()).rejects.toThrow();
   t.state.reviews = null;
   t.state.check = "success";
+  await t.sync();
+  expect(await t.current()).toMatchObject({
+    state: "open",
+    publishedHeadSha: A,
+    headSha: t.state.head,
+  });
+  await followUpJob(hub, t.owner, t.id, "Run the tests on that commit");
+  await t.finish(await t.start(), "Tests passed", true, "unchanged");
+  await t.sync();
+  expect(await t.current()).toMatchObject({ state: "open", publishedHeadSha: A });
+  await decideChange(hub, t.owner, t.id, t.state.head, "approve");
   await t.sync();
   expect((await t.current()).state).toBe("merging");
 });
@@ -995,6 +1168,15 @@ test("intake that cannot read the host says so on its connection until it can", 
   await pollIssues(hub, t.org, t.p.id).catch(() => {});
   expect(await problem()).toBeTruthy();
   t.state.limited = 0;
+  const before = t.state.requests;
+  await expect(pollIssues(hub, t.org, t.p.id)).rejects.toMatchObject({ status: 429 });
+  await t.push();
+  await expect(t.sync()).rejects.toMatchObject({ status: 429 });
+  expect(t.state.requests).toBe(before);
+  await hub.db
+    .update(breaker)
+    .set({ until: new Date(0) })
+    .where(and(eq(breaker.organizationId, t.org), eq(breaker.key, t.connection.id)));
   await pollIssues(hub, t.org, t.p.id);
   expect(await problem()).toBeNull();
 });
@@ -1013,7 +1195,12 @@ test("a review that no machine could finish is reported", async () => {
 });
 
 test("a failed check on the last page and one of the same name from another app both block", async () => {
-  const t = await setup({ autonomy: "autopilot", requireHumanReview: false, maxFollowUps: 0 });
+  const t = await setup({
+    autonomy: "autopilot",
+    requireHumanReview: false,
+    maxFollowUps: 0,
+    requiredChecks: ["build", "last"],
+  });
   await t.push();
   const passed = ["a", "b"].map((context) => ({ context, state: "success", sha: A }));
   for (const context of ["last", "build"]) {
@@ -1021,7 +1208,292 @@ test("a failed check on the last page and one of the same name from another app 
     await t.sync();
     expect((await t.current()).state).toBe("open");
   }
-  t.state.statuses = passed;
+  t.state.statuses = [...passed, { context: "last", state: "success", sha: A }];
   await t.sync();
   expect((await t.current()).state).toBe("merging");
+});
+
+test("the view and the command discount a former maintainer and forbid self-approval", async () => {
+  const t = await setup();
+  const other = await addMember(hub, t.org, "admin");
+  await t.push();
+  await t.sync();
+  const view = async () => (await readJob(hub, t.owner, t.id)).change;
+  expect((await view()).decisions).not.toContain("approve");
+  await expect(decideChange(hub, t.owner, t.id, A, "approve")).rejects.toMatchObject({
+    kind: "conflict",
+  });
+  await decideChange(hub, other, t.id, A, "approve");
+  expect((await view()).decisions).toContain("merge");
+  await decideChange(hub, other, t.id, A, "withdraw-approval");
+  expect((await view()).decisions).not.toContain("merge");
+  await decideChange(hub, other, t.id, A, "approve");
+  await hub.db
+    .update(member)
+    .set({ role: "member" })
+    .where(and(eq(member.organizationId, t.org), eq(member.userId, other.userId)));
+  expect(await view()).toMatchObject({
+    review: "none",
+    warnings: [expect.any(String)],
+    decisions: ["approve"],
+  });
+  await expect(decideChange(hub, t.owner, t.id, A, "merge")).rejects.toMatchObject({
+    kind: "conflict",
+  });
+});
+test("steering disqualifies an approver but a canceled run leaves a proven head mergeable", async () => {
+  const t = await setup();
+  const other = await addMember(hub, t.org, "admin");
+  await t.push();
+  await t.sync();
+  await decideChange(hub, other, t.id, A, "approve");
+  await followUpJob(hub, other, t.id, "Try a different approach");
+  await cancelJob(hub, other, t.id);
+  await expect(decideChange(hub, other, t.id, A, "merge")).rejects.toMatchObject({
+    kind: "conflict",
+  });
+  const third = await addMember(hub, t.org, "admin");
+  await decideChange(hub, third, t.id, A, "approve");
+  await decideChange(hub, t.owner, t.id, A, "merge");
+  await t.effect("change.merge");
+  expect((await t.current()).state).toBe("merged");
+});
+test("a rerun supersedes the first review and accepts one fenced verdict for exactly this SHA", async () => {
+  const t = await setup();
+  await t.configure({ reviewProfileId: t.profileId, requireHumanReview: false });
+  await t.push();
+  await t.sync();
+  const first = await t.start();
+  expect(first.job.reviewHeadSha).toBe(A);
+  expect(first.repository.setupCommand).toBe("pnpm install --frozen-lockfile");
+  await decideChange(hub, t.owner, t.id, A, "rerun-review");
+  const next = await t.start();
+  expect(next.job.id).not.toEqual(first.job.id);
+  await t.finish(first, JSON.stringify({ headSha: A, verdict: "approve", summary: "Too late" }));
+  expect((await readJob(hub, t.owner, first.job.id)).state).toBe("canceled");
+  expect((await readJob(hub, t.owner, t.id)).change.decisions).not.toContain("merge");
+  await t.finish(
+    next,
+    "```json\n" + JSON.stringify({ headSha: A, verdict: "approve", summary: "Checked" }) + "\n```",
+  );
+  await t.effect("job.finished");
+  expect((await readJob(hub, t.owner, t.id)).change.decisions).toContain("merge");
+  t.state.head = B;
+  await t.sync();
+  expect((await readJob(hub, t.owner, t.id)).change.decisions).not.toContain("merge");
+  await decideChange(hub, t.owner, t.id, B, "override-review", "Verified the new head by hand");
+  await t.sync();
+  expect((await readJob(hub, t.owner, t.id)).change.decisions).toContain("merge");
+});
+
+test("annotations and the failed step survive null summaries and cleanup, secrets do not", async () => {
+  const t = await setup({ autonomy: "build" });
+  t.state.check = "failure";
+  t.state.trace = true;
+  await t.push();
+  await t.sync();
+  const detail = (await readJob(hub, t.owner, t.id)).change.evidence![0]!.detail!;
+  expect(detail).toContain("test.ts:12");
+  expect(detail).toContain("assertion failed");
+  expect(detail).not.toContain("sensitive-value");
+  expect(detail.length).toBeLessThan(9000);
+  const a = await t.start();
+  expect(a.job.prompt).toContain("assertion failed");
+  expect(a.job.prompt).not.toContain("sensitive-value");
+});
+test("writer feedback includes the review, unresolved code and mention, never a stranger's ping", async () => {
+  const t = await setup({ autonomy: "build" });
+  t.state.reviews = [
+    review("sam", "CHANGES_REQUESTED", A, { body: "Fix the math" }),
+    review("sam", "COMMENTED", A, { id: 20, body: "Test the boundary" }),
+  ];
+  t.state.thread = true;
+  t.state.mention = "@shift fix it";
+  await t.push();
+  await t.sync();
+  expect((await jobRow(t)).followUps).toBe(0);
+  t.state.write = true;
+  await t.sync();
+  const a = await t.start();
+  for (const text of [
+    "Fix the math",
+    "Test the boundary",
+    "src/a.ts:1",
+    "+let a=1",
+    "inline 1",
+    "@shift fix it",
+  ])
+    expect(a.job.prompt).toContain(text);
+  expect(a.job.prompt).not.toContain("inline 2");
+});
+test.each(["cancelled", "stale"])(
+  "an optional failure and a %s required check spend no follow-up",
+  async (state) => {
+    const t = await setup({ autonomy: "build", requireHumanReview: false });
+    t.state.statuses = [{ context: "lint", state: "failure", sha: A }];
+    t.state.check = state;
+    await t.push();
+    await t.sync();
+    expect((await jobRow(t)).followUps).toBe(0);
+    expect((await readJob(hub, t.owner, t.id)).change).toMatchObject({
+      checks: "pending",
+      warnings: [expect.any(String)],
+    });
+    t.state.check = "success";
+    await t.sync();
+    expect((await readJob(hub, t.owner, t.id)).change.decisions).toContain("merge");
+    t.state.statuses.push({ context: "Lictory Shift", state: "success", sha: A });
+    await t.sync();
+    expect(t.state.status.map((s) => s.state)).toEqual(["failure", "success"]);
+    expect(
+      (await readJob(hub, t.owner, t.id)).change.evidence?.some((e) => e.name === "Lictory Shift"),
+    ).toBe(false);
+  },
+);
+test.each(["conflict", "moved"])(
+  "a %s base goes back to the agent within the limit",
+  async (reason) => {
+    const t = await setup({ autonomy: "build" });
+    await t.push();
+    await t.sync();
+    if (reason === "conflict") t.state.conflict = true;
+    else t.state.base = "d".repeat(40);
+    await t.sync();
+    expect((await t.current()).mergeIssue).toContain("main");
+    const a = await t.start();
+    expect(a.job.prompt).toContain("origin/main");
+  },
+);
+test.each([405, 409, 422])(
+  "the outbox retries a transient %i with a fresh check of the order",
+  async (status) => {
+    const t = await setup({ autonomy: "autopilot", requireHumanReview: false });
+    await t.push();
+    await t.sync();
+    t.state.reject = status;
+    await expect(t.effect("change.merge")).rejects.toMatchObject({ status });
+    expect((await t.current()).state).toBe("merging");
+    t.state.reject = 0;
+    await t.effect("change.merge");
+    expect((await t.current()).state).toBe("merged");
+  },
+);
+test("a required merge queue receives the proven head and polling confirms the merge", async () => {
+  const t = await setup({ autonomy: "autopilot", requireHumanReview: false });
+  t.state.queue = true;
+  await t.push();
+  await t.sync();
+  await t.effect("change.merge");
+  expect(t.state.enqueued).toBe(A);
+  expect((await t.current()).state).toBe("merging");
+  t.state.merged = true;
+  await t.sync();
+  expect((await t.current()).state).toBe("merged");
+  expect(t.state.merges).toHaveLength(0);
+});
+
+test("a dequeued change goes back to review without another merge attempt", async () => {
+  const t = await setup({ requireHumanReview: false });
+  t.state.queue = true;
+  await t.push();
+  await t.sync();
+  await decideChange(hub, t.owner, t.id, A, "merge");
+  await t.effect("change.merge");
+  expect(t.state.enqueued).toBe(A);
+  t.state.enqueued = "";
+  await t.sync();
+  expect(await t.current()).toMatchObject({
+    state: "open",
+    queuedHeadSha: null,
+    mergeIntent: null,
+    problem: expect.any(String),
+  });
+  expect(t.state.merges).toHaveLength(0);
+});
+
+test("host approvals match stable account ids and respect independent review", async () => {
+  const t = await setup();
+  const other = await addMember(hub, t.org, "admin");
+  t.state.write = true;
+  const vote = (id: number) =>
+    review("sam", "APPROVED", A, { user: { type: "User", id, login: "sam" } });
+  await t.push();
+  for (const [id, person] of [
+    [45, t.owner],
+    [46, other],
+  ] as const) {
+    await hub.db.insert(account).values({
+      id: randomUUID(),
+      accountId: String(id),
+      userId: person.userId,
+      providerId: t.baseUrl,
+    });
+    t.state.reviews = [vote(id)];
+    await t.sync();
+    const c = (await readJob(hub, t.owner, t.id)).change;
+    expect(c.review).toBe(person === other ? "approved" : "none");
+    expect(c.evidence?.find((e) => e.kind === "review")?.userId).toBe(person.userId);
+  }
+  await hub.db
+    .delete(member)
+    .where(and(eq(member.organizationId, t.org), eq(member.userId, other.userId)));
+  await t.sync();
+  expect((await readJob(hub, t.owner, t.id)).change.review).toBe("none");
+});
+test("new work on a closed pull gets a new pull even when the host moved its closed ref", async () => {
+  const t = await setup();
+  await t.push();
+  await t.sync();
+  t.state.closedPull = true;
+  await t.sync();
+  await followUpJob(hub, t.owner, t.id, "Add the new test");
+  const a = await t.start();
+  t.state.head = B;
+  await t.finish(a, "Added", true);
+  await t.sync();
+  await t.sync();
+  expect((await t.current()).state).toBe("open");
+  expect(t.state.creates).toBe(2);
+});
+test("a manual send-back gives the next head a fresh allowance", async () => {
+  const t = await setup({ autonomy: "build", maxFollowUps: 1 });
+  t.state.check = "failure";
+  await t.push();
+  await t.sync();
+  await t.finish(await t.start());
+  expect((await jobRow(t)).followUps).toBe(1);
+  await followUpJob(hub, t.owner, t.id, "Try this patch");
+  expect((await jobRow(t)).followUps).toBe(0);
+  t.state.head = B;
+  await t.finish(await t.start(), "Added", true);
+  await t.sync();
+  expect((await jobRow(t)).followUps).toBe(1);
+});
+test("a webhook narrows the poll by repository and pull number", async () => {
+  const t = await setup();
+  await t.push();
+  await t.sync();
+  for (const [repo, number, count] of [
+    ["different/project", 1, 0],
+    ["acme/demo", 2, 0],
+    ["acme/demo", 1, 1],
+  ] as const) {
+    const payload = JSON.stringify({ repository: { full_name: repo }, pull_request: { number } });
+    const response = await app.request(t.connection.webhookUrl, {
+      method: "POST",
+      body: payload,
+      headers: {
+        "X-GitHub-Delivery": randomUUID(),
+        "X-Hub-Signature-256":
+          "sha256=" + createHmac("sha256", t.webhookSecret).update(payload).digest("hex"),
+      },
+    });
+    expect(response.status).toBe(202);
+    await t.effect("host.poll");
+    const rows = await hub.db
+      .select()
+      .from(outbox)
+      .where(and(eq(outbox.organizationId, t.org), eq(outbox.kind, "change.refresh")));
+    expect(rows).toHaveLength(count);
+  }
 });

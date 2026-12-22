@@ -9,6 +9,7 @@ export type Evidence = {
   name: string;
   conclusion: "pending" | "success" | "failure" | "neutral";
   userId: string | null;
+  tolerated?: boolean;
   at: Date;
 };
 export type GateInput = {
@@ -22,6 +23,8 @@ export type Gates = {
   checks: "none" | "pending" | "passed" | "failed";
   review: "none" | "approved" | "changes_requested";
   failedChecks: string[];
+  missingChecks: string[];
+  warnings: string[];
   /** Empty: a person may merge. */
   blockers: string[];
   /** Empty: Autopilot may merge by itself. Always contains `blockers`. */
@@ -75,14 +78,17 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
   const of = (...kinds: Evidence["kind"][]) =>
     [...newest.values()].filter((e) => kinds.includes(e.kind));
 
-  const checks = of("check");
+  const required = (e: Evidence) =>
+    policy.requiredChecks.length ? policy.requiredChecks.includes(e.name) : !e.tolerated;
+  const checks = of("check").filter(required);
+  const warnings = of("check")
+    .filter((e) => !required(e) && e.conclusion !== "success")
+    .map((e) => `Optional check ${e.name}: ${e.conclusion}.`);
   const missing = policy.requiredChecks.filter((name) => !checks.some((c) => c.name === name));
   const failedChecks = checks.filter((c) => c.conclusion === "failure").map((c) => c.name);
   const pending = checks.some((c) => c.conclusion === "pending") || missing.length > 0;
   // A required check that was skipped or ended neutral proved nothing.
-  const unproven = checks
-    .filter((c) => policy.requiredChecks.includes(c.name) && c.conclusion === "neutral")
-    .map((c) => c.name);
+  const unproven = checks.filter((c) => c.conclusion === "neutral").map((c) => c.name);
 
   const people = of("review", "approval");
   const objections = people.filter((r) => r.conclusion === "failure");
@@ -96,7 +102,7 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
   if (failedChecks.length) blockers.push(`Failed: ${failedChecks.join(", ")}.`);
   if (missing.length) blockers.push(`Not reported yet: ${missing.join(", ")}.`);
   else if (pending) blockers.push("Checks are still running.");
-  if (unproven.length) blockers.push(`Skipped but required: ${unproven.join(", ")}.`);
+  if (unproven.length) blockers.push(`Not proved: ${unproven.join(", ")}.`);
   if (objections.length)
     blockers.push(`Changes requested by ${objections.map((r) => r.name).join(", ")}.`);
   if (waiting.length)
@@ -108,7 +114,9 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
     blockers.push(
       agent?.conclusion === "failure"
         ? "The reviewing agent asks for changes."
-        : "Waiting for the reviewing agent.",
+        : agent?.conclusion === "neutral"
+          ? "No valid verdict. Run the review again or override it with a reason."
+          : "Waiting for the reviewing agent.",
     );
 
   const autopilotBlockers = [...blockers];
@@ -131,6 +139,8 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
     review:
       objections.length || waiting.length ? "changes_requested" : approved ? "approved" : "none",
     failedChecks,
+    missingChecks: missing,
+    warnings,
     blockers,
     autopilotBlockers,
   };

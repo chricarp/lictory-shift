@@ -6,6 +6,7 @@ import {
   applyObservation,
   locked,
   refuse,
+  readiness,
   reviewFinished,
   updateChange,
   type Context,
@@ -15,7 +16,7 @@ import {
 import { databaseNow, newId, ShiftError, write, type Hub } from "../domain/core.ts";
 import { intakeEffects } from "../domain/intake.ts";
 import type { Effects } from "../worker/outbox.ts";
-import { codeHost } from "./credentials.ts";
+import { codeHost, pauseHost } from "./credentials.ts";
 import { deleteCheckpoints } from "./git.ts";
 import { HostError } from "./http.ts";
 import type { Host } from "./port.ts";
@@ -31,7 +32,7 @@ async function snapshot(host: Host, { p, j }: Context, number: number): Promise<
   ]);
   const reviews = await host.reviews(number, headSha);
   const latest = await read();
-  if (latest.headSha !== headSha || latest.state !== pull.state)
+  if (latest.headSha !== headSha || latest.state !== pull.state || latest.baseSha !== pull.baseSha)
     throw new ShiftError("conflict", "The pull request changed during refresh. Check it again.");
   return { pull: latest, proof: [...checks, ...reviews], ...comparison };
 }
@@ -56,7 +57,9 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
       !p.connectionId ||
       p.lictoryConnectionId ||
       !c.headSha ||
-      !changeMachine.allows(c.state, "merged")
+      !changeMachine.allows(c.state, "merged") ||
+      // Taken back before there was a pull request: it would be an empty one.
+      (!c.number && !c.files.length)
     )
       return;
     if (order && c.mergeIntent !== order.intent) return;
@@ -95,7 +98,7 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
         summary,
         "[View job and commands](" + hub.config.SHIFT_URL + "/jobs/" + id + ")",
       ].join("\n\n");
-      number = await host.findOrCreate(j.branch, j.baseBranch, title, body, c.headSha!);
+      number = await host.findOrCreate(j.branch, j.baseBranch, title, body, c.headSha!, !!c.url);
       // Keep the receipt even when the subsequent checks or review API is unavailable.
       const numberFound = number;
       await write(hub, org, async (w) => {
@@ -141,17 +144,60 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
         return applyObservation(w, current, data, merge);
       });
     const data = await snapshot(host, ctx, number);
-    if (!(await save(data, order)) || !order) return;
-    await host.merge(number, order.headSha, p.policy.mergeMethod);
+    if (c.queuedHeadSha && data.pull.state === "open" && host.inQueue)
+      data.dequeued = !(await host.inQueue());
+    const permitted = await save(data, order);
+    if (data.pull.state !== "open") return;
+    const status = await write(hub, org, async (w) => {
+      const current = await locked(w, id);
+      if (
+        current.c.hostLease !== lease ||
+        current.c.headSha !== data.pull.headSha ||
+        !current.c.observedAt ||
+        current.c.hostLeaseUntil! <= (await databaseNow(w.tx))
+      )
+        return null;
+      const gate = await readiness(w, current);
+      return !gate.blockers.length;
+    });
+    if (status === null) throw new ShiftError("conflict", "Refresh expired. Retry the change.");
+    await host.status(data.pull.headSha, status, hub.config.SHIFT_URL + "/jobs/" + id);
+    if (!permitted || !order) return;
+    // Publishing the status was another network hop. Fence the intent and authority once more.
+    if (!(await save(data, order))) return;
+    let result;
+    try {
+      result = await host.merge(number, order.headSha, p.policy.mergeMethod);
+    } catch (error) {
+      if (error instanceof HostError && [405, 409, 422].includes(error.status)) {
+        const fresh = await snapshot(host, ctx, number);
+        if (!(await save(fresh, order))) return;
+      }
+      throw error;
+    }
+    if (result === "queued") {
+      await write(hub, org, async (w) => {
+        const current = await locked(w, id);
+        if (current.c.hostLease === lease && current.c.mergeIntent === order.intent)
+          await updateChange(w, id, {
+            queuedHeadSha: order.headSha,
+            problem: "Waiting in the host merge queue.",
+          });
+      });
+      return;
+    }
     const receipt = await host.read(number, j.branch, j.baseBranch);
     if (receipt.state !== "merged") throw new HostError(405);
     await save({ pull: receipt, proof: [], files: [], diff: null });
   } catch (error) {
     const failure = safe(error);
     if (error instanceof HostError) pause = error.retryAfter;
+    if (pause) await pauseHost(hub, org, p.connectionId!, error);
     const retry =
-      !(error instanceof HostError && [401, 403, 404, 405, 409, 422].includes(error.status)) &&
-      failure.kind !== "invalid";
+      !(
+        error instanceof HostError &&
+        (order ? [401, 403, 404] : [401, 403, 404, 405, 409, 422]).includes(error.status)
+      ) && failure.kind !== "invalid";
     await write(hub, org, async (w) => {
       const { c: current } = await locked(w, id);
       if (current.hostLease !== lease || current.headSha !== c.headSha) return;
@@ -171,13 +217,25 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
 
 export async function pollHosts(
   hub: Hub,
-  scope?: { org: string; connectionId: string; delivery: string },
+  scope?: { org: string; connectionId: string; delivery: string; hint?: Record<string, unknown> },
 ) {
   const orgs = scope
     ? [{ id: scope.org }]
     : await hub.db.select({ id: organization.id }).from(organization);
   for (const { id: org } of orgs)
     await write(hub, org, async (w) => {
+      const hint = scope?.hint;
+      if (!scope)
+        await w.tx
+          .delete(outbox)
+          .where(
+            and(
+              eq(outbox.organizationId, org),
+              inArray(outbox.kind, ["host.poll", "issue.poll", "change.refresh"]),
+              inArray(outbox.state, ["done", "failed"]),
+              lt(outbox.createdAt, sql`now()-interval '1 day'`),
+            ),
+          );
       const bucket = scope?.delivery ?? Math.floor((await databaseNow(w.tx)).getTime() / 120000);
       const targets = await w.tx
         .select()
@@ -186,6 +244,7 @@ export async function pollHosts(
           and(
             eq(project.organizationId, org),
             isNull(project.lictoryConnectionId),
+            typeof hint?.repo === "string" ? eq(project.repository, hint.repo) : undefined,
             isNull(project.archivedAt),
             scope ? eq(project.connectionId, scope.connectionId) : isNotNull(project.connectionId),
           ),
@@ -223,6 +282,9 @@ export async function pollHosts(
         const quiet = !scope && heard.has(p.connectionId!);
         const round = quiet ? "quarter" + Math.floor(Number(bucket) / 8) : bucket;
         if (
+          !hint?.number &&
+          !hint?.head &&
+          !hint?.branch &&
           !waiting.has(p.id) &&
           (p.policy.intake.labels.length ||
             (
@@ -241,6 +303,7 @@ export async function pollHosts(
             ).length)
         )
           await w.enqueue("issue.poll", "issues:" + p.id + ":" + round, { projectId: p.id });
+        if (hint?.issues) continue;
         const rows = await w.tx
           .select({ id: change.jobId, observedAt: change.observedAt })
           .from(change)
@@ -252,6 +315,11 @@ export async function pollHosts(
             and(
               eq(change.organizationId, org),
               eq(change.projectId, p.id),
+              typeof hint?.number === "number" ? eq(change.number, hint.number) : undefined,
+              typeof hint?.head === "string" ? eq(change.headSha, hint.head) : undefined,
+              typeof hint?.branch === "string"
+                ? or(eq(change.branch, hint.branch), eq(job.baseBranch, hint.branch))
+                : undefined,
               inArray(change.state, [...changeMachine.steps.merged.from]),
               // A closed pull may be reopened, but is not asked about forever.
               or(ne(change.state, "closed"), gt(change.updatedAt, sql`now()-interval '30 days'`)),
@@ -299,6 +367,7 @@ export const hostEffects: Effects = {
       org: e.organizationId,
       connectionId: String(e.payload.connectionId),
       delivery: e.id,
+      hint: e.payload,
     }),
   "change.publish": refresh,
   "change.refresh": refresh,

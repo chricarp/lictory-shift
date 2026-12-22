@@ -9,6 +9,8 @@ import {
   invalidResponse,
   link,
   optionalLink,
+  optionalDetail,
+  redact,
   sha,
   type Client,
 } from "./http.ts";
@@ -28,6 +30,13 @@ export function manifestForm(
   input: { name: string; organization?: string },
   state: string,
 ) {
+  const hub = new URL(hubUrl);
+  const hooks =
+    hub.protocol === "https:" &&
+    hub.hostname.includes(".") &&
+    !/(^127\.|^10\.|^192\.168\.|^172\.(?:1[6-9]|2\d|3[01])\.|^169\.254\.|\.(?:local|test|localhost|internal|invalid)$)/i.test(
+      hub.hostname,
+    );
   const action =
     baseUrl +
     (input.organization ? "/organizations/" + input.organization : "") +
@@ -39,18 +48,22 @@ export function manifestForm(
       name: input.name,
       url: hubUrl,
       public: false,
-      hook_attributes: { url: webhookUrl, active: true },
+      ...(hooks && { hook_attributes: { url: webhookUrl, active: true } }),
       redirect_url: hubUrl + "/api/v1/connections/github/callback",
       setup_url: hubUrl + "/api/v1/connections/github/installed",
       default_permissions: permissions,
-      default_events: [
-        "pull_request",
-        "pull_request_review",
-        "check_run",
-        "status",
-        "issues",
-        "push",
-      ],
+      default_events: hooks
+        ? [
+            "issue_comment",
+            "pull_request_review_comment",
+            "pull_request",
+            "pull_request_review",
+            "check_run",
+            "status",
+            "issues",
+            "push",
+          ]
+        : [],
     },
   };
 }
@@ -73,12 +86,13 @@ export async function exchangeManifest(base: string, code: string) {
     z.object({
       id: z.number().int(),
       pem: z.string().min(1),
-      webhook_secret: z.string().min(16),
+      webhook_secret: z.string().min(16).nullish(),
       slug: z.string().regex(/^[\w-]+$/),
     }),
     "POST",
   );
   return {
+    slug: app.slug,
     appId: String(app.id),
     privateKey: app.pem,
     webhookSecret: app.webhook_secret,
@@ -104,7 +118,8 @@ export const permissions = {
   pull_requests: "write",
   issues: "write",
   checks: "read",
-  statuses: "read",
+  statuses: "write",
+  actions: "read",
 };
 export async function installationToken(
   app: Client,
@@ -132,7 +147,12 @@ export async function installationToken(
 }
 export async function githubRepositories({ pages }: Client, app: boolean) {
   const schema = z.array(
-    z.object({ full_name: z.string(), clone_url: link, default_branch: z.string() }),
+    z.object({
+      full_name: z.string(),
+      clone_url: link,
+      default_branch: z.string(),
+      permissions: z.object({ push: z.boolean() }).optional().catch(undefined),
+    }),
   );
   const rows = app
     ? await pages(
@@ -144,17 +164,18 @@ export async function githubRepositories({ pages }: Client, app: boolean) {
     fullName: r.full_name,
     cloneUrl: r.clone_url,
     defaultBranch: r.default_branch,
+    canPush: r.permissions?.push ?? true,
   }));
 }
 const identity = z.object({
   number: z.int().positive(),
   state: z.enum(["open", "closed"]),
   head: z.object({ ref: z.string(), sha, repo: z.object({ full_name: z.string() }).nullable() }),
-  base: z.object({ ref: z.string() }),
+  base: z.object({ ref: z.string(), sha: sha.optional() }),
 });
-const user = z.object({ login: z.string().min(1), type: z.string() });
+const user = z.object({ id: z.int().optional(), login: z.string().min(1), type: z.string() });
 const checkName = z.string().min(1).max(500);
-export function github({ api, pages }: Client, repo: string): Host {
+export function github({ api, pages, log }: Client, repo: string, slug?: string): Host {
   const path = "/repos/" + repo;
   const pulls = path + "/pulls";
   const same = (pr: z.infer<typeof identity>, branch: string, base: string) =>
@@ -162,6 +183,29 @@ export function github({ api, pages }: Client, repo: string): Host {
     pr.head.ref === branch &&
     pr.base.ref === base;
   let changed: number | undefined;
+  let nodeId: string | undefined, ownStatus: string | undefined;
+  async function queue() {
+    if (!nodeId) return null;
+    const result = await api(
+      "/../graphql",
+      z.object({
+        data: z.object({
+          node: z.object({ isInMergeQueue: z.boolean(), isMergeQueueEnabled: z.boolean() }),
+        }),
+      }),
+      "POST",
+      {
+        query:
+          "query($id:ID!){node(id:$id){... on PullRequest{isInMergeQueue isMergeQueueEnabled}}}",
+        variables: { id: nodeId },
+      },
+    );
+    return result.data.node;
+  }
+  const mentions = (s: string) =>
+    [...s.matchAll(/(?:^|\s)@([a-z0-9-]+)/gi)].some(([, name]) =>
+      ["shift", "lictory-shift", slug?.toLowerCase()].includes(name!.toLowerCase()),
+    );
   const events = (n: number) =>
     pages(
       path + "/issues/" + n + "/events",
@@ -175,7 +219,7 @@ export function github({ api, pages }: Client, repo: string): Host {
       ),
     );
   return {
-    async findOrCreate(branch, base, title, body, head) {
+    async findOrCreate(branch, base, title, body, head, replaceClosed = false) {
       const params = new URLSearchParams({
         state: "all",
         head: repo.split("/")[0] + ":" + branch,
@@ -183,7 +227,9 @@ export function github({ api, pages }: Client, repo: string): Host {
       });
       const find = async () =>
         (await pages(pulls + "?" + params, z.array(identity))).find(
-          (p) => same(p, branch, base) && (p.state === "open" || p.head.sha === head),
+          (p) =>
+            same(p, branch, base) &&
+            (p.state === "open" || (!replaceClosed && p.head.sha === head)),
         );
       const existing = await find();
       if (existing) return existing.number;
@@ -213,11 +259,15 @@ export function github({ api, pages }: Client, repo: string): Host {
           merge_commit_sha: sha.nullable(),
           draft: z.boolean(),
           changed_files: z.int().nonnegative(),
+          node_id: z.string().optional(),
+          mergeable: z.boolean().nullish(),
+          mergeable_state: z.string().optional(),
         }),
       );
       if (!same(p, branch, base) || number !== p.number || (p.merged && !p.merge_commit_sha))
         throw invalidResponse();
       changed = p.changed_files;
+      nodeId = p.node_id;
       return {
         number,
         url: p.html_url,
@@ -225,6 +275,14 @@ export function github({ api, pages }: Client, repo: string): Host {
         state: p.merged ? "merged" : p.state,
         mergedSha: p.merged ? p.merge_commit_sha : null,
         draft: p.draft,
+        ...(p.base.sha && { baseSha: p.base.sha }),
+        ...(p.mergeable === false || p.mergeable_state === "dirty"
+          ? { update: "conflict" as const }
+          : p.mergeable_state === "behind"
+            ? { update: "behind" as const }
+            : p.mergeable === null
+              ? { update: "checking" as const }
+              : {}),
       };
     },
     async checks(head) {
@@ -235,6 +293,8 @@ export function github({ api, pages }: Client, repo: string): Host {
           .object({
             check_runs: z.array(
               z.object({
+                id: z.int().positive().optional(),
+                app: z.object({ slug: z.string().nullish() }).nullish(),
                 name: checkName,
                 head_sha: sha,
                 status: z.string(),
@@ -252,6 +312,37 @@ export function github({ api, pages }: Client, repo: string): Host {
       const checks: Proof[] = [];
       for (const r of runs) {
         if (r.head_sha !== head) throw invalidResponse();
+        let detail = excerpt(r.output?.summary || r.output?.text);
+        if (
+          r.id &&
+          r.status === "completed" &&
+          ["failure", "timed_out", "action_required"].includes(r.conclusion ?? "")
+        ) {
+          const annotations = await optionalDetail(() =>
+            pages(
+              path + "/check-runs/" + r.id + "/annotations",
+              z.array(z.object({ path: z.string(), start_line: z.int(), message: z.string() })),
+            ),
+          );
+          const jobId = r.details_url?.match(/\/actions\/runs\/\d+\/job\/(\d+)/)?.[1];
+          const trace =
+            jobId || r.app?.slug === "github-actions"
+              ? await optionalDetail(() => log(path + "/actions/jobs/" + (jobId ?? r.id) + "/logs"))
+              : null;
+          const error = trace?.match(/(?:Process completed with exit code|##\[error\])[^\n]*/i);
+          const end = error ? trace!.slice(0, error.index! + error[0].length) : trace;
+          detail =
+            [
+              detail,
+              annotations
+                ?.map((a) => redact(a.path + ":" + a.start_line + " " + a.message))
+                .join("\n")
+                .slice(0, 3000),
+              end?.slice(-5000),
+            ]
+              .filter(Boolean)
+              .join("\n") || null;
+        }
         checks.push({
           kind: "check",
           name: r.name,
@@ -260,11 +351,13 @@ export function github({ api, pages }: Client, repo: string): Host {
               ? "pending"
               : r.conclusion === "success"
                 ? "success"
-                : ["neutral", "skipped"].includes(r.conclusion ?? "")
+                : ["neutral", "skipped", "cancelled", "canceled", "stale", "superseded"].includes(
+                      r.conclusion ?? "",
+                    )
                   ? "neutral"
                   : "failure",
           url: r.html_url ?? r.details_url ?? null,
-          detail: excerpt(r.output?.summary || r.output?.text),
+          detail,
         });
       }
       const statuses = await pages(
@@ -284,6 +377,10 @@ export function github({ api, pages }: Client, repo: string): Host {
         if (s.sha !== head) throw invalidResponse();
         if (seen.has(s.context)) continue;
         seen.add(s.context);
+        if (s.context === "Lictory Shift") {
+          ownStatus = s.state;
+          continue;
+        }
         checks.push({
           kind: "check",
           name: s.context,
@@ -309,46 +406,145 @@ export function github({ api, pages }: Client, repo: string): Host {
           }),
         ),
       );
+      const pr = pulls + "/" + number;
+      const inline = await pages(
+        pr + "/comments",
+        z.array(
+          z.object({
+            id: z.int(),
+            in_reply_to_id: z.int().optional(),
+            path: z.string(),
+            line: z.int().nullish(),
+            original_line: z.int().nullish(),
+            diff_hunk: z.string(),
+            body: z.string(),
+            user: user.nullable(),
+            html_url: optionalLink,
+          }),
+        ),
+      );
+      const unresolved = new Set<number>();
+      if (inline.length) {
+        // REST gives us all replies and the diff hunk, GraphQL the resolution of the thread.
+        const [owner, name] = repo.split("/");
+        let cursor: string | null = null;
+        for (let page = 0; page < 100; page++) {
+          const schema = z.object({
+            data: z.object({
+              repository: z.object({
+                pullRequest: z.object({
+                  reviewThreads: z.object({
+                    nodes: z.array(
+                      z.object({
+                        isResolved: z.boolean(),
+                        comments: z.object({ nodes: z.array(z.object({ databaseId: z.int() })) }),
+                      }),
+                    ),
+                    pageInfo: z.object({
+                      hasNextPage: z.boolean(),
+                      endCursor: z.string().nullable(),
+                    }),
+                  }),
+                }),
+              }),
+            }),
+            errors: z.never().optional(),
+          });
+          const response: z.infer<typeof schema> = await api("/../graphql", schema, "POST", {
+            query:
+              "query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){nodes{isResolved comments(first:1){nodes{databaseId}}} pageInfo{hasNextPage endCursor}}}}}",
+            variables: { owner, name, number, cursor },
+          });
+          const threads = response.data.repository.pullRequest.reviewThreads;
+          for (const row of threads.nodes)
+            if (!row.isResolved && row.comments.nodes[0])
+              unresolved.add(row.comments.nodes[0].databaseId);
+          if (!threads.pageInfo.hasNextPage) break;
+          cursor = threads.pageInfo.endCursor;
+          if (!cursor || page === 99) throw invalidResponse();
+        }
+      }
+      const comments = await pages(
+        path + "/issues/" + number + "/comments",
+        z.array(
+          z.object({
+            id: z.int(),
+            user: user.nullable(),
+            body: z.string(),
+            html_url: optionalLink,
+          }),
+        ),
+      );
+      const writers = new Map<string, boolean>();
+      const allowed = async (u: z.infer<typeof user> | null) => {
+        if (u?.type !== "User") return false;
+        if (!writers.has(u.login)) writers.set(u.login, await this.canWrite(u.login));
+        return writers.get(u.login)!;
+      };
+      const proof: Proof[] = [];
       const latest = new Map<string, (typeof reviews)[number]>();
       for (const r of reviews) {
-        // A deleted account can no longer write here.
-        if (!r.user || !["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state)) continue;
-        // An approval is about one commit. An objection stands until its author takes it back.
-        if (
-          r.commit_id === head ||
-          r.state === "CHANGES_REQUESTED" ||
-          latest.get(r.user.login)?.commit_id !== head
-        )
+        if (!r.user || r.state === "PENDING") continue;
+        if (["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state))
           latest.set(r.user.login, r);
+        if (r.state === "COMMENTED" && r.body && (await allowed(r.user))) {
+          const id = "review:" + r.id;
+          proof.push({
+            kind: "review",
+            name: r.user.login + " · " + id,
+            conclusion: "neutral",
+            detail: excerpt(r.body),
+            url: r.html_url ?? null,
+            ...(mentions(r.body) && { feedbackId: id }),
+          });
+        }
       }
-      const proof: Proof[] = [];
       for (const [name, r] of latest) {
         const current = r.commit_id === head;
         const objects = r.state === "CHANGES_REQUESTED";
-        // Anyone may review a public repository. Bots review only where an administrator installed them.
-        const counts =
-          objects && r.user!.type === "Bot"
-            ? true
-            : (objects || (r.state === "APPROVED" && current && r.user!.type === "User")) &&
-              (await this.canWrite(name));
-        if (!counts && !current) continue;
-        const conclusion = !counts
-          ? "neutral"
-          : !objects
-            ? "success"
-            : current
-              ? "failure"
-              : "pending";
-        let detail = excerpt(r.body);
-        if (conclusion === "failure" && !detail && r.id) {
-          const comments = await pages(
-            pulls + "/" + number + "/reviews/" + r.id + "/comments",
-            z.array(z.object({ path: z.string(), body: z.string() })),
-          );
-          detail = excerpt(comments.map((c) => c.path + ": " + c.body).join("\n"));
-        }
-        proof.push({ kind: "review", name, conclusion, url: r.html_url ?? null, detail });
+        const counts = await allowed(r.user);
+        if (!counts || r.state === "DISMISSED" || (!objects && !current)) continue;
+        proof.push({
+          kind: "review",
+          name,
+          conclusion: objects ? (current ? "failure" : "pending") : "success",
+          detail: excerpt(r.body),
+          url: r.html_url ?? null,
+          ...(r.user?.id && { accountId: String(r.user.id) }),
+        });
       }
+      for (const c of inline) {
+        if (!unresolved.has(c.in_reply_to_id ?? c.id) || !(await allowed(c.user))) continue;
+        const id = "thread:" + c.id;
+        proof.push({
+          kind: "review",
+          name: c.user!.login + " · " + id,
+          conclusion: "neutral",
+          url: c.html_url ?? null,
+          feedbackId: id,
+          detail: redact(
+            c.path +
+              ":" +
+              (c.line ?? c.original_line ?? "?") +
+              "\n" +
+              c.diff_hunk.slice(-1000) +
+              "\n" +
+              c.body.slice(0, 2000),
+          ),
+        });
+      }
+      for (const c of comments)
+        if (mentions(c.body) && (await allowed(c.user))) {
+          const id = "comment:" + c.id;
+          proof.push({
+            kind: "review",
+            name: c.user!.login + " · " + id,
+            conclusion: "neutral",
+            url: c.html_url ?? null,
+            detail: excerpt(c.body),
+            feedbackId: id,
+          });
+        }
       return proof;
     },
     async compare(number, _head, review) {
@@ -371,7 +567,42 @@ export function github({ api, pages }: Client, repo: string): Host {
         review,
       );
     },
+    async status(head, passed, url) {
+      const state = passed ? "success" : "failure";
+      if (ownStatus !== state)
+        await api(path + "/statuses/" + head, z.unknown(), "POST", {
+          context: "Lictory Shift",
+          state,
+          target_url: url,
+        });
+    },
+    async inQueue() {
+      return (await queue())?.isInMergeQueue ?? false;
+    },
     async merge(number, head, method) {
+      // The base can have a queue through classic branch protection or a ruleset.
+      const state = await optionalDetail(queue);
+      if (state?.isInMergeQueue) return "queued";
+      if (state?.isMergeQueueEnabled) {
+        const result = await api(
+          "/../graphql",
+          z.object({
+            data: z
+              .object({
+                enqueuePullRequest: z.object({ mergeQueueEntry: z.object({ id: z.string() }) }),
+              })
+              .nullish(),
+          }),
+          "POST",
+          {
+            query:
+              "mutation($id:ID!,$sha:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$sha}){mergeQueueEntry{id}}}",
+            variables: { id: nodeId, sha: head },
+          },
+        );
+        if (!result.data?.enqueuePullRequest.mergeQueueEntry.id) throw new HostError(405);
+        return "queued";
+      }
       const result = await api(
         pulls + "/" + number + "/merge",
         z.object({ merged: z.boolean() }),

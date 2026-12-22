@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from "node:util";
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns";
 import { BlockList, isIP } from "node:net";
@@ -212,12 +213,61 @@ export function client(base: string, headers: Record<string, string>) {
     api: async <T>(...args: [string, z.ZodType<T>, string?, unknown?]) =>
       (await request(...args)).value,
     pages,
+    async log(path: string) {
+      const res = await download(base + path, { headers, signal: AbortSignal.timeout(20000) });
+      let tail = "",
+        size = 0;
+      const decoder = new TextDecoder();
+      if (res.body)
+        for await (const part of res.body) {
+          size += part.byteLength;
+          if (size > 32_000_000) return null;
+          tail = (tail + decoder.decode(part, { stream: true })).slice(-64000);
+        }
+      return redact(tail + decoder.decode());
+    },
   };
 }
 export type Client = ReturnType<typeof client>;
 export const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 export const link = z.url({ protocol: /^https?$/ }).max(2048);
 /** Shown only. An odd one never hides the check or review it belongs to. */
-export const optionalLink = link.nullish().catch(null);
+export const optionalLink = link
+  .transform((value) => {
+    const url = new URL(value);
+    if (url.username || url.password) return null;
+    url.search = "";
+    return url.href;
+  })
+  .nullish()
+  .catch(null);
 export const encode = encodeURIComponent;
-export const excerpt = (s?: string | null) => s?.replaceAll("\0", "").slice(0, 2000) || null;
+export const excerpt = (s?: string | null) => (s ? redact(s).slice(0, 2000) || null : null);
+
+// Host output is untrusted. Keep a useful tail even when dependency installation was noisy.
+export function redact(text: string) {
+  return stripVTControlCharacters(text)
+    .replaceAll("\0", "")
+    .replace(
+      /-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g,
+      "[redacted]",
+    )
+    .replace(/(https?:\/\/)[^\s/@]+@/gi, "$1[redacted]@")
+    .replace(/(https?:\/\/[^\s?]+)\?\S+/gi, "$1?[redacted]")
+    .replace(
+      /(?:Bearer|Basic)\s+\S+|(?:gh[pousr]_|github_pat_|glpat-|glrt-|sk-|xox[baprs]-|AKIA)[\w.-]{6,}/gi,
+      "[redacted]",
+    )
+    .replace(
+      /(\b(?:[\w-]*(?:secret|password|passwd|token|api[_-]?key|authorization|credential|cookie)[\w-]*)["']?\s*[:=]\s*).*/gi,
+      "$1[redacted]",
+    );
+}
+export async function optionalDetail<T>(read: () => Promise<T>) {
+  try {
+    return await read();
+  } catch (error) {
+    if (error instanceof HostError && [403, 404, 410].includes(error.status)) return null;
+    throw error;
+  }
+}

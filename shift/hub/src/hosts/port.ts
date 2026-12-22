@@ -3,6 +3,10 @@ import type { Evidence } from "../domain/gates.ts";
 
 export type Proof = {
   kind: "check" | "review";
+  accountId?: string;
+  userId?: string | null;
+  feedbackId?: string;
+  tolerated?: boolean;
   name: string;
   conclusion: Evidence["conclusion"];
   url: string | null;
@@ -15,9 +19,17 @@ export type Pull = {
   state: "open" | "merged" | "closed";
   mergedSha: string | null;
   draft: boolean;
+  baseSha?: string;
+  update?: "conflict" | "behind" | "checking";
 };
 export type Issue = { number: number; url: string; title: string; body: string; labels: string[] };
-export type Repository = { fullName: string; cloneUrl: string; defaultBranch: string };
+export type Repository = {
+  fullName: string;
+  cloneUrl: string;
+  defaultBranch: string;
+  /** False: this credential may read it, not push to it. */
+  canPush: boolean;
+};
 export type Method = ProjectPolicy["mergeMethod"];
 export type Host = {
   /** Finds the open pull of this branch, or the one that carries `head`. Names are reused; commits are not. */
@@ -27,6 +39,7 @@ export type Host = {
     title: string,
     body: string,
     head: string,
+    replaceClosed?: boolean,
   ): Promise<number>;
   read(number: number, branch: string, base: string): Promise<Pull>;
   checks(head: string): Promise<Proof[]>;
@@ -36,7 +49,9 @@ export type Host = {
     head: string,
     review: boolean,
   ): Promise<{ files: string[]; diff: string | null }>;
-  merge(number: number, head: string, method: Method): Promise<void>;
+  inQueue?(): Promise<boolean>;
+  merge(number: number, head: string, method: Method): Promise<void | "queued">;
+  status(head: string, passed: boolean, url: string): Promise<void>;
   issues(): Promise<Issue[]>;
   /** The person who applied the label that is on the issue now. Null for a bot. */
   labeler(number: number, label: string): Promise<{ user: string; at: string } | null>;

@@ -1,9 +1,9 @@
 import { jobMachine, type JobState } from "@lictory/shift-contracts";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { connection, job, project } from "../db/schema.ts";
-import { codeHost } from "../hosts/credentials.ts";
+import { codeHost, pauseHost } from "../hosts/credentials.ts";
 import type { Effects } from "../worker/outbox.ts";
-import { loadPerson, requireProject, type ProjectRow } from "./access.ts";
+import { type ProjectRow } from "./access.ts";
 import { newId, ShiftError, write, type Actor, type Hub } from "./core.ts";
 import { createJob, moveJob } from "./jobs.ts";
 
@@ -26,6 +26,7 @@ export async function pollIssues(hub: Hub, org: string, id: string) {
   try {
     await poll(hub, org, p);
   } catch (error) {
+    await pauseHost(hub, org, p.connectionId, error);
     await report(mine + (error instanceof ShiftError ? error.message : "Reading them failed."));
     throw error;
   }
@@ -40,6 +41,8 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
     eq(job.projectId, id),
     eq(job.sourceKind, "issue"),
     inArray(job.state, [...jobMachine.steps.hold.from]),
+    sql`${job.runBy} is null`,
+    eq(job.generation, 0),
   );
   const known = new Map(
     (
@@ -92,18 +95,8 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
       target.pausedAt
     )
       return;
-    const owner =
-      target.policyChangedBy && (await loadPerson(w.tx, org, target.policyChangedBy, true));
-    let allowed = false;
-    if (owner)
-      try {
-        await requireProject(w.tx, owner, id, "manageProject");
-        allowed = true;
-      } catch (error) {
-        if (!(error instanceof ShiftError)) throw error;
-      }
     for (const row of await w.tx.select().from(job).where(queued).for("update")) {
-      if (allowed && accepted.has(row.sourceKey!)) continue;
+      if (accepted.has(row.sourceKey!)) continue;
       await moveJob(
         w,
         row,
@@ -116,7 +109,6 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
       );
       await w.audit(by, "job.hold", { kind: "job", id: row.id });
     }
-    if (!allowed || !owner) return;
     for (const issue of issues) {
       const key = String(issue.number);
       const approval = accepted.get(key);
@@ -134,7 +126,7 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
           priority: "normal",
           profileId: null,
           baseBranch: null,
-          requestedBy: owner.userId,
+          requestedBy: null,
           source: { kind: "issue", key, url: issue.url, label: approval.label },
         },
         by,

@@ -36,7 +36,38 @@ export async function webhook(hub: Hub, org: string, id: string, request: Reques
       throw denied();
   }
   if (!deliveryId || deliveryId.length > 200) throw denied();
-  // No payload fields are needed: every delivery only wakes a fresh read of this connection.
+  // Signed payloads narrow a refresh. Only the subsequent API reads supply evidence.
+  let hint: Record<string, unknown> = {};
+  try {
+    const data = JSON.parse(bytes.toString());
+    const repo = data.repository?.full_name ?? data.project?.path_with_namespace;
+    const number =
+      data.pull_request?.number ??
+      data.merge_request?.iid ??
+      (data.issue?.pull_request && data.issue.number) ??
+      (data.object_kind === "merge_request" ? data.object_attributes?.iid : null);
+    const head =
+      data.check_run?.head_sha ?? data.check_suite?.head_sha ?? data.sha ?? data.commit?.id;
+    const branch =
+      typeof data.ref === "string" && data.ref.startsWith("refs/heads/")
+        ? data.ref.slice(11)
+        : null;
+    hint = {
+      ...(typeof repo === "string" && { repo }),
+      ...(Number.isSafeInteger(number)
+        ? { number }
+        : typeof head === "string"
+          ? { head }
+          : branch
+            ? { branch }
+            : {}),
+      ...((data.issue && !data.issue.pull_request) || data.object_kind === "issue"
+        ? { issues: true }
+        : {}),
+    };
+  } catch {
+    /* Ping or unfamiliar event. */
+  }
   await write(hub, org, async (w) => {
     const current = await hostRow(w.tx, org, id);
     if (current.webhookSecretId !== row.webhookSecretId) throw denied();
@@ -46,6 +77,6 @@ export async function webhook(hub: Hub, org: string, id: string, request: Reques
       .onConflictDoNothing()
       .returning();
     if (inserted.length)
-      await w.enqueue("host.poll", "hook:" + id + ":" + deliveryId, { connectionId: id });
+      await w.enqueue("host.poll", "hook:" + id + ":" + deliveryId, { connectionId: id, ...hint });
   });
 }
