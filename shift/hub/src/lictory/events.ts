@@ -41,7 +41,7 @@ function approval(r: Request) {
     : null;
 }
 
-function convert(e: Entry, request?: Request) {
+function convert(e: Entry, request: Request | undefined, closeFor?: string) {
   const d = e.data;
   switch (e.type) {
     case "message":
@@ -77,8 +77,19 @@ function convert(e: Entry, request?: Request) {
         (request && requestMachine.allows(request.state, "answer") && approval(request)) ||
         status("request", "Request closed or too large to approve here. Check Shift.")
       );
-    case "request_answered":
-      return status("answered", `${d.title} — ${d.decision} ${d.text ?? d.optionId ?? ""}`);
+    case "request_answered": {
+      const message = `${d.title} — ${d.decision} ${d.text ?? d.optionId ?? ""}`;
+      if (closeFor && (d.by as { id?: string })?.id !== closeFor)
+        return {
+          type: "status",
+          data: {
+            phase: "request_closed",
+            requestId: d.requestId,
+            message: clip("Answered in Shift. " + message),
+          },
+        };
+      return status("answered", message);
+    }
     case "status":
       return status(d.phase === "idle" ? "awaiting_message" : clip(d.phase, 80), clip(d.message));
     case "person_message":
@@ -98,7 +109,7 @@ function convert(e: Entry, request?: Request) {
 
 // Every Shift entry occupies exactly one v1 sequence number. No second spool is
 // necessary, even for an acknowledgement lost during a worker handover.
-export async function batch(tx: Executor, s: Session, row: JobRow) {
+export async function batch(tx: Executor, s: Session, row: JobRow, requestClosed = false) {
   const entries = await tx
     .select()
     .from(jobEvent)
@@ -129,7 +140,7 @@ export async function batch(tx: Executor, s: Session, row: JobRow) {
           ),
         );
     }
-    let payload = convert(entry, request);
+    let payload = convert(entry, request, requestClosed ? s.connectionId : undefined);
     if (Buffer.byteLength(JSON.stringify(payload.data)) > 16384)
       payload = status("truncated", `Large ${entry.type} event. See Shift for details.`);
     const event = { seq: entry.seq - s.eventBase, at: entry.at.toISOString(), ...payload };

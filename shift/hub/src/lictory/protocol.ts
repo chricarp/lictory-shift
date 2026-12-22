@@ -28,7 +28,18 @@ export const registered = z.object({
   personal: z.boolean(),
   credential: z.string().regex(/^lcr_\S+$/),
 });
+const features = z
+  .object({
+    harnesses: z.array(z.string().max(80)).max(128),
+    headSha: z.boolean(),
+    jobUrl: z.boolean(),
+    requestClosed: z.boolean(),
+    completionReceipt: z.boolean(),
+  })
+  .partial();
+export type Features = z.infer<typeof features>;
 export const beat = z.object({
+  capabilities: features.optional(),
   serverTime: z.iso.datetime(),
   leases: z.array(
     z.object({

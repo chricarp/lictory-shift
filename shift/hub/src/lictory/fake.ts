@@ -8,24 +8,28 @@ import { z } from "zod";
 const str = (n: number) => z.string().max(n);
 const short = str(400);
 const count = z.int().nonnegative();
-const machine = z.strictObject({
-  os: str(40),
-  arch: str(40),
-  version: str(40),
-  hostname: str(200).optional(),
-  harnesses: z
-    .array(
-      z.strictObject({
-        id: z.enum(["claude-code", "codex", "opencode", "gemini", "lictory"]),
-        version: str(80).nullable(),
-        permissions: str(40).optional(),
-      }),
-    )
-    .max(5),
-  labels: z.array(str(40).min(1)).max(20).optional(),
-  maxSessions: z.int().min(1).max(64),
-  isolation: z.enum(["host", "container"]),
-});
+const legacy = ["claude-code", "codex", "opencode", "gemini", "lictory"] as const;
+const harnesses = [...legacy, "copilot", "antigravity", "grok", "kiro", "pi", "acp"] as const;
+const report = (accepted: readonly string[]) =>
+  z.strictObject({
+    os: str(40),
+    arch: str(40),
+    version: str(40),
+    hostname: str(200).optional(),
+    harnesses: z
+      .array(
+        z.strictObject({
+          id: z.enum(accepted),
+          version: str(80).nullable(),
+          permissions: str(40).optional(),
+        }),
+      )
+      .max(accepted.length),
+    labels: z.array(str(40).min(1)).max(20).optional(),
+    maxSessions: z.int().min(1).max(64),
+    isolation: z.enum(["host", "container"]),
+  });
+const machine = report(legacy);
 const leased = z.strictObject({ leaseToken: str(200).min(1) });
 const usage = z
   .strictObject({
@@ -93,6 +97,10 @@ const completion = leased.extend({
   outcome: z.enum(["completed", "failed"]),
   lastSeq: count,
   branch: str(250).optional(),
+  headSha: z
+    .string()
+    .regex(/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i)
+    .optional(),
   usage,
   summary: str(12000).optional(),
   error: str(4000).optional(),
@@ -139,6 +147,9 @@ export async function server() {
   const state = {
     token,
     task,
+    enhanced: false,
+    jobUrl: "",
+    replays: 0,
     registered: false,
     personal: false,
     held: true,
@@ -194,7 +205,8 @@ export async function server() {
       if (!state.registered || req.headers.authorization !== "Bearer " + credential) throw Error();
       if (state.revoked) return send({ error: { kind: "revoked" } }, 401);
       if (path === "heartbeat") {
-        const message = machine
+        const accepted = report(state.enhanced ? harnesses : legacy);
+        const message = accepted
           .extend({
             sessions: z
               .array(
@@ -207,11 +219,20 @@ export async function server() {
           })
           .parse(body);
         state.beats.push(
-          machine.parse(
+          accepted.parse(
             Object.fromEntries(Object.entries(message).filter(([k]) => k !== "sessions")),
           ),
         );
         return send({
+          ...(state.enhanced && {
+            capabilities: {
+              harnesses,
+              headSha: true,
+              jobUrl: true,
+              requestClosed: true,
+              completionReceipt: true,
+            },
+          }),
           serverTime: new Date().toISOString(),
           leases: message.sessions.map(() => ({
             sessionId,
@@ -224,7 +245,11 @@ export async function server() {
       if (path === "claim") {
         z.strictObject({ wait }).parse(body);
         state.claims++;
-        if (!state.queued) return send(null, 204);
+        if (
+          !state.queued ||
+          !state.beats.at(-1)?.harnesses.some((h) => h.id === task.agent.harness)
+        )
+          return send(null, 204);
         state.queued = false;
         return send(task);
       }
@@ -233,6 +258,13 @@ export async function server() {
         leased.loose().parse(body).leaseToken !== leaseToken
       )
         throw Error();
+      if (!state.held && state.enhanced && path.endsWith("/complete")) {
+        const result = completion.parse(body);
+        if (JSON.stringify(result) === JSON.stringify(state.completions.at(-1))) {
+          state.replays++;
+          return send({ status: result.outcome });
+        }
+      }
       if (!state.held) return send({ error: { kind: "lease_lost" } }, 409);
       const gap = () => send({ error: { kind: "sequence_gap", acked: state.events.length } }, 409);
       switch (path.split("/").at(-1)) {
@@ -253,9 +285,18 @@ export async function server() {
           });
         }
         case "events": {
-          const { events } = leased
-            .extend({ events: z.array(event).min(1).max(200), usage })
+          const { events, jobUrl } = leased
+            .extend({
+              jobUrl: z.url().max(2048).optional(),
+              events: z.array(event).min(1).max(200),
+              usage,
+            })
             .parse(body);
+          if (jobUrl) {
+            if (!state.enhanced || !/^https:\/\/[^/?#@]+\/jobs\/[\w-]+$/.test(jobUrl))
+              throw Error();
+            state.jobUrl = jobUrl;
+          }
           if (Buffer.byteLength(JSON.stringify(events)) > 512 * 1024) throw Error();
           if (state.gap) {
             state.gap = false;
@@ -263,7 +304,9 @@ export async function server() {
             return gap();
           }
           for (const e of events) {
-            payloads[e.type].parse(e.data);
+            if (state.enhanced && e.type === "status" && e.data.phase === "request_closed")
+              payloads.status.extend({ requestId: str(200).min(1) }).parse(e.data);
+            else payloads[e.type].parse(e.data);
             if (Buffer.byteLength(JSON.stringify(e.data)) > 16384) throw Error();
             if (e.seq > state.events.length + 1) return gap();
             if (e.seq === state.events.length + 1) state.events.push(e);
@@ -272,6 +315,7 @@ export async function server() {
         }
         case "complete": {
           const result = completion.parse(body);
+          if (result.headSha && (!state.enhanced || !result.branch)) throw Error();
           if (result.lastSeq !== state.events.length) return gap();
           state.completions.push(result);
           state.held = false;

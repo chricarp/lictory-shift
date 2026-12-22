@@ -4,7 +4,7 @@ import { saveConnection } from "../domain/connections.ts";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { attempt, connection, job, lictorySession, outbox } from "../db/schema.ts";
+import { attempt, connection, job, lictorySession, outbox, profile } from "../db/schema.ts";
 import { answerRequest, startJob } from "../domain/jobs.ts";
 import {
   appendEvents,
@@ -24,7 +24,7 @@ import { disconnect, enroll, listConnections, mapProject } from "./connections.t
 import { runConnection } from "./effects.ts";
 import { server } from "./fake.ts";
 
-const { hub, app } = await openWorld();
+const { hub, app } = await openWorld({ SHIFT_URL: "https://shift.example.test" });
 let remote: Awaited<ReturnType<typeof server>>;
 let org: Awaited<ReturnType<typeof addOrganization>>;
 let machine: Awaited<ReturnType<typeof addNode>>;
@@ -518,4 +518,45 @@ test("a replacement session attempt reuses the fenced job and starts a fresh eve
   await tick();
   expect(remote.events[0]?.seq).toBe(1);
   expect(await jobs()).toHaveLength(1);
+});
+
+test("Shift negotiates Copilot, withdraws a local answer and replays a lost completion receipt", async () => {
+  remote.task.agent.harness = "copilot";
+  await hub.db.update(profile).set({ harness: "copilot" }).where(eq(profile.id, org.profileId));
+  machine = await addNode(hub, org.owner, org.poolId, {
+    harnesses: [{ id: "copilot", version: "1" }],
+  });
+  await tick();
+  expect(remote.beats.at(-1)?.harnesses).toEqual([]);
+  remote.enhanced = true;
+  await tick();
+  expect(remote.claims).toBe(0);
+  const a = await start();
+  expect(remote.beats.at(-1)?.harnesses).toEqual([{ id: "copilot", version: "1" }]);
+  const { attemptId, leaseToken } = a;
+  await appendEvents(hub, machine.node, attemptId, { leaseToken, events: [request(1)] });
+  await tick();
+  expect(remote.jobUrl).toBe(a.job.url);
+  const requestId = String(
+    remote.events.find((e) => e.type === "approval_request")!.data.requestId,
+  );
+  await answerRequest(hub, org.owner, requestId, { decision: "deny" });
+  await tick();
+  expect(remote.events.find((e) => e.data.phase === "request_closed")?.data.requestId).toBe(
+    requestId,
+  );
+  remote.lose = "complete";
+  await finished(hub, machine.node, attemptId, {
+    leaseToken,
+    lastSeq: 1,
+    outcome: "completed",
+    error: null,
+    summary: "Ready",
+    pushed: { branch: a.repository.branch, headSha: sha, files: [] },
+    usage: null,
+  });
+  await tick();
+  expect(remote.completions).toHaveLength(1);
+  expect(remote.completions[0]).toMatchObject({ headSha: sha, summary: "Ready" });
+  expect(remote.replays).toBe(1);
 });

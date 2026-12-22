@@ -17,7 +17,7 @@ import type { Effects } from "../worker/outbox.ts";
 import { address, configOf, disable, runnerActor, scope, type Link } from "./connections.ts";
 import { dispatch } from "./dispatch.ts";
 import { applyInputs, batch } from "./events.ts";
-import { fleet } from "./fleet.ts";
+import { fleet, legacyHarnesses } from "./fleet.ts";
 import * as wire from "./protocol.ts";
 import {
   active,
@@ -84,16 +84,29 @@ async function cycle(b: Bridge) {
     }
     held.push({ s, a: await readAssignment(hub, s) });
   }
-  const slots = await fleet(hub.db, org);
+  let slots = await fleet(hub.db, org, configOf(link).acceptedHarnesses);
+  const beat = () =>
+    send(
+      "/heartbeat",
+      {
+        ...slots.report(held.length),
+        sessions: held.map(({ a }) => ({ sessionId: a.sessionId, leaseToken: a.leaseToken })),
+      },
+      wire.beat,
+    );
+  const heartbeat = await beat().catch(async (error) => {
+    // A downgraded server may reject a previously negotiated harness.
+    if (!(
+      error instanceof wire.RunnerError &&
+      error.kind === "invalid" &&
+      slots.report(held.length).harnesses.some((h) => !legacyHarnesses.includes(h.id))
+    ))
+      throw error;
+    slots = await fleet(hub.db, org);
+    return beat();
+  });
+  const features = heartbeat.capabilities ?? {};
   const report = slots.report(held.length);
-  const heartbeat = await send(
-    "/heartbeat",
-    {
-      ...report,
-      sessions: held.map(({ a }) => ({ sessionId: a.sessionId, leaseToken: a.leaseToken })),
-    },
-    wire.beat,
-  );
   const live = await save(async (w, latest) => {
     const remaining = [];
     for (const entry of held) {
@@ -115,13 +128,14 @@ async function cycle(b: Bridge) {
       pollMs: Math.max(1500, remaining.length * 125),
       lastSeenAt: now.toISOString(),
       freeSlots: slots.freeSlots,
+      acceptedHarnesses: features.harnesses,
       harnesses: report.harnesses.map((h) => h.id),
     };
     await w.tx.update(connection).set({ config, problem: null }).where(scope(org, id));
     return remaining;
   });
   // Bound requests per cycle and isolate a bad session from other leases.
-  const outcomes = await Promise.allSettled(live.map(({ s, a }) => sync(b, s, a)));
+  const outcomes = await Promise.allSettled(live.map(({ s, a }) => sync(b, s, a, features)));
   const errors = outcomes.filter((x) => x.status === "rejected").map((x) => x.reason);
   if (errors.length)
     throw errors.find((e) => e instanceof wire.RunnerError && e.kind === "revoked") ?? errors[0];
@@ -134,7 +148,7 @@ async function cycle(b: Bridge) {
   const s = await save((w) =>
     remember(hub, w, id, a, new Date(now.getTime() + Math.min(80000, ttl - 5000))),
   );
-  if (s) await sync(b, s, a);
+  if (s) await sync(b, s, a, features);
 }
 
 function usage(row: JobRow, model: string | null) {
@@ -149,11 +163,23 @@ function usage(row: JobRow, model: string | null) {
   };
 }
 
-async function sync(b: Bridge, s: Session, a: wire.Assignment) {
+async function sync(b: Bridge, s: Session, a: wire.Assignment, features: wire.Features) {
   const { hub, save, send } = b;
   const org = s.organizationId;
   const call = <T>(path: string, schema: z.ZodType<T>, data: Record<string, unknown> = {}) =>
     send(`/sessions/${s.sessionId}/${path}`, { leaseToken: a.leaseToken, ...data }, schema);
+  async function complete(data: Record<string, unknown>) {
+    try {
+      await call("complete", wire.complete, data);
+    } catch (error) {
+      if (
+        !features.completionReceipt ||
+        !(error instanceof wire.RunnerError && error.kind === "unavailable")
+      )
+        throw error;
+      await call("complete", wire.complete, data);
+    }
+  }
   try {
     if (!s.jobId && !s.failure) {
       try {
@@ -178,7 +204,7 @@ async function sync(b: Bridge, s: Session, a: wire.Assignment) {
       }
     }
     if (!s.jobId) {
-      await call("complete", wire.complete, { outcome: "failed", error: s.failure, lastSeq: 0 });
+      await complete({ outcome: "failed", error: s.failure, lastSeq: 0 });
       await save((w) => closeSession(w, s));
       return;
     }
@@ -245,10 +271,17 @@ async function sync(b: Bridge, s: Session, a: wire.Assignment) {
       });
       return;
     }
-    const events = await batch(hub.db, s, row);
+    const events = await batch(hub.db, s, row, features.requestClosed);
     let acked = s.acked;
     if (events.length) {
+      const url = new URL(hub.config.SHIFT_URL);
+      const jobUrl = url.origin + "/jobs/" + row.id;
+      const link =
+        features.jobUrl &&
+        jobUrl.length <= 2048 &&
+        (url.protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname));
       const response = await call("events", wire.acknowledged, {
+        ...(link && { jobUrl }),
         events,
         usage: usage(row, model),
       });
@@ -260,10 +293,11 @@ async function sync(b: Bridge, s: Session, a: wire.Assignment) {
     }
     if (!final || acked !== row.lastEventSeq - s.eventBase || inputs.inputs.length === 100) return;
     const success = jobMachine.allows(row.state, "followUp");
-    const receipt = success && head ? "\n\nPushed " + row.branch + " at " + head : "";
-    await call("complete", wire.complete, {
+    const receipt =
+      success && head && !features.headSha ? "\n\nPushed " + row.branch + " at " + head : "";
+    await complete({
       outcome: success ? "completed" : "failed",
-      ...(success && head && { branch: row.branch }),
+      ...(success && head && { branch: row.branch, ...(features.headSha && { headSha: head }) }),
       summary: (row.summary ?? "").slice(0, 12000 - receipt.length) + receipt,
       ...(!success && {
         error: (row.error ?? row.reason ?? "Stopped in Shift. Retry in Lictory.").slice(0, 4000),

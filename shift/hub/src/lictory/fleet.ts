@@ -9,14 +9,11 @@ import type { Executor } from "../db/client.ts";
 import { attempt, job, modelConnection, node, pool, profile } from "../db/schema.ts";
 import { credentialProblem } from "../domain/model-access.ts";
 
-const drivers: Partial<Record<Harness, string>> = {
-  claude: "claude-code",
-  codex: "codex",
-  opencode: "opencode",
-};
+const wireId = (id: Harness) => (id === "claude" ? "claude-code" : id);
+export const legacyHarnesses = ["claude-code", "codex", "opencode"];
 export const version = "shift/0.0.0";
 
-export async function fleet(tx: Executor, org: string) {
+export async function fleet(tx: Executor, org: string, accepted = legacyHarnesses) {
   const machines = await tx
     .select({ node, pool })
     .from(node)
@@ -39,7 +36,7 @@ export async function fleet(tx: Executor, org: string) {
     .filter(
       ({ profile: p, connection: c }) =>
         (!p.connectionId || c) &&
-        drivers[p.harness] &&
+        accepted.includes(wireId(p.harness)) &&
         !credentialProblem(p, c, {
           sourceKind: "lictory",
           requestedBy: null,
@@ -86,7 +83,7 @@ export async function fleet(tx: Executor, org: string) {
     if (slot.free <= 0 || !slot.candidates.length || slot.projects?.length === 0) continue;
     freeSlots += slot.free;
     for (const p of slot.candidates) {
-      const id = drivers[p.harness]!;
+      const id = wireId(p.harness);
       const v = slot.machine.harnesses.find((h) => h.id === p.harness)!.version;
       harnesses.set(id, harnesses.has(id) && harnesses.get(id) !== v ? null : v);
     }
@@ -109,7 +106,7 @@ export async function fleet(tx: Executor, org: string) {
     choose(projectId: string, preferred: string | null, harness: string, model: string | null) {
       const fits = usable.filter(
         (p) =>
-          drivers[p.harness] === harness &&
+          wireId(p.harness) === harness &&
           (!model || model === p.model) &&
           available.some(
             (s) =>

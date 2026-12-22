@@ -36,6 +36,7 @@ export type Config = {
   permitted: Record<string, string>;
   freeSlots: number;
   harnesses: string[];
+  acceptedHarnesses?: string[];
   lastSeenAt: string | null;
   pollMs?: number;
 };
