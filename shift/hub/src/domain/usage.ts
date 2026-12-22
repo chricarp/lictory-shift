@@ -133,7 +133,7 @@ export async function readUsage(
       and(
         eq(usageTotal.organizationId, principal.organizationId),
         sql`${usageTotal.day} between ${from}::date and ${to}::date and ${usageTotal.calls} > 0`,
-        inArray(usageTotal.projectId, [...names.keys()]),
+        everyone ? undefined : inArray(usageTotal.projectId, [...names.keys()]),
         query.projectId ? eq(usageTotal.projectId, query.projectId) : undefined,
         everyone
           ? undefined

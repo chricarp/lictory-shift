@@ -1,0 +1,136 @@
+import { eq } from "drizzle-orm";
+import { expect, test } from "vitest";
+import { addMember, addOrganization, addNode, openWorld } from "../test/world.ts";
+import { attention, dismissFailure, summary } from "./attention.ts";
+import { startJob } from "./jobs.ts";
+import { listJobs, readJob } from "./views.ts";
+import { change, job, jobRequest } from "../db/schema.ts";
+import { claim, heartbeat } from "./leases.ts";
+import { listProfiles } from "./models.ts";
+import { outcomes } from "./usage.ts";
+const { hub, sql } = await openWorld();
+
+test("an older exact name ranks first across pages, and files, branches, numbers and tasks are searchable", async () => {
+  const { project, owner, organizationId, profileId } = await addOrganization(hub);
+  const first = await startJob(hub, owner, {
+    projectId: project.id,
+    title: "Refunds",
+    task: "Handle interest of 30.00",
+  });
+  await hub.db
+    .update(change)
+    .set({ number: 721, files: ["src/ledger/refunds.ts"] })
+    .where(eq(change.jobId, first.job.id));
+  await sql`insert into job(id,organization_id,project_id,number,title,task,source_kind,profile_id,base_branch,branch,state)
+ select 'search'||i,${organizationId},${project.id},i,'Change PAY-1','Pay','person',${profileId},'main','shift/pay-'||i,'completed' from generate_series(2,201)i`;
+  await sql`insert into change(job_id,organization_id,project_id,branch) select id,organization_id,project_id,branch from job where organization_id=${organizationId} and number>1`;
+  const page = await listJobs(hub, owner, { search: "pay-1", limit: 1 });
+  expect(page.jobs[0]?.id).toBe(first.job.id);
+  expect((await listJobs(hub, owner, { search: "PAY-1", before: page.next! })).jobs).toHaveLength(
+    50,
+  );
+  for (const search of ["30.00", "src/ledger/refunds.ts", "interest", "#721", first.job.branch])
+    expect((await listJobs(hub, owner, { search })).jobs.map((j) => j.id)).toEqual([first.job.id]);
+  expect(
+    (await listJobs(hub, (await addOrganization(hub)).owner, { search: "interest" })).jobs,
+  ).toEqual([]);
+});
+
+test("attention counts each job once before paging and only the requester can dismiss a generation", async () => {
+  const { owner, organizationId, project } = await addOrganization(hub);
+  const colleague = await addMember(hub, organizationId, "member");
+  const create = async () =>
+    (await startJob(hub, owner, { projectId: project.id, title: "One", task: "Task" })).job;
+  const a = await create(),
+    b = await create(),
+    c = await create();
+  await sql`update job set state='failed',cause='setup',generation=1,created_at=now()-interval '2 days' where id in (${a.id},${b.id})`;
+  await hub.db.update(job).set({ state: "waiting" }).where(eq(job.id, c.id));
+  for (const id of ["x", "y"])
+    await hub.db.insert(jobRequest).values({
+      id,
+      organizationId,
+      jobId: c.id,
+      generation: 0,
+      externalId: id,
+      kind: "question",
+      title: "Which?",
+      options: [],
+    });
+  const first = await attention(hub, owner, { limit: 1 });
+  expect(first).toMatchObject({
+    total: 3,
+    counts: { failed: 2, question: 1, message: 0 },
+    causes: [{ cause: "setup", count: 2 }],
+  });
+  expect((await attention(hub, owner, { cursor: first.next! })).items).toHaveLength(2);
+  expect((await attention(hub, colleague)).items).toMatchObject([{ request: { jobId: c.id } }]);
+  expect((await attention(hub, colleague, { mine: true })).total).toBe(0);
+  expect((await attention(hub, await addMember(hub, organizationId, "viewer"))).total).toBe(0);
+  await expect(dismissFailure(hub, colleague, a.id, 1, true)).rejects.toMatchObject({
+    kind: "not_found",
+  });
+  await dismissFailure(hub, owner, a.id, 1, true);
+  expect((await attention(hub, owner)).total).toBe(2);
+  await dismissFailure(hub, owner, a.id, 1, false);
+  expect((await attention(hub, owner)).total).toBe(3);
+  await hub.db.update(job).set({ generation: 2 }).where(eq(job.id, a.id));
+  await expect(dismissFailure(hub, owner, a.id, 1, true)).rejects.toMatchObject({
+    kind: "not_found",
+  });
+  await hub.db.update(change).set({ state: "merged" }).where(eq(change.jobId, a.id));
+  const since = new Date(Date.now() - 60000).toISOString();
+  expect(await summary(hub, owner, { since })).toMatchObject({
+    failed: { setup: 2 },
+    merged: 1,
+    waiting: 1,
+  });
+  expect(await summary(hub, colleague, { since, mine: true })).toMatchObject({
+    failed: {},
+    merged: 0,
+    waiting: 0,
+  });
+  expect((await outcomes(hub, owner, {})).projects[0]).toMatchObject({ jobs: 3, merged: 1 });
+});
+
+test("a machine refusing work agrees with the picker and queue, then recovers", async () => {
+  const { owner, project, poolId } = await addOrganization(hub);
+  const { node } = await addNode(hub, owner, poolId);
+  const { job } = await startJob(hub, owner, {
+    projectId: project.id,
+    title: "Ready",
+    task: "Run",
+  });
+  const beat = { machine: node.machine, attempts: [], lastError: null };
+  await heartbeat(hub, node, { ...beat, refusing: true });
+  expect((await listProfiles(hub, owner, false, project.id))[0]?.wait?.on).toBe("machine");
+  expect((await readJob(hub, owner, job.id)).wait?.on).toBe("machine");
+  expect(await claim(hub, node)).toBeNull();
+  await heartbeat(hub, node, beat);
+  expect((await listProfiles(hub, owner, false, project.id))[0]?.wait).toBeNull();
+  expect((await claim(hub, node))?.job.id).toBe(job.id);
+});
+
+test("ready changes go to mergers, red checks to people who can send them back", async () => {
+  const { project, owner, organizationId } = await addOrganization(hub, {
+    policy: { requireHumanReview: false },
+  });
+  const developer = await addMember(hub, organizationId, "member");
+  const { job: created } = await startJob(hub, developer, {
+    projectId: project.id,
+    title: "Change",
+    task: "Change",
+  });
+  await sql`update job set state='completed' where id=${created.id}`;
+  await sql`update change set state='open',head_sha=repeat('a',40),number=22,observed_at=now() where job_id=${created.id}`;
+  expect((await attention(hub, owner)).items).toMatchObject([{ kind: "change_ready" }]);
+  expect((await attention(hub, developer)).total).toBe(0);
+  await sql`update change set merge_issue='Conflict' where job_id=${created.id}`;
+  expect((await attention(hub, developer)).items).toMatchObject([
+    { kind: "change_blocked", action: "send_back" },
+  ]);
+  await sql`update change set state='none',merge_issue=null,problem='Could not publish' where job_id=${created.id}`;
+  expect((await attention(hub, developer)).items).toMatchObject([
+    { kind: "change_blocked", cause: "host" },
+  ]);
+});

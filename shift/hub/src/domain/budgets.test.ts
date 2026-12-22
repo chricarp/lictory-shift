@@ -1,3 +1,4 @@
+import { summary } from "./attention.ts";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
 import { budget, modelCall, project, usageDay } from "../db/schema.ts";
@@ -181,8 +182,8 @@ describe("a cost budget", () => {
     expect((await ask(priced.key, { service_tier: "priority" })).status).toBe(402);
     expect(provider.seen).toEqual([]);
     expect((await ask(priced.key)).status).toBe(200);
-    expect((await runJob(hub, shop, shop.profileId)).assignment).toBeNull();
-    expect((await runJob(hub, shop, blind.profileId)).assignment).toBeNull();
+    await expect(runJob(hub, shop, shop.profileId)).rejects.toMatchObject({ kind: "invalid" });
+    await expect(runJob(hub, shop, blind.profileId)).rejects.toMatchObject({ kind: "invalid" });
     expect((await runJob(hub, shop, priced.profileId)).assignment).not.toBeNull();
   });
 });
@@ -220,11 +221,21 @@ describe("usage", () => {
   test("is grouped for those who may read it, and is one's own for everyone else", async () => {
     const at = await openAttempt(hub, shop, provider.url);
     await ask(at.key);
-    await ask(at.key, { model: "small" });
+    const small = await openAttempt(hub, shop, provider.url, { profile: { model: "small" } });
+    expect((await ask(small.key, { model: "small" })).status).toBe(200);
     const member = await addMember(hub, shop.organizationId, "member", "Mika");
     const other = await runJob(hub, shop, at.profileId, member);
     await ask(other.assignment!.profile.gateway!.key);
 
+    for (const since of [new Date(Date.now() - 60000).toISOString(), "2020-01-01T00:00:00.000Z"]) {
+      expect(await summary(hub, shop.owner, { since })).toMatchObject({
+        costMicroUsd: 4500,
+        unpriced: 0,
+      });
+      expect(await summary(hub, member, { since, mine: true })).toMatchObject({
+        costMicroUsd: 1500,
+      });
+    }
     expect((await groups(shop.owner)).total).toMatchObject({
       calls: 3,
       inputTokens: 3600,

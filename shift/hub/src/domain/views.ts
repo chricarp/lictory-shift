@@ -28,7 +28,7 @@ import { jobName } from "./jobs.ts";
 import { mayPublish } from "./work.ts";
 
 const iso = (date: Date | null) => date?.toISOString() ?? null;
-const openRequests = sql<number>`(select count(*)::int from job_request r where r.job_id = ${job.id} and r.state = 'open')`;
+const openRequests = sql<number>`(select count(*)::int from job_request r where r.organization_id=${job.organizationId} and r.job_id = ${job.id} and r.state = 'open')`;
 
 export async function load(
   hub: Hub,
@@ -42,10 +42,12 @@ export async function load(
   const page = hub.db
     .select({ id: job.id })
     .from(job)
-    .innerJoin(project, own(project, job.organizationId, job.projectId))
-    .innerJoin(change, and(eq(change.organizationId, job.organizationId), eq(change.jobId, job.id)))
     .where(
-      and(eq(job.organizationId, principal.organizationId), readableProjects(principal), where),
+      and(
+        eq(job.organizationId, principal.organizationId),
+        sql`${job.projectId}=any(array(select id from project where ${readableProjects(principal)}))`,
+        where,
+      ),
     )
     .orderBy(...order)
     .limit(limit)
@@ -188,7 +190,10 @@ export async function listJobs(
   const name = term?.match(/^([a-z0-9]+)-(\d{1,9})$/i);
   const number = term?.match(/^#?(\d{1,9})$/);
   const exact = name
-    ? and(eq(project.key, name[1]!.toUpperCase()), eq(job.number, Number(name[2])))
+    ? and(
+        sql`${job.projectId} in (select id from project where organization_id=${org} and key=${name[1]!.toUpperCase()})`,
+        eq(job.number, Number(name[2])),
+      )
     : undefined;
   const words = term
     ?.match(/[\p{L}\p{N}]+/gu)
@@ -214,7 +219,15 @@ export async function listJobs(
     and(
       filter.projectId ? eq(job.projectId, filter.projectId) : undefined,
       filter.states?.length ? inArray(job.state, filter.states) : undefined,
-      filter.changes?.length ? inArray(change.state, filter.changes) : undefined,
+      filter.changes?.length
+        ? inArray(
+            job.id,
+            hub.db
+              .select({ id: change.jobId })
+              .from(change)
+              .where(and(eq(change.organizationId, org), inArray(change.state, filter.changes))),
+          )
+        : undefined,
       filter.mine
         ? principal.kind === "person"
           ? eq(job.requestedBy, principal.userId)

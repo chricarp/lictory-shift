@@ -33,7 +33,7 @@ import { addMember, openWorld } from "../test/world.ts";
 import type { Person } from "./access.ts";
 import { hash, newId } from "./core.ts";
 import { cancelJob, followUpJob, messageJob, retryJob, startJob } from "./jobs.ts";
-import { claim } from "./leases.ts";
+import { claim, released } from "./leases.ts";
 import { createBudget } from "./budgets.ts";
 import { createProfile, removeConnection } from "./models.ts";
 import { readJob } from "./views.ts";
@@ -302,13 +302,19 @@ describe("a person's own connection", () => {
   });
   test("a colleague cannot steer, retry or continue work that runs on it", async () => {
     const { profileId } = await addOwn();
-    const { job: started } = await runJob(hub, shop, profileId, member);
+    const { job: started, assignment } = await runJob(hub, shop, profileId, member);
     for (const by of [admin, await token(member)])
       await expect(messageJob(hub, by, started.id, "Do mine too")).rejects.toMatchObject({
         kind: "conflict",
       });
     await messageJob(hub, member, started.id, "And the tests");
     await cancelJob(hub, admin, started.id);
+    // Cancellation leaves the machine time to save its work before a new claim.
+    await released(hub, shop.node, assignment!.attemptId, {
+      leaseToken: assignment!.leaseToken,
+      lastSeq: 0,
+      reason: "Stopped",
+    });
     await retryJob(hub, admin, started.id);
     expect(await claim(hub, shop.node)).toBeNull();
     expect(await readJob(hub, member, started.id)).toMatchObject({ state: "held" });
@@ -428,7 +434,10 @@ describe("profiles", () => {
       .update(node)
       .set({ machine: { ...machine!.machine, harnesses: [] } })
       .where(eq(node.id, shop.node.id));
-    expect(await problem()).toContain("Claude Code");
+    expect(await problem()).toBeNull();
+    expect(((await api("GET", `/profiles/${body.id}`)).body as ProfileView).wait?.on).toBe(
+      "machine",
+    );
   });
   test("a connection cannot lose a model its profiles use, nor its price under a cost budget", async () => {
     const api = apiOf(hub, admin);
