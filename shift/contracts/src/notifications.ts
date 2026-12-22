@@ -1,0 +1,65 @@
+import { z } from "zod";
+
+export const events = {
+  question: "Needs an answer",
+  permission: "Needs permission",
+  failed: "Job failed",
+  completed: "Job finished",
+  change_ready: "Change ready",
+  change_blocked: "Change blocked",
+  merged: "Change merged",
+  schedule: "Schedule problem",
+  machine: "Machine offline or refusing work",
+  connection: "Connection down or back",
+  budget: "Budget at 80% or spent",
+  delivery: "Delivery failing",
+};
+export type EventKind = keyof typeof events;
+export const methods = {
+  push: "Push",
+  email: "Email",
+  webhook: "Signed webhook",
+  slack: "Slack",
+  teams: "Teams",
+};
+export type Method = keyof typeof methods;
+const clock = z.iso.time({ precision: -1 });
+export const preferences = z.object({
+  mine: z.boolean(),
+  kinds: z.array(z.enum(Object.keys(events) as EventKind[])).max(20),
+  zone: z
+    .string()
+    .max(80)
+    .refine((zone) => {
+      try {
+        new Intl.DateTimeFormat("en", { timeZone: zone }).resolvedOptions();
+        return true;
+      } catch {
+        return false;
+      }
+    }, "Choose a time zone."),
+  quiet: z.object({ start: clock, end: clock }).nullable(),
+  report: clock.nullable(),
+});
+export type Preferences = z.infer<typeof preferences>;
+const https = z.url({ protocol: /^https$/ }).max(4096);
+export const receiver = z.discriminatedUnion("method", [
+  z.object({ method: z.literal("email") }),
+  z.object({
+    method: z.literal("push"),
+    endpoint: https,
+    keys: z.object({ p256dh: z.base64url().length(87), auth: z.base64url().length(22) }),
+  }),
+  z.object({
+    method: z.enum(["slack", "teams"]),
+    url: https,
+    projectId: z.string().min(1).nullable(),
+  }),
+  z.object({
+    method: z.literal("webhook"),
+    url: https,
+    projectId: z.string().min(1).nullable(),
+    secret: z.string().min(24).max(512),
+  }),
+]);
+export type Receiver = z.infer<typeof receiver>;

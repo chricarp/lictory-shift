@@ -2,6 +2,7 @@ import { API } from "@lictory/shift-contracts/api";
 import { NODE_API } from "@lictory/shift-contracts/node-protocol";
 import { health } from "./worker/health.ts";
 import { deliveries } from "./routes/deliveries.ts";
+import { notifications } from "./notify/routes.ts";
 import type { Auth } from "./auth/auth.ts";
 import { authRoutes, limited } from "./auth/http.ts";
 import { bodyLimit } from "hono/body-limit";
@@ -67,6 +68,7 @@ const api = router()
   })
   .route("/", triggers)
   .route("/", deliveries)
+  .route("/", notifications)
   .route("/", jobs)
   .route("/", band)
   .route("/", projects)

@@ -22,6 +22,11 @@ export const configSchema = z.object({
     .regex(/^[0-9a-f]{64}$/)
     .optional()
     .describe("The key before this one. Needed until `rotate-key` has encrypted everything again."),
+  SHIFT_SMTP_URL: z
+    .url({ protocol: /^smtps?$/ })
+    .optional()
+    .describe("SMTP relay URL, including credentials when needed."),
+  SHIFT_SMTP_FROM: z.email().optional().describe("Sender address for notifications."),
   SHIFT_PORT: z.coerce.number().int().default(4800).describe("Port the hub listens on."),
   SHIFT_HOST: z.string().default("127.0.0.1").describe("Address the hub listens on."),
   SHIFT_METRICS_TOKEN: z

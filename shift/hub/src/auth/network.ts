@@ -40,7 +40,7 @@ export async function guardedFetch(config: Config, url: URL, init: RequestInit =
   const { host, address } = await destination(config, url);
   const headers = new Headers(init.headers);
   headers.set("host", url.host);
-  const body = init.body?.toString();
+  const body = init.body instanceof Uint8Array ? init.body : init.body?.toString();
   if (body) headers.set("content-length", String(Buffer.byteLength(body)));
   return new Promise<Response>((resolve, reject) => {
     const req = request(

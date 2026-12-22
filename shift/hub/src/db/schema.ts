@@ -1,3 +1,4 @@
+import type { Method, Preferences } from "@lictory/shift-contracts/notifications";
 import type {
   AttemptState,
   Cause,
@@ -1077,3 +1078,29 @@ export const usageTotal = pgTable("usage_total", {
   unpriced: integer("unpriced").notNull(),
   estimated: integer("estimated").notNull(),
 });
+
+export const notification = pgTable(
+  "notification",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    projectId: text("project_id").references(() => project.id, { onDelete: "cascade" }),
+    method: text("method").$type<Method>().notNull(),
+    fingerprint: text("fingerprint").notNull().unique(),
+    secretId: text("secret_id")
+      .notNull()
+      .references(() => secret.id),
+    preferences: jsonb("preferences").$type<Preferences>().notNull(),
+    seen: jsonb("seen").$type<string[]>().notNull().default([]),
+    since: at("since").notNull().defaultNow(),
+    reportDay: text("report_day"),
+    deliveredAt: at("delivered_at"),
+    problem: text("problem"),
+    runAt: at("run_at").notNull().defaultNow(),
+    createdAt: created(),
+  },
+  (t) => [index("notification_org").on(t.organizationId), index("notification_due").on(t.runAt)],
+);

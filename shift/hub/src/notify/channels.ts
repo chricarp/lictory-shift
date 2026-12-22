@@ -1,0 +1,209 @@
+import { and, eq, inArray, or, isNull, exists } from "drizzle-orm";
+import { type Preferences, type Receiver, receiver } from "@lictory/shift-contracts/notifications";
+import { user, member } from "../db/auth-schema.ts";
+import { notification as channel, project } from "../db/schema.ts";
+import {
+  actor,
+  can,
+  refresh,
+  requireCan,
+  requireProject,
+  readableProjects,
+  type Principal,
+  type Person,
+} from "../domain/access.ts";
+import {
+  ShiftError,
+  write,
+  own,
+  hash,
+  newId,
+  notFound,
+  type Hub,
+  type Write,
+} from "../domain/core.ts";
+import { requireSession } from "../domain/organizations.ts";
+import { readSecret, deleteSecret, storeSecret } from "../domain/secrets.ts";
+import { send, type Notice } from "./send.ts";
+
+export type Channel = typeof channel.$inferSelect;
+export const personal = (method: Channel["method"]) => method === "push" || method === "email";
+const visible = (hub: Hub | Write, p: Person) =>
+  and(
+    eq(channel.organizationId, p.organizationId),
+    or(
+      and(eq(channel.userId, p.userId), inArray(channel.method, ["push", "email"])),
+      can(p, "manageOrganization")
+        ? and(
+            inArray(channel.method, ["slack", "teams", "webhook"]),
+            or(
+              isNull(channel.projectId),
+              exists(
+                ("db" in hub ? hub.db : hub.tx)
+                  .select({ id: project.id })
+                  .from(project)
+                  .where(and(readableProjects(p), eq(project.id, channel.projectId))),
+              ),
+            ),
+          )
+        : undefined,
+    ),
+  );
+export async function listChannels(hub: Hub, p: Principal) {
+  const rows = await hub.db
+    .select({
+      id: channel.id,
+      method: channel.method,
+      projectId: channel.projectId,
+      preferences: channel.preferences,
+      problem: channel.problem,
+      deliveredAt: channel.deliveredAt,
+      createdAt: channel.createdAt,
+    })
+    .from(channel)
+    .where(visible(hub, requireSession(p)))
+    .orderBy(channel.createdAt);
+  return { channels: rows, email: !!(hub.config.SHIFT_SMTP_FROM && hub.config.SHIFT_SMTP_URL) };
+}
+export function addChannel(hub: Hub, p: Principal, to: Receiver, preferences: Preferences) {
+  return write(hub, p.organizationId, async (w) => {
+    const person = requireSession(await refresh(w.tx, p));
+    const { organizationId } = w;
+    const projectId = "projectId" in to ? to.projectId : null;
+    if ("url" in to) {
+      requireCan(person, "manageOrganization");
+      if (projectId) await requireProject(w.tx, person, projectId, "manageProject");
+      preferences = { ...preferences, mine: false };
+    }
+    if (to.method === "email" && (!hub.config.SHIFT_SMTP_URL || !hub.config.SHIFT_SMTP_FROM))
+      throw new ShiftError("invalid", "Set SHIFT_SMTP_URL and SHIFT_SMTP_FROM on the hub first.");
+    const id = newId("nt");
+    const secretId = await storeSecret(
+      w.tx,
+      hub.config,
+      organizationId,
+      "notification:" + id,
+      JSON.stringify(to),
+    );
+    const fingerprint = hash(
+      JSON.stringify([
+        organizationId,
+        to.method,
+        to.method === "email" ? person.userId : to.method === "push" ? to.endpoint : to.url,
+        projectId,
+      ]),
+    );
+    const [saved] = await w.tx
+      .insert(channel)
+      .values({
+        id,
+        organizationId,
+        projectId,
+        method: to.method,
+        userId: person.userId,
+        secretId,
+        fingerprint,
+        preferences,
+      })
+      .onConflictDoNothing()
+      .returning({ id: channel.id });
+    if (!saved)
+      throw new ShiftError(
+        "conflict",
+        "This destination already receives notifications. Edit it or remove it first.",
+      );
+    await w.audit(
+      actor(person),
+      "notification.add",
+      { kind: "notification", id, name: to.method },
+      { projectId },
+    );
+    return saved;
+  });
+}
+
+export async function changeChannel(
+  hub: Hub,
+  p: Principal,
+  id: string,
+  update: Preferences | "remove" | "test",
+) {
+  const row = await write(hub, p.organizationId, async (w) => {
+    const person = requireSession(await refresh(w.tx, p));
+    const [row] = await w.tx
+      .select()
+      .from(channel)
+      .where(and(visible(w, person), eq(channel.id, id)))
+      .for("update");
+    if (!row) throw notFound("notification");
+    if (update === "test") return row;
+    if (update === "remove") {
+      await w.tx.delete(channel).where(own(channel, w.organizationId, id));
+      await deleteSecret(w.tx, w.organizationId, row.secretId);
+    } else {
+      await w.tx
+        .update(channel)
+        .set({
+          preferences: { ...update, mine: personal(row.method) && update.mine },
+          runAt: new Date(),
+        })
+        .where(own(channel, w.organizationId, id));
+    }
+    await w.audit(
+      actor(person),
+      update === "remove" ? "notification.remove" : "notification.update",
+      { kind: "notification", id, name: row.method },
+      { projectId: row.projectId },
+    );
+    return row;
+  });
+  if (update === "test")
+    await deliverNotice(hub, row, newId("test"), {
+      kind: "test",
+      title: "Test from Lictory Shift",
+      link: new URL("/settings/notifications", hub.config.SHIFT_URL).href,
+      items: [],
+    });
+}
+
+export async function deliverNotice(hub: Hub, row: Channel, key: string, notice: Notice) {
+  const { organizationId: org, id } = row;
+  const to = receiver.parse(
+    JSON.parse(await readSecret(hub.db, hub.config, org, "notification:" + id, row.secretId)),
+  );
+  const [address] =
+    to.method === "email"
+      ? await hub.db
+          .select({ email: user.email })
+          .from(user)
+          .innerJoin(member, eq(member.userId, user.id))
+          .where(
+            and(
+              eq(member.organizationId, org),
+              eq(user.id, row.userId),
+              eq(user.emailVerified, true),
+            ),
+          )
+      : [];
+  const sent = await send(hub, org, to, key, notice, address?.email).catch(
+    async (error: ShiftError) => {
+      await hub.db
+        .update(channel)
+        .set({ problem: error.message })
+        .where(own(channel, org, id));
+      throw error;
+    },
+  );
+  if (!sent) {
+    const problem = "Push subscription expired. Remove this device and add it again.";
+    await hub.db
+      .update(channel)
+      .set({ problem, runAt: new Date("9999-12-31") })
+      .where(own(channel, org, id));
+    throw new ShiftError("invalid", problem);
+  }
+  await hub.db
+    .update(channel)
+    .set({ deliveredAt: new Date(), problem: null })
+    .where(own(channel, org, id));
+}

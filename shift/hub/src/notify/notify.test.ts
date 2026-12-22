@@ -1,0 +1,270 @@
+import { createDecipheriv, createECDH, createHmac, hkdfSync } from "node:crypto";
+import { createServer } from "node:http";
+import { createServer as smtpServer, type Server } from "node:net";
+import { once } from "node:events";
+import { afterAll, expect, test, vi } from "vitest";
+import { type Preferences, type Receiver } from "@lictory/shift-contracts/notifications";
+import { addMember, addOrganization, addNode, openWorld } from "../test/world.ts";
+import { startJob } from "../domain/jobs.ts";
+import { changeMember } from "../domain/organizations.ts";
+import { scanNotifications, notify, localTime } from "../domain/notify.ts";
+import { drainOutbox } from "../worker/outbox.ts";
+import { addChannel, changeChannel, listChannels } from "./channels.ts";
+import { vapid } from "./push.ts";
+import { guardedFetch } from "../auth/network.ts";
+import { jobRequest } from "../db/schema.ts";
+
+vi.mock(import("../auth/network.ts"), async (original) => ({
+  ...(await original()),
+  guardedFetch: vi.fn(),
+}));
+
+async function listen(server: Server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  afterAll(() => {
+    server.close();
+  });
+  return "127.0.0.1:" + (server.address() as { port: number }).port;
+}
+const inbox: string[] = [];
+const smtp = await listen(
+  smtpServer((socket) => {
+    socket.write("220 shift.test ESMTP\r\n");
+    let buf = "",
+      data = false;
+    socket.on("data", (chunk) => {
+      buf += chunk.toString();
+      if (data && !buf.endsWith("\r\n.\r\n")) return;
+      if (data) {
+        inbox.push(buf);
+        data = false;
+        socket.write("250 OK\r\n");
+      } else if (buf.startsWith("DATA")) {
+        data = true;
+        socket.write("354 Send it\r\n");
+      } else if (buf.startsWith("QUIT")) socket.end("221 Bye\r\n");
+      else socket.write("250 OK\r\n");
+      buf = "";
+    });
+  }),
+);
+const received: { body: Buffer; signature?: string; authorization?: string }[] = [];
+const server = await listen(
+  createServer(async (req, res) => {
+    const body = [];
+    for await (const chunk of req) body.push(chunk);
+    received.push({
+      body: Buffer.concat(body),
+      signature: req.headers["x-shift-signature"] as string,
+      authorization: req.headers.authorization,
+    });
+    res.writeHead(201);
+    res.end();
+  }),
+);
+vi.mocked(guardedFetch).mockImplementation((_config, url, init) =>
+  fetch("http://" + server + url.pathname, init),
+);
+const { hub, sql } = await openWorld({
+  SHIFT_SMTP_URL: "smtp://" + smtp,
+  SHIFT_SMTP_FROM: "shift@example.test",
+});
+const prefs: Preferences = {
+  mine: true,
+  kinds: ["question", "permission", "failed", "merged", "completed"],
+  quiet: null,
+  report: null,
+  zone: "UTC",
+};
+const secret = "synthetic-notification-signing-key";
+const webhook = {
+  method: "webhook",
+  url: "https://hook.test/private",
+  secret,
+  projectId: null,
+} as const;
+async function scan() {
+  await sql`update notification set run_at=now()`;
+  await Promise.all([scanNotifications(hub), scanNotifications(hub)]);
+}
+const drain = () => drainOutbox(hub, { notify }, 100);
+test("answers and membership changes cancel queued notifications, secrets never become payloads", async () => {
+  const { owner, organizationId, project } = await addOrganization(hub);
+  const colleague = await addMember(hub, organizationId, "member");
+  const other = await addOrganization(hub);
+  const { id } = await addChannel(hub, owner, { ...webhook, projectId: project.id }, prefs);
+  await expect(changeChannel(hub, other.owner, id, "test")).rejects.toMatchObject({
+    kind: "not_found",
+  });
+  await expect(addChannel(hub, colleague, webhook, prefs)).rejects.toMatchObject({
+    kind: "forbidden",
+  });
+  expect(JSON.stringify(await listChannels(hub, owner))).not.toContain("private");
+  await addChannel(hub, colleague, { method: "email" }, { ...prefs, mine: false });
+  const { job } = await startJob(hub, owner, {
+    projectId: project.id,
+    title: "private",
+    task: "private",
+  });
+  const ask = async (id: string) =>
+    hub.db.insert(jobRequest).values({
+      id,
+      organizationId,
+      jobId: job.id,
+      generation: 0,
+      externalId: id,
+      kind: "permission",
+      title: "private command",
+      options: [],
+    });
+  const before = received.length;
+  await ask("first");
+  await scan();
+  await sql`update job_request set state='answered' where id='first'`;
+  await drain();
+  expect(received.length).toBe(before);
+  await ask("second");
+  await scan();
+  await changeMember(hub, owner, colleague.userId, null);
+  await drain();
+  await scan();
+  await drain();
+  expect(inbox).toHaveLength(0);
+  expect(received).toHaveLength(before + 1);
+  const { body, signature } = received.at(-1)!;
+  expect(signature).toBe("sha256=" + createHmac("sha256", secret).update(body).digest("hex"));
+  expect(JSON.parse(body.toString())).toMatchObject({
+    kind: "permission",
+    items: [{ requestId: "second", jobId: job.id }],
+  });
+  expect(body.toString()).not.toContain("private");
+  await changeChannel(hub, owner, id, "remove");
+});
+test("one email per failure cause, then one local morning report even with two workers", async () => {
+  const { owner, organizationId, project } = await addOrganization(hub);
+  const { id: empty } = await addChannel(
+    hub,
+    owner,
+    { method: "email" },
+    { ...prefs, report: "00:00" },
+  );
+  await sql`update notification set created_at=now()-interval '2 days' where id=${empty}`;
+  await scan();
+  await drain();
+  expect(inbox).toHaveLength(0);
+  await changeChannel(hub, owner, empty, "remove");
+  const { id } = await addChannel(hub, owner, { method: "email" }, { ...prefs, report: "00:00" });
+  for (let i = 0; i < 2; i++)
+    await startJob(hub, owner, { projectId: project.id, title: "private", task: "private" });
+  await sql`update job set state='failed',cause='setup',state_since=now() where organization_id=${organizationId}`;
+  await sql`update notification set created_at=now()-interval '2 days' where id=${id}`;
+  await scan();
+  await drain();
+  await scan();
+  await drain();
+  expect(inbox).toHaveLength(2);
+  for (const mail of inbox) {
+    expect(mail).not.toContain("private");
+    expect(mail).toContain("PAY-1");
+    expect(mail).toContain("PAY-2");
+    expect(mail).toContain(owner.userId + "@example.test");
+  }
+  await changeChannel(hub, owner, id, "remove");
+});
+test("A Web Push endpoint can decrypt a test, and the hub reuses its signing key", async () => {
+  const { owner, organizationId } = await addOrganization(hub);
+  const browser = createECDH("prime256v1");
+  const pub = browser.generateKeys(),
+    auth = Buffer.alloc(16, 7);
+  const to: Receiver = {
+    method: "push",
+    endpoint: "https://push.test/test",
+    keys: { auth: auth.toString("base64url"), p256dh: pub.toString("base64url") },
+  };
+  const { id } = await addChannel(hub, owner, to, prefs);
+  const key = await vapid(hub, organizationId);
+  await changeChannel(hub, owner, id, "test");
+  const { body, authorization } = received.at(-1)!;
+  expect(authorization).toContain("k=" + key.getPublicKey().toString("base64url"));
+  const remote = body.subarray(21, 86);
+  const info = Buffer.concat([Buffer.from("WebPush: info\0"), pub, remote]);
+  const ikm = hkdfSync("sha256", browser.computeSecret(remote), auth, info, 32);
+  const derive = (s: string, n: number) =>
+    Buffer.from(hkdfSync("sha256", ikm, body.subarray(0, 16), "Content-Encoding: " + s + "\0", n));
+  const decipher = createDecipheriv("aes-128-gcm", derive("aes128gcm", 16), derive("nonce", 12));
+  decipher.setAuthTag(body.subarray(-16));
+  const payload = Buffer.concat([decipher.update(body.subarray(86, -16)), decipher.final()]);
+  expect(payload.at(-1)).toBe(2);
+  expect(JSON.parse(payload.subarray(0, -1).toString()).link).toBe(
+    "http://shift.test/settings/notifications",
+  );
+  await changeChannel(hub, owner, id, "remove");
+});
+test("a machine incident, both budget thresholds and a connection recovery each alert once", async () => {
+  const { owner, organizationId, project, poolId } = await addOrganization(hub);
+  const { node } = await addNode(hub, owner, poolId);
+  const { id } = await addChannel(hub, owner, webhook, {
+    ...prefs,
+    kinds: ["machine", "budget", "connection"],
+  });
+  const start = received.length;
+  await sql`update node set refusing=true where id=${node.id}`;
+  await sql`insert into budget(id,organization_id,project_id,period,limit_tokens) values('day',${organizationId},${project.id},'day',100)`;
+  await sql`insert into usage_day(organization_id,project_id,day,tokens) values(${organizationId},${project.id},current_date,80)`;
+  await sql`insert into connection(id,organization_id,kind,name,config) values('host',${organizationId},'github','Code','{}')`;
+  await sql`insert into breaker(organization_id,kind,key,cause,text,since,failures,until) values(${organizationId},'host','host','host','private',now(),1,now())`;
+  await scan();
+  await drain();
+  await scan();
+  await drain();
+  await sql`delete from breaker where organization_id=${organizationId}`;
+  await sql`update usage_day set tokens=100 where organization_id=${organizationId}`;
+  await scan();
+  await drain();
+  await scan();
+  await drain();
+  expect(
+    received
+      .slice(start)
+      .map((r) => JSON.parse(r.body.toString()).kind)
+      .toSorted(),
+  ).toEqual(["budget", "budget", "connection", "connection", "machine"]);
+  await changeChannel(hub, owner, id, "remove");
+});
+test("quiet hours wrap midnight in the chosen zone", () => {
+  const settings = {
+    ...prefs,
+    report: "08:00",
+    zone: "America/New_York",
+    quiet: { start: "22:00", end: "07:00" },
+  };
+  expect(localTime(new Date("2026-03-08T06:55:00Z"), settings).silent).toBe(true);
+  expect(localTime(new Date("2026-03-08T12:00:00Z"), settings)).toMatchObject({
+    silent: false,
+    due: true,
+    day: "2026-03-08",
+  });
+});
+test("chat formats stay inert and a refused test leaves no credentials in the error", async () => {
+  const { owner, project } = await addOrganization(hub);
+  for (const method of ["slack", "teams"] as const) {
+    const { id } = await addChannel(
+      hub,
+      owner,
+      { method, url: webhook.url, projectId: project.id },
+      prefs,
+    );
+    vi.mocked(guardedFetch).mockRejectedValueOnce(new Error(webhook.url));
+    await expect(changeChannel(hub, owner, id, "test")).rejects.toMatchObject({
+      kind: "unavailable",
+    });
+    expect(JSON.stringify(await listChannels(hub, owner))).not.toContain("private");
+    await changeChannel(hub, owner, id, "test");
+    expect((await listChannels(hub, owner)).channels[0]!.problem).toBeNull();
+    const body = JSON.parse(received.at(-1)!.body.toString());
+    if (method === "slack") expect(body.mrkdwn).toBe(false);
+    else expect(body.attachments[0].content.actions[0].type).toBe("Action.OpenUrl");
+    await changeChannel(hub, owner, id, "remove");
+  }
+});

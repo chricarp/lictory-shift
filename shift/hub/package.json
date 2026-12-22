@@ -23,6 +23,7 @@
     "drizzle-orm": "^0.45.4",
     "hono": "^5.0.4",
     "ipaddr.js": "^2.5.0",
+    "nodemailer": "^10.6.10",
     "openid-client": "^6.9.1",
     "postgres": "^3.4.9",
     "tldts": "^7.6.10",

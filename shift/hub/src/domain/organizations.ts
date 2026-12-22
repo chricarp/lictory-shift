@@ -1,3 +1,4 @@
+import { deleteSecret } from "./secrets.ts";
 import { createHmac } from "node:crypto";
 import { hashPassword, verifyPassword } from "better-auth/crypto";
 import {
@@ -18,6 +19,7 @@ import {
   accessLink,
   apiToken,
   federatedIdentity,
+  notification,
   pool,
   project,
   projectMember,
@@ -297,6 +299,11 @@ export async function removeMember(
   const userId = person.id;
   if (ownerRole(person.role)) await keepOwner(w, userId);
   await dropLinks(w, person);
+  const removed = await tx
+    .delete(notification)
+    .where(and(eq(notification.organizationId, org), eq(notification.userId, userId)))
+    .returning({ id: notification.secretId });
+  for (const { id } of removed) await deleteSecret(tx, org, id);
   await tx.delete(member).where(membership(org, userId));
   await tx
     .insert(federatedIdentity)

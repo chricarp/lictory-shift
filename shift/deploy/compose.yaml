@@ -15,6 +15,8 @@ services:
       SHIFT_WORKSPACE_DOMAIN: ${SHIFT_WORKSPACE_DOMAIN:-}
       SHIFT_METRICS_TOKEN: ${SHIFT_METRICS_TOKEN:-}
       SHIFT_PROXY_HOPS: ${SHIFT_PROXY_HOPS:-1}
+      SHIFT_SMTP_URL: ${SHIFT_SMTP_URL:-}
+      SHIFT_SMTP_FROM: ${SHIFT_SMTP_FROM:-}
       # Model servers on this machine: entered as localhost, asked under this name.
       SHIFT_LOCALHOST: host.docker.internal
       NODE_EXTRA_CA_CERTS: /etc/lictory-shift/ca.pem

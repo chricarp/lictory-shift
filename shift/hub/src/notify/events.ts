@@ -1,0 +1,335 @@
+import { and, eq, isNotNull, isNull, or, sql, ne } from "drizzle-orm";
+import { ONLINE_SECONDS } from "@lictory/shift-contracts";
+import { events, type EventKind } from "@lictory/shift-contracts/notifications";
+import {
+  auditWebhook,
+  breaker,
+  change,
+  connection,
+  job,
+  modelConnection,
+  node,
+  notification,
+  outbox,
+  project,
+  schedule,
+} from "../db/schema.ts";
+import { attention, summary } from "../domain/attention.ts";
+import { listBudgets } from "../domain/budgets.ts";
+import { can, readableProjects, type Person } from "../domain/access.ts";
+import { own, type Hub } from "../domain/core.ts";
+import { jobName } from "../domain/jobs.ts";
+import type { Channel } from "./channels.ts";
+import type { Notice } from "./send.ts";
+
+type Item = Notice["items"][number];
+export type Alert = { key: string; kind: EventKind; item: Item };
+const scope = (c: Channel) => ({ mine: c.preferences.mine, projectId: c.projectId ?? undefined });
+const url = (hub: Hub, path: string) => new URL(path, hub.config.SHIFT_URL).href;
+const about = (hub: Hub, jobId: string, name: string, projectId: string): Item => ({
+  name,
+  jobId,
+  projectId,
+  link: url(hub, "/jobs/" + jobId),
+});
+
+// Only identifiers and fixed vocabulary leave the hub. Even a job title may be a pasted command.
+export async function current(hub: Hub, p: Person, c: Channel) {
+  const org = p.organizationId;
+  const { mine, kinds } = c.preferences;
+  const wants = (...choices: EventKind[]) => choices.some((k) => kinds.includes(k));
+  const alerts: Alert[] = [];
+  const add = (kind: EventKind, key: string, item: Item) =>
+    alerts.push({ key: kind + ":" + key, kind, item });
+  const status = (kind: EventKind, key: string, name: string, path: string) =>
+    add(kind, key, { name, link: url(hub, path) });
+  let count: number | undefined;
+  if (wants("question", "permission", "change_ready", "change_blocked")) {
+    const a = await attention(hub, p, { ...scope(c), notifications: true });
+    count = a.total;
+    for (const i of a.items) {
+      const j = i.job;
+      const kind = i.kind === "message" ? "question" : i.kind;
+      if (!wants(kind) || kind === "failed") continue;
+      const target =
+        i.requestId ?? (kind === "question" ? i.since : (j.change.headSha ?? j.generation));
+      add(kind, j.id + ":" + target, {
+        ...about(hub, j.id, j.name, j.projectId),
+        ...(i.requestId && { requestId: i.requestId }),
+      });
+    }
+  }
+  if (wants("merged", "completed", "failed")) {
+    const rows = await outcomes(hub, p, c, c.since, wants("failed"));
+    for (const j of rows) {
+      const item = about(hub, j.id, jobName(j.key, j.number), j.projectId);
+      if (j.mergedAt && j.mergedAt >= c.since && wants("merged")) add("merged", j.id, item);
+      else if (j.state === "completed" && j.stateSince >= c.since && wants("completed"))
+        add("completed", j.id + ":" + j.generation, item);
+      if (j.state === "failed" && wants("failed"))
+        add("failed", j.id + ":" + j.generation, { ...item, cause: j.cause ?? "agent" });
+    }
+  }
+  if (wants("schedule")) {
+    const rows = await hub.db
+      .select({ id: schedule.id, projectId: schedule.projectId, key: project.key })
+      .from(schedule)
+      .innerJoin(project, own(project, org, schedule.projectId))
+      .where(
+        and(
+          eq(schedule.organizationId, org),
+          readableProjects(p),
+          isNotNull(schedule.problem),
+          mine ? eq(schedule.ownerUserId, p.userId) : undefined,
+          c.projectId ? eq(schedule.projectId, c.projectId) : undefined,
+        ),
+      );
+    for (const r of rows)
+      status(
+        "schedule",
+        r.id,
+        r.key + " · Schedule problem",
+        "/projects/" + r.projectId + "/schedules",
+      );
+  }
+  if (wants("budget") && !mine && (can(p, "manageBudgets") || can(p, "readUsage"))) {
+    for (const b of await listBudgets(hub, p)) {
+      if (c.projectId && b.projectId !== c.projectId) continue;
+      if (b.projectId && !b.project?.name) continue;
+      if (
+        b.spent ||
+        (b.limitTokens !== null && b.spentTokens >= b.limitTokens * 0.8) ||
+        (b.limitMicroUsd !== null && b.spentMicroUsd >= b.limitMicroUsd * 0.8)
+      )
+        status(
+          "budget",
+          b.id + ":" + b.resetsAt + ":" + b.spent,
+          (b.project?.name ?? "Organization") +
+            " · " +
+            (b.spent ? "Budget spent" : "80% of budget used"),
+          "/settings/usage",
+        );
+    }
+  }
+  if (!c.projectId && !mine) {
+    if (wants("machine") && can(p, "readFleet")) {
+      const offline = sql<boolean>`${node.lastSeenAt} <= now() - make_interval(secs => ${ONLINE_SECONDS})`;
+      const rows = await hub.db
+        .select({ id: node.id, name: node.name, offline })
+        .from(node)
+        .where(
+          and(
+            eq(node.organizationId, org),
+            eq(node.state, "active"),
+            or(offline, eq(node.refusing, true)),
+          ),
+        );
+      for (const n of rows)
+        status(
+          "machine",
+          n.id + ":" + n.offline,
+          n.name + (n.offline ? " · Offline" : " · Refusing work"),
+          "/machines",
+        );
+    }
+    if (wants("delivery") && can(p, "manageOrganization")) {
+      const [audit] = await hub.db
+        .select({ at: auditWebhook.failingSince })
+        .from(auditWebhook)
+        .where(eq(auditWebhook.organizationId, org));
+      if (audit?.at) status("delivery", "audit", "Audit webhook failing", "/settings/audit");
+      const [failed] = await hub.db
+        .select({ id: outbox.id })
+        .from(outbox)
+        .where(
+          and(
+            eq(outbox.organizationId, org),
+            ne(outbox.kind, "notify"),
+            or(
+              eq(outbox.state, "failed"),
+              sql`${outbox.attempts} >= 3 and ${outbox.state} <> 'done'`,
+            ),
+          ),
+        )
+        .limit(1);
+      if (failed) status("delivery", "effects", "Delivery failing", "/");
+      const [other] = await hub.db
+        .select({ id: notification.id })
+        .from(notification)
+        .where(
+          and(
+            eq(notification.organizationId, org),
+            ne(notification.id, c.id),
+            isNotNull(notification.problem),
+            sql`${notification.method} in ('teams','webhook','slack')`,
+          ),
+        )
+        .limit(1);
+      if (other)
+        status(
+          "delivery",
+          "notifications",
+          "Notification delivery failing",
+          "/settings/notifications",
+        );
+    }
+  }
+  if (wants("connection") && !c.projectId) {
+    const down = await hub.db
+      .select({ key: breaker.key })
+      .from(breaker)
+      .where(and(eq(breaker.organizationId, org), isNotNull(breaker.until)));
+    const ids = new Set(down.map((d) => d.key));
+    const check = (r: { id: string; name: string; problem: boolean }, path: string) => {
+      if (r.problem || ids.has(r.id)) status("connection", r.id, r.name + " · Down", path);
+      else if (c.seen.includes("connection:" + r.id))
+        status("connection", "back:" + r.id, r.name + " · Back online", path);
+    };
+    const shared = !mine && can(p, "manageConnections");
+    if (shared) {
+      for (const r of await hub.db
+        .select({
+          id: connection.id,
+          name: connection.name,
+          problem: sql<boolean>`${connection.problem} is not null`,
+        })
+        .from(connection)
+        .where(eq(connection.organizationId, org)))
+        check(r, "/settings/code-hosts");
+    }
+    for (const r of await hub.db
+      .select({
+        id: modelConnection.id,
+        name: modelConnection.name,
+        problem: sql<boolean>`${modelConnection.problem} is not null`,
+      })
+      .from(modelConnection)
+      .where(
+        and(
+          eq(modelConnection.organizationId, org),
+          isNull(modelConnection.removedAt),
+          eq(modelConnection.enabled, true),
+          or(
+            shared ? isNull(modelConnection.ownerUserId) : undefined,
+            eq(modelConnection.ownerUserId, p.userId),
+          ),
+        ),
+      ))
+      check(r, "/settings/models");
+  }
+  return { alerts, count };
+}
+
+function outcomes(hub: Hub, p: Person, c: Channel, since: Date, includeFailures: boolean) {
+  return hub.db
+    .select({
+      id: job.id,
+      key: project.key,
+      number: job.number,
+      projectId: job.projectId,
+      generation: job.generation,
+      state: job.state,
+      stateSince: job.stateSince,
+      mergedAt: change.mergedAt,
+      cause: job.cause,
+    })
+    .from(job)
+    .innerJoin(project, own(project, p.organizationId, job.projectId))
+    .innerJoin(change, and(eq(change.organizationId, p.organizationId), eq(change.jobId, job.id)))
+    .where(
+      and(
+        eq(job.organizationId, p.organizationId),
+        readableProjects(p),
+        c.projectId ? eq(job.projectId, c.projectId) : undefined,
+        c.preferences.mine ? eq(job.requestedBy, p.userId) : undefined,
+        or(
+          sql`${change.mergedAt} >= ${since.toISOString()}::timestamptz or (${job.state}='completed' and ${job.stateSince} >= ${since.toISOString()}::timestamptz)`,
+          includeFailures
+            ? sql`${job.state}='failed' and ${job.dismissedGeneration} is distinct from ${job.generation} and ${job.stateSince} >= ${since.toISOString()}::timestamptz`
+            : undefined,
+        ),
+      ),
+    );
+}
+
+export function message(hub: Hub, items: Alert[], count?: number): Notice {
+  const { kind, item } = items[0]!;
+  const title =
+    kind === "failed"
+      ? `${items.length} ${items.length === 1 ? "job" : "jobs"} failed · ${item.cause!.replaceAll("_", " ")}`
+      : events[kind];
+  return {
+    kind,
+    title,
+    items: items.map((i) => i.item),
+    link: items.length === 1 ? item.link : url(hub, "/"),
+    count,
+  };
+}
+
+export async function morning(
+  hub: Hub,
+  p: Person,
+  c: Channel,
+  since: Date,
+): Promise<Notice | null> {
+  const filter = scope(c);
+  const [s, a, rows] = await Promise.all([
+    summary(hub, p, { ...filter, since: since.toISOString() }),
+    attention(hub, p, { ...filter, notifications: true }),
+    outcomes(hub, p, c, since, true),
+  ]);
+  const waiting = a.counts.question + a.counts.message + a.counts.permission;
+  const failed = Object.entries(s.failed).map(
+    ([reason, n]) => n + " failed (" + reason.replaceAll("_", " ") + ")",
+  );
+  if (
+    !a.items.some((i) => new Date(i.since) >= since) &&
+    !s.finished &&
+    !s.merged &&
+    !s.waiting &&
+    !failed.length &&
+    !s.costMicroUsd &&
+    !s.unpriced
+  )
+    return null;
+  const cost = s.costMicroUsd === null ? "Cost unknown" : "$" + (s.costMicroUsd / 1e6).toFixed(2);
+  const title = [
+    "Morning report",
+    a.counts.change_ready + " ready",
+    waiting + " need an answer",
+    ...failed,
+    s.merged + " merged",
+    s.finished + " finished",
+    cost,
+    ...(s.unpriced ? [s.unpriced + " unpriced calls"] : []),
+  ].join(" · ");
+  const links = new Map<string, Item>();
+  for (const i of a.items) {
+    const j = i.job;
+    links.set(
+      j.id,
+      about(
+        hub,
+        j.id,
+        j.name + " · " + events[i.kind === "message" ? "question" : i.kind],
+        j.projectId,
+      ),
+    );
+  }
+  for (const j of rows) {
+    if ((j.mergedAt && j.mergedAt >= since) || (j.state === "failed" && j.stateSince >= since))
+      links.set(
+        j.id,
+        about(
+          hub,
+          j.id,
+          jobName(j.key, j.number) +
+            " · " +
+            (j.state === "failed" ? (j.cause ?? "agent") : "Merged"),
+          j.projectId,
+        ),
+      );
+  }
+  return { kind: "report", title, items: [...links.values()], link: url(hub, "/"), count: a.total };
+}

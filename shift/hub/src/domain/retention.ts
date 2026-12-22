@@ -37,6 +37,7 @@ import {
   jobWork,
   lictorySession,
   modelCall,
+  notification,
   outbox,
   pool,
   projectSecret,
@@ -200,6 +201,11 @@ export const deleteProject = (hub: Hub, principal: Principal, id: string) =>
       .delete(projectSecret)
       .where(and(eq(projectSecret.organizationId, organizationId), eq(projectSecret.projectId, id)))
       .returning({ id: projectSecret.secretId });
+    const channels = await tx
+      .delete(notification)
+      .where(and(eq(notification.organizationId, organizationId), eq(notification.projectId, id)))
+      .returning({ id: notification.secretId });
+    secrets.push(...channels);
     const dead = [...sessions.flatMap((s) => [s.lease, s.git]), ...secrets.map((s) => s.id)].filter(
       (s) => s !== null,
     );

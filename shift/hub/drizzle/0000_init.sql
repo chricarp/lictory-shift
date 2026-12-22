@@ -510,6 +510,25 @@ CREATE TABLE "node" (
 	CONSTRAINT "node_credential_hash_unique" UNIQUE("credential_hash")
 );
 --> statement-breakpoint
+CREATE TABLE "notification" (
+	"id" text PRIMARY KEY NOT NULL,
+	"organization_id" text NOT NULL,
+	"user_id" text NOT NULL,
+	"project_id" text,
+	"method" text NOT NULL,
+	"fingerprint" text NOT NULL,
+	"secret_id" text NOT NULL,
+	"preferences" jsonb NOT NULL,
+	"seen" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"since" timestamp with time zone DEFAULT now() NOT NULL,
+	"report_day" text,
+	"delivered_at" timestamp with time zone,
+	"problem" text,
+	"run_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "notification_fingerprint_unique" UNIQUE("fingerprint")
+);
+--> statement-breakpoint
 CREATE TABLE "organization_setting" (
 	"organization_id" text PRIMARY KEY NOT NULL,
 	"settings" jsonb NOT NULL
@@ -782,6 +801,10 @@ ALTER TABLE "model_connection" ADD CONSTRAINT "model_connection_owner_user_id_us
 ALTER TABLE "model_connection" ADD CONSTRAINT "model_connection_secret_id_secret_id_fk" FOREIGN KEY ("secret_id") REFERENCES "public"."secret"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "node" ADD CONSTRAINT "node_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "node" ADD CONSTRAINT "node_pool_id_pool_id_fk" FOREIGN KEY ("pool_id") REFERENCES "public"."pool"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "notification" ADD CONSTRAINT "notification_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "notification" ADD CONSTRAINT "notification_user_id_user_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "notification" ADD CONSTRAINT "notification_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "notification" ADD CONSTRAINT "notification_secret_id_secret_id_fk" FOREIGN KEY ("secret_id") REFERENCES "public"."secret"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "organization_setting" ADD CONSTRAINT "organization_setting_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "outbox" ADD CONSTRAINT "outbox_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "pool" ADD CONSTRAINT "pool_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -855,6 +878,8 @@ CREATE UNIQUE INDEX "lictory_job" ON "lictory_session" USING btree ("job_id");--
 CREATE INDEX "model_call_org" ON "model_call" USING btree ("organization_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "model_connection_name" ON "model_connection" USING btree ("organization_id","name") WHERE "model_connection"."removed_at" is null;--> statement-breakpoint
 CREATE INDEX "node_org" ON "node" USING btree ("organization_id");--> statement-breakpoint
+CREATE INDEX "notification_org" ON "notification" USING btree ("organization_id");--> statement-breakpoint
+CREATE INDEX "notification_due" ON "notification" USING btree ("run_at");--> statement-breakpoint
 CREATE INDEX "outbox_due" ON "outbox" USING btree ("run_at") WHERE "outbox"."state" in ('queued','running');--> statement-breakpoint
 CREATE UNIQUE INDEX "pool_name" ON "pool" USING btree ("organization_id","name");--> statement-breakpoint
 CREATE UNIQUE INDEX "pool_default" ON "pool" USING btree ("organization_id") WHERE "pool"."is_default";--> statement-breakpoint
