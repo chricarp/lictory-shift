@@ -1,0 +1,204 @@
+diff --git a/cf/src/connection.js b/cf/src/connection.js
+--- a/cf/src/connection.js
++++ b/cf/src/connection.js
+@@ -180,11 +180,14 @@
+       ? sent.push(q)
+       : (query = q, query.active = true)
+ 
+-    return write(buffer)
++    const written = write(buffer)
++    // BEGIN must reserve its connection even under socket or pipeline backpressure.
++    if (q.options.onexecute)
++      return q.options.onexecute(connection), false
++    return written
+       && !q.describeFirst
+       && !q.cursorFn
+       && sent.length < max_pipeline
+-      && (!q.options.onexecute || q.options.onexecute(connection))
+   }
+ 
+   function toBuffer(q) {
+@@ -257,7 +260,8 @@
+   }
+ 
+   function nextWrite(fn) {
+-    const x = socket.write(chunk, fn)
++    // A delayed flush can race close. Never send its bytes on a new socket.
++    const x = socket ? socket.write(chunk, fn) : false
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
+     chunk = nextWriteTimer = null
+     return x
+@@ -443,6 +447,7 @@
+     remaining = 0
+     incomings = null
+     clearImmediate(nextWriteTimer)
++    chunk = nextWriteTimer = null
+     socket.removeListener('data', data)
+     socket.removeListener('connect', connected)
+     idleTimer.cancel()
+diff --git a/cjs/src/connection.js b/cjs/src/connection.js
+--- a/cjs/src/connection.js
++++ b/cjs/src/connection.js
+@@ -178,11 +178,14 @@
+       ? sent.push(q)
+       : (query = q, query.active = true)
+ 
+-    return write(buffer)
++    const written = write(buffer)
++    // BEGIN must reserve its connection even under socket or pipeline backpressure.
++    if (q.options.onexecute)
++      return q.options.onexecute(connection), false
++    return written
+       && !q.describeFirst
+       && !q.cursorFn
+       && sent.length < max_pipeline
+-      && (!q.options.onexecute || q.options.onexecute(connection))
+   }
+ 
+   function toBuffer(q) {
+@@ -255,7 +258,8 @@
+   }
+ 
+   function nextWrite(fn) {
+-    const x = socket.write(chunk, fn)
++    // A delayed flush can race close. Never send its bytes on a new socket.
++    const x = socket ? socket.write(chunk, fn) : false
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
+     chunk = nextWriteTimer = null
+     return x
+@@ -441,6 +445,7 @@
+     remaining = 0
+     incomings = null
+     clearImmediate(nextWriteTimer)
++    chunk = nextWriteTimer = null
+     socket.removeListener('data', data)
+     socket.removeListener('connect', connected)
+     idleTimer.cancel()
+diff --git a/src/connection.js b/src/connection.js
+--- a/src/connection.js
++++ b/src/connection.js
+@@ -178,11 +178,14 @@
+       ? sent.push(q)
+       : (query = q, query.active = true)
+ 
+-    return write(buffer)
++    const written = write(buffer)
++    // BEGIN must reserve its connection even under socket or pipeline backpressure.
++    if (q.options.onexecute)
++      return q.options.onexecute(connection), false
++    return written
+       && !q.describeFirst
+       && !q.cursorFn
+       && sent.length < max_pipeline
+-      && (!q.options.onexecute || q.options.onexecute(connection))
+   }
+ 
+   function toBuffer(q) {
+@@ -255,7 +258,8 @@
+   }
+ 
+   function nextWrite(fn) {
+-    const x = socket.write(chunk, fn)
++    // A delayed flush can race close. Never send its bytes on a new socket.
++    const x = socket ? socket.write(chunk, fn) : false
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
+     chunk = nextWriteTimer = null
+     return x
+@@ -441,6 +445,7 @@
+     remaining = 0
+     incomings = null
+     clearImmediate(nextWriteTimer)
++    chunk = nextWriteTimer = null
+     socket.removeListener('data', data)
+     socket.removeListener('connect', connected)
+     idleTimer.cancel()
+diff --git a/cf/src/index.js b/cf/src/index.js
+--- a/cf/src/index.js
++++ b/cf/src/index.js
+@@ -235,7 +235,7 @@
+   async function begin(options, fn) {
+     !fn && (fn = options, options = '')
+     const queries = Queue()
+-    let savepoints = 0
++    let disconnected, savepoints = 0
+       , connection
+       , prepare = null
+ 
+@@ -243,7 +243,7 @@
+       await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
+       return await Promise.race([
+         scope(connection, fn),
+-        new Promise((_, reject) => connection.onclose = reject)
++        new Promise((_, reject) => connection.onclose = e => { disconnected = e; reject(e) })
+       ])
+     } catch (error) {
+       throw error
+@@ -290,6 +290,8 @@
+       }
+ 
+       function handler(q) {
++        // A late query (including rollback) cannot use a released connection.
++        if (disconnected) return q.reject(disconnected)
+         q.catch(e => uncaughtError || (uncaughtError = e))
+         c.queue === full
+           ? queries.push(q)
+diff --git a/cjs/src/index.js b/cjs/src/index.js
+--- a/cjs/src/index.js
++++ b/cjs/src/index.js
+@@ -234,7 +234,7 @@
+   async function begin(options, fn) {
+     !fn && (fn = options, options = '')
+     const queries = Queue()
+-    let savepoints = 0
++    let disconnected, savepoints = 0
+       , connection
+       , prepare = null
+ 
+@@ -242,7 +242,7 @@
+       await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
+       return await Promise.race([
+         scope(connection, fn),
+-        new Promise((_, reject) => connection.onclose = reject)
++        new Promise((_, reject) => connection.onclose = e => { disconnected = e; reject(e) })
+       ])
+     } catch (error) {
+       throw error
+@@ -289,6 +289,8 @@
+       }
+ 
+       function handler(q) {
++        // A late query (including rollback) cannot use a released connection.
++        if (disconnected) return q.reject(disconnected)
+         q.catch(e => uncaughtError || (uncaughtError = e))
+         c.queue === full
+           ? queries.push(q)
+diff --git a/src/index.js b/src/index.js
+--- a/src/index.js
++++ b/src/index.js
+@@ -234,7 +234,7 @@
+   async function begin(options, fn) {
+     !fn && (fn = options, options = '')
+     const queries = Queue()
+-    let savepoints = 0
++    let disconnected, savepoints = 0
+       , connection
+       , prepare = null
+ 
+@@ -242,7 +242,7 @@
+       await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
+       return await Promise.race([
+         scope(connection, fn),
+-        new Promise((_, reject) => connection.onclose = reject)
++        new Promise((_, reject) => connection.onclose = e => { disconnected = e; reject(e) })
+       ])
+     } catch (error) {
+       throw error
+@@ -289,6 +289,8 @@
+       }
+ 
+       function handler(q) {
++        // A late query (including rollback) cannot use a released connection.
++        if (disconnected) return q.reject(disconnected)
+         q.catch(e => uncaughtError || (uncaughtError = e))
+         c.queue === full
+           ? queries.push(q)

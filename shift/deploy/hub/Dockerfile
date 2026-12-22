@@ -6,6 +6,7 @@ RUN npm install --global pnpm@12.26.0
 
 FROM base AS manifests
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY patches patches
 COPY contracts/package.json contracts/
 COPY hub/package.json hub/
 COPY console/package.json console/
