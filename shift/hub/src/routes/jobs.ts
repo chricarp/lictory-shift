@@ -15,6 +15,7 @@ import {
   startJob,
 } from "../domain/jobs.ts";
 import { attention, summary, dismissFailure } from "../domain/attention.ts";
+import { keepJob } from "../domain/groups.ts";
 import { listJobs, listRequests, readJob, readJobEvents } from "../domain/views.ts";
 import { publishJob, readDiff, readPatch } from "../domain/work.ts";
 import { body, done, query, router } from "./kit.ts";
@@ -125,6 +126,10 @@ export const jobs = router()
   )
   .post("/jobs/:id/retry", body(retryInput), async (c) => {
     await retryJob(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
+    return c.json(done);
+  })
+  .post("/jobs/:id/keep", async (c) => {
+    await keepJob(c.var.hub, c.var.principal, c.req.param("id"));
     return c.json(done);
   })
   .put("/jobs/:id/keep-open", body(z.object({ open: z.boolean() })), async (c) => {

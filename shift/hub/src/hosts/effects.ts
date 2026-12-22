@@ -52,8 +52,10 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
   );
   const ctx = await write(hub, org, async (w) => {
     const ctx = await locked(w, id);
-    const { p, c } = ctx;
+    const { p, j, c } = ctx;
     if (
+      // Several agents did this task, and nobody has kept this one's result.
+      (j.groupId && j.groupChoice !== "kept") ||
       !p.connectionId ||
       p.lictoryConnectionId ||
       !c.headSha ||

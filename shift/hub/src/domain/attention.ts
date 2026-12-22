@@ -95,30 +95,35 @@ export async function attention(
     and (e.conclusion='failure' or (e.conclusion='pending' and e.kind='review'))))
  union all select job_id from change where organization_id=${org} and problem is not null
  union all select job_id from attempt where organization_id=${org} and publication='kept'
+ union all select min(id) filter (where state='completed') from job where organization_id=${org} and group_id is not null and group_choice is null
+   group by group_id having bool_and(ended_at is not null) and bool_or(state='completed')
  )`,
           ),
         )
     : [];
   for (let offset = 0; offset < candidates.length; offset += 500) {
     const ids = candidates.slice(offset, offset + 500).map((r) => r.id);
-    const rows = await load(hub, p, inArray(job.id, ids), ids.length + 1);
-    const requests = await hub.db
-      .selectDistinctOn([jobRequest.jobId], {
-        id: jobRequest.id,
-        jobId: jobRequest.jobId,
-        kind: jobRequest.kind,
-        at: jobRequest.createdAt,
-        title: jobRequest.title,
-      })
-      .from(jobRequest)
-      .where(
-        and(
-          eq(jobRequest.organizationId, org),
-          inArray(jobRequest.jobId, ids),
-          eq(jobRequest.state, "open"),
-        ),
-      )
-      .orderBy(jobRequest.jobId, jobRequest.createdAt, jobRequest.id);
+    const keys = sql`(select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))`;
+    const [rows, requests] = await Promise.all([
+      load(hub, p, sql`${job.id} in ${keys}`, ids.length + 1),
+      hub.db
+        .selectDistinctOn([jobRequest.jobId], {
+          id: jobRequest.id,
+          jobId: jobRequest.jobId,
+          kind: jobRequest.kind,
+          at: jobRequest.createdAt,
+          title: jobRequest.title,
+        })
+        .from(jobRequest)
+        .where(
+          and(
+            eq(jobRequest.organizationId, org),
+            sql`${jobRequest.jobId} in ${keys}`,
+            eq(jobRequest.state, "open"),
+          ),
+        )
+        .orderBy(jobRequest.jobId, jobRequest.createdAt, jobRequest.id),
+    ]);
     const byJob = new Map(requests.map((r) => [r.jobId, r]));
     for (const { row, view } of rows) {
       const { job: j, change: c, connection } = row;
@@ -160,6 +165,12 @@ export async function attention(
       }
       if (j.authority !== "shift" || jobMachine.allows(j.state, "cancel") || row.project.archivedAt)
         continue;
+      if (j.groupChoice === "dropped") continue;
+      if (j.groupId && !j.groupChoice && jobMachine.allows(j.state, "followUp")) {
+        if (steer)
+          add("change_ready", "review", j.endedAt ?? j.stateSince, "Keep one of the results.");
+        continue;
+      }
       if (
         j.state === "failed" &&
         mine &&

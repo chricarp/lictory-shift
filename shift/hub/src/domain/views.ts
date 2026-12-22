@@ -24,6 +24,7 @@ import { projectCapabilitiesOf, readableProjects, type Principal } from "./acces
 import { notFound, type Hub, own } from "./core.ts";
 import { mergeFacts, mergeReadiness } from "./merge.ts";
 import { availability } from "./eligibility.ts";
+import { readPeers } from "./groups.ts";
 import { jobName } from "./jobs.ts";
 import { mayPublish } from "./work.ts";
 
@@ -37,7 +38,11 @@ export async function load(
   limit: number,
   first?: SQL,
 ) {
-  const order = [...(first ? [desc(first)] : []), desc(job.createdAt), desc(job.id)];
+  const order = [
+    ...(first ? [desc(first)] : []),
+    sql`${job.createdAt} desc nulls last`,
+    sql`${job.id} desc nulls last`,
+  ];
   // Order narrow keys before joining machines, agents and the full task.
   const page = hub.db
     .select({ id: job.id })
@@ -123,6 +128,7 @@ export async function load(
       interactive: j.interactive,
       priority: j.priority,
       authority: j.authority,
+      group: j.groupId ? { id: j.groupId, choice: j.groupChoice } : null,
       source: { kind: j.sourceKind, url: j.sourceUrl, label: j.sourceLabel },
       requestedBy: j.requestedBy
         ? { id: j.requestedBy, name: row.requesterName ?? "Former member" }
@@ -200,13 +206,15 @@ export async function listJobs(
     ?.map((w) => w + ":*")
     .join(" & ");
   const match = sql`to_tsquery('simple',${words ?? ""})`;
+  // Evaluate the inverted indexes once, even when the planner prefers a sorted job scan.
   const search = term
-    ? sql`${job.id} in (
+    ? sql`${job.id} = any(array(
     select id from job where organization_id=${org} and search_words(title || ' ' || task || ' ' || branch) @@ ${match}
     union all select job_id from change where organization_id=${org} and search_words(files::text) @@ ${match}
+    union all select job_id from job_change where organization_id=${org} and changed_paths(files) @@ ${match}
     ${number ? sql`union all select job_id from change where organization_id=${org} and number=${Number(number[1])}` : sql``}
     ${name ? sql`union all select j.id from job j join project p on p.id=j.project_id where p.organization_id=${org} and j.organization_id=${org} and p.key=${name[1]!.toUpperCase()} and j.number=${Number(name[2])}` : sql``}
-  )`
+  ))`
     : undefined;
   // Include rank in the keyset. A pinned, older exact name must not hide newer matches on page two.
   const rank = exact ?? sql`false`;
@@ -274,13 +282,16 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     .available(j.state)
     .filter(
       (s) =>
-        (j.authority === "shift" || !["followUp", "retry"].includes(s)) &&
+        ((j.authority === "shift" && j.groupChoice !== "dropped") ||
+          !["followUp", "retry"].includes(s)) &&
         (s !== "publish" || publishable) &&
         (s !== "followUp" || !["merged", "merging"].includes(found.row.change.state)),
     );
   return {
     ...found.view,
     task: j.task,
+    baseBranch: j.baseBranch,
+    peers: j.groupId ? await readPeers(hub, principal.organizationId, j.groupId) : [],
     summary: j.summary,
     error: j.error,
     attempts: attempts.map(({ attempt: a, node: name }) => ({
@@ -299,6 +310,12 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     })),
     steps: [
       ...(may.includes("steerJob") ? steerable : []),
+      ...(may.includes("steerJob") &&
+      j.groupId &&
+      !j.groupChoice &&
+      !jobMachine.allows(j.state, "retry")
+        ? ["keep"]
+        : []),
       ...(may.includes("openWorkspace") && jobMachine.allows(j.state, "finish")
         ? [
             ...(hub.config.SHIFT_WORKSPACE_DOMAIN &&

@@ -39,5 +39,7 @@ export const jobDiff = z.object({
   files: z.array(diffFile),
   /** Something is missing here: a file without its patch, or files beyond the limit. */
   truncated: z.boolean(),
+  /** The changed files that always need a person under the project's policy. */
+  protected: z.array(z.string()),
 });
 export type JobDiff = z.infer<typeof jobDiff>;

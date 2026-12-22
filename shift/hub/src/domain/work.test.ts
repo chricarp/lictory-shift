@@ -227,14 +227,16 @@ test("people read the change while the agent works and after, and nobody else do
   const a = await take();
   const show = (files: DiffFile[], patch: string | null) =>
     call(a, "diff", { base: C, head: A, files, truncated: false, patch });
-  expect((await show([file("one.txt")], "From \u00fc\n")).status).toBe(200);
+  const files = [file("one.txt"), file(".github/workflows/test.yml")];
+  expect((await show(files, "From \u00fc\n")).status).toBe(200);
   expect(await readDiff(hub, org.owner, row.id)).toEqual({
     base: C,
     head: A,
     attemptId: a.attemptId,
     live: true,
-    files: [file("one.txt")],
+    files,
     truncated: false,
+    protected: [".github/workflows/test.yml"],
   });
   // Bytes, not characters.
   const { name, patch } = await readPatch(hub, org.owner, row.id);
