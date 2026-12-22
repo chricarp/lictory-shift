@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { organizationRole, tokenScopes } from "./access.ts";
+import { policyFloor } from "./floor.ts";
 
 const name = z.string().trim().min(1).max(120);
 const email = z.email().max(254).toLowerCase();
@@ -39,6 +40,22 @@ const https = z
     return !!url && !url.username && !url.password && !url.hash;
   });
 export const auditWebhookInput = z.object({ url: https, secret: z.string().min(32).max(4096) });
+
+export const TOKEN_DAYS = 90;
+export const organizationSettings = z.object({
+  /** Everybody signs in again after this. */
+  sessionHours: z.number().int().min(1).max(720).default(168),
+  /** The longest any API token lives. */
+  tokenMaxDays: z.number().int().min(1).max(366).default(365),
+  /** With sign-on enforced: how long tokens and schedules go on without their owner signing in. */
+  signOnDays: z.number().int().min(1).max(90).default(14),
+  /** Owners and administrators who sign in with a password also need a second factor. */
+  requireSecondFactor: z.boolean().default(false),
+  /** How long transcripts, instructions, diffs and single model calls are kept after a job ended. */
+  retentionDays: z.number().int().min(1).max(3650).default(180),
+  floor: policyFloor.default(policyFloor.parse({})),
+});
+export type OrganizationSettings = z.infer<typeof organizationSettings>;
 
 const assignedRole = organizationRole.exclude(["owner"]);
 export const oidcInput = z.object({

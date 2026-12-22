@@ -44,6 +44,10 @@ export const projectPolicy = z.object({
     ]),
   /** Hosts jobs may reach besides the hub, within what their node allows. Null: all the node allows. */
   allowedHosts: z.array(hostRule).max(200).nullable().default(null),
+  /** The only model connections this project's code may go to. Null: every one of the organization. */
+  modelConnections: z.array(z.string().max(128)).max(200).nullable().default(null),
+  /** Whether people may work here with their own subscriptions and keys. */
+  personalConnections: z.boolean().default(false),
   intake: z
     .object({
       /** Issues carrying one of these labels, applied by someone on the host with write access. */
