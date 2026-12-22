@@ -50,7 +50,7 @@ export const SECRET = "sk-the-company-key-0123456789";
 /** An organization whose one node can run any harness, many at a time. */
 export async function addShop(hub: Hub) {
   const org = await addOrganization(hub, {
-    policy: projectPolicy.parse({ maxConcurrentJobs: 100 }),
+    policy: projectPolicy.parse({ maxConcurrentJobs: 100, personalConnections: true }),
   });
   const { node } = await addNode(hub, org.owner, org.poolId, {
     slots: 100,

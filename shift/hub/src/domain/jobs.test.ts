@@ -117,6 +117,9 @@ describe("starting", () => {
   });
   test("a person's subscription serves only work they start themselves", async () => {
     const anna = await addMember(hub, org.organizationId, "member", "Anna");
+    await hub.db.execute(
+      sql`update project set policy = policy || '{"personalConnections":true}' where id = ${org.project.id}`,
+    );
     const connectionId = newId("con");
     await hub.db.insert(modelConnection).values({
       id: connectionId,
@@ -454,13 +457,40 @@ describe("after the end", () => {
       hub.db.delete(auditEntry).where(eq(auditEntry.organizationId, org.organizationId)),
     ).rejects.toThrow();
   });
-  test("nothing of a job is written without its organization", async () => {
-    const row = await start();
-    const rows = await hub.db.select().from(jobInput).where(eq(jobInput.jobId, row.id));
-    expect(rows.every((r) => r.organizationId === org.organizationId)).toBe(true);
-    expect(
-      await hub.db.select().from(node).where(eq(node.organizationId, org.organizationId)),
-    ).toHaveLength(1);
+  test("two organizations with the same work never see or touch each other's", async () => {
+    const other = await addOrganization(hub);
+    const machines = [runner, (await addNode(hub, other.owner, other.poolId)).node];
+    const tenants = [org, other];
+    const ids: string[] = [];
+    for (const [i, { owner, project: p }] of tenants.entries()) {
+      const { job: row } = await startJob(hub, owner, { projectId: p.id, title: "A", task: "B" });
+      ids.push(row.id);
+      const given = await run(row.id, machines[i]);
+      await messageJob(hub, owner, row.id, "And the tests, please.");
+      const { inputs } = await readInputs(hub, machines[i]!, given.attemptId, given.leaseToken, 0);
+      expect(inputs).toHaveLength(1);
+      // The other's machine knows the attempt and its token, and still gets nothing.
+      await expect(
+        readInputs(hub, machines[1 - i]!, given.attemptId, given.leaseToken, 0),
+      ).rejects.toThrow();
+    }
+    for (const [i, { organizationId, owner }] of tenants.entries()) {
+      const theirs = ids[1 - i]!;
+      const rows = await hub.db
+        .select()
+        .from(jobInput)
+        .where(eq(jobInput.organizationId, organizationId));
+      expect(rows.map((r) => r.jobId)).toEqual([ids[i]]);
+      expect((await listJobs(hub, owner, {})).jobs.map((j) => j.id)).toEqual([ids[i]]);
+      for (const tried of [
+        () => readJob(hub, owner, theirs),
+        () => messageJob(hub, owner, theirs, "Mine now."),
+        () => cancelJob(hub, owner, theirs),
+        () =>
+          startJob(hub, owner, { projectId: tenants[1 - i]!.project.id, title: "x", task: "x" }),
+      ])
+        await expect(tried()).rejects.toMatchObject({ kind: "not_found" });
+    }
   });
 });
 

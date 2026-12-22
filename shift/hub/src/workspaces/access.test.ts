@@ -270,7 +270,7 @@ test("a retried workspace message is kept once and never fed back to the same en
     calls.received(
       Buffer.from(JSON.stringify({ _tag: "Exit", requestId, exit: { _tag: result } })),
     );
-  const kept = async () => (await messagesAfter(hub.db, job.id, 0)).length;
+  const kept = async () => (await messagesAfter(hub.db, job, 0)).length;
   send(1, "unanswered");
   send(2, "rejected");
   send(3, "accepted");
@@ -291,5 +291,5 @@ test("a retried workspace message is kept once and never fed back to the same en
     usage: null,
   });
   expect((await readJob(hub, person, job.id)).state).toBe("completed");
-  expect(await messagesAfter(hub.db, job.id, 0)).toHaveLength(2);
+  expect(await messagesAfter(hub.db, job, 0)).toHaveLength(2);
 });

@@ -42,6 +42,7 @@ import {
   type Actor,
   type Hub,
   type Write,
+  own,
 } from "./core.ts";
 import { availability } from "./eligibility.ts";
 import { requireOwnCredential } from "./model-access.ts";
@@ -69,7 +70,7 @@ export async function saveJob(w: Write, row: JobRow, set: Changes): Promise<JobR
   const [saved] = await w.tx
     .update(job)
     .set({ ...set, updatedAt: sql`now()` })
-    .where(eq(job.id, row.id))
+    .where(own(job, w.organizationId, row.id))
     .returning();
   await w.notify("job", row.id, row.projectId, [row.state, saved!.state]);
   return saved!;
@@ -85,7 +86,7 @@ export async function log(
   const [next] = await w.tx
     .update(job)
     .set({ lastEventSeq: sql`${job.lastEventSeq} + ${entries.length}` })
-    .where(eq(job.id, row.id))
+    .where(own(job, w.organizationId, row.id))
     .returning({ last: job.lastEventSeq });
   const first = next!.last - entries.length + 1;
   await w.tx.insert(jobEvent).values(
@@ -168,7 +169,7 @@ async function requireProfile(
   const [chosen] = await w.tx
     .select({ profile, connection: modelConnection })
     .from(profile)
-    .leftJoin(modelConnection, eq(modelConnection.id, profile.connectionId))
+    .leftJoin(modelConnection, own(modelConnection, profile.organizationId, profile.connectionId))
     .where(and(eq(profile.id, profileId), eq(profile.organizationId, w.organizationId)));
   if (!chosen) throw notFound("profile");
   const { problem } = (await availability(w.tx, w.organizationId, [target.id]))(target, chosen, by);
@@ -184,8 +185,9 @@ export async function requesterProblem(
   if (row.authority === "lictory" || !row.requestedBy) return null;
   const person = await loadPerson(tx, row.organizationId, row.requestedBy);
   const [added] = await tx
-    .select()
+    .select({ role: projectMember.role })
     .from(projectMember)
+    .innerJoin(project, own(project, row.organizationId, projectMember.projectId))
     .where(
       and(eq(projectMember.projectId, row.projectId), eq(projectMember.userId, row.requestedBy)),
     );
@@ -236,6 +238,7 @@ export async function createJob(
       .from(job)
       .where(
         and(
+          eq(job.organizationId, w.organizationId),
           eq(job.projectId, target.id),
           eq(job.sourceKind, input.source.kind),
           eq(job.sourceKey, input.source.key),
@@ -268,7 +271,7 @@ export async function createJob(
   await w.tx
     .update(project)
     .set({ nextJobNumber: number + 1 })
-    .where(eq(project.id, target.id));
+    .where(own(project, w.organizationId, target.id));
 
   const id = newId("job");
   const [row] = await w.tx
@@ -373,7 +376,7 @@ export async function addInput(
   const [next] = await w.tx
     .update(job)
     .set({ lastInputSeq: sql`${job.lastInputSeq} + 1` })
-    .where(eq(job.id, row.id))
+    .where(own(job, w.organizationId, row.id))
     .returning({ seq: job.lastInputSeq });
   await w.tx.insert(jobInput).values({
     jobId: row.id,
@@ -838,13 +841,20 @@ export const clockRuns = {
 /** People's messages to a job, oldest first, after a sequence. */
 export async function messagesAfter(
   tx: Executor,
-  jobId: string,
+  row: Pick<JobRow, "id" | "organizationId">,
   after: number,
 ): Promise<{ seq: number; text: string; from: string; workspaceAttempt?: string }[]> {
   const rows = await tx
     .select({ seq: jobInput.seq, data: jobInput.data })
     .from(jobInput)
-    .where(and(eq(jobInput.jobId, jobId), eq(jobInput.kind, "message"), gt(jobInput.seq, after)))
+    .where(
+      and(
+        eq(jobInput.organizationId, row.organizationId),
+        eq(jobInput.jobId, row.id),
+        eq(jobInput.kind, "message"),
+        gt(jobInput.seq, after),
+      ),
+    )
     .orderBy(asc(jobInput.seq));
   return rows.map((r) => ({ seq: r.seq, ...(r.data as { text: string; from: string }) }));
 }

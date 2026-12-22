@@ -1,4 +1,10 @@
-import { harnesses, providerFacts, type ModelWire } from "@lictory/shift-contracts";
+import {
+  connectionAllowed,
+  harnesses,
+  providerFacts,
+  type ModelWire,
+  type ProjectPolicy,
+} from "@lictory/shift-contracts";
 import { and, eq } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
 import { gatewayKey, job, modelConnection, profile, type AttemptReason } from "../db/schema.ts";
@@ -49,7 +55,7 @@ export const oneOwner = (connection: Connection) =>
 /**
  * Why this job may not use this model credential, or null. A person's own subscription serves only
  * work that person started, and restarted, themselves; schedules, issues, reviews and colleagues need
- * the company's.
+ * the company's. `policy` is the one the project runs under, or null when no project is chosen yet.
  */
 export function credentialProblem(
   profile: Profile,
@@ -57,9 +63,14 @@ export function credentialProblem(
   job: Pick<Job, "sourceKind" | "requestedBy" | "requestedByToken"> & {
     runBy?: string | null;
   },
+  policy: ProjectPolicy | null,
 ): string | null {
   const problem = profileProblem(profile, connection);
   if (problem) return problem;
+  if (policy && !connectionAllowed(policy, connection))
+    return connection?.credentialKind === "person"
+      ? "This project does not take people's own model connections. Choose another agent."
+      : `This project may not use ${connection?.name ?? "the sign-in on the machine"}. Choose another agent, or ask a maintainer to allow it.`;
   if (connection?.credentialKind !== "person") return null;
   const owner = connection.ownerUserId;
   const own =

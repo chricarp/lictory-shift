@@ -1,42 +1,55 @@
 import {
-  harnesses,
+  type Wait,
   jobMachine,
   jobStates,
-  ONLINE_SECONDS,
   type ChangeState,
   type JobState,
 } from "@lictory/shift-contracts";
 import type { JobDetail, JobEventView, JobView, RequestView } from "@lictory/shift-contracts/api";
-import { and, asc, desc, eq, gt, inArray, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, sql, type SQL } from "drizzle-orm";
 import { user } from "../db/auth-schema.ts";
 import {
   attempt,
   change,
-  evidence,
   job,
   jobEvent,
   jobRequest,
   node,
-  pool,
+  modelConnection,
   profile,
   project,
   projectMember,
 } from "../db/schema.ts";
 import { projectCapabilitiesOf, readableProjects, type Principal } from "./access.ts";
-import { notFound, type Hub } from "./core.ts";
-import { gates } from "./gates.ts";
+import { notFound, type Hub, own } from "./core.ts";
+import { mergeFacts, mergeReadiness } from "./merge.ts";
+import { availability } from "./eligibility.ts";
 import { jobName } from "./jobs.ts";
+import { mayPublish } from "./work.ts";
 
 const iso = (date: Date | null) => date?.toISOString() ?? null;
 const openRequests = sql<number>`(select count(*)::int from job_request r where r.job_id = ${job.id} and r.state = 'open')`;
 
-async function load(
+export async function load(
   hub: Hub,
   principal: Principal,
   where: SQL | undefined,
   limit: number,
-  oldestFirst = false,
+  first?: SQL,
 ) {
+  const order = [...(first ? [desc(first)] : []), desc(job.createdAt), desc(job.id)];
+  // Order narrow keys before joining machines, agents and the full task.
+  const page = hub.db
+    .select({ id: job.id })
+    .from(job)
+    .innerJoin(project, own(project, job.organizationId, job.projectId))
+    .innerJoin(change, and(eq(change.organizationId, job.organizationId), eq(change.jobId, job.id)))
+    .where(
+      and(eq(job.organizationId, principal.organizationId), readableProjects(principal), where),
+    )
+    .orderBy(...order)
+    .limit(limit)
+    .as("page");
   const rows = await hub.db
     .select({
       job,
@@ -46,51 +59,64 @@ async function load(
       openRequests,
       requesterName: user.name,
       node: { id: node.id, name: node.name },
-      projectRunning: sql<number>`(select count(*)::int from job r where r.project_id = ${job.projectId} and r.state in ('assigned','running','waiting'))`,
+      connection: modelConnection,
+      publication: attempt.publication,
     })
-    .from(job)
-    .innerJoin(project, eq(project.id, job.projectId))
-    .innerJoin(change, eq(change.jobId, job.id))
-    .innerJoin(profile, eq(profile.id, job.profileId))
-    .leftJoin(user, eq(user.id, job.requestedBy))
-    .leftJoin(attempt, and(eq(attempt.jobId, job.id), eq(attempt.generation, job.generation)))
-    .leftJoin(node, eq(node.id, attempt.nodeId))
-    .where(
-      and(eq(job.organizationId, principal.organizationId), readableProjects(principal), where),
+    .from(page)
+    .innerJoin(job, and(eq(job.id, page.id), eq(job.organizationId, principal.organizationId)))
+    .innerJoin(project, own(project, job.organizationId, job.projectId))
+    .innerJoin(change, and(eq(change.organizationId, job.organizationId), eq(change.jobId, job.id)))
+    .innerJoin(profile, own(profile, job.organizationId, job.profileId))
+    .leftJoin(
+      modelConnection,
+      and(
+        eq(modelConnection.id, profile.connectionId),
+        eq(modelConnection.organizationId, principal.organizationId),
+      ),
     )
-    .orderBy(oldestFirst ? asc(job.createdAt) : desc(job.createdAt), desc(job.id))
-    .limit(limit);
-  const heads = rows.filter((r) => r.change.headSha);
-  const proof = heads.length
-    ? await hub.db
-        .select()
-        .from(evidence)
-        .where(
-          or(
-            ...heads.map((r) =>
-              and(eq(evidence.jobId, r.job.id), eq(evidence.headSha, r.change.headSha!)),
-            ),
-          ),
-        )
-    : [];
-  const waiting = rows.some((r) => r.job.state === "queued")
-    ? await fleetFacts(hub, principal.organizationId)
-    : null;
+    .leftJoin(user, eq(user.id, job.requestedBy))
+    .leftJoin(
+      attempt,
+      and(
+        eq(attempt.organizationId, job.organizationId),
+        eq(attempt.jobId, job.id),
+        eq(attempt.generation, job.generation),
+      ),
+    )
+    .leftJoin(node, own(node, attempt.organizationId, attempt.nodeId))
+    .orderBy(...order);
+  const facts = await mergeFacts(
+    hub.db,
+    principal.organizationId,
+    rows.map(({ job: j, project: p, change: c }) => ({ p, j, c })),
+  );
+  const queued = [
+    ...new Set(rows.filter((r) => r.job.state === "queued").map((r) => r.project.id)),
+  ];
+  const check = queued.length ? await availability(hub.db, principal.organizationId, queued) : null;
   return rows.map((row) => {
     const { job: j, project: p, change: c } = row;
-    const gate = gates({
-      state: c.state,
-      headSha: c.headSha,
-      files: c.files,
-      evidence: proof.filter((e) => e.jobId === j.id),
-      policy: p.policy,
-    });
+    const gate = mergeReadiness({ p, j, c }, facts, principal);
+    let wait: Wait | null = j.wait;
+    if (j.state === "queued" && check) {
+      const { problem, wait: delay } = check(p, row, j);
+      const retry = j.notBefore && j.notBefore > new Date();
+      wait = problem
+        ? { on: "setup", text: problem }
+        : retry && j.wait && j.wait.on !== "budget"
+          ? j.wait
+          : (delay ?? { on: "slot", text: "Waiting for a machine to take this job." });
+    } else if (!wait && j.state === "waiting")
+      wait = { on: "person", text: j.reason ?? "Waiting for a message." };
+    else if (!wait && j.state === "held") wait = { on: "held", text: j.reason ?? "On hold." };
     const view: JobView = {
       id: j.id,
       name: jobName(p.key, j.number),
       title: j.title,
       state: j.state,
-      reason: j.reason ?? (j.state === "queued" && waiting ? queueReason(row, waiting) : null),
+      wait,
+      cause: j.cause,
+      reason: wait?.text ?? j.reason,
       projectId: j.projectId,
       interactive: j.interactive,
       priority: j.priority,
@@ -117,6 +143,14 @@ async function load(
         checks: gate.checks,
         review: gate.review,
         blockers: c.state === "open" ? gate.blockers : [],
+        warnings: gate.warnings,
+        decisions: gate.decisions,
+        fourEyes: gate.fourEyes,
+        missingChecks: gate.missingChecks,
+        autopilotBlockers: gate.autopilotBlockers,
+        publishedHeadSha: gate.publishedHeadSha,
+        reviewJobId: gate.reviewJobId,
+        ...(limit === 1 && { evidence: gate.evidence }),
         mergedSha: c.mergedSha,
         problem: c.problem,
       },
@@ -134,56 +168,6 @@ async function load(
     return { view, row };
   });
 }
-type Loaded = Awaited<ReturnType<typeof load>>[number]["row"];
-
-async function fleetFacts(hub: Hub, organizationId: string) {
-  return hub.db
-    .select({
-      poolId: node.poolId,
-      isDefault: pool.isDefault,
-      poolName: pool.name,
-      projectIds: pool.projectIds,
-      machine: node.machine,
-      running: sql<number>`(select count(*)::int from attempt a where a.node_id = ${node.id} and a.state in ('assigned','running','waiting'))`,
-    })
-    .from(node)
-    .innerJoin(pool, eq(pool.id, node.poolId))
-    .where(
-      and(
-        eq(node.organizationId, organizationId),
-        eq(node.state, "active"),
-        gt(node.lastSeenAt, sql`now() - ${sql.raw(`interval '${ONLINE_SECONDS} seconds'`)}`),
-      ),
-    );
-}
-/** The first thing that keeps a queued job from starting. */
-function queueReason(
-  {
-    job: j,
-    project: p,
-    profile: f,
-    projectRunning,
-  }: Pick<Loaded, "job" | "project" | "profile" | "projectRunning">,
-  nodes: Awaited<ReturnType<typeof fleetFacts>>,
-): string {
-  if (p.pausedAt) return "The project is paused.";
-  if (projectRunning >= p.policy.maxConcurrentJobs)
-    return `The project already runs ${projectRunning} of ${p.policy.maxConcurrentJobs} jobs.`;
-  const inPool = nodes.filter(
-    (n) =>
-      (f.poolId ? n.poolId === f.poolId : n.isDefault) &&
-      (!n.projectIds || n.projectIds.includes(p.id)),
-  );
-  if (!inPool.length) return "No node is online in this pool.";
-  const able = inPool.filter(
-    (n) => f.harness === "acp" || n.machine.harnesses.some((h) => h.id === f.harness),
-  );
-  if (!able.length) return `No online node has ${harnesses[f.harness].label}.`;
-  if (able.every((n) => n.running >= n.machine.slots)) return "Every node is busy.";
-  if (j.notBefore && j.notBefore > new Date()) return "Starts again in a moment.";
-  return "Starting soon.";
-}
-
 export type JobFilter = {
   projectId?: string;
   states?: JobState[];
@@ -199,17 +183,31 @@ export async function listJobs(
   filter: JobFilter = {},
 ): Promise<{ jobs: JobView[]; next: string | null }> {
   const limit = Math.min(filter.limit ?? 50, 100);
-  let before: SQL | undefined;
-  if (filter.before) {
-    const [cursor] = await hub.db
-      .select({ id: job.id, createdAt: job.createdAt })
-      .from(job)
-      .where(and(eq(job.id, filter.before), eq(job.organizationId, principal.organizationId)));
-    // Compared in the database, whose microseconds a JavaScript date loses.
-    if (cursor)
-      before = sql`(${job.createdAt}, ${job.id}) < (select created_at, id from job where id = ${cursor.id})`;
-  }
-  const term = filter.search?.trim().replace(/[\\%_]/g, "\\$&");
+  const term = filter.search?.trim();
+  const org = principal.organizationId;
+  const name = term?.match(/^([a-z0-9]+)-(\d{1,9})$/i);
+  const number = term?.match(/^#?(\d{1,9})$/);
+  const exact = name
+    ? and(eq(project.key, name[1]!.toUpperCase()), eq(job.number, Number(name[2])))
+    : undefined;
+  const words = term
+    ?.match(/[\p{L}\p{N}]+/gu)
+    ?.map((w) => w + ":*")
+    .join(" & ");
+  const match = sql`to_tsquery('simple',${words ?? ""})`;
+  const search = term
+    ? sql`${job.id} in (
+    select id from job where organization_id=${org} and search_words(title || ' ' || task || ' ' || branch) @@ ${match}
+    union all select job_id from change where organization_id=${org} and search_words(files::text) @@ ${match}
+    ${number ? sql`union all select job_id from change where organization_id=${org} and number=${Number(number[1])}` : sql``}
+    ${name ? sql`union all select j.id from job j join project p on p.id=j.project_id where p.organization_id=${org} and j.organization_id=${org} and p.key=${name[1]!.toUpperCase()} and j.number=${Number(name[2])}` : sql``}
+  )`
+    : undefined;
+  // Include rank in the keyset. A pinned, older exact name must not hide newer matches on page two.
+  const rank = exact ?? sql`false`;
+  const before = filter.before
+    ? sql`(${rank},${job.createdAt},${job.id}) < (select ${rank},${job.createdAt},${job.id} from job join project on project.id=job.project_id where job.id=${filter.before} and job.organization_id=${org} and ${readableProjects(principal)})`
+    : undefined;
   const rows = await load(
     hub,
     principal,
@@ -217,15 +215,16 @@ export async function listJobs(
       filter.projectId ? eq(job.projectId, filter.projectId) : undefined,
       filter.states?.length ? inArray(job.state, filter.states) : undefined,
       filter.changes?.length ? inArray(change.state, filter.changes) : undefined,
-      filter.mine && principal.kind === "person"
-        ? eq(job.requestedBy, principal.userId)
+      filter.mine
+        ? principal.kind === "person"
+          ? eq(job.requestedBy, principal.userId)
+          : eq(job.requestedByToken, principal.token.id)
         : undefined,
-      term
-        ? sql`(${job.title} ilike ${`%${term}%`} or ${project.key} || '-' || ${job.number} ilike ${`${term}%`})`
-        : undefined,
+      search,
       before,
     ),
     limit + 1,
+    exact,
   );
   return {
     jobs: rows.slice(0, limit).map((r) => r.view),
@@ -240,8 +239,8 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
   const attempts = await hub.db
     .select({ attempt, node: node.name })
     .from(attempt)
-    .innerJoin(node, eq(node.id, attempt.nodeId))
-    .where(eq(attempt.jobId, id))
+    .innerJoin(node, own(node, attempt.organizationId, attempt.nodeId))
+    .where(and(eq(attempt.organizationId, principal.organizationId), eq(attempt.jobId, id)))
     .orderBy(asc(attempt.generation));
   const { job: j, project: p } = found.row;
   const [added] =
@@ -255,11 +254,15 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     visibility: p.visibility,
     memberRole: added?.role ?? null,
   });
+  const publishable =
+    jobMachine.allows(j.state, "publish") &&
+    (await mayPublish(hub.db, principal.organizationId, id));
   const steerable = jobMachine
     .available(j.state)
     .filter(
       (s) =>
         (j.authority === "shift" || !["followUp", "retry"].includes(s)) &&
+        (s !== "publish" || publishable) &&
         (s !== "followUp" || !["merged", "merging"].includes(found.row.change.state)),
     );
   return {
@@ -275,7 +278,11 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
       node: name,
       startedAt: iso(a.startedAt),
       endedAt: iso(a.endedAt),
+      cause: a.cause,
       error: a.error,
+      publication: a.publication,
+      startSha: a.startSha,
+      headSha: a.headSha,
     })),
     steps: [
       ...(may.includes("steerJob") ? steerable : []),
@@ -290,11 +297,7 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
             ...(j.interactive ? ["finish"] : []),
           ]
         : []),
-      ...(may.includes("mergeChange") &&
-      j.authority === "shift" &&
-      found.view.change.state === "open"
-        ? ["merge", "approve"]
-        : []),
+      ...(found.view.change.decisions ?? []),
     ],
   };
 }
@@ -308,7 +311,7 @@ export async function readJobEvents(
   const [visible] = await hub.db
     .select({ id: job.id })
     .from(job)
-    .innerJoin(project, eq(project.id, job.projectId))
+    .innerJoin(project, own(project, job.organizationId, job.projectId))
     .where(and(eq(job.id, id), readableProjects(principal)));
   if (!visible) throw notFound("job");
   const limit = Math.min(range.limit ?? 200, 500);
@@ -318,6 +321,7 @@ export async function readJobEvents(
     .from(jobEvent)
     .where(
       and(
+        eq(jobEvent.organizationId, principal.organizationId),
         eq(jobEvent.jobId, id),
         range.after === undefined ? undefined : gt(jobEvent.seq, range.after),
         range.before === undefined ? undefined : lt(jobEvent.seq, range.before),
@@ -337,13 +341,13 @@ export async function readJobEvents(
 export async function listRequests(
   hub: Hub,
   principal: Principal,
-  filter: { jobId?: string; open?: boolean } = {},
+  filter: { jobId?: string; open?: boolean; ids?: string[] } = {},
 ): Promise<RequestView[]> {
   const rows = await hub.db
     .select({ request: jobRequest, job, key: project.key, answeredBy: user.name })
     .from(jobRequest)
-    .innerJoin(job, eq(job.id, jobRequest.jobId))
-    .innerJoin(project, eq(project.id, job.projectId))
+    .innerJoin(job, own(job, jobRequest.organizationId, jobRequest.jobId))
+    .innerJoin(project, own(project, job.organizationId, job.projectId))
     .leftJoin(user, eq(user.id, jobRequest.answeredBy))
     .where(
       and(
@@ -351,6 +355,7 @@ export async function listRequests(
         readableProjects(principal),
         filter.jobId ? eq(jobRequest.jobId, filter.jobId) : undefined,
         filter.open ? eq(jobRequest.state, "open") : undefined,
+        filter.ids ? inArray(jobRequest.id, filter.ids) : undefined,
       ),
     )
     .orderBy(asc(jobRequest.createdAt))

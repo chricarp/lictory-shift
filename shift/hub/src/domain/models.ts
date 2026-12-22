@@ -37,6 +37,7 @@ import { newId, notFound, ShiftError, write, type Hub, type Write } from "./core
 import { checkHelpers } from "./helpers.ts";
 import { MODEL_SECRET, profileProblem } from "./model-access.ts";
 import { deleteSecret, storeSecret } from "./secrets.ts";
+import { organizationRules } from "./settings.ts";
 
 type Connection = typeof modelConnection.$inferSelect;
 type Profile = typeof profile.$inferSelect;
@@ -183,6 +184,14 @@ export function createConnection(
   const { secret, ...columns } = input;
   return settings(hub, principal, async (w, now) => {
     requireKind(now, input.credentialKind);
+    if (
+      input.credentialKind === "person" &&
+      !(await organizationRules(w.tx, w.organizationId)).floor.personalConnections
+    )
+      throw new ShiftError(
+        "forbidden",
+        "Your organization does not allow personal connections. Ask an administrator for a shared one.",
+      );
     if (!secret && providerFacts[input.provider].secret === "required")
       throw new ShiftError("invalid", `Enter the ${providerFacts[input.provider].secretHint}.`);
     const by = actor(now);

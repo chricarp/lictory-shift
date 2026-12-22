@@ -47,11 +47,16 @@ export async function fleet(
       ({ profile: p, connection: c }) =>
         (!p.connectionId || c) &&
         accepted.includes(wireId(p.harness)) &&
-        !credentialProblem(p, c, {
-          sourceKind: "lictory",
-          requestedBy: null,
-          requestedByToken: null,
-        }),
+        !credentialProblem(
+          p,
+          c,
+          {
+            sourceKind: "lictory",
+            requestedBy: null,
+            requestedByToken: null,
+          },
+          null,
+        ),
     )
     .map(({ profile: p }) => p);
   const busy = await tx
