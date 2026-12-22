@@ -9,6 +9,8 @@ import { authorization, type GitCredential, type Host } from "../git.ts";
 
 const environment = {
   PATH: process.env.PATH!,
+  // GitHub's machines install Git LFS for the whole system.
+  GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_AUTHOR_NAME: "Ada",
   GIT_AUTHOR_EMAIL: "ada@example.test",
