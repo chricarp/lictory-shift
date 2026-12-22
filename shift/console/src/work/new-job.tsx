@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import { api, messageOf, read } from "../lib/api.ts";
 import { client, queries, useProjects } from "../lib/queries.ts";
 import { harnessLabel } from "../lib/labels.ts";
@@ -101,6 +102,16 @@ export default function NewJob() {
     storage.write(choicesKey, next);
   };
 
+  /** The pressed button may be gone afterwards, so the last agent takes the focus. */
+  const compare = (pressed: HTMLElement, next: typeof also) => {
+    const form = pressed.closest("form");
+    flushSync(() => setAlso(next));
+    form
+      ?.querySelector<HTMLElement>(
+        `[aria-label^="Agent${next.length ? ` ${next.length + 1}` : ""}:"]`,
+      )
+      ?.focus();
+  };
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
     if (busy) return;
@@ -246,7 +257,12 @@ export default function NewJob() {
               <IconButton
                 label={`Remove agent ${i + 2}`}
                 disabled={busy}
-                onClick={() => setAlso(also.filter((_, n) => n !== i))}
+                onClick={(e) =>
+                  compare(
+                    e.currentTarget,
+                    also.filter((_, n) => n !== i),
+                  )
+                }
               >
                 <X aria-hidden />
               </IconButton>
@@ -258,9 +274,9 @@ export default function NewJob() {
               disabled={busy}
               title="Several agents do the task. You keep one result."
               className="px-2.5!"
-              onClick={() => {
+              onClick={(e) => {
                 const next = usable.find((p) => p.id !== profileId && !also.includes(p.id));
-                setAlso([...also, (next ?? usable[0]!).id]);
+                compare(e.currentTarget, [...also, (next ?? usable[0]!).id]);
               }}
             >
               <Plus aria-hidden />

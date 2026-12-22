@@ -111,7 +111,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   const tab = view === "compare" && !job.group ? start : (view ?? start);
   const show = (next: JobTab) => void navigate({ search: { view: next }, replace: true });
 
-  const seenKey = `seen.${person}`;
+  const seenKey = `job.read.${person}`;
   const [seen] = useState(() => recall<number>(seenKey, id));
   const newest = events.at(-1)?.seq;
   useEffect(() => {
