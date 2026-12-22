@@ -14,7 +14,9 @@ import { readableProjects, type Principal } from "./access.ts";
 import { updateChange } from "./changes.ts";
 import { notFound, own, ShiftError, type Hub, type Write } from "./core.ts";
 import { jobName, moveJob, requireStartable, saveJob, steer, type JobRow } from "./jobs.ts";
+import { matchesPath } from "./gates.ts";
 import { ProtocolError, withLease, type NodeRow } from "./leases.ts";
+import { policyOf } from "./settings.ts";
 
 // The change an agent made: what people read of it, and its commits while the code host does not take them.
 
@@ -30,7 +32,8 @@ export const saveDiff = (
   withLease(hub, by, { attemptId, leaseToken }, async (w, row) => {
     if (row.sourceKind === "review")
       throw new ProtocolError("invalid", "Review jobs have no change.");
-    const values = { ...change, attemptId, updatedAt: sql`now()` };
+    const heldFiles = change.files.flatMap((f) => (f.held ? [f.path] : []));
+    const values = { ...change, heldFiles, attemptId, updatedAt: sql`now()` };
     await w.tx
       .insert(jobChange)
       .values({ jobId: row.id, organizationId: w.organizationId, ...values })
@@ -40,7 +43,13 @@ export const saveDiff = (
 
 async function visible(hub: Hub, principal: Principal, id: string) {
   const [found] = await hub.db
-    .select({ key: project.key, number: job.number, branch: job.branch })
+    .select({
+      key: project.key,
+      number: job.number,
+      branch: job.branch,
+      organizationId: project.organizationId,
+      policy: project.policy,
+    })
     .from(job)
     .innerJoin(project, own(project, job.organizationId, job.projectId))
     .where(and(own(job, principal.organizationId, id), readableProjects(principal)));
@@ -51,7 +60,7 @@ const changeOf = (principal: Principal, id: string) =>
   and(eq(jobChange.organizationId, principal.organizationId), eq(jobChange.jobId, id));
 
 export async function readDiff(hub: Hub, principal: Principal, id: string): Promise<JobDiff> {
-  await visible(hub, principal, id);
+  const target = await visible(hub, principal, id);
   const [found] = await hub.db
     .select({
       base: jobChange.base,
@@ -64,9 +73,27 @@ export async function readDiff(hub: Hub, principal: Principal, id: string): Prom
     .from(jobChange)
     .leftJoin(attempt, own(attempt, jobChange.organizationId, jobChange.attemptId))
     .where(changeOf(principal, id));
-  return (
-    found ?? { base: null, head: null, attemptId: null, live: false, files: [], truncated: false }
-  );
+  if (!found)
+    return {
+      base: null,
+      head: null,
+      attemptId: null,
+      live: false,
+      files: [],
+      truncated: false,
+      protected: [],
+    };
+  const { protectedPaths } = await policyOf(hub.db, target);
+  return {
+    ...found,
+    protected: found.files
+      .filter((f) =>
+        protectedPaths.some(
+          (p) => matchesPath(p, f.path) || (f.previousPath && matchesPath(p, f.previousPath)),
+        ),
+      )
+      .map((f) => f.path),
+  };
 }
 
 /** The whole change as a mailbox for `git am`. */
@@ -177,11 +204,13 @@ export async function unpublished(
     .selectDistinctOn([attempt.jobId], {
       jobId: attempt.jobId,
       publication: attempt.publication,
-      heldFiles: sql<string[]>`array(select f->>'path' from job_change c,
-        jsonb_array_elements(c.files) f where c.job_id = ${attempt.jobId}
-        and c.organization_id = ${organizationId} and f ? 'held')`,
+      heldFiles: sql<string[]>`coalesce(${jobChange.heldFiles}, '[]')`,
     })
     .from(attempt)
+    .leftJoin(
+      jobChange,
+      and(eq(jobChange.organizationId, attempt.organizationId), eq(jobChange.jobId, attempt.jobId)),
+    )
     .where(
       and(
         eq(attempt.organizationId, organizationId),

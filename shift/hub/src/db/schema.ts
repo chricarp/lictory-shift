@@ -9,6 +9,7 @@ import type {
   secretScopes,
   OrganizationRole,
   ChangeState,
+  GroupChoice,
   Harness,
   JobEventType,
   JobState,
@@ -561,6 +562,9 @@ export const job = pgTable(
     checkpointSha: text("checkpoint_sha"),
     notBefore: at("not_before"),
     dismissedGeneration: integer("dismissed_generation"),
+    /** Jobs that do the same task with different agents. Only the kept one gets a pull request. */
+    groupId: text("group_id"),
+    groupChoice: text("group_choice").$type<GroupChoice>(),
     /** Its transcript and instructions were removed when their time was over. */
     detailsRemovedAt: at("details_removed_at"),
     stateSince: at("state_since").notNull().defaultNow(),
@@ -590,10 +594,16 @@ export const job = pgTable(
     index("job_live")
       .on(t.organizationId, t.projectId)
       .where(sql`${t.state} in ('assigned','running','waiting')`),
+    index("job_pending")
+      .on(t.organizationId, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.state} in ('queued','held','waiting')`),
     index("job_attention")
       .on(t.organizationId, t.requestedBy)
       .where(sql`${t.state} in ('failed','waiting')`),
     index("job_recent").on(t.organizationId, t.updatedAt),
+    index("job_group")
+      .on(t.groupId)
+      .where(sql`${t.groupId} is not null`),
   ],
 );
 export type AttemptReason =
@@ -695,6 +705,8 @@ export const jobChange = pgTable("job_change", {
   base: text("base").notNull(),
   head: text("head").notNull(),
   files: jsonb("files").$type<DiffFile[]>().notNull(),
+  /** Paths of `files` the code host refused. Lists of jobs read this and never the patches. */
+  heldFiles: jsonb("held_files").$type<string[]>().notNull().default([]),
   truncated: boolean("truncated").notNull(),
   /** For `git am`. */
   patch: text("patch"),

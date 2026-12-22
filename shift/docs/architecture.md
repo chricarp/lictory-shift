@@ -29,7 +29,33 @@ every write names it, so a node that lost its lease can change nothing. Executio
 effects are deduplicated by key.
 
 **Work survives its machine.** The node pushes checkpoints to `refs/lictory-shift/<job>/<generation>/<n>`
-on the code host. The next attempt starts from the newest, with everything people said so far.
+on the code host: the first seconds after the agent's first edit, then every few minutes. A number is never used
+twice, so an answer that got lost stops nothing. The next attempt starts from the newest, checked by its commit; when
+it is gone, the job says so. While the host takes no checkpoints, they go to the hub as a git bundle (`job_work`).
+
+**The agent's work is what differs from setup.** The node notes the files right before and right after the setup
+command. Those that are still as setup left them are never saved or published, whatever folder they are in, even when
+the agent commits them. On a resume setup runs on the saved work, because that says what it needs; when it fails there,
+it runs on the base branch and the work goes back on top.
+
+**Finished work waits for the host, not the other way round.** Each attempt notes its `publication`. A host that is
+away has the job wait and publish later, without the agent, a model or a budget. One that refuses gets what it takes:
+workflow files it does not accept, for example, are left out of the branch and named. The rest stays in the hub, where
+a person downloads the patch (`GET /jobs/:id/patch`, for `git am`) or publishes again. Such work, and a change the
+agent took back, cannot merge. The diff people read is the hub's own (`job_change`), so it needs no code host.
+
+**Failed means the work failed.** Every attempt that ends early names its cause (`contracts/src/causes.ts`).
+What passes, such as a provider, a rate limit, a budget, a code host, a machine or the hub itself, puts the
+job back in the queue and never counts against it. Only losses nobody can explain do, three in a row
+without a new checkpoint. A model connection or code host that keeps failing is left alone
+(`domain/breaker.ts`): one job tries it now and then, and its first success lets all others go on.
+
+**Waiting for a person costs nothing.** The time limit runs only while the agent works. After five minutes
+the job is saved and parked: its place is free, its question stays open, and the answer starts an attempt on
+any machine. `domain/recovery.ts` decides how a job goes on after its attempt.
+
+**A hub that is away stops nobody.** Nodes hold their agents still and go on with the same attempts when
+nobody else has them. After its own outage the hub gives nodes one lease before it calls any of them lost.
 
 **The agent never holds a credential that outlives it.** Model calls go through the hub's gateway with a
 key that dies with the attempt. Git credentials are short-lived, for one repository, and stay with the

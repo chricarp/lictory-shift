@@ -1,6 +1,6 @@
 {
-  "id": "526d96ea-801f-4fc8-9b3b-3cf329cf89fa",
-  "prevId": "5feb891b-5b12-48e1-9fb3-97fac71a4d6b",
+  "id": "27846942-6722-45cf-9a2b-49b6cc411583",
+  "prevId": "86e520e1-308c-477e-885b-357ba3477392",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2705,6 +2705,18 @@
           "primaryKey": false,
           "notNull": false
         },
+        "group_id": {
+          "name": "group_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "group_choice": {
+          "name": "group_choice",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "details_removed_at": {
           "name": "details_removed_at",
           "type": "timestamp with time zone",
@@ -2953,6 +2965,34 @@
           "where": "\"job\".\"state\" in ('assigned','running','waiting')",
           "concurrently": false
         },
+        "job_pending": {
+          "name": "job_pending",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            },
+            {
+              "expression": "id",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "where": "\"job\".\"state\" in ('queued','held','waiting')",
+          "concurrently": false
+        },
         "job_attention": {
           "name": "job_attention",
           "columns": [
@@ -2994,6 +3034,22 @@
           "isUnique": false,
           "with": {},
           "method": "btree",
+          "concurrently": false
+        },
+        "job_group": {
+          "name": "job_group",
+          "columns": [
+            {
+              "expression": "group_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "where": "\"job\".\"group_id\" is not null",
           "concurrently": false
         }
       },
@@ -3098,6 +3154,13 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true
+        },
+        "held_files": {
+          "name": "held_files",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
         },
         "truncated": {
           "name": "truncated",

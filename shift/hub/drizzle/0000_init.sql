@@ -327,6 +327,8 @@ CREATE TABLE "job" (
 	"checkpoint_sha" text,
 	"not_before" timestamp with time zone,
 	"dismissed_generation" integer,
+	"group_id" text,
+	"group_choice" text,
 	"details_removed_at" timestamp with time zone,
 	"state_since" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_event_seq" integer DEFAULT 0 NOT NULL,
@@ -350,6 +352,7 @@ CREATE TABLE "job_change" (
 	"base" text NOT NULL,
 	"head" text NOT NULL,
 	"files" jsonb NOT NULL,
+	"held_files" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"truncated" boolean NOT NULL,
 	"patch" text,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -787,8 +790,10 @@ CREATE INDEX "job_queue" ON "job" USING btree ("organization_id","created_at") W
 CREATE INDEX "job_created" ON "job" USING btree ("organization_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "job_project_created" ON "job" USING btree ("organization_id","project_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "job_live" ON "job" USING btree ("organization_id","project_id") WHERE "job"."state" in ('assigned','running','waiting');--> statement-breakpoint
+CREATE INDEX "job_pending" ON "job" USING btree ("organization_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "job"."state" in ('queued','held','waiting');--> statement-breakpoint
 CREATE INDEX "job_attention" ON "job" USING btree ("organization_id","requested_by") WHERE "job"."state" in ('failed','waiting');--> statement-breakpoint
 CREATE INDEX "job_recent" ON "job" USING btree ("organization_id","updated_at");--> statement-breakpoint
+CREATE INDEX "job_group" ON "job" USING btree ("group_id") WHERE "job"."group_id" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX "job_request_external" ON "job_request" USING btree ("job_id","generation","external_id");--> statement-breakpoint
 CREATE INDEX "job_request_open" ON "job_request" USING btree ("organization_id") WHERE "job_request"."state" = 'open';--> statement-breakpoint
 CREATE UNIQUE INDEX "lictory_job" ON "lictory_session" USING btree ("job_id");--> statement-breakpoint

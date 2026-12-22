@@ -59,6 +59,13 @@ Later starts need no token: the node's credential is in `~/.lictory-shift/node.j
 two minutes. It saves what runs and gives it back, so another node goes on from there. Podman works here too
 (`SHIFT_NODE_RUNTIME=podman`).
 
+### What stays on the machine
+
+`~/.lictory-shift/mirrors` holds a copy of each repository and, beside it, what the project's setup command downloaded
+on its base branch. Each job gets a copy of both, so the next one starts in seconds. Both can be deleted at any time; the
+node does so itself, the longest unused first, when the disk fills up. `~/.lictory-shift/kept` holds finished work that
+neither the code host nor the hub took, one git bundle a job. The log of the job names it.
+
 ## What the agent can reach
 
 `container` (default): a read-only container without capabilities, as an unprivileged user, with limits for memory,
