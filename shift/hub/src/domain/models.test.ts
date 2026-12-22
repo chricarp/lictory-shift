@@ -1,0 +1,485 @@
+import type {
+  ModelConnectionInput,
+  ModelConnectionView,
+  ProfileView,
+  TokenScope,
+} from "@lictory/shift-contracts";
+import { and, eq } from "drizzle-orm";
+import { afterAll, beforeEach, describe, expect, test } from "vitest";
+import { member as memberRow } from "../db/auth-schema.ts";
+import {
+  apiToken,
+  auditEntry,
+  job,
+  modelConnection,
+  node,
+  profile,
+  project,
+  schedule,
+  secret,
+} from "../db/schema.ts";
+import {
+  addModel,
+  addShop,
+  apiOf,
+  openAttempt,
+  price,
+  runJob,
+  SECRET,
+  type Shop,
+} from "../gateway/test/attempt.ts";
+import { bodies, json, openProvider } from "../gateway/test/provider.ts";
+import { addMember, openWorld } from "../test/world.ts";
+import type { Person } from "./access.ts";
+import { hash, newId } from "./core.ts";
+import { cancelJob, followUpJob, messageJob, retryJob, startJob } from "./jobs.ts";
+import { claim } from "./leases.ts";
+import { createBudget } from "./budgets.ts";
+import { createProfile, removeConnection } from "./models.ts";
+import { readJob } from "./views.ts";
+
+const { hub } = await openWorld();
+const provider = await openProvider(json(200, {}));
+afterAll(() => provider.close());
+let shop: Shop;
+let admin: Person;
+let member: Person;
+beforeEach(async () => {
+  shop = await addShop(hub);
+  admin = await addMember(hub, shop.organizationId, "admin", "Ada");
+  member = await addMember(hub, shop.organizationId, "member", "Mika");
+  provider.seen.length = 0;
+});
+/** The same person through an API token of theirs. */
+async function token(person: Person): Promise<Person> {
+  const id = newId("tok");
+  const scopes: TokenScope[] = ["jobs:read", "jobs:write"];
+  await hub.db.insert(apiToken).values({
+    id,
+    organizationId: person.organizationId,
+    name: "CI",
+    hash: hash(id),
+    userId: person.userId,
+    scopes,
+  });
+  return { ...person, token: { id, scopes, projectIds: null } };
+}
+const company: ModelConnectionInput = {
+  name: "Company",
+  provider: "anthropic",
+  credentialKind: "workload",
+  secret: SECRET,
+  models: [{ id: "big", price }],
+};
+const mine: ModelConnectionInput = {
+  ...company,
+  name: "Mika's own",
+  credentialKind: "person",
+  provider: "harness-login",
+  harness: "claude",
+  models: [],
+};
+const use = (connectionId: string | null, over: object = {}) => ({
+  name: "Agent",
+  harness: "claude",
+  connectionId,
+  model: "big",
+  ...over,
+});
+const own = { model: null, additionalModels: [] };
+
+describe("connections", () => {
+  test("a credential goes in and never comes out", async () => {
+    const api = apiOf(hub, admin);
+    const made = await api("POST", "/model-connections", company);
+    expect(made).toMatchObject({
+      status: 201,
+      body: { settings: { hasSecret: true, wires: ["anthropic-messages"] }, profiles: 0 },
+    });
+    const path = `/model-connections/${made.body.id}`;
+    const { secret: _, ...rest } = company;
+    const said = [
+      made,
+      await api("GET", "/model-connections"),
+      await api("GET", path),
+      await api("PUT", path, { ...rest, name: "Renamed" }),
+      await hub.db.select().from(auditEntry),
+      await hub.db.select().from(modelConnection),
+      await hub.db.select().from(secret),
+    ];
+    expect(JSON.stringify(said)).not.toContain(SECRET);
+    expect((await api("GET", path)).body).toMatchObject({
+      name: "Renamed",
+      settings: { hasSecret: true },
+    });
+  });
+  test("only those who may manage connections see or change the company's", async () => {
+    const { body } = await apiOf(hub, admin)("POST", "/model-connections", company);
+    const stranger = (await addShop(hub)).owner;
+    for (const person of [member, await token(admin), stranger]) {
+      const api = apiOf(hub, person);
+      if (person !== stranger)
+        expect((await api("POST", "/model-connections", { ...company, name: "More" })).status).toBe(
+          403,
+        );
+      expect((await api("GET", "/model-connections")).body).toEqual({ connections: [] });
+      const path = `/model-connections/${body.id}`;
+      for (const [method, at, data] of [
+        ["GET", path],
+        ["PUT", path, company],
+        ["DELETE", path],
+        ["POST", `${path}/test`, {}],
+        ["GET", `${path}/models`],
+        ["POST", `${path}/steps`, { step: "disable" }],
+      ] as const)
+        expect((await api(method, at, data)).status, `${method} ${at}`).toBe(404);
+    }
+    expect(provider.seen).toEqual([]);
+  });
+  test("a stored key never follows a changed address", async () => {
+    const api = apiOf(hub, admin);
+    const { body } = await api("POST", "/model-connections", company);
+    const { secret: _, ...rest } = company;
+    const elsewhere = { ...rest, baseUrl: provider.url };
+    const path = `/model-connections/${body.id}`;
+    expect((await api("PUT", path, elsewhere)).status).toBe(400);
+    expect((await api("PUT", path, { ...elsewhere, secret: "sk-another" })).status).toBe(200);
+    expect(
+      await hub.db.select().from(secret).where(eq(secret.organizationId, shop.organizationId)),
+    ).toHaveLength(1);
+  });
+  test.each<[string, Partial<ModelConnectionInput>]>([
+    ["no key where one is needed", { secret: undefined }],
+    ["a key with a line break", { secret: "sk-a\nb" }],
+    [
+      "a metadata address",
+      { provider: "self-hosted", baseUrl: "http://169.254.169.254/v1", wires: ["openai-chat"] },
+    ],
+    [
+      "the same written as a number",
+      { provider: "self-hosted", baseUrl: "http://2852039166/", wires: ["openai-chat"] },
+    ],
+    [
+      "the same inside IPv6",
+      {
+        provider: "self-hosted",
+        baseUrl: "http://[::ffff:169.254.169.254]/",
+        wires: ["openai-chat"],
+      },
+    ],
+    ["a key in the address", { baseUrl: "https://user:pass@example.test" }],
+    ["a key over plain http", { baseUrl: "http://example.test" }],
+    ["a protocol the provider lacks", { wires: ["openai-chat"] }],
+    [
+      "a self-hosted server without a protocol",
+      { provider: "self-hosted", baseUrl: "http://10.0.0.5:8000/v1" },
+    ],
+    ["no address where one is needed", { provider: "azure" }],
+    ["a Google token sent elsewhere", { provider: "vertex", baseUrl: "https://example.test" }],
+    ["a personal sign-in shared", { provider: "harness-login", harness: "claude" }],
+    ["a model twice", { models: [{ id: "a" }, { id: "a" }] }],
+  ])("refuses %s", async (_, over) => {
+    expect(
+      (await apiOf(hub, admin)("POST", "/model-connections", { ...company, ...over })).status,
+    ).toBe(400);
+  });
+  test("private addresses are an administrator's to use, not a person's", async () => {
+    const internal = {
+      ...company,
+      provider: "self-hosted",
+      wires: ["openai-chat"],
+      baseUrl: "http://10.0.0.5:8000/v1",
+    };
+    expect((await apiOf(hub, admin)("POST", "/model-connections", internal)).status).toBe(201);
+    const personal = { ...internal, credentialKind: "person", name: "Own" };
+    expect((await apiOf(hub, member)("POST", "/model-connections", personal)).status).toBe(400);
+    // A name that leads there is refused when it is looked up.
+    const named = { ...personal, baseUrl: `http://localhost:${new URL(provider.url).port}/v1` };
+    const made = await apiOf(hub, member)("POST", "/model-connections", named);
+    expect(made.status).toBe(201);
+    expect(
+      (await apiOf(hub, member)("GET", `/model-connections/${made.body.id}/models`)).status,
+    ).toBe(400);
+    expect(provider.seen).toEqual([]);
+  });
+  test("removal waits for the profiles, then forgets the key and frees the name", async () => {
+    const api = apiOf(hub, admin);
+    const made = await api("POST", "/model-connections", company);
+    const path = `/model-connections/${made.body.id}`;
+    const agent = await api("POST", "/profiles", use(made.body.id));
+    expect((await api("DELETE", path)).status).toBe(409);
+    await api("POST", `/profiles/${agent.body.id}/steps`, { step: "archive" });
+    expect((await api("DELETE", path)).status).toBe(200);
+    expect(
+      await hub.db.select().from(secret).where(eq(secret.organizationId, shop.organizationId)),
+    ).toEqual([]);
+    expect((await api("GET", path)).status).toBe(404);
+    expect(
+      (await api("POST", `/profiles/${agent.body.id}/steps`, { step: "restore" })).status,
+    ).toBe(400);
+    expect((await api("POST", "/model-connections", company)).status).toBe(201);
+    expect((await api("POST", "/model-connections", company)).status).toBe(409);
+  });
+  test("a profile and the removal of its connection never both succeed", async () => {
+    for (let i = 0; i < 5; i++) {
+      const { body } = await apiOf(hub, admin)("POST", "/model-connections", {
+        ...company,
+        name: `C${i}`,
+      });
+      await Promise.allSettled([
+        createProfile(hub, admin, { ...use(body.id), harness: "claude", name: `P${i}` }),
+        removeConnection(hub, admin, body.id),
+      ]);
+      const [row] = await hub.db
+        .select()
+        .from(modelConnection)
+        .where(eq(modelConnection.id, body.id));
+      const using = await hub.db.select().from(profile).where(eq(profile.connectionId, body.id));
+      expect(using.length).toBe(row!.removedAt ? 0 : 1);
+    }
+  });
+  test("asks the provider for its models and tests the key", async () => {
+    provider.answer = (seen, response) =>
+      seen.headers["x-api-key"] !== SECRET
+        ? json(401, { error: { message: `no ${String(seen.headers["x-api-key"])}` } })(
+            seen,
+            response,
+          )
+        : seen.path.startsWith("/v1/models")
+          ? json(200, { data: [{ id: "big", display_name: "Big" }, { id: "new" }] })(seen, response)
+          : json(200, bodies["anthropic-messages"])(seen, response);
+    const api = apiOf(hub, admin);
+    const local = { ...company, baseUrl: provider.url };
+    const { name: _, models: __, ...typed } = local;
+    const offered = { models: [{ id: "big", label: "Big" }, { id: "new" }] };
+    expect((await api("POST", "/model-connections/discover", typed)).body).toEqual(offered);
+    const { body } = await api("POST", "/model-connections", local);
+    const path = `/model-connections/${body.id}`;
+    expect((await api("GET", `${path}/models`)).body).toEqual(offered);
+    expect((await api("POST", `${path}/test`, { model: "big" })).body).toMatchObject({
+      ok: true,
+      checks: [{ ok: true }, { name: "anthropic-messages", ok: true }],
+    });
+    await api("PUT", path, { ...local, secret: "sk-wrong" });
+    const failed = await api("POST", `${path}/test`, {});
+    expect(failed.body).toMatchObject({ ok: false });
+    expect(JSON.stringify(failed)).not.toContain("sk-wrong");
+    expect((await apiOf(hub, member)("POST", "/model-connections/discover", typed)).status).toBe(
+      403,
+    );
+  });
+});
+
+describe("a person's own connection", () => {
+  const addOwn = async () => {
+    const api = apiOf(hub, member);
+    const connection = await api("POST", "/model-connections", mine);
+    expect(connection.status).toBe(201);
+    const agent = await api("POST", "/profiles", use(connection.body.id, own));
+    expect(agent.status).toBe(201);
+    return { connectionId: connection.body.id as string, profileId: agent.body.id as string };
+  };
+  const startAs = (person: Person, profileId: string) =>
+    startJob(hub, person, { projectId: shop.project.id, title: "Fix", task: "Fix it", profileId });
+
+  test("is a name to administrators, who can only remove it, and nothing to colleagues", async () => {
+    const { connectionId, profileId } = await addOwn();
+    const seen = (await apiOf(hub, admin)("GET", "/model-connections")).body
+      .connections as ModelConnectionView[];
+    expect(seen).toMatchObject([
+      { name: mine.name, owner: { name: "Mika" }, settings: null, steps: ["remove"] },
+    ]);
+    const path = `/model-connections/${connectionId}`;
+    const as = apiOf(hub, admin);
+    expect((await as("PUT", path, mine)).status).toBe(403);
+    expect((await as("POST", `${path}/steps`, { step: "disable" })).status).toBe(403);
+    expect((await as("PUT", `/profiles/${profileId}`, use(null, own))).status).toBe(404);
+    expect(
+      (await as("POST", "/profiles", use(connectionId, { ...own, name: "Borrowed" }))).status,
+    ).toBe(404);
+    const colleague = apiOf(hub, await addMember(hub, shop.organizationId, "member", "Noor"));
+    expect((await colleague("GET", "/model-connections")).body).toEqual({ connections: [] });
+    const visible = (await colleague("GET", "/profiles")).body.profiles as ProfileView[];
+    expect(visible.map((p) => p.id)).not.toContain(profileId);
+    expect((await as("DELETE", path)).status).toBe(200);
+    expect(
+      (await apiOf(hub, member)("GET", "/profiles?archived=true")).body.profiles,
+    ).toMatchObject([{ id: profileId, archived: true }]);
+  });
+  test("needs its owner signed in, not a token or an administrator for them", async () => {
+    expect((await apiOf(hub, await token(member))("POST", "/model-connections", mine)).status).toBe(
+      403,
+    );
+    const { connectionId } = await addOwn();
+    const api = apiOf(hub, await token(member));
+    expect((await api("GET", "/model-connections")).body).toEqual({ connections: [] });
+    expect((await api("DELETE", `/model-connections/${connectionId}`)).status).toBe(404);
+  });
+  test("runs what its owner starts, and nobody else's work", async () => {
+    const { profileId } = await addOwn();
+    const { assignment } = await runJob(hub, shop, profileId, member);
+    expect(assignment!.profile.environment).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: SECRET });
+    for (const person of [admin, await token(member)])
+      await expect(startAs(person, profileId)).rejects.toMatchObject({ kind: "invalid" });
+  });
+  test("a colleague cannot steer, retry or continue work that runs on it", async () => {
+    const { profileId } = await addOwn();
+    const { job: started } = await runJob(hub, shop, profileId, member);
+    for (const by of [admin, await token(member)])
+      await expect(messageJob(hub, by, started.id, "Do mine too")).rejects.toMatchObject({
+        kind: "conflict",
+      });
+    await messageJob(hub, member, started.id, "And the tests");
+    await cancelJob(hub, admin, started.id);
+    await retryJob(hub, admin, started.id);
+    expect(await claim(hub, shop.node)).toBeNull();
+    expect(await readJob(hub, member, started.id)).toMatchObject({ state: "held" });
+    await hub.db.update(job).set({ state: "completed" }).where(eq(job.id, started.id));
+    await followUpJob(hub, admin, started.id, "Now this");
+    expect(await claim(hub, shop.node)).toBeNull();
+    // Back in its owner's hands it runs again.
+    await hub.db.update(job).set({ state: "failed" }).where(eq(job.id, started.id));
+    await retryJob(hub, member, started.id);
+    expect((await claim(hub, shop.node))?.job.id).toBe(started.id);
+  });
+  test("ends with its owner's membership", async () => {
+    const { profileId } = await addOwn();
+    await startAs(member, profileId);
+    await hub.db
+      .delete(memberRow)
+      .where(
+        and(eq(memberRow.userId, member.userId), eq(memberRow.organizationId, shop.organizationId)),
+      );
+    expect(await claim(hub, shop.node)).toBeNull();
+  });
+});
+
+describe("profiles", () => {
+  let connectionId: string;
+  beforeEach(async () => {
+    ({
+      body: { id: connectionId },
+    } = await apiOf(hub, admin)("POST", "/model-connections", company));
+  });
+  test.each<[string, object]>([
+    ["a harness that speaks another protocol", { harness: "codex" }],
+    ["a model the connection lacks", { model: "huge" }],
+    ["another model it lacks", { additionalModels: ["huge"] }],
+    ["no model", { model: null }],
+    ["an unknown option", { options: { turbo: true } }],
+    ["an option of the wrong kind", { options: { effort: true } }],
+    ["a command for a harness Shift starts itself", { command: ["claude"] }],
+    ["an agent without its command", { harness: "acp", connectionId: null, model: null }],
+  ])("refuses %s", async (_, over) => {
+    expect((await apiOf(hub, admin)("POST", "/profiles", use(connectionId, over))).status).toBe(
+      400,
+    );
+  });
+  test("parts of another organization do not exist", async () => {
+    const other = await addShop(hub);
+    const foreign = await addModel(hub, other, provider.url);
+    const api = apiOf(hub, admin);
+    for (const over of [{ connectionId: foreign.connectionId }, { poolId: other.poolId }])
+      expect((await api("POST", "/profiles", use(connectionId, over))).status).toBe(404);
+    const path = `/profiles/${foreign.profileId}`;
+    expect((await api("GET", path)).status).toBe(404);
+    expect((await api("PUT", path, use(connectionId))).status).toBe(404);
+    expect((await api("POST", `${path}/steps`, { step: "archive" })).status).toBe(404);
+  });
+  test("are listed for whoever can start work, and changed by those who may", async () => {
+    await apiOf(hub, admin)("POST", "/profiles", use(connectionId));
+    const listed = (await apiOf(hub, member)("GET", "/profiles")).body.profiles as ProfileView[];
+    expect(listed.find((p) => p.name === "Agent")).toMatchObject({
+      connection: { name: company.name },
+      problem: null,
+      steps: [],
+    });
+    expect((await apiOf(hub, member)("POST", "/profiles", use(connectionId))).status).toBe(404);
+    expect(
+      (await apiOf(hub, member)("POST", "/profiles", use(null, { ...own, name: "Bare" }))).status,
+    ).toBe(403);
+    const viewer = await addMember(hub, shop.organizationId, "viewer");
+    expect((await apiOf(hub, viewer)("GET", "/profiles")).status).toBe(403);
+  });
+  test("stay while something starts work with them", async () => {
+    const api = apiOf(hub, admin);
+    const { body } = await api("POST", "/profiles", use(connectionId));
+    const step = (name: string) => api("POST", `/profiles/${body.id}/steps`, { step: name });
+    await hub.db
+      .update(project)
+      .set({ defaultProfileId: body.id })
+      .where(eq(project.id, shop.project.id));
+    expect((await step("archive")).status).toBe(409);
+    await hub.db
+      .update(project)
+      .set({ defaultProfileId: null, policy: { ...shop.project.policy, reviewProfileId: body.id } })
+      .where(eq(project.id, shop.project.id));
+    expect((await step("archive")).status).toBe(409);
+    await hub.db
+      .update(project)
+      .set({ policy: shop.project.policy })
+      .where(eq(project.id, shop.project.id));
+    await hub.db.insert(schedule).values({
+      id: newId("sch"),
+      organizationId: shop.organizationId,
+      projectId: shop.project.id,
+      title: "Nightly",
+      task: "Update",
+      profileId: body.id,
+      cron: "0 3 * * *",
+      timeZone: "UTC",
+      enabled: true,
+      nextRunAt: new Date(Date.now() + 1e6),
+      ownerUserId: admin.userId,
+    });
+    expect((await step("archive")).status).toBe(409);
+    await hub.db.update(schedule).set({ enabled: false });
+    expect((await step("archive")).status).toBe(200);
+    expect((await step("restore")).status).toBe(200);
+  });
+  test("say what keeps them from running", async () => {
+    const api = apiOf(hub, admin);
+    const { body } = await api("POST", "/profiles", use(connectionId));
+    const problem = async () =>
+      ((await api("GET", `/profiles/${body.id}`)).body as ProfileView).problem;
+    expect(await problem()).toBeNull();
+    await api("POST", `/model-connections/${connectionId}/steps`, { step: "disable" });
+    expect(await problem()).toContain(company.name);
+    await api("POST", `/model-connections/${connectionId}/steps`, { step: "enable" });
+    const [machine] = await hub.db.select().from(node).where(eq(node.id, shop.node.id));
+    await hub.db
+      .update(node)
+      .set({ machine: { ...machine!.machine, harnesses: [] } })
+      .where(eq(node.id, shop.node.id));
+    expect(await problem()).toContain("Claude Code");
+  });
+  test("a connection cannot lose a model its profiles use, nor its price under a cost budget", async () => {
+    const api = apiOf(hub, admin);
+    const { body } = await api("POST", "/profiles", use(connectionId));
+    const path = `/model-connections/${connectionId}`;
+    expect((await api("PUT", path, { ...company, models: [{ id: "small" }] })).status).toBe(409);
+    // The profile every organization of these tests has uses the agent's own sign-in.
+    await api("POST", `/profiles/${shop.profileId}/steps`, { step: "archive" });
+    await hub.db.update(project).set({ defaultProfileId: body.id });
+    expect(
+      (await api("POST", `/profiles/${shop.profileId}/steps`, { step: "archive" })).status,
+    ).toBe(200);
+    await createBudget(hub, admin, {
+      projectId: null,
+      period: "month",
+      limitMicroUsd: 1e9,
+      limitTokens: null,
+    });
+    expect((await api("PUT", path, { ...company, models: [{ id: "big" }] })).status).toBe(400);
+    expect((await api("PUT", path, company)).status).toBe(200);
+  });
+  test("a job keeps to the models its profile had when it was claimed", async () => {
+    const at = await openAttempt(hub, shop, provider.url);
+    const [row] = await hub.db.select().from(profile).where(eq(profile.id, at.profileId));
+    expect(row).toMatchObject({ model: "big", additionalModels: ["small"] });
+    expect(at.assignment.profile.gateway).toMatchObject({
+      baseUrl: "http://shift.test/gateway",
+      wires: ["anthropic-messages"],
+    });
+  });
+});
