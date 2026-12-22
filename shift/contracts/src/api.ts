@@ -2,6 +2,7 @@ import { z } from "zod";
 import { changeStates, jobStates, requestStates } from "./machines.ts";
 import { usage } from "./events.ts";
 import { causes, waitView } from "./causes.ts";
+import { publications } from "./work.ts";
 
 // Request bodies and response shapes of the public API (`/api/v1`). The console, the CLI and
 // customers' own automation use the same endpoints.
@@ -136,6 +137,10 @@ export const jobDetail = jobView.extend({
       endedAt: z.string().nullable(),
       cause: z.enum(causes).nullable(),
       error: z.string().nullable(),
+      /** What became of its work on the code host. Null: it did not get that far. */
+      publication: z.enum(publications).nullable(),
+      startSha: z.string().nullable(),
+      headSha: z.string().nullable(),
     }),
   ),
 });

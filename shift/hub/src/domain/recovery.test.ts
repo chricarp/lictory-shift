@@ -1,0 +1,571 @@
+import type { Cause } from "@lictory/shift-contracts";
+import { eq, sql } from "drizzle-orm";
+import { beforeEach, describe, expect, test } from "vitest";
+import { member } from "../db/auth-schema.ts";
+import {
+  attempt,
+  breaker,
+  job,
+  jobRequest,
+  modelConnection,
+  profile,
+  project,
+  workerPass,
+} from "../db/schema.ts";
+import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
+import { callFailed, callWorked } from "./breaker.ts";
+import { emergencyStop, readStop, resumeEverything, setNode } from "./fleet.ts";
+import {
+  answerRequest,
+  cancelJob,
+  finishJob,
+  holdJob,
+  interruptJob,
+  keepJobOpen,
+  messageJob,
+  resumeJob,
+  retryJob,
+  startJob,
+} from "./jobs.ts";
+import {
+  appendEvents,
+  checkpointPrefix,
+  claim,
+  finished,
+  heartbeat,
+  readInputs,
+  released,
+  started,
+  type NodeRow,
+} from "./leases.ts";
+import { keepPresence, MAX_RECOVERIES, recoverLost } from "./recovery.ts";
+import { listRequests, readJob } from "./views.ts";
+
+const { hub } = await openWorld();
+let org: Awaited<ReturnType<typeof addOrganization>>;
+let first: NodeRow;
+let second: NodeRow;
+beforeEach(async () => {
+  org = await addOrganization(hub);
+  first = (await addNode(hub, org.owner, org.poolId)).node;
+  second = (await addNode(hub, org.owner, org.poolId, {}, "node-2")).node;
+  await hub.db.delete(workerPass);
+});
+
+const sha = (n: number) => String(n).repeat(40).slice(0, 40);
+const start = async (over: Partial<Parameters<typeof startJob>[2]> = {}) =>
+  (
+    await startJob(hub, org.owner, {
+      projectId: org.project.id,
+      title: "Fix the rounding",
+      task: "Totals are off by a cent.",
+      ...over,
+    })
+  ).job;
+const status = (id: string) => readJob(hub, org.owner, id);
+/** What the backoff would do by itself, now. */
+const skipWait = (id: string) => hub.db.update(job).set({ notBefore: null }).where(eq(job.id, id));
+
+type Given = NonNullable<Awaited<ReturnType<typeof claim>>>;
+/** One attempt as a node sees it, with its own event numbers. */
+async function run(by = first) {
+  const given = (await claim(hub, by))!;
+  expect(given).not.toBeNull();
+  const { leaseToken } = given;
+  await started(hub, by, given.attemptId, { leaseToken, baseSha: sha(1) });
+  let seq = 0;
+  const say = (type: string, data: Record<string, unknown>) =>
+    appendEvents(hub, by, given.attemptId, {
+      leaseToken,
+      events: [{ seq: ++seq, type: type as "status", at: new Date().toISOString(), data }],
+    });
+  return {
+    given,
+    say,
+    idle: (failed = false) => say("status", { phase: "idle", failed }),
+    ask: (kind: "permission" | "question", title: string) =>
+      say("request", {
+        requestId: `r${seq + 1}`,
+        kind,
+        title,
+        action: { command: title },
+        options: [],
+      }),
+    save: (n: number) =>
+      say("checkpoint", {
+        ref: `${checkpointPrefix(given.job.id, given.generation)}${n}`,
+        sha: sha(n),
+      }),
+    inputs: async (after = given.inputCursor) =>
+      (await readInputs(hub, by, given.attemptId, leaseToken, after)).inputs,
+    end: (outcome: "completed" | "failed", error: string | null = null, cause?: Cause) =>
+      finished(hub, by, given.attemptId, {
+        leaseToken,
+        outcome,
+        error,
+        ...(cause && { cause }),
+        summary: null,
+        pushed: null,
+        lastSeq: seq,
+        usage: null,
+      }),
+    release: (over: { reason?: string; cause?: Cause; parked?: boolean }) =>
+      released(hub, by, given.attemptId, { leaseToken, reason: "Gave up.", lastSeq: seq, ...over }),
+  };
+}
+const beat = async (by: NodeRow, ...attempts: Given[]) =>
+  (await heartbeat(hub, by, { machine: by.machine, attempts, lastError: null })).attempts.map(
+    (a) => a.held,
+  );
+const silence = (given: Given, ago = "1 second") =>
+  hub.db
+    .update(attempt)
+    .set({ leaseExpiresAt: sql`now() - ${ago}::interval` })
+    .where(eq(attempt.id, given.attemptId));
+const lose = async (given: Given) => {
+  await silence(given);
+  await recoverLost(hub);
+};
+const question = async (jobId: string) =>
+  (await listRequests(hub, org.owner, { jobId, open: true }))[0]!;
+
+describe("what passes by itself", () => {
+  test.each<Cause>(["node", "hub", "host", "provider"])(
+    "a job given back over %s waits, however often, and is never failed for it",
+    async (cause) => {
+      const row = await start();
+      for (let i = 0; i < MAX_RECOVERIES + 2; i++) {
+        await hub.db.delete(breaker);
+        await skipWait(row.id);
+        await (await run()).release({ cause, reason: "Away." });
+      }
+      const [now] = await hub.db.select().from(job).where(eq(job.id, row.id));
+      expect(now).toMatchObject({ state: "queued", recoveries: 0, wait: { on: cause } });
+    },
+  );
+
+  test("a job that keeps saving something new may lose any number of machines", async () => {
+    const row = await start();
+    for (let i = 1; i <= MAX_RECOVERIES + 2; i++) {
+      await skipWait(row.id);
+      const a = await run();
+      await a.save(i + 1);
+      await lose(a.given);
+    }
+    expect((await status(row.id)).state).toBe("queued");
+  });
+
+  test("memory that runs out again and again fails the job and says so", async () => {
+    const row = await start();
+    for (let i = 0; i <= MAX_RECOVERIES; i++) {
+      await skipWait(row.id);
+      await (await run()).release({ cause: "memory", reason: "It ran out of memory." });
+    }
+    expect(await status(row.id)).toMatchObject({ state: "failed", cause: "memory" });
+  });
+
+  test("a workspace that cannot be prepared fails at once, before the agent", async () => {
+    const row = await start({ baseBranch: "gone" });
+    const given = (await claim(hub, first))!;
+    await finished(hub, first, given.attemptId, {
+      leaseToken: given.leaseToken,
+      outcome: "failed",
+      cause: "setup",
+      error: "The branch gone does not exist.",
+      summary: null,
+      pushed: null,
+      lastSeq: 0,
+      usage: null,
+    });
+    expect(await status(row.id)).toMatchObject({ state: "failed", cause: "setup" });
+    await retryJob(hub, org.owner, row.id, { baseBranch: "main", message: "Use main." });
+    const again = (await claim(hub, first))!;
+    expect(again.repository.baseBranch).toBe("main");
+    expect(again.job.prompt).toContain("Use main.");
+  });
+});
+
+describe("a connection that is down", () => {
+  const connect = async () => {
+    const id = `mc${org.organizationId}`;
+    await hub.db.insert(modelConnection).values({
+      id,
+      organizationId: org.organizationId,
+      name: "Model server",
+      provider: "self-hosted",
+      credentialKind: "workload",
+      wires: ["anthropic-messages"],
+      models: [{ id: "m", label: "m" }],
+    });
+    await hub.db
+      .update(profile)
+      .set({ connectionId: id, model: "m" })
+      .where(eq(profile.id, org.profileId));
+    return { id, name: "Model server" };
+  };
+  const call = (given: Given, connection: { id: string; name: string }) => ({
+    organizationId: org.organizationId,
+    attemptId: given.attemptId,
+    connection,
+  });
+  const down = { cause: "provider", text: "Model server is not answering." } as const;
+
+  test("nothing starts on it, one job tries it, and its success lets the others go", async () => {
+    const connection = await connect();
+    const a = await start();
+    const b = await start();
+    const one = await run();
+    for (let i = 0; i < 3; i++) await callFailed(hub, call(one.given, connection), down);
+    await one.end("failed", "API error");
+    expect(await status(a.id)).toMatchObject({
+      state: "queued",
+      wait: { on: "provider", connectionId: connection.id },
+    });
+    expect((await status(b.id)).wait).toMatchObject({ on: "provider", text: down.text });
+    await skipWait(a.id);
+    expect(await claim(hub, first)).toBeNull();
+
+    // Its time has come: exactly one of them finds out.
+    await hub.db.update(breaker).set({ until: sql`now() - interval '1 second'` });
+    const claims = await Promise.all([claim(hub, first), claim(hub, second)]);
+    const [probe, none] = claims[0] ? claims : [claims[1], claims[0]];
+    expect(probe).not.toBeNull();
+    expect(none).toBeNull();
+    await callWorked(hub, call(probe!, connection));
+    expect(await claim(hub, second)).not.toBeNull();
+  });
+
+  test("a probe that dies leaves its turn to the next job", async () => {
+    const connection = await connect();
+    await start();
+    await start();
+    await start();
+    const one = await run();
+    for (let i = 0; i < 3; i++) await callFailed(hub, call(one.given, connection), down);
+    await hub.db.update(breaker).set({ until: sql`now() - interval '1 second'` });
+    const probe = (await claim(hub, second))!;
+    await lose(probe);
+    expect(await claim(hub, second)).not.toBeNull();
+  });
+
+  test("a limit the provider gives a time for is waited for exactly that long", async () => {
+    const connection = await connect();
+    const row = await start();
+    const a = await run();
+    const until = new Date(Date.now() + 600_000);
+    await callFailed(hub, call(a.given, connection), {
+      cause: "rate_limit",
+      text: "Limited.",
+      until,
+    });
+    await a.end("failed", "429");
+    expect((await status(row.id)).wait).toMatchObject({
+      on: "rate_limit",
+      until: until.toISOString(),
+    });
+  });
+
+  test("a call that works again leaves the failure to the agent", async () => {
+    const connection = await connect();
+    const row = await start();
+    const a = await run();
+    await callFailed(hub, call(a.given, connection), down);
+    await callWorked(hub, call(a.given, connection));
+    await a.end("failed", "I give up.");
+    expect(await status(row.id)).toMatchObject({ state: "failed", cause: "agent" });
+  });
+
+  test("another organization's jobs never notice", async () => {
+    const connection = await connect();
+    await start();
+    const a = await run();
+    for (let i = 0; i < 3; i++) await callFailed(hub, call(a.given, connection), down);
+    const other = await addOrganization(hub);
+    const theirs = (await addNode(hub, other.owner, other.poolId)).node;
+    await startJob(hub, other.owner, { projectId: other.project.id, title: "x", task: "x" });
+    expect(await claim(hub, theirs)).not.toBeNull();
+  });
+});
+
+describe("waiting for a person", () => {
+  test("a parked job keeps its question, gives its slot back and goes on anywhere with the answer", async () => {
+    const row = await start();
+    const a = await run();
+    await a.save(2);
+    await a.ask("question", "Cents or euros?");
+    await a.release({ parked: true });
+    expect(await status(row.id)).toMatchObject({ state: "waiting", openRequests: 1 });
+    expect((await question(row.id)).title).toBe("Cents or euros?");
+    await hub.db
+      .update(project)
+      .set({ policy: sql`jsonb_set(${project.policy}, '{maxConcurrentJobs}', '1')` })
+      .where(eq(project.id, org.project.id));
+    const other = await start();
+    const b = await run(second);
+    expect(b.given.job.id).toBe(other.id);
+    await b.end("completed");
+
+    await answerRequest(hub, org.owner, (await question(row.id)).id, {
+      decision: "answer",
+      text: "Cents",
+    });
+    const again = (await claim(hub, second))!;
+    expect(again.repository.resumeRef).toContain(row.id);
+    for (const text of [again.job.prompt, again.job.continuation!]) {
+      expect(text).toContain("Cents or euros?");
+      expect(text).toContain("Cents");
+    }
+  });
+
+  test("a permission given while no agent was there covers the same request once, and no other", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("permission", "make deploy");
+    await a.release({ parked: true });
+    await answerRequest(hub, org.owner, (await question(row.id)).id, { decision: "approve" });
+    const b = await run();
+    await b.ask("permission", "make destroy");
+    expect((await status(row.id)).openRequests).toBe(1);
+    await answerRequest(hub, org.owner, (await question(row.id)).id, { decision: "deny" });
+    await b.ask("permission", "make deploy");
+    expect(await status(row.id)).toMatchObject({ state: "running", openRequests: 0 });
+    expect((await b.inputs()).at(-1)).toMatchObject({ kind: "answer", decision: "approve" });
+    await b.ask("permission", "make deploy");
+    expect((await status(row.id)).openRequests).toBe(1);
+  });
+
+  test("a permission of someone who may no longer give it is asked again", async () => {
+    const mia = await addMember(hub, org.organizationId, "admin", "Mia");
+    const row = await start();
+    const a = await run();
+    await a.ask("permission", "make deploy");
+    await a.release({ parked: true });
+    await answerRequest(hub, mia, (await question(row.id)).id, { decision: "approve" });
+    await hub.db.delete(member).where(eq(member.userId, mia.userId));
+    await (await run()).ask("permission", "make deploy");
+    expect((await status(row.id)).openRequests).toBe(1);
+  });
+
+  test("an answer that crosses the parking is not lost", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("question", "Which?");
+    await answerRequest(hub, org.owner, (await question(row.id)).id, {
+      decision: "answer",
+      text: "Both",
+    });
+    await a.release({ parked: true });
+    expect((await claim(hub, first))!.job.continuation).toContain("Both");
+  });
+
+  test("losing the machine of a job that waits runs no agent", async () => {
+    const row = await start({ interactive: true });
+    const a = await run();
+    await a.idle();
+    await lose(a.given);
+    expect((await status(row.id)).state).toBe("waiting");
+    expect(await claim(hub, second)).toBeNull();
+    await messageJob(hub, org.owner, row.id, "Go on.");
+    expect((await claim(hub, second))!.job.continuation).toContain("Go on.");
+  });
+
+  test("finishing a parked job publishes it", async () => {
+    const row = await start({ interactive: true });
+    const a = await run();
+    await a.save(2);
+    await a.idle();
+    await a.release({ parked: true });
+    await finishJob(hub, org.owner, row.id);
+    expect((await claim(hub, first))!.job.publishOnly).toBe(true);
+  });
+
+  test("the time limit does not run meanwhile", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("question", "Which?");
+    await hub.db
+      .update(attempt)
+      .set({
+        clockStoppedAt: sql`now() - interval '10 hours'`,
+        deadline: sql`now() - interval '9 hours'`,
+      })
+      .where(eq(attempt.id, a.given.attemptId));
+    expect(await beat(first, a.given)).toEqual([true]);
+    await answerRequest(hub, org.owner, (await question(row.id)).id, {
+      decision: "answer",
+      text: "x",
+    });
+    const [now] = await hub.db.select().from(attempt).where(eq(attempt.id, a.given.attemptId));
+    expect(now!.deadline.getTime() - Date.now()).toBeGreaterThan(50 * 60_000);
+  });
+});
+
+describe("speaking to a running job", () => {
+  test("a message denies an open permission and says what to do instead", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("permission", "rm -rf build");
+    await messageJob(hub, org.owner, row.id, "Use make clean.");
+    expect(await a.inputs()).toMatchObject([
+      { kind: "message", text: "Use make clean." },
+      { kind: "answer", decision: "deny" },
+    ]);
+    expect(await status(row.id)).toMatchObject({ state: "running", openRequests: 0 });
+  });
+
+  test("a message answers an open question", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("question", "Which?");
+    await messageJob(hub, org.owner, row.id, "The second.");
+    expect(await a.inputs()).toMatchObject([
+      { kind: "answer", decision: "answer", text: "The second." },
+    ]);
+  });
+
+  test("an answer the engine refused opens its question again", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("question", "Which?");
+    await messageJob(hub, org.owner, row.id, "The second.");
+    const [input] = await a.inputs();
+    await a.say("undelivered", { input: input!.seq, message: "Closed." });
+    expect(await status(row.id)).toMatchObject({ state: "waiting", openRequests: 1 });
+  });
+
+  test("an interrupted job waits for a message whatever it was started as, and the log names who did it", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("question", "Which?");
+    await interruptJob(hub, org.owner, row.id);
+    expect((await a.inputs())[0]).toMatchObject({ kind: "interrupt" });
+    await a.idle();
+    expect(await status(row.id)).toMatchObject({ state: "waiting", openRequests: 0 });
+  });
+
+  test("any job can be kept open and closed again", async () => {
+    const row = await start();
+    const a = await run();
+    await keepJobOpen(hub, org.owner, row.id, true);
+    expect(await a.inputs()).toMatchObject([{ kind: "keep_open", open: true }]);
+    await a.idle();
+    await a.release({ parked: true });
+    await keepJobOpen(hub, org.owner, row.id, false);
+    expect((await status(row.id)).state).toBe("queued");
+  });
+});
+
+describe("a hub or a node that was away", () => {
+  test("silence is no loss while no hub could be reached, and for one lease after", async () => {
+    await start();
+    const a = await run();
+    await keepPresence(hub);
+    await hub.db.delete(workerPass).where(eq(workerPass.id, "hub-back"));
+    await hub.db.update(workerPass).set({ at: sql`now() - interval '10 minutes'` });
+    await silence(a.given, "9 minutes");
+    expect(await recoverLost(hub)).toBe(0);
+    await keepPresence(hub);
+    expect(await recoverLost(hub)).toBe(0);
+    expect(await beat(first, a.given)).toEqual([true]);
+    await silence(a.given);
+    await hub.db
+      .update(workerPass)
+      .set({ at: sql`now()` })
+      .where(eq(workerPass.id, "hub"));
+    await hub.db
+      .update(workerPass)
+      .set({ at: sql`now() - interval '1 hour'` })
+      .where(eq(workerPass.id, "hub-back"));
+    expect(await recoverLost(hub)).toBe(1);
+  });
+
+  test("a node declared lost has its attempt again while nobody else began", async () => {
+    const row = await start();
+    const a = await run();
+    await lose(a.given);
+    expect(await beat(first, a.given)).toEqual([true]);
+    expect(await status(row.id)).toMatchObject({ state: "running", generation: 1 });
+    await a.end("completed");
+
+    const next = await start();
+    const b = await run();
+    await lose(b.given);
+    await skipWait(next.id);
+    expect(await claim(hub, second)).not.toBeNull();
+    expect(await beat(first, b.given)).toEqual([false]);
+  });
+
+  test("a quarantined node gets nothing back", async () => {
+    await start();
+    const a = await run();
+    await setNode(hub, org.owner, first.id, "quarantine");
+    expect(await beat({ ...first, state: "quarantined" }, a.given)).toEqual([false]);
+  });
+
+  test("a claim whose answer got lost goes to another node soon", async () => {
+    const row = await start();
+    const given = (await claim(hub, first))!;
+    expect(await beat(first)).toEqual([]);
+    expect((await status(row.id)).state).toBe("assigned");
+    await hub.db
+      .update(attempt)
+      .set({
+        createdAt: sql`now() - interval '40 seconds'`,
+        leaseExpiresAt: sql`now() + interval '50 seconds'`,
+      })
+      .where(eq(attempt.id, given.attemptId));
+    await beat(first);
+    expect(await claim(hub, second)).not.toBeNull();
+  });
+});
+
+describe("stopping", () => {
+  test("a canceled job's work is still saved, and nothing else its node says counts", async () => {
+    const row = await start();
+    const a = await run();
+    await cancelJob(hub, org.owner, row.id);
+    expect((await a.inputs()).at(-1)).toMatchObject({ kind: "stop" });
+    await a.save(4);
+    await a.ask("question", "Really?");
+    await a.release({ reason: "Stopped." });
+    expect(await status(row.id)).toMatchObject({ state: "canceled", openRequests: 0 });
+    await retryJob(hub, org.owner, row.id);
+    expect((await claim(hub, first))!.repository.resumeRef).toMatch(/\/4$/);
+  });
+
+  test("the emergency stop is undone exactly", async () => {
+    const running = await start();
+    const asking = await start();
+    const [a, b] = [await run(), await run()];
+    await b.ask("question", "Which?");
+    const held = await start();
+    await holdJob(hub, org.owner, held.id);
+    expect(await emergencyStop(hub, org.owner)).toEqual({ projects: 1, jobs: 2 });
+    expect(await claim(hub, second)).toBeNull();
+    await a.save(5);
+    await a.release({});
+    await b.release({});
+    expect((await status(running.id)).state).toBe("held");
+    expect(await status(asking.id)).toMatchObject({ state: "waiting", openRequests: 1 });
+    expect(await readStop(hub, org.owner)).toMatchObject({ projects: 1, jobs: 1 });
+    expect(await resumeEverything(hub, org.owner)).toEqual({ projects: 1, jobs: 1 });
+    expect(await readStop(hub, org.owner)).toBeNull();
+    expect((await status(held.id)).state).toBe("held");
+    expect((await claim(hub, second))!.job.id).toBe(running.id);
+  });
+
+  test("resuming the work of someone who left takes it over", async () => {
+    const mia = await addMember(hub, org.organizationId, "admin", "Mia");
+    const { job: row } = await startJob(hub, mia, {
+      projectId: org.project.id,
+      title: "x",
+      task: "x",
+    });
+    await hub.db.delete(member).where(eq(member.userId, mia.userId));
+    expect(await claim(hub, first)).toBeNull();
+    expect((await status(row.id)).state).toBe("held");
+    await resumeJob(hub, org.owner, row.id);
+    expect(await status(row.id)).toMatchObject({ requestedBy: { id: org.owner.userId } });
+    expect(await claim(hub, first)).not.toBeNull();
+  });
+});

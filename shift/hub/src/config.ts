@@ -24,8 +24,9 @@ export const configSchema = z.object({
     .describe("The key before this one. Needed until `rotate-key` has encrypted everything again."),
   SHIFT_PORT: z.coerce.number().int().default(4800).describe("Port the hub listens on."),
   SHIFT_HOST: z.string().default("127.0.0.1").describe("Address the hub listens on."),
+  SHIFT_METRICS_TOKEN: z.string().min(24).optional(),
   SHIFT_ROLE: z
-    .enum(["all", "api", "worker"])
+    .enum(["all", "api", "worker", "gateway"])
     .default("all")
     .describe("What this process runs. Run several `api` and `worker` processes for availability."),
   SHIFT_WORKSPACE_DOMAIN: z

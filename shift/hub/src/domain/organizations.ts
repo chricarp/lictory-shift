@@ -12,7 +12,7 @@ import {
 } from "@lictory/shift-contracts";
 import { and, eq, gt, inArray, isNull, isNotNull, ne, or, sql } from "drizzle-orm";
 import type { z } from "zod";
-import { account, member, organization, session, user } from "../db/auth-schema.ts";
+import { account, member, organization, session, twoFactor, user } from "../db/auth-schema.ts";
 import type { Executor } from "../db/client.ts";
 import {
   accessLink,
@@ -38,6 +38,7 @@ import {
   type Hub,
   type Write,
 } from "./core.ts";
+import { ownerLeft } from "./schedules.ts";
 import { bundleIn } from "./releases.ts";
 import packageInfo from "../../package.json" with { type: "json" };
 
@@ -95,7 +96,7 @@ export async function instance(hub: Hub) {
     name: "Lictory Shift",
     version: packageInfo.version,
     needsSetup: await needsSetup(hub.db),
-    signIn: { password: true, signup: hub.config.SHIFT_SIGNUP, oidc: providers },
+    signIn: { password: true, oidc: providers },
   };
 }
 
@@ -152,28 +153,26 @@ export async function setup(hub: Hub, input: z.infer<typeof setupInput>) {
 
 export async function me(hub: Hub, p: Principal) {
   const person = requireSession(p);
-  const memberships = await hub.db
-    .select({ id: organization.id, name: organization.name, role: member.role })
+  const [row] = await hub.db
+    .select({
+      person: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        secondFactor: sql<boolean>`coalesce(${user.twoFactorEnabled}, false)`,
+      },
+      organization: { id: organization.id, name: organization.name, role: member.role },
+    })
     .from(member)
+    .innerJoin(user, eq(user.id, member.userId))
     .innerJoin(organization, eq(organization.id, member.organizationId))
-    .where(
-      and(
-        eq(member.userId, person.userId),
-        person.federated ? eq(member.organizationId, p.organizationId) : undefined,
-      ),
-    )
-    .orderBy(member.createdAt);
-  const current = memberships.find((m) => m.id === person.organizationId);
-  const [profile] = await hub.db
-    .select({ id: user.id, name: user.name, email: user.email })
-    .from(user)
-    .where(eq(user.id, person.userId));
-  if (!profile || !current) throw notFound("membership");
+    .where(membership(p.organizationId, person.userId));
+  if (!row) throw notFound("membership");
   return {
-    person: profile,
-    organization: current,
+    ...row,
+    /** Signed in through the organization's identity provider. */
+    federated: !!person.federated,
     capabilities: organizationCapabilities.filter((c) => can(p, c)),
-    memberships,
     /** Null in a checkout. */
     version: bundleIn(hub.config.SHIFT_NODE_BUNDLE)?.version ?? null,
   };
@@ -207,7 +206,10 @@ const memberQuery = (db: Executor) =>
       email: user.email,
       role: member.role,
       joinedAt: member.createdAt,
+      signedInAt: member.signedInAt,
+      secondFactor: sql<boolean>`coalesce(${user.twoFactorEnabled}, false)`,
       membershipId: member.id,
+      organizationId: member.organizationId,
     })
     .from(member)
     .innerJoin(user, eq(user.id, member.userId));
@@ -225,6 +227,31 @@ async function target(w: Write, userId: string, by: Principal) {
   return { ...person, role };
 }
 
+/** Refuses to take the last owner's seat, or the last one that can sign in without the provider. */
+async function keepOwner(w: Write, userId: string) {
+  const [provider] = await w.tx
+    .select()
+    .from(signInProvider)
+    .where(eq(signInProvider.organizationId, w.organizationId));
+  if (provider?.settings.enforce) await requireRecoveryOwner(w, userId);
+  const others = await w.tx
+    .select({ role: member.role })
+    .from(member)
+    .where(and(eq(member.organizationId, w.organizationId), ne(member.userId, userId)));
+  if (!others.some((r) => ownerRole(organizationRole.parse(r.role))))
+    throw new ShiftError("conflict", "Make another member an owner first.");
+}
+/** A departed or demoted administrator must not leave live grants or recovery links behind. */
+const dropLinks = (w: Write, person: { id: string; email: string }) =>
+  w.tx
+    .delete(accessLink)
+    .where(
+      and(
+        eq(accessLink.organizationId, w.organizationId),
+        or(eq(accessLink.createdBy, person.id), eq(accessLink.email, person.email)),
+      ),
+    );
+
 export function changeMember(
   hub: Hub,
   p: Principal,
@@ -235,93 +262,145 @@ export function changeMember(
     const by = await manager(w, p, role ?? undefined);
     const person = await target(w, userId, by);
     if (person.role === role) return;
-    if (ownerRole(person.role)) {
-      const [provider] = await w.tx
-        .select()
-        .from(signInProvider)
-        .where(eq(signInProvider.organizationId, w.organizationId));
-      if (provider?.settings.enforce) await requireRecoveryOwner(w, userId);
-      const others = await w.tx
-        .select({ role: member.role })
-        .from(member)
-        .where(and(eq(member.organizationId, w.organizationId), ne(member.userId, userId)));
-      if (!others.some((r) => ownerRole(organizationRole.parse(r.role))))
-        throw new ShiftError("conflict", "Make another member an owner first.");
-    }
-    const org = w.organizationId;
-    // A departed or demoted administrator must not leave live grants or recovery links behind.
+    if (role === null) return removeMember(w, person, actor(by));
+    if (ownerRole(person.role)) await keepOwner(w, userId);
+    await dropLinks(w, person);
+    await w.tx.update(member).set({ role }).where(membership(w.organizationId, userId));
     await w.tx
-      .delete(accessLink)
-      .where(
-        and(
-          eq(accessLink.organizationId, org),
-          or(eq(accessLink.createdBy, userId), eq(accessLink.email, person.email)),
-        ),
-      );
-    if (role) {
-      await w.tx.update(member).set({ role }).where(membership(org, userId));
-      await w.tx
-        .update(federatedIdentity)
-        .set({ managedRole: false })
-        .where(
-          and(eq(federatedIdentity.organizationId, org), eq(federatedIdentity.userId, userId)),
-        );
-    } else {
-      await w.tx.delete(member).where(membership(org, userId));
-      await w.tx
-        .insert(federatedIdentity)
-        .values({ organizationId: org, userId, blocked: true })
-        .onConflictDoUpdate({
-          target: [federatedIdentity.organizationId, federatedIdentity.userId],
-          set: { blocked: true },
-        });
-      await w.tx
-        .update(apiToken)
-        .set({ revokedAt: sql`now()` })
-        .where(
-          and(
-            eq(apiToken.organizationId, org),
-            eq(apiToken.userId, userId),
-            isNull(apiToken.revokedAt),
-          ),
-        );
-      await w.tx
-        .delete(projectMember)
-        .where(
-          and(
-            eq(projectMember.userId, userId),
-            inArray(
-              projectMember.projectId,
-              w.tx.select({ id: project.id }).from(project).where(eq(project.organizationId, org)),
-            ),
-          ),
-        );
-      await w.tx
-        .update(schedule)
-        .set({ enabled: false, nextRunAt: null })
-        .where(and(eq(schedule.organizationId, org), eq(schedule.ownerUserId, userId)));
-      await w.tx
-        .delete(session)
-        .where(
-          and(
-            eq(session.userId, userId),
-            or(
-              eq(session.activeOrganizationId, org),
-              and(
-                isNull(session.activeOrganizationId),
-                sql`not exists (select 1 from ${member} where user_id = ${userId})`,
-              ),
-            ),
-          ),
-        );
-    }
+      .update(federatedIdentity)
+      .set({ managedRole: false })
+      .where(identity(w.organizationId, userId));
     await w.audit(
       actor(by),
-      role ? "member.role" : "member.remove",
+      "member.role",
       { kind: "person", id: userId, name: person.name },
       { previous: person.role, role },
     );
     await w.notify("settings", userId);
+  });
+}
+const identity = (organizationId: string, userId: string) =>
+  and(eq(federatedIdentity.organizationId, organizationId), eq(federatedIdentity.userId, userId));
+
+/** Ends everything somebody holds here. The caller locked the organization and decided. */
+export async function removeMember(
+  w: Write,
+  person: { id: string; name: string; email: string; role: OrganizationRole },
+  by: Actor,
+): Promise<void> {
+  const { tx, organizationId: org } = w;
+  const userId = person.id;
+  if (ownerRole(person.role)) await keepOwner(w, userId);
+  await dropLinks(w, person);
+  await tx.delete(member).where(membership(org, userId));
+  await tx
+    .insert(federatedIdentity)
+    .values({ organizationId: org, userId, blocked: true })
+    .onConflictDoUpdate({
+      target: [federatedIdentity.organizationId, federatedIdentity.userId],
+      set: { blocked: true },
+    });
+  await tx
+    .update(apiToken)
+    .set({ revokedAt: sql`now()` })
+    .where(
+      and(
+        eq(apiToken.organizationId, org),
+        eq(apiToken.userId, userId),
+        isNull(apiToken.revokedAt),
+      ),
+    );
+  await tx
+    .delete(projectMember)
+    .where(
+      and(
+        eq(projectMember.userId, userId),
+        inArray(
+          projectMember.projectId,
+          tx.select({ id: project.id }).from(project).where(eq(project.organizationId, org)),
+        ),
+      ),
+    );
+  await tx
+    .update(schedule)
+    .set({ enabled: false, nextRunAt: null, problem: ownerLeft })
+    .where(and(eq(schedule.organizationId, org), eq(schedule.ownerUserId, userId)));
+  await tx
+    .delete(session)
+    .where(
+      and(
+        eq(session.userId, userId),
+        or(
+          eq(session.activeOrganizationId, org),
+          and(
+            isNull(session.activeOrganizationId),
+            sql`not exists (select 1 from ${member} where user_id = ${userId})`,
+          ),
+        ),
+      ),
+    );
+  await w.audit(
+    by,
+    "member.remove",
+    { kind: "person", id: userId, name: person.name },
+    { previous: person.role },
+  );
+  await w.notify("settings", userId);
+}
+
+/** Lets somebody who lost their phone and their codes sign in with the password alone, once more. */
+export function clearSecondFactor(hub: Hub, p: Principal, userId: string) {
+  return write(hub, p.organizationId, async (w) => {
+    const by = await manager(w, p);
+    const person = await target(w, userId, by);
+    if (!(await dropSecondFactor(w, userId)))
+      throw new ShiftError("conflict", `${person.name} has no second factor.`);
+    await w.audit(actor(by), "second_factor.remove", {
+      kind: "person",
+      id: userId,
+      name: person.name,
+    });
+    await w.notify("settings", userId);
+  });
+}
+async function dropSecondFactor(w: Write, userId: string): Promise<boolean> {
+  await w.tx.update(user).set({ twoFactorEnabled: false }).where(eq(user.id, userId));
+  const gone = await w.tx.delete(twoFactor).where(eq(twoFactor.userId, userId)).returning();
+  return gone.length > 0;
+}
+
+/**
+ * A link that gives an owner a new password and takes their second factor away. Only for whoever
+ * can run commands on the hub's machine, and so could read the database anyway.
+ */
+export async function recoverOwner(hub: Hub, email?: string) {
+  const owners = (
+    await memberQuery(hub.db)
+      .where(email ? eq(user.email, email.toLowerCase()) : undefined)
+      .orderBy(member.createdAt)
+  ).filter((row) => ownerRole(organizationRole.parse(row.role)));
+  const [owner] = owners;
+  if (!owner)
+    throw new ShiftError("not_found", email ? `${email} is not an owner.` : "There is no owner.");
+  return write(hub, owner.organizationId, async (w) => {
+    await lockOrganization(w);
+    const machine: Actor = { kind: "system", id: "command", name: "The hub's command line" };
+    await dropSecondFactor(w, owner.id);
+    const [local] = await w.tx.select({ id: account.id }).from(account).where(credential(owner.id));
+    // Somebody who always came through the identity provider has no password to replace yet.
+    if (!local)
+      await w.tx.insert(account).values({
+        id: newId("acct"),
+        accountId: owner.id,
+        userId: owner.id,
+        providerId: "credential",
+      });
+    const { link: url } = await issue(w, hub, machine, owner.id, {
+      email: owner.email,
+      role: organizationRole.parse(owner.role),
+      membershipId: owner.membershipId,
+    });
+    return { email: owner.email, link: url };
   });
 }
 
@@ -370,10 +449,15 @@ export function cancelInvitation(hub: Hub, p: Principal, id: string) {
 async function issue(
   w: Write,
   hub: Hub,
-  by: Principal,
-  email: string,
-  role: OrganizationRole,
-  membershipId: string | null,
+  by: Actor,
+  /** Whose rights the link stands on. It dies with them. */
+  createdBy: string,
+  {
+    email,
+    role,
+    membershipId,
+  }: { email: string; role: OrganizationRole; membershipId: string | null },
+  replaces: (role: OrganizationRole) => void = () => {},
 ) {
   const organizationId = w.organizationId;
   const token = organizationId + "." + newSecret(membershipId ? "reset" : "invite");
@@ -388,7 +472,7 @@ async function issue(
       ),
     )
     .returning();
-  if (old.some((row) => ownerRole(row.role))) requireCan(by, "manageOwners");
+  for (const row of old) replaces(row.role);
   const [row] = await w.tx
     .insert(accessLink)
     .values({
@@ -398,12 +482,12 @@ async function issue(
       role,
       membershipId,
       hash: hash(token),
-      createdBy: requireSession(by).userId,
+      createdBy,
       expiresAt: membershipId ? sql`now() + interval '30 minutes'` : sql`now() + interval '7 days'`,
     })
     .returning();
   await w.audit(
-    actor(by),
+    by,
     membershipId ? "password.request" : "invitation.create",
     { kind: membershipId ? "reset" : "invitation", id, name: email },
     { role },
@@ -427,7 +511,9 @@ export function invite(hub: Hub, p: Principal, input: z.infer<typeof inviteInput
       ).length
     )
       throw new ShiftError("conflict", "This person is already a member. Edit their role instead.");
-    return issue(w, hub, by, input.email, input.role, null);
+    return issue(w, hub, actor(by), by.userId, { ...input, membershipId: null }, (role) => {
+      if (ownerRole(role)) requireCan(by, "manageOwners");
+    });
   });
 }
 
@@ -567,7 +653,7 @@ export function requestReset(hub: Hub, p: Principal, userId: string) {
     const by = await manager(w, p);
     const person = await target(w, userId, by);
     await resettable(w, userId);
-    return issue(w, hub, by, person.email, person.role, person.membershipId);
+    return issue(w, hub, actor(by), by.userId, person);
   });
 }
 

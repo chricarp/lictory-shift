@@ -111,6 +111,12 @@ export const jobMachine = machine("job", jobStates, {
     to: ["queued"],
     refused: "Only a failed or canceled job can be retried.",
   },
+  // The agent is done, and its work goes to the host once more.
+  publish: {
+    from: ["completed", "failed"],
+    to: ["queued"],
+    refused: "This job has nothing left to publish.",
+  },
   message: {
     from: ["queued", "held", "assigned", "running", "waiting"],
     to: jobStates,

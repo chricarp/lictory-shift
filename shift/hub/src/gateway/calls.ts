@@ -4,7 +4,7 @@ import { member } from "../db/auth-schema.ts";
 import { attempt, budget, gatewayKey, job, modelConnection, usageRecord } from "../db/schema.ts";
 import { releaseHold, renewHolds } from "../domain/budgets.ts";
 import { hash, logError, type Hub } from "../domain/core.ts";
-import { executionAuthorized } from "../domain/leases.ts";
+import { executionAuthorized, inTime } from "../domain/leases.ts";
 import { addUsage } from "../domain/usage.ts";
 import { costOf, type Metered } from "./meter.ts";
 
@@ -33,7 +33,7 @@ const working = () =>
     executionAuthorized,
     inArray(attempt.state, [...liveAttemptStates]),
     sql`${attempt.leaseExpiresAt} > clock_timestamp()`,
-    sql`${attempt.deadline} > clock_timestamp()`,
+    inTime(),
     eq(attempt.organizationId, gatewayKey.organizationId),
     eq(modelConnection.organizationId, gatewayKey.organizationId),
     eq(modelConnection.enabled, true),

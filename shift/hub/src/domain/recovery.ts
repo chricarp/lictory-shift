@@ -1,0 +1,302 @@
+import {
+  jobMachine,
+  liveAttemptStates,
+  nodeMachine,
+  passes,
+  type Cause,
+} from "@lictory/shift-contracts";
+import type { heartbeatRequest } from "@lictory/shift-contracts/node-protocol";
+import { and, asc, eq, gt, inArray, lt, notInArray, or, sql } from "drizzle-orm";
+import type { z } from "zod";
+import { attempt, job, jobInput, node, project, workerPass } from "../db/schema.ts";
+import { backoffMs, hostKey, reportFailure } from "./breaker.ts";
+import { hash, sameHash, write, type Hub, type Write } from "./core.ts";
+import { endAttempt, lockJob, log, moveJob, saveJob, wakeParked, type JobRow } from "./jobs.ts";
+
+// What becomes of a job whose attempt ended before its work was done.
+
+type NodeRow = typeof node.$inferSelect;
+type AttemptRow = typeof attempt.$inferSelect;
+const live = inArray(attempt.state, [...liveAttemptStates]);
+
+/** Attempts a job may lose in a row, for no known reason and without saving anything new, before a person looks. */
+export const MAX_RECOVERIES = 3;
+
+export type GivenBack = {
+  state: "lost" | "released";
+  text: string;
+  /** Null: nobody knows. */
+  cause: Cause | null;
+  until?: string;
+  connectionId?: string;
+  /** The agent was. Only publishing is left. */
+  done?: boolean;
+};
+
+/**
+ * Ends a live attempt whose work is not done and decides how the job goes on. A job that waits for a
+ * person keeps waiting, without a node. What passes by itself is waited for and never counts against
+ * the job. Only losses nobody can explain do, and they start over whenever the job saves something new.
+ */
+export async function giveBack(
+  hub: Pick<Hub, "config">,
+  w: Write,
+  row: JobRow,
+  held: AttemptRow,
+  how: GivenBack,
+): Promise<void> {
+  if (held.stopping || !jobMachine.allows(row.state, "requeue")) {
+    return stopped(w, row);
+  }
+  const waiting = row.state === "waiting";
+  await endAttempt(w, row, how.state, how.text, { cause: how.cause, keepRequests: waiting });
+  if (waiting) return park(w, row, held);
+
+  // An attempt that never got to the agent leaves the next one with the same thing to do.
+  const nextReason = how.done
+    ? "publish"
+    : held.state === "assigned" || held.reason === "publish"
+      ? held.reason
+      : "recovery";
+  const { cause } = how;
+  if (cause && passes(cause)) {
+    if (cause === "host") {
+      const [p] = await w.tx
+        .select({ id: project.id, connectionId: project.connectionId })
+        .from(project)
+        .where(and(eq(project.id, row.projectId), eq(project.organizationId, w.organizationId)));
+      await reportFailure(
+        w.tx,
+        hub.config,
+        { organizationId: w.organizationId, kind: "host", key: hostKey(p!) },
+        { cause: "host", text: how.text },
+      );
+      how = { ...how, ...(p!.connectionId && { connectionId: p!.connectionId }) };
+    }
+    const [before] = await w.tx
+      .select({ n: sql<number>`count(*)::int`, since: sql<Date | null>`min(${attempt.endedAt})` })
+      .from(attempt)
+      .where(
+        and(
+          eq(attempt.organizationId, w.organizationId),
+          eq(attempt.jobId, row.id),
+          eq(attempt.cause, cause),
+          gt(attempt.endedAt, sql`now() - interval '1 hour'`),
+        ),
+      );
+    // Another node takes over at once, and the queue itself knows when a budget has room again.
+    const pause = !["node", "hub", "budget"].includes(cause);
+    const until =
+      how.until ??
+      (pause
+        ? new Date(Date.now() + backoffMs(hub.config, before!.n - 1)).toISOString()
+        : undefined);
+    await moveJob(w, row, "requeue", "queued", {
+      nextReason,
+      notBefore: pause ? new Date(until!) : null,
+      wait: {
+        on: cause,
+        text: how.text,
+        since: new Date(before!.since ?? Date.now()).toISOString(),
+        ...(until && { until }),
+        ...(how.connectionId && { connectionId: how.connectionId }),
+      },
+    });
+    return;
+  }
+
+  const recoveries = row.recoveries + 1;
+  if (recoveries > MAX_RECOVERIES) {
+    await moveJob(w, row, "requeue", "failed", {
+      recoveries,
+      cause: cause ?? "node",
+      error: `${how.text} This was attempt ${recoveries} in a row to end that way, so Shift stopped. Retry when the cause is fixed.`,
+    });
+    const key = `gave-up:${row.id}:${row.generation}`;
+    if (row.authority === "lictory") await w.enqueue("lictory.finished", key, { jobId: row.id });
+    else if (row.sourceKind === "review") await w.enqueue("job.finished", key, { jobId: row.id });
+    return;
+  }
+  const until = new Date(Date.now() + backoffMs(hub.config, recoveries - 1));
+  await moveJob(w, row, "requeue", "queued", {
+    recoveries,
+    nextReason,
+    notBefore: until,
+    wait: { on: cause ?? "node", text: how.text, until: until.toISOString() },
+  });
+}
+
+/** The attempt of a job that was taken away is over, and its job stays as people left it. */
+export async function stopped(w: Write, row: JobRow): Promise<void> {
+  await endAttempt(w, row, "canceled", null, { keepRequests: row.parkedAt !== null });
+  // Someone may have resumed it meanwhile.
+  await w.notify("work", row.id, row.projectId);
+}
+
+/** Leaves a job that waits for a person without a node, or lets it go on when they spoke meanwhile. */
+export async function park(w: Write, row: JobRow, held: AttemptRow): Promise<void> {
+  const parked = await saveJob(w, row, { parkedAt: new Date() });
+  const [said] = await w.tx
+    .select({ kind: jobInput.kind })
+    .from(jobInput)
+    .where(
+      and(
+        eq(jobInput.organizationId, w.organizationId),
+        eq(jobInput.jobId, row.id),
+        gt(jobInput.seq, held.inputAcked),
+        inArray(jobInput.kind, ["message", "answer", "finish"]),
+      ),
+    )
+    .orderBy(sql`${jobInput.kind} = 'finish'`)
+    .limit(1);
+  if (said) await wakeParked(w, parked, said.kind === "finish" ? "publish" : "answer");
+}
+
+/** Whether the hub was away so recently that a silent node may only have been waiting for it. */
+async function hubWasAway(hub: Hub): Promise<boolean> {
+  const { SHIFT_LEASE_SECONDS: lease } = hub.config;
+  const [row] = await hub.db
+    .select({
+      away: sql<boolean>`coalesce(bool_or(
+        (${workerPass.id} = 'hub' and ${workerPass.at} < now() - make_interval(secs => ${lease / 3}))
+        or (${workerPass.id} = 'hub-back' and ${workerPass.at} > now() - make_interval(secs => ${lease}))), false)`,
+    })
+    .from(workerPass)
+    .where(inArray(workerPass.id, ["hub", "hub-back"]));
+  return row!.away;
+}
+/** Every process that answers nodes calls this every few seconds, so all know since when nodes can be heard. */
+export async function keepPresence(hub: Pick<Hub, "db" | "config">): Promise<void> {
+  // The subquery reads what was there before this statement.
+  await hub.db.execute(sql`with seen as (
+      insert into worker_pass (id, at) values ('hub', now())
+      on conflict (id) do update set at = now()
+      returning (select p.at from worker_pass p where p.id = 'hub') as before)
+    insert into worker_pass (id, at) select 'hub-back', now() from seen
+    where before is null or before < now() - make_interval(secs => ${hub.config.SHIFT_LEASE_SECONDS / 3})
+    on conflict (id) do update set at = now()`);
+}
+
+/** Takes back every attempt whose node went silent. Returns how many. Safe to run on several hubs at once. */
+export async function recoverLost(hub: Hub, limit = 50): Promise<number> {
+  // Stopped nodes are no longer waited for, whatever happened to the hub.
+  const stopped = notInArray(node.state, [...nodeMachine.steps.quarantine.from]);
+  const away = await hubWasAway(hub);
+  const rows = await hub.db
+    .select({
+      id: attempt.id,
+      jobId: attempt.jobId,
+      organizationId: attempt.organizationId,
+      node: node.name,
+      stopped: sql<boolean>`${stopped}`,
+    })
+    .from(attempt)
+    .innerJoin(node, eq(node.id, attempt.nodeId))
+    .where(and(live, lt(attempt.leaseExpiresAt, sql`now()`), away ? stopped : undefined))
+    .limit(limit);
+  let recovered = 0;
+  for (const found of rows) {
+    await write(hub, found.organizationId, async (w) => {
+      const row = await lockJob(w.tx, found.organizationId, found.jobId);
+      const [still] = await w.tx
+        .select()
+        .from(attempt)
+        .where(and(eq(attempt.id, found.id), live, lt(attempt.leaseExpiresAt, sql`now()`)))
+        .for("update");
+      if (!still) return;
+      await log(w, row, [{ type: "lost", data: { node: found.node, attemptId: found.id } }]);
+      await giveBack(hub, w, row, still, {
+        state: "lost",
+        text: found.stopped
+          ? `${found.node} was taken out of service.`
+          : `${found.node} stopped responding.`,
+        cause: found.stopped ? "node" : null,
+      });
+      recovered++;
+    });
+  }
+  return recovered;
+}
+
+type Listed = z.output<typeof heartbeatRequest>["attempts"];
+/**
+ * What a heartbeat tells beyond the leases it renews. Returns the attempts the node has again:
+ * declared lost while it was away, but nobody else has begun.
+ */
+export async function reconcile(
+  hub: Hub,
+  by: NodeRow,
+  listed: Listed,
+  held: ReadonlySet<string>,
+): Promise<string[]> {
+  if (!nodeMachine.allows(by.state, "quarantine")) return [];
+  const mine = and(eq(attempt.organizationId, by.organizationId), eq(attempt.nodeId, by.id));
+  const ids = listed.map((a) => a.attemptId);
+  const rows = await hub.db
+    .select({ id: attempt.id, jobId: attempt.jobId, state: attempt.state })
+    .from(attempt)
+    .where(
+      and(
+        mine,
+        or(
+          // It never heard that it got this job.
+          and(
+            live,
+            ids.length ? notInArray(attempt.id, ids) : undefined,
+            lt(
+              attempt.createdAt,
+              sql`now() - make_interval(secs => ${hub.config.SHIFT_LEASE_SECONDS / 3})`,
+            ),
+            sql`${attempt.leaseExpiresAt} <= ${attempt.createdAt} + make_interval(secs => ${hub.config.SHIFT_LEASE_SECONDS + 1})`,
+          ),
+          ids.length ? and(eq(attempt.state, "lost"), inArray(attempt.id, ids)) : undefined,
+        ),
+      ),
+    )
+    .orderBy(asc(attempt.jobId));
+  const again: string[] = [];
+  for (const found of rows) {
+    if (held.has(found.id)) continue;
+    await write(hub, by.organizationId, async (w) => {
+      const row = await lockJob(w.tx, by.organizationId, found.jobId);
+      const [now] = await w.tx
+        .select()
+        .from(attempt)
+        .where(and(mine, eq(attempt.id, found.id), eq(attempt.state, found.state)))
+        .for("update");
+      if (!now) return;
+      const claim = listed.find((a) => a.attemptId === now.id);
+      if (!claim)
+        return giveBack(hub, w, row, now, {
+          state: "lost",
+          text: `${by.name} never got this job.`,
+          cause: "node",
+        });
+      if (
+        !sameHash(now.leaseHash, hash(claim.leaseToken)) ||
+        now.generation !== row.generation ||
+        !jobMachine.allows(row.state, "readopt") ||
+        (now.clockStoppedAt === null && now.deadline <= new Date())
+      )
+        return;
+      const state = row.parkedAt ? "waiting" : now.startedAt ? "running" : "assigned";
+      await w.tx
+        .update(attempt)
+        .set({
+          state,
+          endedAt: null,
+          error: null,
+          cause: null,
+          leaseExpiresAt: sql`clock_timestamp() + make_interval(secs => ${hub.config.SHIFT_LEASE_SECONDS})`,
+        })
+        .where(eq(attempt.id, now.id));
+      await moveJob(w, row, "readopt", state, {
+        recoveries: Math.max(0, row.recoveries - 1),
+        notBefore: null,
+        ...(state === "waiting" && { wait: row.wait }),
+      });
+      again.push(now.id);
+    });
+  }
+  return again;
+}

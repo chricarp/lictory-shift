@@ -59,23 +59,23 @@ const finish = (a: Awaited<ReturnType<typeof take>>) =>
     error: null,
   });
 
-test.each(["heartbeat", "finish"])("expiry fences %s before the sweep", async (step) => {
+test("after the hub was away a node writes nothing until its heartbeat holds the attempt again", async () => {
   const given = await run();
   await hub.db
     .update(attempt)
     .set({ leaseExpiresAt: sql`clock_timestamp() - interval '1 second'` })
     .where(eq(attempt.id, given.attemptId));
-  if (step === "finish") await expect(finish(given)).rejects.toMatchObject({ kind: "lease_lost" });
-  else
-    expect(
-      (
-        await heartbeat(hub, shop.node, {
-          machine: shop.node.machine,
-          attempts: [given],
-          lastError: null,
-        })
-      ).attempts[0]!.held,
-    ).toBe(false);
+  await expect(finish(given)).rejects.toMatchObject({ kind: "unavailable" });
+  expect(
+    (
+      await heartbeat(hub, shop.node, {
+        machine: shop.node.machine,
+        attempts: [given],
+        lastError: null,
+      })
+    ).attempts[0]!.held,
+  ).toBe(true);
+  await finish(given);
 });
 
 test("a delayed cumulative usage report cannot refund a newer report", async () => {
@@ -141,13 +141,14 @@ test("the first twenty unpriced jobs cannot starve a priced job", async () => {
     .update(project)
     .set({ defaultProfileId: profileId })
     .where(eq(project.id, shop.project.id));
+  for (let i = 0; i < 20; i++) await queue();
   await createBudget(hub, shop.owner, {
     projectId: shop.project.id,
     period: "day",
     limitMicroUsd: 1000,
     limitTokens: null,
   });
-  for (let i = 0; i < 20; i++) await queue();
+  await expect(queue()).rejects.toMatchObject({ kind: "invalid" });
   const next = await queue(profileId);
   expect((await claim(hub, shop.node))?.job.id).toBe(next.id);
 });
@@ -217,11 +218,11 @@ test("a stalled node cannot keep an attempt past its deadline by renewing", asyn
   ).toBe(false);
 });
 
-test("a heartbeat queued on a locked attempt cannot revive it after expiry", async () => {
+test("a heartbeat queued on a locked attempt cannot revive one another node has", async () => {
   const given = await run();
   await hub.db
     .update(attempt)
-    .set({ leaseExpiresAt: sql`clock_timestamp()+interval '500 milliseconds'` })
+    .set({ leaseExpiresAt: sql`clock_timestamp()+interval '100 milliseconds'` })
     .where(eq(attempt.id, given.attemptId));
   let pending!: ReturnType<typeof heartbeat>;
   await hub.db.transaction(async (tx) => {
@@ -231,7 +232,9 @@ test("a heartbeat queued on a locked attempt cannot revive it after expiry", asy
       attempts: [given],
       lastError: null,
     });
-    await tx.execute(sql`select pg_sleep(0.6)`);
+    await tx.update(attempt).set({ state: "lost" }).where(eq(attempt.id, given.attemptId));
+    await tx.update(job).set({ generation: 2 }).where(eq(job.id, given.job.id));
+    await tx.execute(sql`select pg_sleep(0.2)`);
   });
   expect((await pending).attempts[0]!.held).toBe(false);
 });

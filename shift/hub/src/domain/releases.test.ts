@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bundlePath } from "@lictory/shift-contracts/releases";
-import { MAX_RECOVERIES } from "./leases.ts";
+import { MAX_RECOVERIES } from "./recovery.ts";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeEach, expect, test } from "vitest";
 import { job } from "../db/schema.ts";

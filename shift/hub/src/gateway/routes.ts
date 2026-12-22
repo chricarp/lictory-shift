@@ -1,8 +1,11 @@
+import { providerFailure } from "../worker/health.ts";
 import type { IncomingMessage } from "node:http";
 import type { ModelWire } from "@lictory/shift-contracts";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { type Estimate, releaseHold, reserve } from "../domain/budgets.ts";
+import { credentialRefused } from "../domain/checks.ts";
+import { callFailed, callWorked, type Failure } from "../domain/breaker.ts";
 import { logError, newId, ShiftError, type Hub } from "../domain/core.ts";
 import { GATEWAY_KEY } from "../domain/model-access.ts";
 import { router, type Env } from "../routes/kit.ts";
@@ -122,6 +125,38 @@ const usageKey = ({ id, baseUrl }: Grant["connection"]) => `${id} ${baseUrl}`;
 const asksForUsage = (connection: Grant["connection"]) =>
   Date.now() - (withoutUsage.get(usageKey(connection)) ?? 0) > 3_600_000;
 
+/** Remembered for when the agent gives up over it. Failing to write that down must not fail the call. */
+const noteFailure = (hub: Hub, grant: Grant, failure: Failure): Promise<void> =>
+  callFailed(hub, grant, failure).catch((error) => logError(error, { task: "breaker" }));
+
+/** What a refusal says about the provider. Null: it is about this request, and the agent's to fix. */
+function failureOf(refused: Refused, name: string): Failure | null {
+  const { status, headers, body } = refused;
+  if (status === 429) {
+    const ms =
+      Number(headers["retry-after-ms"]) ||
+      Number(headers["retry-after"]) * 1000 ||
+      Date.parse(headers["retry-after"] ?? "") - Date.now();
+    return {
+      cause: "rate_limit",
+      text: `${name} limits how much it is used.`,
+      ...(ms > 0 && { until: new Date(Date.now() + Math.min(ms, 86_400_000)) }),
+    };
+  }
+  if (status === 401)
+    return {
+      cause: "provider",
+      text: `${name} refuses its credential. An administrator has to replace it.`,
+      sure: true,
+    };
+  // Vendors also say this with 400.
+  if (status === 402 || /credit balance|insufficient_quota|billing/i.test(body.slice(0, 2000)))
+    return { cause: "provider", text: `The account of ${name} has no credit left.`, sure: true };
+  if (status >= 500 || status === 408 || status === 403)
+    return { cause: "provider", text: `${name} is not answering (${status}).` };
+  return null;
+}
+
 /** Waits its turn when the budget has room that calls in flight may still use. */
 async function holdBudget(
   hub: Hub,
@@ -137,7 +172,16 @@ async function holdBudget(
     const answer = await reserve(hub, { id, organizationId, projectId }, most);
     if ("held" in answer) return answer.held;
     // Neither client retries a 402, and both show its message.
-    if ("refused" in answer) throw new GatewayError(402, "billing_error", answer.refused);
+    if ("refused" in answer) {
+      // Without a time it is the price that is missing, and a person has to set it.
+      if (answer.until)
+        await noteFailure(hub, grant, {
+          cause: "budget",
+          text: answer.refused,
+          until: answer.until,
+        });
+      throw new GatewayError(402, "billing_error", answer.refused);
+    }
     if (Date.now() >= until)
       throw new GatewayError(
         429,
@@ -197,6 +241,17 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
       await recordUsage();
     } else if (call.holdId) await releaseHold(hub.db, id).catch(() => {}); // It runs out by itself.
   };
+  let told: Promise<void> | undefined;
+  /** Says once how the provider did, for the jobs that need it. */
+  const judge = (failed: boolean) =>
+    (told ??= !metered
+      ? Promise.resolve()
+      : failed
+        ? noteFailure(hub, grant, {
+            cause: "provider",
+            text: `${connection.name} stopped in the middle of an answer.`,
+          })
+        : callWorked(hub, grant).catch((error) => logError(error, { task: "breaker" })));
   let atMost = 0;
   let response: IncomingMessage;
   let secret: string | null;
@@ -254,6 +309,10 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
       }
       if (response.statusCode! >= 300) {
         await finish(false);
+        const failure = metered && failureOf(refused, connection.name);
+        if (failure) await noteFailure(hub, grant, failure);
+        if (response.statusCode === 401) await credentialRefused(hub, connection);
+        providerFailure(hub, connection.id, refused.status);
         return c.body(refused.body, refused.status, refused.headers);
       }
     }
@@ -263,6 +322,12 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
     if (call.end.signal.aborted) throw ended();
     if (c.req.raw.signal.aborted)
       throw new GatewayError(408, "timeout_error", "Nobody is waiting.");
+    if (error instanceof UpstreamError || error instanceof ShiftError)
+      await noteFailure(hub, grant, {
+        cause: "provider",
+        text: `${connection.name} is not answering.`,
+      });
+    if (error instanceof UpstreamError) providerFailure(hub, connection.id, 502);
     throw asGatewayError(error as Error, connection.name);
   }
 
@@ -296,8 +361,10 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
               if (
                 meter!.terminal ||
                 (source === response && response.complete && !response.readableLength)
-              )
+              ) {
                 await recordUsage();
+                await judge(meter!.broken);
+              }
             }
             if (!settled) controller.enqueue(redact(value));
             return;
@@ -305,12 +372,17 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
           signal.removeEventListener("abort", stop);
           // Written down before the answer ends, so the next call finds it counted.
           await finish(true);
+          await judge(meter!.broken);
           const tail = redact();
           if (tail.length) controller.enqueue(tail);
           controller.close();
         } catch (error) {
           signal.removeEventListener("abort", stop);
           await finish(true);
+          if (!signal.aborted) {
+            await judge(true);
+            providerFailure(hub, connection.id, 502);
+          }
           // Cut off, not closed: a harness takes a clean end for a complete answer.
           controller.error(error);
         }

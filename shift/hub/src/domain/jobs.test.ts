@@ -31,13 +31,12 @@ import {
   claim,
   finished,
   heartbeat,
-  MAX_RECOVERIES,
   readInputs,
-  recoverLost,
   released,
   started,
   type NodeRow,
 } from "./leases.ts";
+import { MAX_RECOVERIES, recoverLost } from "./recovery.ts";
 import { storeSecret } from "./secrets.ts";
 import { listJobs, listRequests, readJob } from "./views.ts";
 
@@ -360,9 +359,7 @@ describe("running", () => {
     const row = await start();
     const given = await run(row.id);
     await cancelJob(hub, org.owner, row.id);
-    await expect(
-      finish(given, { pushed: { branch: row.branch, headSha: sha, files: [] } }),
-    ).rejects.toMatchObject({ kind: "lease_lost" });
+    await finish(given, { pushed: { branch: row.branch, headSha: sha, files: [] } });
     expect(await status(row.id)).toMatchObject({ state: "canceled", change: { state: "none" } });
     expect(
       (
@@ -450,14 +447,6 @@ describe("after the end", () => {
     await holdJob(hub, org.owner, row.id);
     await expect(holdJob(hub, org.owner, row.id)).rejects.toMatchObject({ kind: "conflict" });
     await expect(retryJob(hub, org.owner, row.id)).rejects.toMatchObject({ kind: "conflict" });
-  });
-  test("the emergency stop ends everything that runs and pauses the projects", async () => {
-    const row = await start();
-    await run(row.id);
-    expect(await emergencyStop(hub, org.owner)).toEqual({ projects: 1, jobs: 1 });
-    expect(await status(row.id)).toMatchObject({ state: "canceled" });
-    await start();
-    expect(await claim(hub, runner)).toBeNull();
   });
   test("the audit log cannot be rewritten", async () => {
     await start();

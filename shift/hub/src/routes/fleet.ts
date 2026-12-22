@@ -1,9 +1,12 @@
 import { z } from "zod";
 import {
+  admitNode,
   createEnrollment,
   createPool,
   deletePool,
   emergencyStop,
+  readStop,
+  resumeEverything,
   moveNode,
   readFleet,
   setNode,
@@ -56,4 +59,10 @@ export const fleet = router()
       return c.json(done);
     },
   )
-  .post("/stop", async (c) => c.json(await emergencyStop(c.var.hub, c.var.principal)));
+  .post("/nodes/:id/admit", async (c) => {
+    await admitNode(c.var.hub, c.var.principal, c.req.param("id"));
+    return c.json(done);
+  })
+  .get("/stop", async (c) => c.json({ stopped: await readStop(c.var.hub, c.var.principal) }))
+  .post("/stop", async (c) => c.json(await emergencyStop(c.var.hub, c.var.principal)))
+  .delete("/stop", async (c) => c.json(await resumeEverything(c.var.hub, c.var.principal)));

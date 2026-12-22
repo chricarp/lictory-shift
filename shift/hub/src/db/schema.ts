@@ -133,6 +133,8 @@ export const federatedIdentity = pgTable(
       .references(() => user.id),
     issuer: text("issuer"),
     subject: text("subject"),
+    /** What the directory calls this person, given back to it on every read. */
+    externalId: text("external_id"),
     /** Only roles provisioned through OIDC follow subsequent changes in claims. */
     managedRole: boolean("managed_role").notNull().default(false),
     /** A removed member must be invited back, even with just-in-time provisioning. */
@@ -655,6 +657,8 @@ export const attempt = pgTable(
     acceptedSeq: integer("accepted_seq").notNull().default(0),
     /** Inputs up to this sequence belonged to earlier attempts. */
     inputCursor: integer("input_cursor").notNull(),
+    /** Messages up to this sequence are in its prompt. */
+    prompted: integer("prompted").notNull(),
     /** Inputs up to this sequence have reached the engine. */
     inputAcked: integer("input_acked").notNull(),
     /** What became of its work on the host. Null: it did not get that far. */
@@ -853,6 +857,10 @@ export const evidence = pgTable(
   {
     id: text("id").primaryKey(),
     sequence: bigint("sequence", { mode: "number" }).generatedAlwaysAsIdentity(),
+    tolerated: boolean("tolerated").notNull().default(false),
+    feedbackId: text("feedback_id"),
+    accountId: text("account_id"),
+    retired: boolean("retired").notNull().default(false),
     organizationId: org(),
     jobId: text("job_id")
       .notNull()

@@ -3,6 +3,43 @@ import type { ProjectRow } from "./access.ts";
 
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n…` : text);
 
+type Said = { text: string; from: string };
+export type Answered = {
+  seq: number;
+  title: string;
+  detail: string | null;
+  decision: "approve" | "deny" | "answer";
+  text: string | null;
+  from: string;
+};
+/** A question and its answer, for an agent that no longer waits for it. */
+const answered = ({ title, detail, decision, text, from }: Answered) =>
+  decision === "answer"
+    ? `You asked: ${title}${detail ? `\n${cut(detail, 2000)}` : ""}\n${from} answered: ${text ?? "Yes."}`
+    : `You asked for permission: ${title}${detail ? `\n${cut(detail, 2000)}` : ""}\n${from} ${decision === "approve" ? "allowed it. Ask again when you do it: the same request is granted once" : "did not allow it"}.${text ? ` ${text}` : ""}`;
+const section = (name: string, parts: string[], max: number) =>
+  parts.length > 0 && `<${name}>\n${cut(parts.join("\n\n"), max)}\n</${name}>`;
+const said = (messages: Said[]) => messages.map((m) => `${m.from}: ${m.text}`);
+
+/** What is new for an agent whose own conversation goes on. */
+export function continuation(input: {
+  job: Pick<JobRow, "nextReason" | "handoff">;
+  messages: Said[];
+  answers: Answered[];
+}): string {
+  const { job, messages, answers } = input;
+  return [
+    job.nextReason === "recovery" &&
+      "You were interrupted. The branch holds your work up to the last checkpoint: look at it, then continue.",
+    job.nextReason === "retry" && job.handoff && `You stopped: ${cut(job.handoff, 2000)}`,
+    section("answers", answers.map(answered), 30_000),
+    section("messages", said(messages), 30_000),
+    job.nextReason !== "recovery" && "Continue.",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 /** The complete first message of an attempt. Each attempt starts a new conversation, so it carries what earlier ones were told. */
 export function firstPrompt(input: {
   project: Pick<ProjectRow, "name" | "instructions">;
@@ -21,9 +58,10 @@ export function firstPrompt(input: {
     | "sourceKind"
     | "sourceKey"
   >;
-  messages: { text: string; from: string }[];
+  messages: Said[];
+  answers?: Answered[];
 }): string {
-  const { project, job, messages } = input;
+  const { project, job, messages, answers = [] } = input;
   const earlier = {
     start: null,
     retry: job.handoff && `An earlier attempt failed:\n${cut(job.handoff, 2000)}`,
@@ -31,7 +69,7 @@ export function firstPrompt(input: {
     follow_up:
       job.handoff && `Your work on this branch was sent back:\n${cut(job.handoff, 20_000)}`,
     review: job.handoff,
-    answer: null,
+    answer: `You stopped here to wait for a person.${job.checkpointRef ? " This branch holds your work: review it, then continue." : ""}`,
     publish: null,
   }[job.nextReason];
   return [
@@ -42,8 +80,8 @@ export function firstPrompt(input: {
     job.generation > 1 &&
       job.summary &&
       `<earlier_result>\n${cut(job.summary, 8000)}\n</earlier_result>`,
-    messages.length > 0 &&
-      `<messages>\n${cut(messages.map((m) => `${m.from}: ${m.text}`).join("\n\n"), 30_000)}\n</messages>`,
+    section("answers", answers.map(answered), 30_000),
+    section("messages", said(messages), 30_000),
     earlier,
     `You are on branch ${job.branch}, based on ${job.baseBranch}. Commit your work here. Shift pushes the branch and opens the pull request, so do neither. End with a short summary of what changed and how you checked it.`,
   ]

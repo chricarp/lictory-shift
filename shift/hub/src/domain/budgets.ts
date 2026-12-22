@@ -15,7 +15,6 @@ import {
   type Principal,
 } from "./access.ts";
 import { newId, notFound, ShiftError, write, type Hub, type Write } from "./core.ts";
-import { modelsOf } from "./model-access.ts";
 
 type Budget = typeof budget.$inferSelect;
 type Chosen = {
@@ -109,8 +108,8 @@ function spentText({ budget: b, tokens }: Spend): string {
 export function priceProblem({ profile: p, connection }: Chosen): string | null {
   if (!connection || connection.provider === "harness-login")
     return `${p.name} uses the agent's own sign-in, so its cost is unknown.`;
-  const unknown = modelsOf(p).find((id) => !priceOf(connection, id));
-  if (unknown) return `The price of ${unknown} is unknown. Set it on ${connection.name}.`;
+  if (p.model !== null && !priceOf(connection, p.model))
+    return `The price of ${p.model} is unknown. Set it on ${connection.name}.`;
   const { fastMode, serviceTier = "default" } = p.options;
   return fastMode === true || serviceTier !== "default"
     ? `${p.name} asks for a faster tier, whose price is unknown. Turn it off.`
@@ -118,34 +117,40 @@ export function priceProblem({ profile: p, connection }: Chosen): string | null 
 }
 const costLimited = (what: string) => `A cost budget applies here. ${what}`;
 
-/** Reads the budgets of a project once and says for each profile why it may not start work there, or null. */
-export async function budgetCheck(
-  tx: Executor,
-  organizationId: string,
-  /** Null: only what holds for the whole organization. */
-  projectId: string | null,
-): Promise<(chosen: Chosen) => string | null> {
-  const all = await spending(tx, appliesTo(organizationId, projectId ?? ""));
-  const spent = all.find((s) => reached(s));
-  if (spent) return () => spentText(spent);
-  if (!all.some((s) => s.budget.limitMicroUsd !== null)) return () => null;
-  return (chosen) => {
-    const unknown = priceProblem(chosen);
-    return unknown && costLimited(unknown);
+const resetsAt = (period: Budget["period"]) => {
+  const now = new Date();
+  const [year, month, date] = [now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()];
+  return new Date(
+    period === "day" ? Date.UTC(year, month, date + 1) : Date.UTC(year, month + 1, 1),
+  ).toISOString();
+};
+
+/** One snapshot for all agents and projects on the page. */
+export async function budgetCheck(tx: Executor, organizationId: string, projects: string[]) {
+  const all = await spending(
+    tx,
+    and(
+      eq(budget.organizationId, organizationId),
+      or(isNull(budget.projectId), inArray(budget.projectId, projects)),
+    ),
+  );
+  return (projectId: string | null, chosen: Chosen): { text: string; until?: string } | null => {
+    const scoped = all.filter((s) => !s.budget.projectId || s.budget.projectId === projectId);
+    if (scoped.some((s) => s.budget.limitMicroUsd !== null)) {
+      const unknown = priceProblem(chosen);
+      if (unknown) return { text: costLimited(unknown) };
+    }
+    const spent = scoped
+      .filter((s) => reached(s))
+      .sort((a, b) => resetsAt(b.budget.period).localeCompare(resetsAt(a.budget.period)))[0];
+    return spent ? { text: spentText(spent), until: resetsAt(spent.budget.period) } : null;
   };
 }
-/** Why this project may not start work now, or null. Called when a node claims a job. */
-export const budgetProblem = async (
-  tx: Executor,
-  organizationId: string,
-  projectId: string,
-  chosen: Chosen,
-): Promise<string | null> => (await budgetCheck(tx, organizationId, projectId))(chosen);
 
 export const HOLD_SECONDS = 120;
 /** The most a call can use, or `microUsd: null` with the reason when its cost cannot be known. */
 export type Estimate = { tokens: number; microUsd: number } | { tokens: number; unknown: string };
-export type Reservation = { refused: string } | { wait: true } | { held: boolean };
+export type Reservation = { refused: string; until?: Date } | { wait: true } | { held: boolean };
 
 /**
  * Asks every budget that applies whether one more call may begin, and holds the most it can use.
@@ -171,7 +176,7 @@ export async function reserve(
     if (!locked.length) return { held: false };
     const all = await spending(tx, scope);
     const spent = all.find((s) => reached(s));
-    if (spent) return { refused: spentText(spent) };
+    if (spent) return { refused: spentText(spent), until: new Date(resetsAt(spent.budget.period)) };
     if ("unknown" in most && all.some((s) => s.budget.limitMicroUsd !== null))
       return { refused: costLimited(most.unknown) };
     if (all.some((s) => reached(s, true))) return { wait: true };
@@ -335,8 +340,6 @@ export async function listBudgets(hub: Hub, principal: Principal): Promise<Budge
       .where(readableProjects(principal)),
   ]);
   const unpriced = profiles.filter((c) => priceProblem(c) !== null).map((c) => c.profile.name);
-  const now = new Date();
-  const [year, month, date] = [now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()];
   return all.map((s) => ({
     id: s.budget.id,
     ...limits(s.budget),
@@ -349,9 +352,7 @@ export async function listBudgets(hub: Hub, principal: Principal): Promise<Budge
     spentMicroUsd: s.microUsd,
     spentTokens: s.tokens,
     spent: reached(s),
-    resetsAt: new Date(
-      s.budget.period === "day" ? Date.UTC(year, month, date + 1) : Date.UTC(year, month + 1, 1),
-    ).toISOString(),
+    resetsAt: resetsAt(s.budget.period),
     unpricedProfiles: s.budget.limitMicroUsd === null ? [] : unpriced,
   }));
 }

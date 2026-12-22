@@ -1,5 +1,5 @@
 import { changeStates, jobStates } from "@lictory/shift-contracts";
-import { answerInput, messageInput, startJobInput } from "@lictory/shift-contracts/api";
+import { answerInput, messageInput, retryInput, startJobInput } from "@lictory/shift-contracts/api";
 import { z } from "zod";
 import {
   answerRequest,
@@ -8,12 +8,15 @@ import {
   followUpJob,
   holdJob,
   interruptJob,
+  keepJobOpen,
   messageJob,
   resumeJob,
   retryJob,
   startJob,
 } from "../domain/jobs.ts";
+import { attention, summary, dismissFailure } from "../domain/attention.ts";
 import { listJobs, listRequests, readJob, readJobEvents } from "../domain/views.ts";
+import { publishJob, readDiff, readPatch } from "../domain/work.ts";
 import { body, done, query, router } from "./kit.ts";
 
 const listQuery = z.object({
@@ -44,12 +47,31 @@ const steps = {
   hold: holdJob,
   resume: resumeJob,
   cancel: cancelJob,
-  retry: retryJob,
+  retry: (...[hub, principal, id]: Parameters<typeof cancelJob>) => retryJob(hub, principal, id),
   interrupt: interruptJob,
   finish: finishJob,
+  publish: publishJob,
 };
 
+const scope = listQuery.pick({ projectId: true, mine: true });
 export const jobs = router()
+  .get(
+    "/attention",
+    query(scope.extend({ cursor: z.string().optional(), limit: listQuery.shape.limit })),
+    async (c) => c.json(await attention(c.var.hub, c.var.principal, c.req.valid("query"))),
+  )
+  .post(
+    "/attention/:id",
+    body(z.object({ generation: z.number().int().nonnegative(), dismiss: z.boolean() })),
+    async (c) => {
+      const { generation, dismiss } = c.req.valid("json");
+      await dismissFailure(c.var.hub, c.var.principal, c.req.param("id"), generation, dismiss);
+      return c.json(done);
+    },
+  )
+  .get("/summary", query(scope.extend({ since: z.iso.datetime({ offset: true }) })), async (c) =>
+    c.json(await summary(c.var.hub, c.var.principal, c.req.valid("query"))),
+  )
   .get("/jobs", query(listQuery), async (c) =>
     c.json(await listJobs(c.var.hub, c.var.principal, c.req.valid("query"))),
   )
@@ -75,6 +97,16 @@ export const jobs = router()
       ),
     }),
   )
+  .get("/jobs/:id/diff", async (c) =>
+    c.json(await readDiff(c.var.hub, c.var.principal, c.req.param("id"))),
+  )
+  .get("/jobs/:id/patch", async (c) => {
+    const { name, patch } = await readPatch(c.var.hub, c.var.principal, c.req.param("id"));
+    return c.body(new Uint8Array(patch), 200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": `attachment; filename="${name}"`,
+    });
+  })
   .post("/jobs/:id/messages", body(messageInput), async (c) => {
     await messageJob(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json").text);
     return c.json(done);
@@ -91,6 +123,14 @@ export const jobs = router()
       return c.json(done);
     },
   )
+  .post("/jobs/:id/retry", body(retryInput), async (c) => {
+    await retryJob(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
+    return c.json(done);
+  })
+  .put("/jobs/:id/keep-open", body(z.object({ open: z.boolean() })), async (c) => {
+    await keepJobOpen(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json").open);
+    return c.json(done);
+  })
   .get(
     "/requests",
     query(z.object({ jobId: z.string().optional(), open: z.stringbool().optional() })),

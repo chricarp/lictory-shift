@@ -7,15 +7,8 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { attempt, connection, job, lictorySession, outbox, profile } from "../db/schema.ts";
 import { write } from "../domain/core.ts";
 import { answerRequest, startJob } from "../domain/jobs.ts";
-import {
-  appendEvents,
-  claim,
-  finished,
-  heartbeat,
-  readInputs,
-  recoverLost,
-  started,
-} from "../domain/leases.ts";
+import { appendEvents, claim, finished, heartbeat, readInputs, started } from "../domain/leases.ts";
+import { recoverLost } from "../domain/recovery.ts";
 import { lictoryConnection } from "@lictory/shift-contracts/lictory";
 import { lictory } from "../routes/lictory.ts";
 import { router, failed } from "../routes/kit.ts";

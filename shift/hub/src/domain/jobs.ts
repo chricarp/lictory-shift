@@ -3,11 +3,12 @@ import {
   jobMachine,
   liveAttemptStates,
   requestMachine,
+  type Cause,
   type JobEventType,
   type JobSourceKind,
 } from "@lictory/shift-contracts";
-import { answerInput, startJobInput } from "@lictory/shift-contracts/api";
-import { and, asc, count, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { answerInput, retryInput, startJobInput } from "@lictory/shift-contracts/api";
+import { and, asc, count, eq, gt, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor, Transaction } from "../db/client.ts";
 import {
@@ -18,11 +19,20 @@ import {
   jobInput,
   jobRequest,
   modelConnection,
-  pool,
   profile,
   project,
+  projectMember,
 } from "../db/schema.ts";
-import { actor, refresh, requireProject, type Principal, type ProjectRow } from "./access.ts";
+import {
+  actor,
+  loadPerson,
+  projectCapabilitiesOf,
+  refresh,
+  requireProject,
+  type Principal,
+  type ProjectRow,
+} from "./access.ts";
+import { endProbe } from "./breaker.ts";
 import {
   newId,
   notFound,
@@ -33,7 +43,8 @@ import {
   type Hub,
   type Write,
 } from "./core.ts";
-import { credentialProblem, requireOwnCredential } from "./model-access.ts";
+import { availability } from "./eligibility.ts";
+import { requireOwnCredential } from "./model-access.ts";
 
 export type JobRow = typeof job.$inferSelect;
 export type Changes = Partial<typeof job.$inferInsert>;
@@ -60,7 +71,7 @@ export async function saveJob(w: Write, row: JobRow, set: Changes): Promise<JobR
     .set({ ...set, updatedAt: sql`now()` })
     .where(eq(job.id, row.id))
     .returning();
-  await w.notify("job", row.id, row.projectId);
+  await w.notify("job", row.id, row.projectId, [row.state, saved!.state]);
   return saved!;
 }
 
@@ -104,7 +115,16 @@ export async function moveJob(
   if (!jobMachine.steps[step].to.includes(state))
     throw new Error(`Step ${step} does not lead to ${state}.`);
   const ended = jobMachine.allows(state, "cancel") ? null : new Date();
-  const saved = await saveJob(w, row, { state, reason: null, endedAt: ended, ...set });
+  const saved = await saveJob(w, row, {
+    state,
+    reason: set.wait?.text ?? null,
+    wait: null,
+    cause: null,
+    parkedAt: null,
+    stopped: false,
+    endedAt: ended,
+    ...set,
+  });
   await log(w, saved, [
     {
       type: "state",
@@ -131,6 +151,54 @@ const slug = (title: string) =>
     .slice(0, 40)
     .replace(/-+$/, "");
 export const jobName = (key: string, number: number) => `${key}-${number}`;
+
+function requireBranches(target: ProjectRow, baseBranch: string, branch: string): void {
+  if (!branchName.test(baseBranch) || !branchName.test(branch))
+    throw new ShiftError("invalid", "This branch name is not valid.");
+  if (branch === target.defaultBranch || branch === baseBranch)
+    throw new ShiftError("invalid", "A job cannot work directly on its base branch.");
+}
+/** Refuses a profile this work can never run with. */
+async function requireProfile(
+  w: Write,
+  target: ProjectRow,
+  profileId: string,
+  by: Pick<JobRow, "sourceKind" | "requestedBy" | "runBy" | "requestedByToken">,
+): Promise<void> {
+  const [chosen] = await w.tx
+    .select({ profile, connection: modelConnection })
+    .from(profile)
+    .leftJoin(modelConnection, eq(modelConnection.id, profile.connectionId))
+    .where(and(eq(profile.id, profileId), eq(profile.organizationId, w.organizationId)));
+  if (!chosen) throw notFound("profile");
+  const { problem } = (await availability(w.tx, w.organizationId, [target.id]))(target, chosen, by);
+  if (problem) throw new ShiftError("invalid", problem);
+}
+
+/** Why the person who started a job may no longer have it run, or null. */
+export async function requesterProblem(
+  tx: Transaction,
+  row: JobRow,
+  visibility: "organization" | "private",
+): Promise<string | null> {
+  if (row.authority === "lictory" || !row.requestedBy) return null;
+  const person = await loadPerson(tx, row.organizationId, row.requestedBy);
+  const [added] = await tx
+    .select()
+    .from(projectMember)
+    .where(
+      and(eq(projectMember.projectId, row.projectId), eq(projectMember.userId, row.requestedBy)),
+    );
+  const allowed =
+    person &&
+    projectCapabilitiesOf(person, row.projectId, {
+      visibility,
+      memberRole: added?.role ?? null,
+    }).includes("startJob");
+  return allowed
+    ? null
+    : "Whoever started this job can no longer start work here. Resume it to take it over.";
+}
 
 export type NewJob = {
   title: string;
@@ -184,29 +252,19 @@ export async function createJob(
   const profileId = input.profileId ?? target.defaultProfileId;
   if (!profileId)
     throw new ShiftError("invalid", "Choose an agent profile, or set the project's default one.");
-  const [chosen] = await w.tx
-    .select({ profile, connection: modelConnection })
-    .from(profile)
-    .leftJoin(modelConnection, eq(modelConnection.id, profile.connectionId))
-    .where(and(eq(profile.id, profileId), eq(profile.organizationId, w.organizationId)));
-  if (!chosen) throw notFound("profile");
-  const refused = credentialProblem(chosen.profile, chosen.connection, {
+  await requireProfile(w, target, profileId, {
     sourceKind: input.source.kind,
     requestedBy: input.requestedBy,
     runBy: input.requestedBy,
     requestedByToken: input.requestedByToken ?? null,
   });
-  if (refused) throw new ShiftError("invalid", refused);
 
   const baseBranch = input.baseBranch ?? target.defaultBranch;
   const number = target.nextJobNumber;
   const branch =
     input.branch ??
     [`shift/${target.key.toLowerCase()}-${number}`, slug(input.title)].filter(Boolean).join("-");
-  if (!branchName.test(baseBranch) || !branchName.test(branch))
-    throw new ShiftError("invalid", "This branch name is not valid.");
-  if (branch === target.defaultBranch || branch === baseBranch)
-    throw new ShiftError("invalid", "A job cannot work directly on its base branch.");
+  requireBranches(target, baseBranch, branch);
   await w.tx
     .update(project)
     .set({ nextJobNumber: number + 1 })
@@ -249,7 +307,7 @@ export async function createJob(
     { kind: "job", id, name: jobName(target.key, number) },
     { projectId: target.id, source: input.source.kind, profileId, authority },
   );
-  await w.notify("job", id, target.id);
+  await w.notify("job", id, target.id, ["queued"]);
   await w.notify("work", id, target.id);
   return { job: row!, created: true };
 }
@@ -292,7 +350,7 @@ export function steer<T>(
   hub: Hub,
   principal: Principal,
   jobId: string,
-  run: (w: Write, row: JobRow, by: Actor, project: ProjectRow) => Promise<T>,
+  run: (w: Write, row: JobRow, by: Actor, project: ProjectRow, now: Principal) => Promise<T>,
 ): Promise<T> {
   return write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
@@ -300,7 +358,7 @@ export function steer<T>(
     const target = await requireProject(w.tx, now, row.projectId, "steerJob").catch((error) => {
       throw error instanceof ShiftError && error.kind === "not_found" ? notFound("job") : error;
     });
-    return run(w, row, actor(now), target);
+    return run(w, row, actor(now), target, now);
   });
 }
 
@@ -328,30 +386,99 @@ export async function addInput(
   await w.notify("input", row.id);
 }
 
+const openRequests = (w: Write, row: JobRow) =>
+  w.tx
+    .select()
+    .from(jobRequest)
+    .where(
+      and(
+        eq(jobRequest.organizationId, w.organizationId),
+        eq(jobRequest.jobId, row.id),
+        eq(jobRequest.state, "open"),
+      ),
+    )
+    .orderBy(asc(jobRequest.createdAt));
+
+/** A person spoke, or nobody has to any more: a parked job goes back to the queue, ahead of new ones. */
+export const wakeParked = (w: Write, row: JobRow, nextReason: "answer" | "publish", by?: Actor) =>
+  moveJob(w, row, "requeue", "queued", { nextReason, notBefore: null }, by);
+
+/** A message to a job that asked something is the answer: a permission is denied, and the message says what to do instead. */
 export const messageJob = (hub: Hub, principal: Principal, jobId: string, text: string) =>
-  steer(hub, principal, jobId, async (w, row, by) => {
+  steer(hub, principal, jobId, async (w, row, by, _, now) => {
     requireStep(jobMachine, row.state, "message");
     await requireOwnCredential(w.tx, row, by);
-    await addInput(w, row, "message", { text, from: by.name }, by);
-    await log(w, row, [
-      { type: "person_message", data: { text, by: { id: by.id, name: by.name } } },
-    ]);
-    await w.notify("job", row.id, row.projectId);
+    const open = await openRequests(w, row);
+    if (open.length)
+      await requireProject(w.tx, now, row.projectId, "answerRequest").catch(() => {
+        throw new ShiftError(
+          "forbidden",
+          `This job waits for an answer first: ${open[0]!.title}. Ask a maintainer to answer it.`,
+        );
+      });
+    let left = row;
+    // The message goes first, so that the agent has it when the denial lets it go on.
+    if (!open.length || open.some((r) => r.kind === "permission")) {
+      await addInput(w, row, "message", { text, from: by.name }, by);
+      await log(w, row, [
+        { type: "person_message", data: { text, by: { id: by.id, name: by.name } } },
+      ]);
+    }
+    for (const request of open)
+      left = await answerLocked(
+        w,
+        left,
+        request.id,
+        request.kind === "permission"
+          ? { decision: "deny", optionId: null, text }
+          : { decision: "answer", optionId: null, text },
+        by,
+      );
+    if (!open.length && row.parkedAt) await wakeParked(w, row, "answer", by);
+    // Only publishing was left. Now the agent has something to do.
+    else if (row.nextReason === "publish" && jobMachine.allows(row.state, "hold"))
+      await saveJob(w, row, { nextReason: "answer" });
+    else await w.notify("job", row.id, row.projectId);
   });
 
+/** Stops the agent where it is. The job then waits for a message, whatever it was started as. */
 export const interruptJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by) => {
     requireStep(jobMachine, row.state, "interrupt");
-    await addInput(w, row, "interrupt", {}, by);
+    await expireRequests(w, row);
+    if (row.parkedAt) await saveJob(w, row, idle);
+    else await addInput(w, row, "interrupt", {}, by);
+    await log(w, row, [{ type: "interrupted", data: { by: { id: by.id, name: by.name } } }]);
+  });
+export const idle = {
+  reason: "Waiting for a message.",
+  wait: { on: "person", text: "Waiting for a message." },
+} as const;
+
+/** Keeps a job open for more messages after its turn, or lets it end by itself again. */
+export const keepJobOpen = (hub: Hub, principal: Principal, jobId: string, open: boolean) =>
+  steer(hub, principal, jobId, async (w, row, by) => {
+    requireStep(jobMachine, row.state, "keepOpen");
+    if (row.interactive === open) return;
+    const saved = await saveJob(w, row, { interactive: open });
+    // Closed while it only waited for a message: nothing is left but to publish.
+    if (!open && row.parkedAt && !(await openRequests(w, row)).length)
+      await wakeParked(w, saved, "publish", by);
+    else await addInput(w, saved, "keep_open", { open }, by);
+    await w.audit(by, "job.keep_open", { kind: "job", id: row.id }, { open });
   });
 
-/** Ends an interactive job: its engine publishes what is there and stops. */
+/** Ends a job that waits for a message or is kept open: its work is published. */
 export const finishJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by) => {
-    if (!row.interactive)
-      throw new ShiftError("conflict", "This job finishes by itself. Cancel it to stop it.");
     requireStep(jobMachine, row.state, "finish");
-    await addInput(w, row, "finish", {}, by);
+    const waits = row.state === "waiting" && !(await openRequests(w, row)).length;
+    if (!row.interactive && !waits)
+      throw new ShiftError("conflict", "This job finishes by itself. Cancel it to stop it.");
+    if (row.parkedAt) {
+      await expireRequests(w, row);
+      await wakeParked(w, await saveJob(w, row, { interactive: false }), "publish", by);
+    } else await addInput(w, row, "finish", {}, by);
   });
 
 export const holdJob = (hub: Hub, principal: Principal, jobId: string) =>
@@ -360,12 +487,61 @@ export const holdJob = (hub: Hub, principal: Principal, jobId: string) =>
     await w.audit(by, "job.hold", { kind: "job", id: row.id });
   });
 
+/**
+ * Whoever makes a job run again answers for it when the person who started it no longer can.
+ * It is said in the log and in the audit log, never done silently.
+ */
+async function takeOver(
+  w: Write,
+  row: JobRow,
+  target: ProjectRow,
+  by: Actor,
+): Promise<Pick<Changes, "requestedBy" | "requestedByToken" | "reason">> {
+  if (by.kind !== "person" || row.requestedBy === by.id) return {};
+  if (!(await requesterProblem(w.tx, row, target.visibility))) return {};
+  await w.audit(by, "job.take_over", { kind: "job", id: row.id }, { from: row.requestedBy });
+  return {
+    requestedBy: by.id,
+    requestedByToken: by.tokenId ?? null,
+    reason: `${by.name} took this job over.`,
+  };
+}
+
 export const resumeJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
-    await requireStartable(w.tx, target);
-    await moveJob(w, row, "resume", "queued", { ...runBy(by), recoveries: 0, notBefore: null }, by);
+    requireStartable(target);
+    const taken = await takeOver(w, row, target, by);
+    await moveJob(
+      w,
+      row,
+      "resume",
+      "queued",
+      { ...runBy(by), ...taken, recoveries: 0, notBefore: null },
+      by,
+    );
     await w.audit(by, "job.resume", { kind: "job", id: row.id });
   });
+
+async function expireRequests(w: Write, row: JobRow): Promise<void> {
+  const expired = await w.tx
+    .update(jobRequest)
+    .set({ state: "expired" })
+    .where(
+      and(
+        eq(jobRequest.organizationId, w.organizationId),
+        eq(jobRequest.jobId, row.id),
+        eq(jobRequest.state, "open"),
+      ),
+    )
+    .returning({ id: jobRequest.id });
+  for (const { id } of expired) await w.notify("request", id, row.projectId);
+}
+const liveOf = (w: Write, row: JobRow) =>
+  and(
+    eq(attempt.organizationId, w.organizationId),
+    eq(attempt.jobId, row.id),
+    inArray(attempt.state, [...liveAttemptStates]),
+  );
 
 /** Ends the live attempt of a locked job. Its node learns at its next request and can change nothing more. */
 export async function endAttempt(
@@ -373,18 +549,36 @@ export async function endAttempt(
   row: JobRow,
   state: "canceled" | "lost" | "released" | "completed" | "failed",
   error: string | null = null,
+  { cause = null, keepRequests = false }: { cause?: Cause | null; keepRequests?: boolean } = {},
 ): Promise<void> {
   await w.tx
     .update(attempt)
-    .set({ state, error, endedAt: sql`now()` })
-    .where(and(eq(attempt.jobId, row.id), inArray(attempt.state, [...liveAttemptStates])));
-  const expired = await w.tx
-    .update(jobRequest)
-    .set({ state: "expired" })
-    .where(and(eq(jobRequest.jobId, row.id), eq(jobRequest.state, "open")))
-    .returning({ id: jobRequest.id });
-  for (const { id } of expired) await w.notify("request", id, row.projectId);
+    .set({ state, error, cause, endedAt: sql`now()` })
+    .where(liveOf(w, row));
+  if (!keepRequests) await expireRequests(w, row);
+  await endProbe(w.tx, w.organizationId, row.id);
   await w.notify("input", row.id);
+}
+
+/**
+ * Takes a job away from its agent. The agent stops at once and has no model any more; its node has
+ * two minutes to save the work, so nothing a canceled or held job did is gone.
+ */
+export async function stopAttempt(
+  w: Write,
+  row: JobRow,
+  by: Actor,
+  keepRequests = false,
+): Promise<void> {
+  // Without Lictory's lease its node may not write anything any more.
+  if (row.authority === "lictory") return endAttempt(w, row, "canceled");
+  if (!keepRequests) await expireRequests(w, row);
+  const [stopping] = await w.tx
+    .update(attempt)
+    .set({ stopping: true, deadline: sql`clock_timestamp()`, clockStoppedAt: null })
+    .where(liveOf(w, row))
+    .returning({ id: attempt.id });
+  if (stopping) await addInput(w, row, "stop", {}, by);
 }
 
 export async function cancelLocked(
@@ -394,17 +588,14 @@ export async function cancelLocked(
   reason: string | null = null,
 ): Promise<void> {
   requireStep(jobMachine, row.state, "cancel");
-  await endAttempt(w, row, "canceled");
+  await stopAttempt(w, row, by);
   await moveJob(w, row, "cancel", "canceled", { reason }, by);
   await w.audit(by, "job.cancel", { kind: "job", id: row.id });
 }
 export const cancelJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, (w, row, by) => cancelLocked(w, row, by));
 
-async function requireStartable(
-  _tx: Executor,
-  target: Pick<ProjectRow, "archivedAt">,
-): Promise<void> {
+export function requireStartable(target: Pick<ProjectRow, "archivedAt">): void {
   if (target.archivedAt)
     throw new ShiftError("conflict", "This project is archived. Restore it to start work.");
 }
@@ -423,7 +614,11 @@ export async function followUpLocked(
 ): Promise<void> {
   requireShift(row);
   requireStep(jobMachine, row.state, "followUp");
-  const [current] = await w.tx.select().from(change).where(eq(change.jobId, row.id)).for("update");
+  const [current] = await w.tx
+    .select()
+    .from(change)
+    .where(and(eq(change.organizationId, w.organizationId), eq(change.jobId, row.id)))
+    .for("update");
   if (!changeMachine.allows(current!.state, "push"))
     throw new ShiftError("conflict", "This change is already merged or merging. Start a new job.");
   // The instruction must survive a recovery or retry, which replaces the handoff.
@@ -441,7 +636,7 @@ export async function followUpLocked(
       recoveries: 0,
       notBefore: null,
       error: null,
-      ...(automatic && { followUps: row.followUps + 1 }),
+      followUps: automatic ? row.followUps + 1 : 0,
     },
     by,
   );
@@ -449,14 +644,51 @@ export async function followUpLocked(
 }
 export const followUpJob = (hub: Hub, principal: Principal, jobId: string, text: string) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
-    await requireStartable(w.tx, target);
-    await followUpLocked(w, row, text, by, false);
+    requireStartable(target);
+    requireStep(jobMachine, row.state, "followUp");
+    const taken = await takeOver(w, row, target, by);
+    const mine = taken.requestedBy ? await saveJob(w, row, taken) : row;
+    await followUpLocked(w, mine, text, by, false);
   });
 
-export const retryJob = (hub: Hub, principal: Principal, jobId: string) =>
+/** Runs a failed or canceled job again from what it saved: with more to go by, another agent or another base branch. */
+export const retryJob = (
+  hub: Hub,
+  principal: Principal,
+  jobId: string,
+  raw: z.input<typeof retryInput> = {},
+) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
+    const input = retryInput.parse(raw);
     requireShift(row);
-    await requireStartable(w.tx, target);
+    requireStartable(target);
+    requireStep(jobMachine, row.state, "retry");
+    const taken = await takeOver(w, row, target, by);
+    const profileId = input.profileId ?? row.profileId;
+    if (input.profileId)
+      await requireProfile(w, target, profileId, {
+        sourceKind: row.sourceKind,
+        requestedBy: taken.requestedBy ?? row.requestedBy,
+        requestedByToken: taken.requestedBy
+          ? (taken.requestedByToken ?? null)
+          : row.requestedByToken,
+        ...runBy(by),
+      });
+    const { baseBranch } = input;
+    if (baseBranch) {
+      if (row.checkpointSha)
+        throw new ShiftError(
+          "conflict",
+          "This job already has work on its base branch. Start a new job for another one.",
+        );
+      requireBranches(target, baseBranch, row.branch);
+    }
+    if (input.message) {
+      await addInput(w, row, "message", { text: input.message, from: by.name }, by);
+      await log(w, row, [
+        { type: "person_message", data: { text: input.message, by: { id: by.id, name: by.name } } },
+      ]);
+    }
     await moveJob(
       w,
       row,
@@ -464,6 +696,9 @@ export const retryJob = (hub: Hub, principal: Principal, jobId: string) =>
       "queued",
       {
         ...runBy(by),
+        ...taken,
+        profileId,
+        ...(baseBranch && { baseBranch, baseSha: null }),
         nextReason: "retry",
         handoff: row.error,
         recoveries: 0,
@@ -472,7 +707,7 @@ export const retryJob = (hub: Hub, principal: Principal, jobId: string) =>
       },
       by,
     );
-    await w.audit(by, "job.retry", { kind: "job", id: row.id });
+    await w.audit(by, "job.retry", { kind: "job", id: row.id }, input);
   });
 
 export function answerRequest(
@@ -506,7 +741,7 @@ export async function answerLocked(
   requestId: string,
   input: z.output<typeof answerInput>,
   by: Actor,
-): Promise<void> {
+): Promise<JobRow> {
   const [request] = await w.tx
     .select()
     .from(jobRequest)
@@ -537,6 +772,7 @@ export async function answerLocked(
       answer: input,
       answeredBy: by.kind === "person" ? by.id : null,
       answeredAt: sql`now()`,
+      carried: row.parkedAt !== null,
     })
     .where(
       and(
@@ -545,11 +781,24 @@ export async function answerLocked(
         eq(jobRequest.organizationId, w.organizationId),
       ),
     );
-  await addInput(w, row, "answer", { requestId: request.externalId, ...input }, by);
+  await addInput(
+    w,
+    row,
+    "answer",
+    { requestId: request.externalId, request: request.id, ...input },
+    by,
+  );
   await log(w, row, [
     {
       type: "request_answered",
-      data: { requestId, title: request.title, ...input, by: { id: by.id, name: by.name } },
+      data: {
+        requestId,
+        externalId: request.externalId,
+        generation: request.generation,
+        title: request.title,
+        ...input,
+        by: { id: by.id, name: by.name },
+      },
     },
   ]);
   await w.audit(
@@ -569,20 +818,22 @@ export async function answerLocked(
         eq(jobRequest.state, "open"),
       ),
     );
-  if (!open!.n && jobMachine.allows(row.state, "proceed")) {
-    await w.tx
-      .update(attempt)
-      .set({ state: "running" })
-      .where(
-        and(
-          eq(attempt.organizationId, w.organizationId),
-          eq(attempt.jobId, row.id),
-          eq(attempt.state, "waiting"),
-        ),
-      );
-    await moveJob(w, row, "proceed", "running", {}, by);
-  } else await w.notify("job", row.id, row.projectId);
+  if (open!.n || !jobMachine.allows(row.state, "proceed")) {
+    await w.notify("job", row.id, row.projectId);
+    return row;
+  }
+  if (row.parkedAt) return wakeParked(w, row, "answer", by);
+  await w.tx
+    .update(attempt)
+    .set({ state: "running", ...clockRuns })
+    .where(and(liveOf(w, row), eq(attempt.state, "waiting")));
+  return moveJob(w, row, "proceed", "running", {}, by);
 }
+/** The time limit counts work, not waiting. What it stood still is added to the end. */
+export const clockRuns = {
+  deadline: sql`${attempt.deadline} + (clock_timestamp() - coalesce(${attempt.clockStoppedAt}, clock_timestamp()))`,
+  clockStoppedAt: null,
+};
 
 /** People's messages to a job, oldest first, after a sequence. */
 export async function messagesAfter(
@@ -597,12 +848,3 @@ export async function messagesAfter(
     .orderBy(asc(jobInput.seq));
   return rows.map((r) => ({ seq: r.seq, ...(r.data as { text: string; from: string }) }));
 }
-
-export const defaultPool = (organizationId: string) =>
-  and(eq(pool.organizationId, organizationId), eq(pool.isDefault, true));
-export const activeProjects = (organizationId: string) =>
-  and(
-    eq(project.organizationId, organizationId),
-    isNull(project.archivedAt),
-    isNull(project.pausedAt),
-  );

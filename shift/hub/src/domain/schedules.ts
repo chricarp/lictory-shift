@@ -14,16 +14,19 @@ import {
 } from "./access.ts";
 import {
   databaseNow,
+  logError,
   newId,
   notFound,
   ShiftError,
   write,
+  writer,
   type Actor,
   type Hub,
   type Write,
 } from "./core.ts";
-import { credentialProblem } from "./model-access.ts";
-import { createJob } from "./jobs.ts";
+import { signOnProblem } from "./settings.ts";
+import { availability } from "./eligibility.ts";
+import { createJob, jobName } from "./jobs.ts";
 
 type Input = z.output<typeof scheduleInput>;
 type Row = typeof schedule.$inferSelect;
@@ -118,14 +121,20 @@ export function saveSchedule(hub: Hub, principal: Principal, input: Input, id?: 
       );
     if (!available) throw notFound("profile");
     const by = actor(now);
-    const problem = credentialProblem(available.profile, available.connection, {
+    const { problem } = (await availability(w.tx, w.organizationId, [p.id]))(p, available, {
       sourceKind: "schedule",
       requestedBy: by.id,
       requestedByToken: null,
     });
     if (input.enabled && problem) throw new ShiftError("invalid", problem);
     const [next] = nextRuns(input, await databaseNow(w.tx), 1);
-    const data = { ...input, ownerUserId: by.id, nextRunAt: input.enabled ? next : null };
+    const data = {
+      ...input,
+      ownerUserId: by.id,
+      nextRunAt: input.enabled ? next : null,
+      problem: null,
+      skipped: 0,
+    };
     const [saved] = id
       ? await w.tx.update(schedule).set(data).where(where(w.organizationId, id)).returning()
       : await w.tx
@@ -154,16 +163,25 @@ export function deleteSchedule(hub: Hub, principal: Principal, id: string) {
   });
 }
 const clock: Actor = { kind: "system", id: "clock", name: "Schedule" };
-async function launch(w: Write, s: Row, at: Date, by: Actor) {
+/** Only a person can set this right, so the schedule goes off. Everything else passes. */
+class NeedsPerson extends ShiftError {}
+export const ownerLeft = "Its owner left. Save it to become its owner.";
+
+/** Starts the job of one occurrence, or says why it starts none. The project is locked, and the owner before the schedule. */
+async function launch(w: Write, s: Row, at: Date, by: Actor): Promise<{ jobId: string } | string> {
   const owner = await loadPerson(w.tx, w.organizationId, s.ownerUserId, true);
-  if (!owner)
-    throw new ShiftError(
+  if (!owner) throw new NeedsPerson("forbidden", ownerLeft);
+  const p = await requireProject(w.tx, owner, s.projectId, "manageProject").catch(() => {
+    throw new NeedsPerson(
       "forbidden",
-      "The schedule owner left. Save the schedule as its new owner.",
+      `${owner.name} can no longer manage this project. Save the schedule to become its owner.`,
     );
-  const p = await requireProject(w.tx, owner, s.projectId, "manageProject");
+  });
+  if (p.pausedAt) return "The project was paused.";
+  const away = await signOnProblem(w.tx, w.organizationId, s.ownerUserId);
+  if (away) return away;
   const [active] = await w.tx
-    .select({ id: job.id })
+    .select({ number: job.number })
     .from(job)
     .where(
       and(
@@ -175,7 +193,7 @@ async function launch(w: Write, s: Row, at: Date, by: Actor) {
       ),
     )
     .limit(1);
-  if (active || p.pausedAt) return null;
+  if (active) return `${jobName(p.key, active.number)} from an earlier run has not ended.`;
   const result = await createJob(
     w,
     p,
@@ -191,14 +209,17 @@ async function launch(w: Write, s: Row, at: Date, by: Actor) {
     },
     by,
   );
-  await w.tx.update(schedule).set({ lastRunAt: at }).where(where(w.organizationId, s.id));
+  await w.tx
+    .update(schedule)
+    .set({ lastRunAt: at, lastJobId: result.job.id, problem: null, skipped: 0 })
+    .where(where(w.organizationId, s.id));
   await w.audit(
     by,
     "schedule.run",
     { kind: "schedule", id: s.id },
     { owner: s.ownerUserId, jobId: result.job.id, at },
   );
-  return result.job.id;
+  return { jobId: result.job.id };
 }
 export function runNow(hub: Hub, principal: Principal, id: string) {
   return write(hub, principal.organizationId, async (w) => {
@@ -206,10 +227,9 @@ export function runNow(hub: Hub, principal: Principal, id: string) {
     const { projectId } = await find(w, id);
     await lockProject(w, projectId);
     await requireProject(w.tx, now, projectId, "manageProject");
-    const jobId = await launch(w, await find(w, id), await databaseNow(w.tx), actor(now));
-    if (!jobId)
-      throw new ShiftError("conflict", "Resume the project or wait for the previous job to end.");
-    return jobId;
+    const started = await launch(w, await find(w, id), await databaseNow(w.tx), actor(now));
+    if (typeof started === "string") throw new ShiftError("conflict", started);
+    return started.jobId;
   });
 }
 export async function runSchedules(hub: Hub) {
@@ -220,38 +240,72 @@ export async function runSchedules(hub: Hub) {
       lte(schedule.nextRunAt, sql`now()`),
     );
     const rows = await hub.db
-      .select({ id: schedule.id, projectId: schedule.projectId })
+      .select({
+        id: schedule.id,
+        projectId: schedule.projectId,
+        ownerUserId: schedule.ownerUserId,
+      })
       .from(schedule)
       .where(due)
       .orderBy(schedule.nextRunAt)
       .limit(100);
-    for (const { id, projectId } of rows)
-      await write(hub, org, async (w) => {
-        await lockProject(w, projectId);
-        const [s] = await w.tx
-          .select()
-          .from(schedule)
-          .where(and(due, eq(schedule.id, id)))
-          .for("update", { skipLocked: true });
-        if (!s) return;
-        try {
-          await launch(w, s, s.nextRunAt!, clock);
-          const [nextRunAt] = nextRuns(s, await databaseNow(w.tx), 1);
-          await w.tx.update(schedule).set({ nextRunAt }).where(where(org, id));
-        } catch (error) {
-          if (!(error instanceof ShiftError)) throw error;
-          await w.tx
-            .update(schedule)
-            .set({ enabled: false, nextRunAt: null })
-            .where(where(org, id));
-          await w.audit(
-            clock,
-            "schedule.pause",
-            { kind: "schedule", id },
-            { problem: error.message },
-          );
-        }
-        await w.notify("project", projectId, projectId);
-      });
+    // One schedule that cannot be read must not keep the others from running.
+    for (const row of rows)
+      await runDue(hub, org, row).catch((error) =>
+        logError(error, { task: "schedule", schedule: row.id }),
+      );
   }
 }
+/** How soon an occurrence that failed is tried again, unless the next one comes first. */
+const AGAIN_MS = 5 * 60_000;
+const runDue = (
+  hub: Hub,
+  org: string,
+  { id, projectId, ownerUserId }: Pick<Row, "id" | "projectId" | "ownerUserId">,
+) =>
+  write(hub, org, async (w) => {
+    await lockProject(w, projectId);
+    // Removing a member locks them first and their schedules then. So does this.
+    await loadPerson(w.tx, org, ownerUserId, true);
+    const [s] = await w.tx
+      .select()
+      .from(schedule)
+      .where(
+        and(
+          where(org, id),
+          eq(schedule.ownerUserId, ownerUserId),
+          schedule.enabled,
+          lte(schedule.nextRunAt, sql`now()`),
+        ),
+      )
+      .for("update", { skipLocked: true });
+    if (!s) return;
+    const now = await databaseNow(w.tx);
+    const set = (values: Partial<Row>) => w.tx.update(schedule).set(values).where(where(org, id));
+    try {
+      const [next] = nextRuns(s, now, 1);
+      // What fails inside leaves nothing behind, and its reason is still written down.
+      const started = await w.tx
+        .transaction((tx) => launch(writer(tx, org), s, s.nextRunAt!, clock))
+        .catch((error) => {
+          if (!(error instanceof ShiftError) || error instanceof NeedsPerson) throw error;
+          return { problem: error.message };
+        });
+      if (typeof started === "string")
+        await set({ nextRunAt: next, problem: started, skipped: s.skipped + 1 });
+      else if ("problem" in started) {
+        const again = new Date(now.getTime() + AGAIN_MS);
+        const over = again >= next!;
+        await set({
+          nextRunAt: over ? next : again,
+          problem: started.problem,
+          skipped: s.skipped + (over ? 1 : 0),
+        });
+      } else await set({ nextRunAt: next });
+    } catch (error) {
+      if (!(error instanceof ShiftError)) throw error;
+      await set({ enabled: false, nextRunAt: null, problem: error.message });
+      await w.audit(clock, "schedule.pause", { kind: "schedule", id }, { problem: error.message });
+    }
+    await w.notify("project", projectId, projectId);
+  });

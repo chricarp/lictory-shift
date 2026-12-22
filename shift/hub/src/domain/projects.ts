@@ -21,6 +21,7 @@ import {
   type ProjectRow,
 } from "./access.ts";
 import { newId, notFound, ShiftError, write, type Hub, type Write } from "./core.ts";
+import { policyOf } from "./settings.ts";
 
 function checkRepository(hub: Hub, url: string): void {
   // Git runs other transports as commands, so only these ever reach a node.
@@ -207,7 +208,7 @@ export const setProjectPaused = (hub: Hub, principal: Principal, id: string, pau
     if ((row.pausedAt !== null) === paused) return;
     await w.tx
       .update(project)
-      .set({ pausedAt: paused ? new Date() : null })
+      .set({ pausedAt: paused ? new Date() : null, stopped: false })
       .where(eq(project.id, id));
     await w.audit(by, paused ? "project.pause" : "project.resume", {
       kind: "project",
@@ -260,8 +261,8 @@ export const setProjectMember = (
     await w.audit(
       by,
       role ? "project.member.set" : "project.member.remove",
-      { kind: "project", id, name: row.name },
-      { userId, person: person.name, role },
+      { kind: "person", id: userId, name: person.name },
+      { projectId: id, project: row.name, role },
     );
   });
 
@@ -331,5 +332,10 @@ export async function readProject(hub: Hub, principal: Principal, id: string) {
     .innerJoin(user, eq(user.id, projectMember.userId))
     .where(eq(projectMember.projectId, id))
     .orderBy(asc(user.name));
-  return { ...projectView(row, capabilities), members };
+  return {
+    ...projectView(row, capabilities),
+    /** The policy with what the organization requires of every project. */
+    effectivePolicy: await policyOf(hub.db, row),
+    members,
+  };
 }

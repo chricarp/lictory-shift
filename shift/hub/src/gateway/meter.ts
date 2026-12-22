@@ -86,6 +86,7 @@ export class Meter {
   #usage: Json | null = null;
   #finished = false;
   #terminal = false;
+  #broken = false;
   #premium: boolean | undefined;
   readonly #requestedPremium: boolean;
   /** Characters of the answer, for an estimate when the stream breaks off. */
@@ -101,6 +102,10 @@ export class Meter {
     this.#requestBytes = requestBytes;
   }
 
+  /** The provider began to answer and then said that it cannot. */
+  get broken(): boolean {
+    return this.#broken;
+  }
   /** A provider may keep the socket open after delivering the last usage event. */
   get terminal(): boolean {
     return this.#terminal;
@@ -142,6 +147,7 @@ export class Meter {
     else this.#event(parse(text));
   }
   #event(event: Json): void {
+    if (event.type === "error" || event.type === "response.failed") this.#broken = true;
     switch (this.#wire) {
       case "anthropic-messages": {
         if (event.type === "message_start") this.#merge(object(event.message).usage);

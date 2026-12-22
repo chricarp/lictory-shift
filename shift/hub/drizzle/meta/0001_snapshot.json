@@ -1,6 +1,6 @@
 {
-  "id": "ac9ff723-30ea-4c30-8252-ff4461d13eb3",
-  "prevId": "27f34c15-f77c-4f1b-98ce-1b23c7ef2682",
+  "id": "526d96ea-801f-4fc8-9b3b-3cf329cf89fa",
+  "prevId": "5feb891b-5b12-48e1-9fb3-97fac71a4d6b",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -926,6 +926,12 @@
         },
         "input_cursor": {
           "name": "input_cursor",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "prompted": {
+          "name": "prompted",
           "type": "integer",
           "primaryKey": false,
           "notNull": true
@@ -2127,6 +2133,32 @@
             "type": "always"
           }
         },
+        "tolerated": {
+          "name": "tolerated",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "feedback_id": {
+          "name": "feedback_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "account_id": {
+          "name": "account_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "retired": {
+          "name": "retired",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "organization_id": {
           "name": "organization_id",
           "type": "text",
@@ -2271,6 +2303,12 @@
         },
         "subject": {
           "name": "subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "external_id": {
+          "name": "external_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false

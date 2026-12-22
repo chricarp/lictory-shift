@@ -1,10 +1,17 @@
-import { liveAttemptStates, nodeMachine, ONLINE_SECONDS } from "@lictory/shift-contracts";
+import {
+  jobMachine,
+  liveAttemptStates,
+  nodeMachine,
+  nodeReaches,
+  nodeReachOf,
+  ONLINE_SECONDS,
+} from "@lictory/shift-contracts";
 import type { enrollRequest, enrollResponse } from "@lictory/shift-contracts/node-protocol";
-import { and, asc, count, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNull, ne, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
 import { organization } from "../db/auth-schema.ts";
-import { attempt, enrollmentToken, node, pool, profile, project } from "../db/schema.ts";
+import { attempt, enrollmentToken, job, node, pool, profile, project } from "../db/schema.ts";
 import { actor, can, loadPerson, refresh, requireCan, type Principal } from "./access.ts";
 import {
   hash,
@@ -14,22 +21,23 @@ import {
   requireStep,
   ShiftError,
   write,
+  type Actor,
   type Hub,
   type Write,
 } from "./core.ts";
-import { cancelLocked, endAttempt, lockJob } from "./jobs.ts";
+import { lockJob, moveJob, saveJob, stopAttempt } from "./jobs.ts";
 import { ProtocolError, type NodeRow } from "./leases.ts";
 import { bundleIn } from "./releases.ts";
 
 const manage = <T>(
   hub: Hub,
   principal: Principal,
-  run: (w: Write, by: ReturnType<typeof actor>) => Promise<T>,
+  run: (w: Write, by: ReturnType<typeof actor>, now: Principal) => Promise<T>,
 ) =>
   write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
     requireCan(now, "manageFleet");
-    return run(w, actor(now));
+    return run(w, actor(now), now);
   });
 async function requirePool(tx: Executor, organizationId: string, id: string) {
   const [row] = await tx
@@ -170,12 +178,13 @@ export async function enroll(
       credentialHash: hash(credential),
       machine: input.machine,
       lastSeenAt: new Date(),
+      reach: nodeReachOf(by.role),
     });
     await w.audit(
       { kind: "node", id: nodeId, name: input.name },
       "node.join",
       { kind: "node", id: nodeId, name: input.name },
-      { invitedBy: used.createdBy, hostname: input.machine.hostname },
+      { invitedBy: used.createdBy, hostname: input.machine.hostname, reach: nodeReachOf(by.role) },
     );
     await w.notify("node", nodeId);
     const [names] = await w.tx
@@ -249,6 +258,28 @@ export const setNode = (
     if (step === "resume") await w.notify("work", id);
     if (stops) await w.notify("sweep", id);
   });
+/** Lets a machine hold the code its admitter may read. Never less than it may already. */
+export const admitNode = (hub: Hub, principal: Principal, id: string) =>
+  manage(hub, principal, async (w, by, now) => {
+    const row = await lockNode(w, id);
+    const reach = now.kind === "person" ? nodeReachOf(now.role) : "none";
+    if (nodeReaches.indexOf(reach) <= nodeReaches.indexOf(row.reach))
+      throw new ShiftError(
+        "forbidden",
+        reach === "none"
+          ? "Ask an administrator to let this machine in."
+          : "Only an owner can let this machine into private projects.",
+      );
+    await w.tx.update(node).set({ reach }).where(eq(node.id, id));
+    await w.audit(
+      by,
+      "node.admit",
+      { kind: "node", id, name: row.name },
+      { from: row.reach, reach },
+    );
+    await w.notify("node", id);
+    await w.notify("work", id);
+  });
 export const moveNode = (
   hub: Hub,
   principal: Principal,
@@ -283,8 +314,10 @@ export async function readFleet(hub: Hub, principal: Principal) {
       name: node.name,
       poolId: node.poolId,
       state: node.state,
+      reach: node.reach,
       machine: node.machine,
       lastSeenAt: node.lastSeenAt,
+      refusing: node.refusing,
       lastError: node.lastError,
       createdAt: node.createdAt,
       running,
@@ -306,15 +339,29 @@ export async function readFleet(hub: Hub, principal: Principal) {
   };
 }
 
-/** Stops everything the organization runs, now. Projects stay paused until someone resumes them. */
-export const emergencyStop = (hub: Hub, principal: Principal) =>
+const everything = <T>(hub: Hub, principal: Principal, run: (w: Write, by: Actor) => Promise<T>) =>
   write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
     requireCan(now, "manageOrganization");
-    const by = actor(now);
+    return run(w, actor(now));
+  });
+/** Unfinished jobs of the organization, in the order everyone locks them. */
+const jobsWhere = (w: Write, where: SQL | undefined) =>
+  w.tx
+    .select({ id: job.id })
+    .from(job)
+    .where(and(eq(job.organizationId, w.organizationId), where))
+    .orderBy(asc(job.projectId), asc(job.id));
+
+/**
+ * Stops everything the organization runs, now. Nothing is lost: jobs are held with what they saved,
+ * and `resumeEverything` undoes exactly this.
+ */
+export const emergencyStop = (hub: Hub, principal: Principal) =>
+  everything(hub, principal, async (w, by) => {
     const paused = await w.tx
       .update(project)
-      .set({ pausedAt: sql`now()` })
+      .set({ pausedAt: sql`now()`, stopped: true })
       .where(
         and(
           eq(project.organizationId, w.organizationId),
@@ -323,28 +370,83 @@ export const emergencyStop = (hub: Hub, principal: Principal) =>
         ),
       )
       .returning({ id: project.id });
-    const running = await w.tx
-      .select({ jobId: attempt.jobId })
-      .from(attempt)
-      .where(
-        and(
-          eq(attempt.organizationId, w.organizationId),
-          inArray(attempt.state, [...liveAttemptStates]),
-        ),
-      )
-      .orderBy(asc(attempt.jobId));
-    for (const { jobId } of running) {
-      const row = await lockJob(w.tx, w.organizationId, jobId);
-      if (["assigned", "running", "waiting"].includes(row.state))
-        await cancelLocked(w, row, by, `Stopped with everything else by ${by.name}.`);
-      else await endAttempt(w, row, "canceled");
+    const text = `Stopped with everything else by ${by.name}.`;
+    let stopped = 0;
+    for (const { id } of await jobsWhere(
+      w,
+      inArray(job.state, [...jobMachine.steps.requeue.from]),
+    )) {
+      const row = await lockJob(w.tx, w.organizationId, id);
+      if (!jobMachine.allows(row.state, "requeue")) continue;
+      // A question stays open, and its job waits for the answer without a machine.
+      const waits = jobMachine.allows(row.state, "proceed");
+      if (waits && row.parkedAt) continue;
+      await stopAttempt(w, row, by, waits);
+      if (waits) await saveJob(w, row, { parkedAt: new Date() });
+      else
+        await moveJob(
+          w,
+          row,
+          "requeue",
+          "held",
+          { stopped: true, wait: { on: "held", text }, nextReason: "recovery" },
+          by,
+        );
+      stopped++;
     }
     await w.audit(
       by,
       "organization.stop",
       { kind: "organization", id: w.organizationId },
-      { projects: paused.length, jobs: running.length },
+      { projects: paused.length, jobs: stopped },
     );
     for (const { id } of paused) await w.notify("project", id, id);
-    return { projects: paused.length, jobs: running.length };
+    return { projects: paused.length, jobs: stopped };
   });
+
+/** Undoes the emergency stop: what it paused and held goes on, and what people had paused before stays so. */
+export const resumeEverything = (hub: Hub, principal: Principal) =>
+  everything(hub, principal, async (w, by) => {
+    const projects = await w.tx
+      .update(project)
+      .set({ pausedAt: null, stopped: false })
+      .where(and(eq(project.organizationId, w.organizationId), project.stopped))
+      .returning({ id: project.id });
+    let resumed = 0;
+    for (const { id } of await jobsWhere(w, sql`${job.stopped}`)) {
+      const row = await lockJob(w.tx, w.organizationId, id);
+      if (!row.stopped || !jobMachine.allows(row.state, "resume")) continue;
+      await moveJob(w, row, "resume", "queued", { notBefore: null }, by);
+      resumed++;
+    }
+    await w.audit(
+      by,
+      "organization.resume",
+      { kind: "organization", id: w.organizationId },
+      { projects: projects.length, jobs: resumed },
+    );
+    for (const { id } of projects) await w.notify("project", id, id);
+    await w.notify("work", w.organizationId);
+    return { projects: projects.length, jobs: resumed };
+  });
+
+/** What `Resume everything` would bring back. Null: nothing is stopped. */
+export async function readStop(hub: Hub, principal: Principal) {
+  const [[projects], [jobs]] = await Promise.all([
+    hub.db
+      .select({ n: sql<number>`count(*)::int`, since: sql<Date | null>`min(${project.pausedAt})` })
+      .from(project)
+      .where(and(eq(project.organizationId, principal.organizationId), project.stopped)),
+    hub.db
+      .select({ n: sql<number>`count(*)::int` })
+      .from(job)
+      .where(and(eq(job.organizationId, principal.organizationId), job.stopped)),
+  ]);
+  return projects!.n + jobs!.n > 0
+    ? {
+        projects: projects!.n,
+        jobs: jobs!.n,
+        since: projects!.since && new Date(projects!.since).toISOString(),
+      }
+    : null;
+}

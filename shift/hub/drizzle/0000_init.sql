@@ -122,6 +122,7 @@ CREATE TABLE "attempt" (
 	"trouble" jsonb,
 	"accepted_seq" integer DEFAULT 0 NOT NULL,
 	"input_cursor" integer NOT NULL,
+	"prompted" integer NOT NULL,
 	"input_acked" integer NOT NULL,
 	"publication" text,
 	"start_sha" text,
@@ -254,6 +255,10 @@ CREATE TABLE "enrollment_token" (
 CREATE TABLE "evidence" (
 	"id" text PRIMARY KEY NOT NULL,
 	"sequence" bigint GENERATED ALWAYS AS IDENTITY (sequence name "evidence_sequence_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1),
+	"tolerated" boolean DEFAULT false NOT NULL,
+	"feedback_id" text,
+	"account_id" text,
+	"retired" boolean DEFAULT false NOT NULL,
 	"organization_id" text NOT NULL,
 	"job_id" text NOT NULL,
 	"head_sha" text NOT NULL,
@@ -271,6 +276,7 @@ CREATE TABLE "federated_identity" (
 	"user_id" text NOT NULL,
 	"issuer" text,
 	"subject" text,
+	"external_id" text,
 	"managed_role" boolean DEFAULT false NOT NULL,
 	"blocked" boolean DEFAULT false NOT NULL,
 	CONSTRAINT "federated_identity_organization_id_user_id_pk" PRIMARY KEY("organization_id","user_id")
