@@ -213,6 +213,12 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
             </Kept>
             {tab === "activity" && (
               <Panel name="activity">
+                {job.detailsRemovedAt && (
+                  <p className="border-b px-4 py-3 text-muted-foreground md:px-5">
+                    Its task, transcript and diffs were deleted on {fullTime(job.detailsRemovedAt)},
+                    as your organization has set.
+                  </p>
+                )}
                 <Transcript
                   log={log}
                   entries={entries}

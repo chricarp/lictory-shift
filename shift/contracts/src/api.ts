@@ -129,6 +129,8 @@ export const jobView = z.object({
 export type JobView = z.infer<typeof jobView>;
 export const jobDetail = jobView.extend({
   task: z.string(),
+  /** When task, transcript and diffs were deleted because the organization keeps them no longer. */
+  detailsRemovedAt: z.string().nullable(),
   baseBranch: z.string(),
   /** Every job of its group, itself included. Empty: it has none. */
   peers: z.array(

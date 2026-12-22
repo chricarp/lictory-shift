@@ -354,7 +354,7 @@ function Directory({ scim }: { scim: Sso["scim"] }) {
     >
       <div className="space-y-4 p-4">
         <p className="text-muted-foreground">
-          SCIM. Who is disabled in the directory loses access within its next sync.
+          SCIM. Who is disabled in the directory loses access with its next sync.
         </p>
         {scim.enabled && (
           <div>

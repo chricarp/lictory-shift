@@ -62,7 +62,9 @@ test("what was said goes after the organization's own time, and the job and who 
   for (const id of [recent, theirs]) expect(await count(jobInput, id)).toBeGreaterThan(0);
   const [row] = await hub.db.select().from(job).where(eq(job.id, old));
   expect(row).toMatchObject({ state: "canceled", title: expect.any(String), task: "" });
-  expect((await readJob(hub, shop.owner, old)).state).toBe("canceled");
+  const kept = await readJob(hub, shop.owner, old);
+  expect(kept.state).toBe("canceled");
+  expect(kept.detailsRemovedAt).not.toBeNull();
   expect((await readJob(hub, shop.owner, running.id)).state).toBe("queued");
   const log = await hub.db
     .select()
