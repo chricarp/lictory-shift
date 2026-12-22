@@ -258,3 +258,15 @@ test("a person sees all of what they decide about, or is not asked", () => {
   expect(refused).toEqual(["r-b"]);
   expect(log.map((e) => e.type)).toEqual(["request", "error"]);
 });
+
+test("a turn the engine holds back is neither at work nor the last one", () => {
+  const { transcript } = open();
+  const failed: Run = { id: "a", ordinal: 1, status: "failed" };
+  const held: Run = { id: "b", ordinal: 2, status: "queued", queueHeld: true };
+  transcript.read(snapshot([], [failed, held]));
+  expect(transcript.activeRun).toBeNull();
+  expect(transcript.lastRun).toEqual(failed);
+  // The next message lets go of it.
+  transcript.read(event("run.updated", { ...held, queueHeld: false }));
+  expect(transcript.activeRun?.id).toBe("b");
+});

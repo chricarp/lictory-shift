@@ -15,6 +15,8 @@ export type Run = {
     | "failed"
     | "cancelled"
     | "rolled_back";
+  /** The engine lost its agent, or was started anew, and keeps this one back until a person writes. */
+  queueHeld?: boolean;
 };
 export type TurnUsage = {
   usageStatus: "complete" | "partial" | "unavailable";

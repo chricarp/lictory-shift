@@ -349,6 +349,7 @@ export class Engine {
         if (performance.now() > until) throw new Error("The earlier conversation did not open.");
         await sleep(50);
       }
+      if (!this.#lead.lastRun) throw new Error("The agent never heard of the job.");
       this.#resuming = false;
       this.#afresh = { until: performance.now() + RESUMED_MS, start: afresh };
       await this.message(
@@ -557,7 +558,8 @@ export class Engine {
       dispatchMode: { type: "queue_after_active" },
       deliveryIntent: "auto",
       createdBy: "user",
-      creationSource: "server",
+      // Only what comes from a client lets go of messages the engine held back.
+      creationSource: "web",
       ...more,
     });
     if (this.#idle) {

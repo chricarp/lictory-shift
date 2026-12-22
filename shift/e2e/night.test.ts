@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -7,13 +6,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { job as jobs, jobSession, profile, usageDay } from "@lictory/shift-hub/db/schema";
 import { createBudget, removeBudget } from "@lictory/shift-hub/domain/budgets";
-import { answerRequest } from "@lictory/shift-hub/domain/jobs";
+import { answerRequest, messageJob } from "@lictory/shift-hub/domain/jobs";
 import { createConnection } from "@lictory/shift-hub/domain/models";
 import { listRequests } from "@lictory/shift-hub/domain/views";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import { checkpointed, completed, parts } from "./drills.ts";
-import { openFactory, until, type Factory } from "./world.ts";
+import { openFactory, script, until, type Factory } from "./world.ts";
 
 // Everything a job depends on fails once, and nobody is there. Time runs fifteen times as fast: a
 // lease is 6 seconds instead of 90, and a job is parked after 4 instead of 300.
@@ -72,7 +71,6 @@ const start = async (steps: object[]) => {
 };
 afterEach(async ({ task }) => {
   if (task.result?.state !== "fail") return;
-  if (process.env.NIGHT_KEEP) execFileSync("cp", ["-r", dir, process.env.NIGHT_KEEP]);
   for (const e of await factory.events(latest))
     console.log(e.generation, e.type, JSON.stringify(e.data).slice(0, 300));
 });
@@ -230,21 +228,22 @@ test("a question nobody answers costs nothing, and its answer is taken up on ano
   await until("the second machine to stop", () => second.child.exitCode !== null, 30_000);
 });
 
-test("a machine that dies at work loses nothing that was saved", async () => {
+test("a machine that dies at work loses nothing that was saved, nor what it was told", async () => {
   first.child.kill("SIGKILL");
   const dying = await node("dying");
   const gate = join(dir, "gate-node");
   const { id: next } = await start(parts(gate));
   await checkpointed(factory, next);
-  // The next agent goes on in a conversation that was cut in the middle of a turn.
-  await until(
-    "the conversation to be kept",
-    async () =>
-      (await hub.db.select().from(jobSession).where(eq(jobSession.jobId, next))).length > 0,
-  );
+  // This waits in the engine for the turn to end. The conversation is kept with both.
+  await messageJob(hub, org.owner, next, script([{ write: "told.txt", text: "{attempt}\n" }]));
+  await until("the conversation to be kept", async () => {
+    const [kept] = await hub.db.select().from(jobSession).where(eq(jobSession.jobId, next));
+    return kept && kept.inputSeq > 0;
+  });
   dying.child.kill("SIGKILL");
   await node("last");
   writeFileSync(gate, "");
-  await completed(factory, next);
+  const job = await completed(factory, next);
+  expect(factory.git("ls-tree", "--name-only", job.change.branch)).toContain("told.txt");
   expect(await losses(next)).toBeLessThanOrEqual(1);
 });

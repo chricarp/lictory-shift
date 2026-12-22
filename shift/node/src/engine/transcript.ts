@@ -131,12 +131,16 @@ export class Transcript {
     this.#background.set(thread.id, thread.pendingBackgroundTasks ?? []);
   }
 
+  /** Without the turns held back: those start with the next message, not by themselves. */
+  get #turns(): Run[] {
+    return [...this.#runs.values()].filter((run) => run.status !== "queued" || !run.queueHeld);
+  }
   /** The turn that runs, waits or will start next. */
   get activeRun(): Run | null {
-    return [...this.#runs.values()].find((run) => active.has(run.status)) ?? null;
+    return this.#turns.find((run) => active.has(run.status)) ?? null;
   }
   get lastRun(): Run | null {
-    return [...this.#runs.values()].toSorted((a, b) => b.ordinal - a.ordinal)[0] ?? null;
+    return this.#turns.toSorted((a, b) => b.ordinal - a.ordinal)[0] ?? null;
   }
   /** What the agent left running. */
   get background(): BackgroundTask[] {
