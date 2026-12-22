@@ -102,7 +102,7 @@ async function turn(sessionId, prompt) {
   // Told only to go on, it does again what it remembers.
   const block =
     steps(prompt) ??
-    (/continue\.$/i.test(prompt.trim()) ? steps(heard(sessionId).join("\n")) : null);
+    (/continue\.\s*(<|$)/i.test(prompt) ? steps(heard(sessionId).join("\n")) : null);
   if (!block) return say(`Heard: ${prompt.trim().slice(-200)}`);
   for (const step of JSON.parse(block[1])) {
     if (canceled.has(sessionId)) return;

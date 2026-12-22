@@ -15,7 +15,7 @@ import {
 } from "../db/schema.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
 import { newId } from "./core.ts";
-import { emergencyStop, setNode } from "./fleet.ts";
+import { setNode } from "./fleet.ts";
 import {
   answerRequest,
   cancelJob,
