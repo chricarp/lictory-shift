@@ -6,12 +6,13 @@ const { url, sql } = await openWorld();
 
 test("a cut connection drops buffered writes and a new transaction can commit", async () => {
   const closed = Promise.withResolvers<void>();
-  const client = postgres(url, {
+  const options = {
     onclose: () => closed.resolve(),
     max: 1,
-    ...{ max_pipeline: 1 },
+    max_pipeline: 1,
     backoff: () => 0,
-  });
+  };
+  const client = postgres(url, options);
   try {
     await client`create table retained(value int)`;
     const [backend] = await client`select pg_backend_pid() as pid`;

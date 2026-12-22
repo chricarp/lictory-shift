@@ -142,7 +142,7 @@ export async function budgetCheck(tx: Executor, organizationId: string, projects
     }
     const spent = scoped
       .filter((s) => reached(s))
-      .sort((a, b) => resetsAt(b.budget.period).localeCompare(resetsAt(a.budget.period)))[0];
+      .toSorted((a, b) => resetsAt(b.budget.period).localeCompare(resetsAt(a.budget.period)))[0];
     return spent ? { text: spentText(spent), until: resetsAt(spent.budget.period) } : null;
   };
 }

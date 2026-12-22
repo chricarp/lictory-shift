@@ -24,11 +24,15 @@ export const configSchema = z.object({
     .describe("The key before this one. Needed until `rotate-key` has encrypted everything again."),
   SHIFT_PORT: z.coerce.number().int().default(4800).describe("Port the hub listens on."),
   SHIFT_HOST: z.string().default("127.0.0.1").describe("Address the hub listens on."),
-  SHIFT_METRICS_TOKEN: z.string().min(24).optional(),
+  SHIFT_METRICS_TOKEN: z
+    .string()
+    .min(24)
+    .optional()
+    .describe("Bearer token for /metrics. Without it only direct loopback requests are accepted."),
   SHIFT_ROLE: z
     .enum(["all", "api", "worker", "gateway"])
     .default("all")
-    .describe("What this process runs. Run several `api` and `worker` processes for availability."),
+    .describe("Run everything, the API, background workers, or only the model gateway."),
   SHIFT_WORKSPACE_DOMAIN: z
     .string()
     .optional()
