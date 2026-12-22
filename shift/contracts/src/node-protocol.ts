@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { harness, modelWires, runtimeModes } from "./profiles.ts";
-import { nodeEvent, eventLimits, usage } from "./events.ts";
+import { nodeEvent, eventLimits, storable, usage } from "./events.ts";
 
 // The node protocol. Outbound from the node only: HTTPS requests with its credential, long polls
 // for work and steering, one WebSocket for live workspaces. Every write about an attempt carries
@@ -12,6 +12,8 @@ export const HEARTBEAT_SECONDS = 15;
 export const LEASE_SECONDS = 90;
 export const ONLINE_SECONDS = 45;
 export const MAX_POLL_SECONDS = 25;
+
+const said = (max: number) => z.string().max(max).transform(storable);
 
 export const isolations = ["container", "process"] as const;
 export type Isolation = (typeof isolations)[number];
@@ -55,7 +57,7 @@ export const heartbeatRequest = z.object({
   machine: machineReport,
   attempts: z.array(z.object({ attemptId: z.string(), leaseToken: z.string() })).max(128),
   lastError: z
-    .object({ message: z.string().max(1000), at: z.iso.datetime() })
+    .object({ message: said(1000), at: z.iso.datetime() })
     .nullable()
     .default(null),
 });
@@ -117,6 +119,8 @@ export const assignment = z.object({
   /** Steering after this sequence belongs to this attempt. */
   inputCursor: z.number().int().nonnegative(),
   deadline: z.iso.datetime(),
+  /** The same as a length of time: the machine's clock may be wrong. */
+  maxSeconds: z.number().int().positive(),
 });
 export type Assignment = z.infer<typeof assignment>;
 export const claimResponse = z.object({ assignment: assignment.nullable() });
@@ -162,8 +166,8 @@ export const inputsResponse = z.object({ inputs: z.array(jobInput) });
 
 export const finishRequest = leased.extend({
   outcome: z.enum(["completed", "failed"]),
-  summary: z.string().max(eventLimits.text).nullable(),
-  error: z.string().max(4000).nullable(),
+  summary: said(eventLimits.text).nullable(),
+  error: said(4000).nullable(),
   /** The branch the supervisor pushed. Null: the agent changed nothing. */
   pushed: z
     .object({
@@ -176,7 +180,7 @@ export const finishRequest = leased.extend({
   usage: usage.nullable(),
 });
 export const releaseRequest = leased.extend({
-  reason: z.string().max(400),
+  reason: said(400),
   /** An operator or an update took the node away. That says nothing against the job. */
   planned: z.boolean().optional(),
   lastSeq: z.number().int().nonnegative(),

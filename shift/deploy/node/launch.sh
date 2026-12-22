@@ -16,6 +16,9 @@ fi
 cd "$(readlink current)"
 export LD_LIBRARY_PATH="$PWD/runtime${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # Behind a company's proxy, set HTTPS_PROXY in the node's settings.
-NO_PROXY="localhost,127.0.0.1,::1${NO_PROXY:+,$NO_PROXY}"
+given=${no_proxy:-${NO_PROXY:-}}
+NO_PROXY="localhost,127.0.0.1,::1${given:+,$given}"
 export NODE_USE_ENV_PROXY=1 NO_PROXY no_proxy="$NO_PROXY"
+# Git reads this one in lower case only.
+if [ -n "${HTTP_PROXY:-}" ]; then export http_proxy="${http_proxy:-$HTTP_PROXY}"; fi
 exec runtime/node node/src/main.ts

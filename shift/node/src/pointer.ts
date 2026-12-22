@@ -8,3 +8,7 @@ export function readPointer(text: string): Pointer | null {
   const found = text.match(pointer);
   return found && { oid: found[1]!, size: Number(found[2]) };
 }
+/** In a mirror: large files on their way from the host. */
+export const INCOMING = "lfs/incoming";
+/** And those that are here. */
+export const OBJECTS = "lfs/objects";

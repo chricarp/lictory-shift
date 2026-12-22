@@ -9,6 +9,9 @@ import {
 import { isHubError, type AttemptHub } from "./hub.ts";
 import type { Redactor } from "./redact.ts";
 
+/** What may wait while the hub is away. An agent that says more in a lease's time is no use to anyone. */
+const MAX_WAITING = 32 * 2 ** 20;
+
 /** Numbers an attempt's events and delivers each exactly once, in order, however often the network fails. */
 export class Outbox {
   readonly #send: AttemptHub["events"];
@@ -16,6 +19,7 @@ export class Outbox {
   /** Sent or not, but not confirmed. The first one has sequence `#acked + 1`. */
   #open: NodeEvent[] = [];
   #size: number[] = [];
+  #waiting = 0;
   #acked = 0;
   #usage: Usage | null = null;
   #usageSent: string | null = null;
@@ -43,6 +47,9 @@ export class Outbox {
   }
 
   add(type: NodeEventType, data: Record<string, unknown>): void {
+    if (this.#failed) return;
+    if (this.#waiting > MAX_WAITING)
+      return this.#fail(new Error("The agent says more than the hub takes."));
     let clean = boundEvent(this.#redact.deep(data));
     let kind = type;
     // One event the hub refuses would block every later one, so nothing it refuses is queued.
@@ -52,7 +59,9 @@ export class Outbox {
     }
     const event = { seq: this.lastSeq + 1, type: kind, at: new Date().toISOString(), data: clean };
     this.#open.push(event);
-    this.#size.push(Buffer.byteLength(JSON.stringify(event)) + 1);
+    const size = Buffer.byteLength(JSON.stringify(event)) + 1;
+    this.#size.push(size);
+    this.#waiting += size;
     if (this.#open.length >= eventLimits.batch) this.#wake?.();
     this.#start();
   }
@@ -84,20 +93,22 @@ export class Outbox {
     const done = acked - this.#acked;
     if (done <= 0) return;
     this.#open.splice(0, done);
-    this.#size.splice(0, done);
+    for (const size of this.#size.splice(0, done)) this.#waiting -= size;
     this.#acked = acked;
   }
 
   #start() {
     if (this.#running || this.#failed) return;
     this.#running = this.#run()
-      .catch((error) => {
-        this.#failed = error;
-        this.#onError(error);
-      })
+      .catch((error) => this.#fail(error))
       .finally(() => {
         this.#running = null;
       });
+  }
+  #fail(error: unknown) {
+    if (this.#failed) return;
+    this.#failed = error;
+    this.#onError(error);
   }
 
   async #run() {

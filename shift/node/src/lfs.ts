@@ -7,7 +7,7 @@ import { Readable, Transform, type TransformCallback } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import { authorization, type GitCredential } from "./git.ts";
-import type { Pointer } from "./pointer.ts";
+import { INCOMING, OBJECTS, type Pointer } from "./pointer.ts";
 import { killGroup } from "./proc.ts";
 
 export const objectPath = (oid: string) => `${oid.slice(0, 2)}/${oid.slice(2, 4)}/${oid}`;
@@ -76,8 +76,8 @@ export class LfsHost {
   }
   /** Credentials live for minutes, large downloads may take longer. */
   async #auth(): Promise<Record<string, string>> {
-    if (!this.#known || Date.now() - this.#known.at > 120_000)
-      this.#known = { value: await this.#credential(), at: Date.now() };
+    if (!this.#known || performance.now() - this.#known.at > 120_000)
+      this.#known = { value: await this.#credential(), at: performance.now() };
     const { value } = this.#known;
     return value ? { authorization: authorization(value) } : {};
   }
@@ -114,7 +114,7 @@ export class LfsHost {
     throw new NoLfs(`The host offers no Git LFS for this repository (${status}).`);
   }
 
-  async download(object: Pointer, from: Action, to: string): Promise<void> {
+  async download(object: Pointer, from: Action, to: string, part: string): Promise<void> {
     const res = await fetch(from.href, {
       headers: await this.#headers(from),
       signal: AbortSignal.any([this.#signal, AbortSignal.timeout(60 * 60_000)]),
@@ -123,8 +123,7 @@ export class LfsHost {
       await res.body?.cancel();
       throw new Error(`The host's storage answered ${res.status}.`);
     }
-    await mkdir(dirname(to), { recursive: true, mode: 0o700 });
-    const part = `${to}.${randomUUID()}`;
+    for (const path of [to, part]) await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     try {
       await pipeline(
         Readable.fromWeb(res.body as import("node:stream/web").ReadableStream),
@@ -191,12 +190,13 @@ const batches = <T>(items: T[]): T[][] =>
 const megabytes = (objects: Pointer[]) =>
   Math.ceil(objects.reduce((sum, { size }) => sum + size, 0) / 1e6);
 
-/** Brings objects into `folder`, which later attempts use again. Returns what is there and why the rest is not. */
+/** Brings objects into `mirror`, where later attempts use them again. Returns what is there and why the rest is not. */
 export async function fetchObjects(
   host: LfsHost,
   wanted: Pointer[],
-  folder: string,
+  mirror: string,
 ): Promise<{ there: Pointer[]; problem: string | null }> {
+  const folder = join(mirror, OBJECTS);
   const there: Pointer[] = [];
   const missing: Pointer[] = [];
   for (const object of wanted) {
@@ -219,7 +219,12 @@ export async function fetchObjects(
         return;
       }
       try {
-        await host.download(object, actions.download, join(folder, objectPath(object.oid)));
+        await host.download(
+          object,
+          actions.download,
+          join(folder, objectPath(object.oid)),
+          join(mirror, INCOMING, randomUUID()),
+        );
         there.push(object);
       } catch (error) {
         // One bad file is no reason to go without the others.

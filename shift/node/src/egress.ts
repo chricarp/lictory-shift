@@ -1,8 +1,10 @@
 import { lookup } from "node:dns/promises";
+import { request as secureRequest } from "node:https";
 import {
   createServer,
   request,
   type IncomingMessage,
+  type RequestOptions,
   type Server,
   type ServerResponse,
 } from "node:http";
@@ -44,6 +46,10 @@ const never = list(
   "168.63.129.16/32",
   "100.100.100.200/32",
   "fd00:ec2::/32",
+  // Oracle, Scaleway and Google.
+  "fd00:c1::/32",
+  "fd00:42::/32",
+  "fd20:ce::/32",
   // They carry an IPv4 address of anyone's choice.
   "2001::/32",
   "2002::/16",
@@ -65,9 +71,13 @@ export function reach(address: string): "internet" | "own" | "never" {
   if (!isIP(value) || never.check(value, family)) return "never";
   if (own.check(value, family)) return "own";
   if (family === "ipv6" && !internet6.check(value, family)) return "never";
-  // This machine's own services, which its firewall may show to nobody but itself.
-  for (const local of Object.values(networkInterfaces()).flat())
-    if (local && plain(local.address) === value) return "own";
+  // This machine's own services and its neighbours, which a firewall may show to nobody else.
+  for (const local of Object.values(networkInterfaces()).flat()) {
+    if (!local?.cidr || (local.family === "IPv6" ? "ipv6" : "ipv4") !== family) continue;
+    const near = new BlockList();
+    near.addSubnet(local.address, Number(local.cidr.split("/")[1]), family);
+    if (near.check(value, family)) return "own";
+  }
   return "internet";
 }
 
@@ -84,6 +94,7 @@ export type EgressRules = {
 };
 
 type Target = { host: string; port: number };
+type Address = { address: string; family: number };
 /** The proxy this machine itself needs, from its environment. */
 function upstream({ host }: Target, secure: boolean): URL | null {
   const env = (name: string) => process.env[name.toLowerCase()] ?? process.env[name];
@@ -103,7 +114,22 @@ const basic = (proxy: URL) =>
         "proxy-authorization": `Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString("base64")}`,
       }
     : {};
+/** Asks a proxy, as `http://` or `https://` in its address says. */
+const ask = (proxy: URL, options: RequestOptions) => {
+  const secure = proxy.protocol === "https:";
+  return (secure ? secureRequest : request)({
+    host: proxy.hostname.replace(/^\[|\]$/g, ""),
+    port: proxy.port || (secure ? 443 : 80),
+    agent: false,
+    ...options,
+  });
+};
 const CONNECT_MS = 30_000;
+/**
+ * Names one job looks up at the same time. Node does it on threads that all jobs and the node itself
+ * share, and a name server of the agent's own can keep each busy for half a minute.
+ */
+const LOOKUPS = 2;
 
 /**
  * One attempt's way to the network: an HTTP proxy in the supervisor. The sandbox has no other, not even
@@ -116,6 +142,9 @@ export class Egress {
   readonly #refused: (target: string, why: string) => void;
   readonly #told = new Set<string>();
   readonly #open = new Set<Duplex>();
+  readonly #looking = new Map<string, Promise<Address[]>>();
+  readonly #queue: (() => void)[] = [];
+  #free = LOOKUPS;
 
   constructor(rules: EgressRules, refused: (target: string, why: string) => void) {
     this.#rules = rules;
@@ -152,6 +181,7 @@ export class Egress {
     this.#server.emit("connection", stream);
   }
   close(): void {
+    this.#queue.length = 0;
     for (const stream of this.#open) stream.destroy();
   }
 
@@ -170,25 +200,46 @@ export class Egress {
     throw new Refused(`Lictory Shift refused ${name}. ${why}`);
   }
 
+  #lookup(host: string): Promise<Address[]> {
+    const same = this.#looking.get(host);
+    if (same) return same;
+    const turn = this.#free
+      ? Promise.resolve(void this.#free--)
+      : new Promise<void>((resolve) => this.#queue.push(resolve));
+    const found = turn
+      .then(() => lookup(host, { all: true }))
+      .finally(() => {
+        this.#looking.delete(host);
+        const next = this.#queue.shift();
+        if (next) next();
+        else this.#free++;
+      });
+    this.#looking.set(host, found);
+    return found;
+  }
+
+  /** The hub is where this machine finds it: through its proxy, unless it is on loopback. */
+  #upstream(target: Target, secure: boolean): URL | null {
+    return this.#hub.alias && this.#isHub(target) ? null : upstream(target, secure);
+  }
   /** Where to connect: checked addresses only, so a name cannot mean something else a moment later. */
-  async #resolve(target: Target, proxied: boolean): Promise<{ address: string; family: number }[]> {
+  async #resolve(target: Target, proxied: boolean): Promise<Address[]> {
     const { host, port } = target;
     const { mode, allow, project } = this.#rules;
-    if (this.#isHub(target))
-      return isIP(this.#hub.host)
-        ? [{ address: this.#hub.host, family: isIP(this.#hub.host) }]
-        : lookup(this.#hub.host, { all: true });
+    if (this.#isHub(target)) {
+      if (proxied) return [];
+      const family = isIP(this.#hub.host);
+      return family ? [{ address: this.#hub.host, family }] : this.#lookup(this.#hub.host);
+    }
     // Before the name is looked up: a lookup alone can carry something out.
     if (project && !matchHost(project, host, port))
       this.#refuse(target, "It is not among the project's allowed hosts.");
     const named = matchHost(allow, host, port);
     if (mode === "allowlist" && !named)
       this.#refuse(target, "Allow it on the node with SHIFT_NODE_EGRESS_ALLOW.");
-    let found: { address: string; family: number }[];
+    let found: Address[];
     try {
-      found = isIP(host)
-        ? [{ address: host, family: isIP(host) }]
-        : await lookup(host, { all: true });
+      found = isIP(host) ? [{ address: host, family: isIP(host) }] : await this.#lookup(host);
     } catch (error) {
       // Behind a company's proxy only that may know the names of the internet.
       if (proxied) return [];
@@ -209,7 +260,7 @@ export class Egress {
   }
 
   async #dial(target: Target): Promise<Socket> {
-    const proxy = this.#isHub(target) ? null : upstream(target, true);
+    const proxy = this.#upstream(target, true);
     const addresses = await this.#resolve(target, Boolean(proxy));
     if (proxy) return this.#through(proxy, target);
     const socket = connect({
@@ -224,14 +275,11 @@ export class Egress {
   #through(proxy: URL, target: Target): Promise<Socket> {
     const name = `${isIP(target.host) === 6 ? `[${target.host}]` : target.host}:${target.port}`;
     return new Promise((resolve, reject) => {
-      request({
-        host: proxy.hostname.replace(/^\[|\]$/g, ""),
-        port: proxy.port || 80,
+      ask(proxy, {
         method: "CONNECT",
         path: name,
         headers: { host: name, ...basic(proxy) },
         timeout: CONNECT_MS,
-        agent: false,
       })
         .once("connect", (res, socket, head) => {
           if (res.statusCode !== 200) {
@@ -279,7 +327,7 @@ export class Egress {
       const target = url && url.protocol === "http:" && parse(url.href, url.port || "80");
       if (!target) throw new Error("Send a whole http:// address, or CONNECT.");
       const hub = this.#isHub(target);
-      const proxy = hub ? null : upstream(target, false);
+      const proxy = this.#upstream(target, false);
       const addresses = await this.#resolve(target, Boolean(proxy));
       const headers = { ...req.headers };
       const named = String(headers.connection ?? "").split(",");
@@ -295,19 +343,17 @@ export class Egress {
       ])
         delete headers[name.trim().toLowerCase()];
       headers.host = hub ? new URL(this.#rules.hub).host : url.host;
-      const out = request({
-        ...(proxy
-          ? { host: proxy.hostname, port: proxy.port || 80, path: url.href }
-          : {
-              host: target.host,
-              port: target.port,
-              path: url.pathname + url.search,
-              lookup: pinned(addresses),
-            }),
-        method: req.method!,
-        headers: { ...headers, ...(proxy && basic(proxy)) },
-        agent: false,
-      });
+      const asked = { method: req.method!, headers: { ...headers, ...(proxy && basic(proxy)) } };
+      const out = proxy
+        ? ask(proxy, { ...asked, path: url.href })
+        : request({
+            ...asked,
+            host: target.host,
+            port: target.port,
+            path: url.pathname + url.search,
+            lookup: pinned(addresses),
+            agent: false,
+          });
       out.setTimeout(CONNECT_MS, () => {
         if (out.socket?.connecting) out.destroy(new Error("No answer."));
       });
@@ -336,7 +382,7 @@ function parse(url: string, port: string | undefined): Target | null {
 }
 /** Answers a connection's own lookup with what was checked. */
 const pinned =
-  (addresses: { address: string; family: number }[]): LookupFunction =>
+  (addresses: Address[]): LookupFunction =>
   (_, options, done) =>
     options.all ? done(null, addresses) : done(null, addresses[0]!.address, addresses[0]!.family);
 function withoutHops(raw: string[]): string[] {

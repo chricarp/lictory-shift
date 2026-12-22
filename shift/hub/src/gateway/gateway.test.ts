@@ -195,7 +195,7 @@ describe("a key", () => {
     } as Parameters<typeof finished>[3]);
     expect((await call(at.key, "anthropic-messages")).status).toBe(401);
     // What the harness says it used is what the gateway already counted.
-    expect((await recordsOf(hub, at.jobId)).map((r) => r.source)).toEqual(["gateway"]);
+    expect((await recorded(at.jobId, 1)).map((r) => r.source)).toEqual(["gateway"]);
   });
   test("stops with the lease, also while the call waits for its first byte", async () => {
     const before = gatewayTimes.checkMs;

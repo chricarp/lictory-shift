@@ -18,17 +18,21 @@ test("one folder holds one node, and a killed node's lock holds nobody back", as
   await expect(new State(dir).open()).rejects.toThrow(String(other.pid));
   other.kill("SIGKILL");
   await once(other, "exit");
-  await new State(dir).open();
+  const owner = new State(dir);
+  await owner.open();
+  await owner.close();
   // Its number may belong to another program by now.
   writeFileSync(lock, JSON.stringify({ pid: 1, start: "long ago" }));
-  await new State(dir).open();
+  await owner.open();
   expect(JSON.parse(readFileSync(lock, "utf8")).pid).toBe(process.pid);
+  await owner.close();
 });
 
 test("the node's credential is readable by its user only, and leases survive a restart", async () => {
   const dir = folder();
   const state = new State(dir);
   await state.open();
+  onTestFinished(() => state.close());
   await state.saveIdentity({ url: "http://hub", nodeId: "n", credential: "c" });
   expect(statSync(join(dir, "node.json")).mode & 0o777).toBe(0o600);
   await state.saveLease({ attemptId: "a", leaseToken: "t" });
@@ -36,4 +40,18 @@ test("the node's credential is readable by its user only, and leases survive a r
   await state.dropLease("a");
   writeFileSync(join(dir, "leases", "torn.json"), '{"attem');
   expect(await new State(dir).leases()).toEqual([{ attemptId: "b", leaseToken: "t" }]);
+});
+
+test("only one supervisor takes over after a crash during lock creation", async () => {
+  const dir = folder();
+  writeFileSync(join(dir, "node.pid"), "");
+  const contenders = [new State(dir), new State(dir)];
+  const results = await Promise.allSettled(contenders.map((s) => s.open()));
+  try {
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    await expect(new State(dir).open()).rejects.toThrow();
+  } finally {
+    for (const [i, result] of results.entries())
+      if (result.status === "fulfilled") await contenders[i]!.close();
+  }
 });

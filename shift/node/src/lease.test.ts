@@ -21,3 +21,16 @@ test("a late answer to an old request does not shorten it", async () => {
   expect(lease.signal.aborted).toBe(false);
   lease.close();
 });
+
+test("a delayed timer cannot let a heartbeat revive an expired lease", () => {
+  const lease = new Lease(performance.now(), 10);
+  // A suspended process runs no timers.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+  lease.renew(performance.now(), 1000);
+  expect(lease.signal.reason).toBeInstanceOf(LeaseLost);
+});
+
+test("a claim already past its lease starts fenced", () => {
+  const lease = new Lease(performance.now() - 2000, 1000);
+  expect(lease.signal.reason).toBeInstanceOf(LeaseLost);
+});

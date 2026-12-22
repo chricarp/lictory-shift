@@ -1,12 +1,13 @@
-import { existsSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { Attempt } from "./attempt.ts";
 import { readConfig } from "./config.ts";
 import { Mirrors } from "./git.ts";
 import { HubError, type AttemptHub } from "./hub.ts";
 import { Lease } from "./lease.ts";
+import { reason } from "./log.ts";
 import { processHost } from "./sandbox/process.ts";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
 import { folder, repository } from "./test/host.ts";
@@ -54,7 +55,9 @@ function attempt(over: {
       leaseToken: "lease-token",
       generation: 1,
       inputCursor: 0,
-      deadline: new Date(Date.now() + (over.deadlineMs ?? 60_000)).toISOString(),
+      // A clock that is wrong by days says nothing about the time a job has.
+      deadline: new Date(0).toISOString(),
+      maxSeconds: (over.deadlineMs ?? 60_000) / 1000,
       job: {
         id: "job1",
         name: "PAY-1",
@@ -146,4 +149,53 @@ test("a sandbox that opens after the attempt is over is removed too", async () =
   await over;
   expect(a.ends).toEqual([["release", "The node is shutting down."]]);
   expect(existsSync(a.sandbox)).toBe(false);
+});
+
+test("an attempt lost before startup opens no sandbox", async () => {
+  let opened = false;
+  const a = attempt({
+    host: (host) => ({
+      ...host,
+      async open(id) {
+        opened = true;
+        return host.open(id);
+      },
+    }),
+  });
+  a.lease.lose();
+  await a.running.run();
+  expect(opened).toBe(false);
+  expect(a.ends).toEqual([]);
+});
+
+test("a sandbox that could not be removed is not forgotten, and an attempt's secrets are", async () => {
+  const token = "lease-token";
+  const a = attempt({
+    host: (host) => ({
+      ...host,
+      open: async (id) => ({
+        ...(await host.open(id)),
+        destroy: () => Promise.reject(new Error("Docker is away.")),
+      }),
+    }),
+  });
+  expect(reason(token)).not.toContain(token);
+  await a.running.run();
+  expect(a.running.clean).toBe(false);
+  expect(a.running.worked).toBe(false);
+  expect(reason(token)).toContain(token);
+});
+
+test("the disk an attempt takes is counted, and what hides from it counts most", async () => {
+  const a = attempt({ setup: "sleep 120" });
+  const over = a.running.run();
+  await vi.waitUntil(() => a.said.some((e) => e.type === "command"), { timeout: 10_000 });
+  const before = await a.running.diskUse();
+  writeFileSync(join(a.sandbox, "workspace/big"), Buffer.alloc(5_000_000, 1));
+  expect(await a.running.diskUse()).toBeGreaterThan(before + 4000);
+  mkdirSync(join(a.sandbox, "home/hidden"), { mode: 0 });
+  expect(await a.running.diskUse()).toBe(Number.MAX_VALUE);
+  chmodSync(join(a.sandbox, "home/hidden"), 0o700);
+  a.running.release("Done.");
+  await over;
 });

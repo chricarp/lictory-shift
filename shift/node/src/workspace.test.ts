@@ -246,3 +246,14 @@ test("a job without its repository in place fails for good, a host that is away 
   expect(away).toBeInstanceOf(Error);
   expect(away).not.toBeInstanceOf(JobError);
 });
+
+test("a job's branch made the default during work is left alone", async () => {
+  const repo = repository();
+  const old = repo.commit(BRANCH, "existing.txt", "a");
+  const a = await attempt(repo);
+  await a.workspace.prepare(signal);
+  a.write("new.txt", "b");
+  git(repo.bare, "symbolic-ref", "HEAD", `refs/heads/${BRANCH}`);
+  await expect(a.publish()).rejects.toThrow(JobError);
+  expect(repo.has(`refs/heads/${BRANCH}`)).toBe(old);
+});

@@ -1,4 +1,5 @@
-import { request, type ClientRequest, type IncomingMessage } from "node:http";
+import { globalAgent, request, type ClientRequest, type IncomingMessage } from "node:http";
+import { globalAgent as secureAgent } from "node:https";
 import { WebSocket } from "ws";
 import { z } from "zod";
 import { NODE_API, tunnelFrames as f, tunnelOpen } from "@lictory/shift-contracts/node-protocol";
@@ -48,7 +49,10 @@ function connect(
   find: (id: string) => Attempt | null,
   signal: AbortSignal,
 ) {
-  const socket = new WebSocket(new URL(NODE_API + "/tunnel", url), {
+  const address = new URL(NODE_API + "/tunnel", url);
+  const socket = new WebSocket(address, {
+    // Node's own agent goes through this machine's proxy. Alone, the library would not.
+    agent: address.protocol === "https:" ? secureAgent : globalAgent,
     headers: { authorization: "Bearer " + credential },
     perMessageDeflate: false,
     handshakeTimeout: 10000,

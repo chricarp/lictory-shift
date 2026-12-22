@@ -1,3 +1,9 @@
+import {
+  eventsRequest,
+  finishRequest,
+  heartbeatRequest,
+  releaseRequest,
+} from "@lictory/shift-contracts/node-protocol";
 import { eq, sql } from "drizzle-orm";
 import { beforeEach, expect, test } from "vitest";
 import { attempt, job, project } from "../db/schema.ts";
@@ -228,4 +234,55 @@ test("a heartbeat queued on a locked attempt cannot revive it after expiry", asy
     await tx.execute(sql`select pg_sleep(0.6)`);
   });
   expect((await pending).attempts[0]!.held).toBe(false);
+});
+
+test("text the database cannot hold costs neither the node nor the job", async () => {
+  const odd = "a\0b\ud83d";
+  const beat = heartbeatRequest.parse({
+    machine: shop.node.machine,
+    attempts: [],
+    lastError: { message: odd, at: new Date().toISOString() },
+  });
+  await heartbeat(hub, shop.node, beat);
+  const a = await run();
+  const lease = { leaseToken: a.leaseToken };
+  const at = new Date().toISOString();
+  const said = { seq: 1, type: "tool", at, data: { itemId: "1", name: odd, status: "running" } };
+  await appendEvents(
+    hub,
+    shop.node,
+    a.attemptId,
+    eventsRequest.parse({ ...lease, events: [said] }),
+  );
+  await finished(
+    hub,
+    shop.node,
+    a.attemptId,
+    finishRequest.parse({
+      ...lease,
+      outcome: "failed",
+      summary: odd,
+      error: odd,
+      pushed: null,
+      lastSeq: 1,
+      usage: null,
+    }),
+  );
+  const b = await run();
+  await released(
+    hub,
+    shop.node,
+    b.attemptId,
+    releaseRequest.parse({ leaseToken: b.leaseToken, reason: odd, lastSeq: 0 }),
+  );
+});
+
+test("a job at its time limit still has a moment to save its work", async () => {
+  const a = await run();
+  await hub.db
+    .update(attempt)
+    .set({ deadline: sql`clock_timestamp() - interval '20 seconds'` })
+    .where(eq(attempt.id, a.attemptId));
+  const beat = { machine: shop.node.machine, attempts: [a], lastError: null };
+  expect((await heartbeat(hub, shop.node, beat)).attempts[0]!.held).toBe(true);
 });

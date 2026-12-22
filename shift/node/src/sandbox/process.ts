@@ -54,6 +54,11 @@ export function processHost(input: { dir: string; nodeId: string; engine: string
     ...marks(nodeId, attemptId),
   });
 
+  async function remove(attemptId: string) {
+    await endMarked(`SHIFT_ATTEMPT=${attemptId}`);
+    await rm(join(dir, attemptId), { recursive: true, force: true, maxRetries: 5 });
+  }
+
   async function open(attemptId: string): Promise<Sandbox> {
     const root = join(dir, attemptId);
     const paths = pathsIn(root);
@@ -93,8 +98,7 @@ export function processHost(input: { dir: string; nodeId: string; engine: string
       stop: () => leash.stop(),
       async destroy() {
         await leash.drop();
-        await endMarked(`SHIFT_ATTEMPT=${attemptId}`);
-        await rm(root, { recursive: true, force: true, maxRetries: 5 });
+        await remove(attemptId);
       },
     };
   }
@@ -110,6 +114,7 @@ export function processHost(input: { dir: string; nodeId: string; engine: string
         throw new Error(`No T3 Code server at ${input.engine}. Set SHIFT_ENGINE to its bin.mjs.`);
     },
     open,
+    remove,
     probe: (argv) => run(argv, { env: plainEnvironment(), timeoutMs: 30_000 }),
     async sweep() {
       const ended = await endMarked(`SHIFT_NODE_ID=${nodeId}`);

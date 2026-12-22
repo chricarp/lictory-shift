@@ -47,15 +47,31 @@ plain() {
   esac
 }
 state_of() { [ -e "$HOME_DIR/state/node.json" ]; }
+dock() { DOCKER_HOST="unix://$socket" docker "$@"; }
+
+# What a node that was killed left in Docker. Its name comes from a file the service can write, so only
+# letters count, and only what carries it as a node's label goes.
+clear_docker() {
+  [ -f "$HOME_DIR/state/node.json" ] && [ -n "$socket" ] && command -v docker >/dev/null 2>&1 || return 0
+  node=$(timeout 5 sed -n 's/.*"nodeId":"\([A-Za-z0-9_-]\{1,64\}\)".*/\1/p' "$HOME_DIR/state/node.json") || return 0
+  [ -n "$node" ] || return 0
+  label=label=sh.lictory.shift.node=$node
+  for id in $(dock ps --all --quiet --filter "$label"); do dock rm --force --volumes "$id"; done >/dev/null
+  for id in $(dock volume ls --quiet --filter "$label"); do dock volume rm "$id"; done >/dev/null
+  for id in $(dock network ls --quiet --filter "$label"); do dock network rm "$id"; done >/dev/null
+}
 
 uninstall() {
   [ -e "$UNIT_FILE" ] || [ -d "$HOME_DIR" ] || fail "There is no node on this machine."
+  socket=
   if [ -e "$UNIT_FILE" ]; then
+    socket=$(sed -n 's/^Environment=.* DOCKER_HOST=unix:\/\/\([^ ]*\) .*/\1/p' "$UNIT_FILE")
     say "Saving running jobs and giving them back. This may take up to three minutes."
     systemctl disable --now "$UNIT" 2>/dev/null || true
     rm -f "$UNIT_FILE"
     systemctl daemon-reload
   fi
+  clear_docker || say "Docker did not answer. Volumes labelled sh.lictory.shift.node may be left in it."
   rm -rf "$HOME_DIR" "$CONFIG_DIR" "$PROGRAM_DIR"
   # Only the user this script made.
   if [ "$(getent passwd "$SERVICE_USER" | cut -d: -f6)" = "$HOME_DIR" ]; then userdel "$SERVICE_USER"; fi
@@ -93,6 +109,8 @@ main() {
   # A second start without the token on its command line. Under sudo, sudo's own line stays until the end.
   if [ -n "$token" ]; then
     scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    trap 'exit 130' INT TERM
     (umask 077; printf %s "$token" > "$scratch/token")
     curl -fsSL "$HUB/install.sh" -o "$scratch/install.sh" || fail "The hub does not answer: $HUB"
     set -- --token-file "$scratch/token"
@@ -107,7 +125,7 @@ main() {
   trap 'rm -rf "$work" "${SHIFT_INSTALL_SCRATCH:-$work}"; [ -z "$container" ] || dock rm -f "$container" >/dev/null 2>&1 || true' EXIT
   trap 'exit 130' INT TERM
 
-  for tool in curl git tar gzip sha256sum; do need "$tool"; done
+  for tool in curl git tar gzip sha256sum setpriv flock; do need "$tool"; done
   command -v docker >/dev/null 2>&1 || fail "Docker is missing. Install it first: https://docs.docker.com/engine/install/"
 
   # Who runs the node, and which Docker it uses.
@@ -120,8 +138,13 @@ main() {
     [ "$uid" != 0 ] || fail "Root's Docker is not rootless. Name an unprivileged user."
     socket=/run/user/$uid/docker.sock
     loginctl enable-linger "$user"
+    # Its services start a moment after they are allowed to stay.
+    i=0
+    until [ -S "$socket" ] || [ $i -ge 20 ]; do i=$((i + 1)); sleep 0.5; done
     [ -S "$socket" ] || fail "$user has no rootless Docker at $socket. Set it up: https://docs.docker.com/engine/security/rootless/"
     group=$(id -gn "$user")
+    # By number: systemd would read some names of a company's directory as something else.
+    runs_as=$uid runs_in=$(id -g "$user")
     protect_home=read-only
     after="user@$uid.service"
     access=
@@ -131,11 +154,11 @@ main() {
     [ -S "$socket" ] || fail "Docker does not run: there is no $socket. Start it: systemctl start docker"
     docker_group=$(stat -Lc %G "$socket")
     [ "$docker_group" != root ] || fail "Only root can use this Docker. Create the group docker, restart Docker and run this again."
+    runs_as=$user runs_in=$user
     protect_home=yes
     after=docker.service
     access="SupplementaryGroups=$docker_group"
   fi
-  dock() { DOCKER_HOST="unix://$socket" docker "$@"; }
   dock version >/dev/null 2>&1 || fail "Docker does not answer at $socket."
 
   # The token, unless this machine is a node already.
@@ -172,11 +195,14 @@ main() {
   [ -n "${group:-}" ] || group=$(id -gn "$user")
   install -d -m 0750 -o root -g "$group" "$CONFIG_DIR"
   install -d -m 0755 "$PROGRAM_DIR"
-  install -d -m 0700 -o "$user" -g "$group" "$HOME_DIR" "$HOME_DIR/versions" "$HOME_DIR/state"
+  if [ -e "$HOME_DIR" ] && [ "$(stat -c %u "$HOME_DIR")" != "$(id -u "$user")" ]; then
+    fail "The node on this machine runs as another user. Remove it first: … | sudo sh -s -- --uninstall"
+  fi
+  install -d -m 0700 -o "$user" -g "$group" "$HOME_DIR"
 
   # What the service can write, root only writes as the service's user: a link there must not lead root astray.
   as() { setpriv --reuid "$(id -u "$user")" --regid "$(id -g "$user")" --clear-groups --no-new-privs env -i PATH="$PATH" "$@"; }
-  need setpriv
+  as sh -c 'umask 077; mkdir -p "$1/versions" "$1/state"' sh "$HOME_DIR"
   chmod 0755 "$work"
   if [ "$(readlink "$HOME_DIR/current" 2>/dev/null || true)" != "versions/$VERSION" ] || ! as LD_LIBRARY_PATH="$HOME_DIR/current/runtime" "$HOME_DIR/current/runtime/node" --version >/dev/null 2>&1; then
     mkdir "$work/new" "$work/new/runtime"
@@ -224,14 +250,19 @@ Wants=network-online.target $after
 StartLimitIntervalSec=0
 
 [Service]
-User=$user
-Group=$group
+User=$runs_as
+Group=$runs_in
 $access
 Environment=HOME=$HOME_DIR DOCKER_HOST=unix://$socket SHIFT_NODE_INSTALL=$HOME_DIR SHIFT_NODE_DIR=$HOME_DIR/state SHIFT_NODE_TOKEN_FILE=$HOME_DIR/join-token
 EnvironmentFile=$CONFIG_DIR/node.env
 ExecStart=$PROGRAM_DIR/launch.sh
 Restart=always
 RestartSec=5
+# Older versions of systemd do not know these two and go on every five seconds.
+RestartSteps=5
+RestartMaxDelaySec=60
+# When memory runs out, the jobs go first.
+OOMScoreAdjust=-500
 # Stopping saves every running job and gives it back. Only the node hears the signal: it still needs its Docker clients.
 KillMode=mixed
 TimeoutStopSec=180
@@ -257,6 +288,7 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
 
 [Install]
 WantedBy=multi-user.target
@@ -284,4 +316,5 @@ UNIT
     say "on this machine, or give the node a user with rootless Docker: --rootless-user <user>"
   fi
 }
-main "$@"
+# In brackets, so a download that broke off here runs nothing.
+{ main "$@"; }

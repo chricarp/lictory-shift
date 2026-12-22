@@ -69,8 +69,8 @@ export class Installation {
       );
     }, UP_MS).unref();
   }
-  /** The hub took this version's heartbeat: it stays. */
-  async works(): Promise<void> {
+  /** The hub took this version's heartbeat: it stays. What only older versions needed goes. */
+  async works(host: SandboxHost): Promise<void> {
     if ((await this.#read("pending")) === release.version) {
       this.failed = null;
       await rm(join(this.#dir, "failed"), { force: true });
@@ -80,9 +80,18 @@ export class Installation {
     const kept = new Set<string>();
     for (const name of ["current", "previous"])
       kept.add(await readlink(join(this.#dir, name)).catch(() => ""));
-    for (const name of await readdir(join(this.#dir, "versions")))
-      if (!kept.has(`versions/${name}`))
-        await rm(join(this.#dir, "versions", name), { recursive: true, force: true });
+    const imageOf = async (version: string) =>
+      this.#read(`${version}/release.json`)
+        .then((text) => shape.parse(JSON.parse(text!)).image)
+        .catch(() => null);
+    const images = new Set([this.#image, ...(await Promise.all([...kept].map(imageOf)))]);
+    for (const name of await readdir(join(this.#dir, "versions"))) {
+      const old = `versions/${name}`;
+      if (kept.has(old)) continue;
+      const image = await imageOf(old);
+      if (image && !images.has(image)) await host.discard?.(image).catch(() => {});
+      await rm(join(this.#dir, old), { recursive: true, force: true });
+    }
   }
   get takesUpdates(): boolean {
     return this.#enabled && Date.now() >= this.#notBefore;

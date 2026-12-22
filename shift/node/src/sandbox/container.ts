@@ -77,6 +77,10 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
     `--cpus=${config.SHIFT_NODE_CPUS}`,
     "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777",
     "--log-driver=none",
+    // The machine's own handler would keep a crashed agent's memory, keys included.
+    "--ulimit=core=0",
+    // When the machine runs out of memory, jobs go before what else runs on it.
+    "--oom-score-adj=500",
   ];
 
   /**
@@ -253,7 +257,8 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
           ...labels(id),
           `--network=${network}`,
           config.SHIFT_NODE_IMAGE,
-          "true",
+          "id",
+          "-u",
         ],
         { env, timeoutMs: 120_000 },
       ).finally(() => clear(ofAttempt(id)));
@@ -261,12 +266,20 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
         throw new Error(
           `A job's container does not start here: ${held.stderr.trim().slice(0, 600)}`,
         );
+      if (held.stdout.trim() === "0")
+        throw new Error(
+          `Jobs would run as root in ${config.SHIFT_NODE_IMAGE}. End its Dockerfile with USER shift.`,
+        );
     },
     open: (attemptId, egress = null) =>
       make(attemptId, egress).catch(async (error) => {
         await clear(ofAttempt(attemptId)).catch(() => {});
         throw error;
       }),
+    // Without force it fails for an image in use, which is right.
+    discard: async (image) =>
+      void (await run([runtime, "image", "rm", image], { env, timeoutMs: 120_000 })),
+    remove: async (attemptId) => void (await clear(ofAttempt(attemptId))),
     probe: (argv) =>
       run(
         [

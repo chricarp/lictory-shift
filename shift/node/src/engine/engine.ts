@@ -179,7 +179,8 @@ export class Engine {
       { cwd: paths.home, timeoutMs: 60_000, signal },
     );
     this.#token = issued.stdout.trim();
-    if (issued.code !== 0 || !this.#token) throw new Error("The engine did not issue a session.");
+    if (issued.code !== 0 || !this.#token)
+      throw new Error(`The engine did not issue a session. ${said(issued.stderr)}`.trim());
     this.#redact.add(this.#token);
 
     await this.#connect();
@@ -207,10 +208,10 @@ export class Engine {
   }
 
   async #ready(signal: AbortSignal) {
-    const until = Date.now() + READY_MS;
+    const until = performance.now() + READY_MS;
     let exit: Exit | null = null;
     void this.#sandbox.ended.then((e) => (exit = e));
-    while (Date.now() < until) {
+    while (performance.now() < until) {
       signal.throwIfAborted();
       if (exit) throw ended(exit, this.#sandbox.output());
       const up = await fetch(`${this.#url}/.well-known/t3/environment`, {
@@ -230,7 +231,10 @@ export class Engine {
   async #connect() {
     const client = new EngineClient(this.#url, this.#token);
     await client.connect();
-    client.onClose = () => void this.#reconnect();
+    client.onClose = (broken) => {
+      if (!broken) void this.#reconnect();
+      else if (!this.#stopped) this.onLost(broken);
+    };
     this.#client = client;
   }
   #follow() {
@@ -270,11 +274,11 @@ export class Engine {
       return;
     }
     if (this.#idle) return;
-    this.#idleSince ||= Date.now();
+    this.#idleSince ||= performance.now();
     // An interrupted agent's leftovers wake nobody up.
     const waits = background && lastRun.status === "completed" ? BACKGROUND_MS : SETTLE_MS;
     const until = Math.max(this.#idleSince + waits, this.#expecting?.until ?? 0);
-    this.#timer = setTimeout(() => void this.#settle(), Math.max(0, until - Date.now()));
+    this.#timer = setTimeout(() => void this.#settle(), Math.max(0, until - performance.now()));
   }
   async #settle() {
     await this.#transcript.written();
@@ -311,7 +315,8 @@ export class Engine {
   /** Reaches a working agent in its turn when the harness can, and starts the next turn otherwise. */
   async message(text: string): Promise<void> {
     const { activeRun, lastRun } = this.#transcript;
-    if (!activeRun) this.#expecting = { after: lastRun?.ordinal ?? 0, until: Date.now() + 15_000 };
+    if (!activeRun)
+      this.#expecting = { after: lastRun?.ordinal ?? 0, until: performance.now() + 15_000 };
     await this.#command({
       type: "message.dispatch",
       commandId: randomUUID(),

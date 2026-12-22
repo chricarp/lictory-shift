@@ -53,6 +53,12 @@ export class Attempt {
   #closing = false;
   #wake: () => void = () => {};
   #problem: string | null = null;
+  #worked = false;
+  #unfit = false;
+  #clean = true;
+  /** What makes the redactors forget this attempt's secrets, its git credentials apart. */
+  readonly #forget: (() => void)[] = [];
+  readonly #credentials: (() => void)[] = [];
 
   constructor(input: AttemptInput) {
     this.#in = input;
@@ -62,7 +68,7 @@ export class Attempt {
     this.lease = input.lease;
     const known = [leaseToken, profile.gateway?.key, ...Object.values(profile.environment)];
     this.#redact.add(...known);
-    secrets.add(...known);
+    this.#forget.push(secrets.add(...known));
     this.#outbox = new Outbox(
       (body) => input.hub.events(body),
       this.#redact,
@@ -77,6 +83,32 @@ export class Attempt {
   /** What went wrong on this machine, for the fleet page. */
   get problem(): string | null {
     return this.#problem;
+  }
+
+  /** Whether the agent ran here at all. */
+  get worked(): boolean {
+    return this.#worked;
+  }
+  /** It ended where only the machine is to blame, not the job's repository or its setup. */
+  get unfit(): boolean {
+    return this.#unfit && this.#problem !== null;
+  }
+  /** False: something of its sandbox may still be here. */
+  get clean(): boolean {
+    return this.#clean;
+  }
+  /** Kilobytes of disk its files take. What cannot be counted counts as more than all else. */
+  async diskUse(): Promise<number> {
+    const sandbox = await this.#sandbox?.catch(() => null);
+    if (!sandbox) return 0;
+    const { paths } = sandbox;
+    const counted = await sandbox
+      .run(["du", "-sk", paths.root], { cwd: paths.root, timeoutMs: 30_000 })
+      .catch(() => null);
+    // Files that vanish meanwhile are no reason to suspect anyone.
+    if (!counted || counted.code === 124 || /permission denied/i.test(counted.stderr))
+      return Number.MAX_VALUE;
+    return Number.parseInt(counted.stdout) || 0;
   }
 
   /** Gives the job back after saving its work. */
@@ -109,13 +141,14 @@ export class Attempt {
           error: "The job reached its time limit. Its work is saved; retry to continue.",
         }),
       // Longer waits overflow the timer.
-      Math.min(2 ** 31 - 1, Math.max(0, Date.parse(assignment.deadline) - Date.now())),
+      Math.min(2 ** 31 - 1, assignment.maxSeconds * 1000),
     );
     const every = setInterval(
       () => void this.#save(),
       this.#in.config.SHIFT_NODE_CHECKPOINT_SECONDS * 1000,
     );
     const fenced = () => this.#end({ kind: "release", reason: "Lost." });
+    if (lease.signal.aborted) fenced();
     lease.signal.addEventListener("abort", fenced, { once: true });
     try {
       await mirrors.use(
@@ -138,20 +171,26 @@ export class Attempt {
           info(lease.signal.aborted ? "Stopped, lease lost" : "Ended", { ...at, ...verdict });
           const sandbox = await this.#sandbox?.catch(() => null);
           this.#egress?.close();
-          await sandbox?.destroy().catch((error) => {
-            this.#problem = reason(error);
-            warn("Could not remove the sandbox", { ...at, error: reason(error) });
-          });
+          await sandbox?.destroy().then(
+            () => (this.#clean = true),
+            (error) => {
+              this.#problem = reason(error);
+              warn("Could not remove the sandbox", { ...at, error: reason(error) });
+            },
+          );
           await this.#workspace?.forget().catch(() => {});
         },
       );
     } catch (error) {
+      this.#problem = reason(error);
+      this.#unfit = true;
       warn("Attempt failed", { ...at, error: reason(error) });
     } finally {
       clearTimeout(deadline);
       clearInterval(every);
       lease.signal.removeEventListener("abort", fenced);
       lease.close();
+      for (const forget of [...this.#forget, ...this.#credentials]) forget();
     }
   }
 
@@ -159,8 +198,9 @@ export class Attempt {
     const given = await this.#in.hub.gitCredential(purpose);
     if (given) {
       const known = [given.password, authorization(given).slice("Basic ".length)];
-      this.#redact.add(...known);
-      secrets.add(...known);
+      this.#credentials.push(this.#redact.add(...known), secrets.add(...known));
+      // They live for minutes: what is older opens nothing any more.
+      for (const forget of this.#credentials.splice(0, this.#credentials.length - 32)) forget();
     }
     return given;
   };
@@ -170,8 +210,13 @@ export class Attempt {
     const { job, repository } = assignment;
     const signal = AbortSignal.any([lease.signal, this.#over.signal]);
     this.#outbox.add("status", { phase: "preparing" });
-    this.#sandbox = host.open(this.id, this.#wayOut());
+    signal.throwIfAborted();
+    const egress = this.#wayOut();
+    this.#clean = false;
+    this.#unfit = true;
+    this.#sandbox = host.open(this.id, egress);
     const sandbox = await this.#sandbox;
+    this.#unfit = false;
     signal.throwIfAborted();
     const workspace = new Workspace({
       mirror,
@@ -208,7 +253,10 @@ export class Attempt {
     const shared = pick(config.SHIFT_NODE_PASS_ENV);
     // A region or a profile name is no secret; keys and tokens are longer.
     this.#redact.add(...Object.values(shared).filter((v) => v.length >= 16));
+    this.#unfit = true;
     await engine.start(assignment, prompt, shared, signal);
+    this.#unfit = false;
+    this.#worked = true;
     await this.#listen(engine);
   }
 

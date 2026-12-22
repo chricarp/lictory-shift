@@ -1,5 +1,14 @@
-import { mkdir, open, readdir, readFile, rename, rm, statfs } from "node:fs/promises";
-import { execFileSync } from "node:child_process";
+import {
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  statfs,
+  type FileHandle,
+} from "node:fs/promises";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -29,6 +38,18 @@ function startOf(pid: number): string | null {
   }
 }
 
+/** Takes the kernel's lock on an open folder. Two starts that both find a dead node's file cannot both have it. */
+function lockable(fd: number, dir: string): boolean {
+  if (process.platform !== "linux") return true;
+  const { status } = spawnSync("flock", ["-n", "3"], {
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    stdio: ["ignore", "ignore", "ignore", fd],
+  });
+  if (status === null || status > 1)
+    throw new Error(`Cannot lock ${dir}. The node needs flock, from util-linux.`);
+  return status === 0;
+}
+
 /** The node's own folder. Only its user can read it. */
 export class State {
   readonly dir: string;
@@ -37,6 +58,8 @@ export class State {
   readonly #leases: string;
   readonly #identity: string;
   readonly #lock: string;
+  /** Open as long as the node runs: the kernel's lock hangs on it and ends with it, however it ends. */
+  #folder: FileHandle | null = null;
   constructor(dir: string) {
     this.dir = dir;
     this.attempts = join(dir, "attempts");
@@ -62,28 +85,31 @@ export class State {
   async open(): Promise<void> {
     for (const dir of [this.dir, this.attempts, this.mirrors, this.#leases])
       await mkdir(dir, { recursive: true, mode: 0o700 });
-    const text = JSON.stringify({ pid: process.pid, start: startOf(process.pid) });
-    for (let tries = 0; tries < 2; tries++) {
-      try {
-        const file = await open(this.#lock, "wx", 0o600);
-        await file.writeFile(text);
-        await file.close();
-        return;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-      const other = await readFile(this.#lock, "utf8").then(JSON.parse, () => null);
-      const alive = other?.pid && other.pid !== process.pid && startOf(other.pid);
-      if (alive && alive === other.start)
+    const folder = await open(this.dir, "r");
+    try {
+      const other = await readFile(this.#lock, "utf8")
+        .then(JSON.parse)
+        .catch(() => null);
+      const alive = other?.pid && startOf(other.pid);
+      if (!lockable(folder.fd, this.dir) || (alive && alive === other.start))
         throw new Error(
-          `A node already runs on ${this.dir} (process ${other.pid}). Stop it, or set SHIFT_NODE_DIR.`,
+          `A node already runs on ${this.dir}${other?.pid ? ` (process ${other.pid})` : ""}. Stop it, or set SHIFT_NODE_DIR.`,
         );
-      await rm(this.#lock, { force: true });
+      await this.#write(
+        this.#lock,
+        JSON.stringify({ pid: process.pid, start: startOf(process.pid) }),
+      );
+      this.#folder = folder;
+    } catch (error) {
+      await folder.close();
+      throw error;
     }
-    throw new Error(`Cannot lock ${this.dir}.`);
   }
   async close(): Promise<void> {
+    if (!this.#folder) return;
     await rm(this.#lock, { force: true });
+    await this.#folder.close();
+    this.#folder = null;
   }
 
   async identity(): Promise<Identity | null> {

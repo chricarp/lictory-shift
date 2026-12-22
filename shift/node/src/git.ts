@@ -4,7 +4,7 @@ import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { plainEnvironment } from "./environment.ts";
-import { MAX_POINTER, readPointer, type Pointer } from "./pointer.ts";
+import { INCOMING, MAX_POINTER, readPointer, type Pointer } from "./pointer.ts";
 import { killGroup, must, run, type RunOptions, type RunResult } from "./proc.ts";
 
 export type GitCredential = { username: string; password: string } | null;
@@ -15,6 +15,11 @@ export const UNCOMMITTED = "Shift-Checkpoint: uncommitted";
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 export const authorization = (c: NonNullable<GitCredential>) =>
   `Basic ${Buffer.from(`${c.username}:${c.password}`).toString("base64")}`;
+
+/** What one look into a sandbox may bring. Hosts take less in one push. */
+const MAX_TAKE = 4 * 2 ** 30;
+/** Names of new objects to look through, about 800,000. */
+const MAX_NAMES = 32 * 2 ** 20;
 
 export type Remote = { defaultBranch: string | null; refs: Map<string, string> };
 export type Commit = { parents: string[]; tree: string; uncommitted: boolean };
@@ -27,9 +32,18 @@ export class Mirror {
   readonly dir: string;
   users = 0;
   #ready: Promise<void> | null = null;
+  /** Fetches wait for each other: the first may find the copy damaged and make it again. */
+  #turn: Promise<unknown> = Promise.resolve();
+  readonly #maxTake: number;
 
-  constructor(dir: string) {
+  constructor(dir: string, maxTake = MAX_TAKE) {
     this.dir = dir;
+    this.#maxTake = maxTake;
+  }
+  #alone<T>(work: () => Promise<T>): Promise<T> {
+    const mine = this.#turn.then(work);
+    this.#turn = mine.catch(() => {});
+    return mine;
   }
 
   /** Git reads no settings but these. The credential is in the environment of this one process. */
@@ -46,12 +60,18 @@ export class Mirror {
       ["push.followTags", "false"],
       ["submodule.recurse", "false"],
       ["safe.directory", "*"],
+      // A few large files that resemble each other would otherwise take all of the machine's memory.
+      ["core.bigFileThreshold", "16m"],
+      ["pack.windowMemory", "64m"],
+      ["pack.threads", "2"],
       ...(host?.credential
         ? [
             [
               `http.${host.url}.extraHeader`,
               `Authorization: ${authorization(host.credential)}`,
             ] as [string, string],
+            // It is for this address and no other.
+            ["http.followRedirects", "false"] as [string, string],
           ]
         : []),
     ];
@@ -121,7 +141,15 @@ export class Mirror {
   }
 
   /** Brings refs of the host here, each under a name of ours. */
-  async fetch(
+  fetch(
+    host: Host,
+    refs: { from: string; to: string }[],
+    sample: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    return this.#alone(() => this.#fetch(host, refs, sample, signal));
+  }
+  async #fetch(
     host: Host,
     refs: { from: string; to: string }[],
     sample: string,
@@ -138,6 +166,7 @@ export class Mirror {
       ...refs.map((r) => `+${r.from}:${r.to}`),
     ];
     for (let again = false; ; again = true) {
+      signal.throwIfAborted();
       this.#ready ??= this.#make(sample);
       await this.#ready.catch((error) => {
         this.#ready = null;
@@ -160,6 +189,11 @@ export class Mirror {
     const words = command.map((w) => w.replaceAll("%", "%%").replaceAll(" ", "% "));
     await must(
       [
+        "sh",
+        "-c",
+        // In blocks of 512 bytes. An agent could send without end and fill the machine's disk.
+        'ulimit -f "$0" && exec "$@"',
+        String(Math.ceil(this.#maxTake / 512)),
         "git",
         "-c",
         "fetch.fsckObjects=true",
@@ -234,8 +268,10 @@ export class Mirror {
     if (known) {
       const names = await this.#git(
         ["rev-list", "--objects", "--no-object-names", sha, "--not", ...known],
-        big,
+        { keepBytes: MAX_NAMES },
       );
+      if (names.length >= MAX_NAMES)
+        throw new Error("The work has more new files in its history than Shift can look through.");
       const sizes = await this.#git(
         ["cat-file", "--batch-check=%(objecttype) %(objectsize) %(objectname)"],
         { ...big, stdin: names },
@@ -266,13 +302,17 @@ export class Mirror {
     for (let i = 0; i < unique.length; i += 5000) {
       const texts = await this.#git(["cat-file", "--batch=%(objectsize)"], {
         ...big,
+        encoding: "latin1",
         stdin: unique.slice(i, i + 5000).join("\n"),
       });
-      for (const [, size, text] of texts.matchAll(
-        /^(\d+)\n(version https:[^]*?\nsize \d+\n)\n/gm,
-      )) {
-        const pointer = text!.length === Number(size) ? readPointer(text!) : null;
+      // By the lengths git gives. What an agent wrote in between may look like anything.
+      for (let at = 0; at < texts.length;) {
+        const line = texts.indexOf("\n", at);
+        const end = line + 1 + Number(texts.slice(at, line));
+        if (!(end > at)) throw new Error("Git's list of files makes no sense.");
+        const pointer = readPointer(texts.slice(line + 1, end));
         if (pointer) found.set(pointer.oid, pointer);
+        at = end + 1;
       }
     }
     return [...found.values()];
@@ -362,8 +402,21 @@ export class Mirror {
     const refs = await this.#git(["for-each-ref", "--format=delete %(refname)", prefix]);
     if (refs) await this.#git(["update-ref", "--stdin"], { stdin: refs });
   }
+  /** Removes files that stopped commands left half written. */
+  async #clean() {
+    const packs = join(this.dir, "objects/pack");
+    for (const name of await readdir(packs).catch(() => []))
+      if (name.startsWith("tmp_")) await rm(join(packs, name), { force: true });
+    await rm(join(this.dir, INCOMING), { recursive: true, force: true });
+  }
+  /** What a killed supervisor left, its attempts' refs too. */
+  async restore(): Promise<void> {
+    await this.#clean();
+    await this.forget("refs/shift");
+  }
   /** Only while nobody uses the mirror. */
   async tidy(): Promise<void> {
+    await this.#alone(() => this.#clean());
     await run(
       [
         "git",
@@ -421,6 +474,8 @@ export class Mirrors {
           "gc.pid",
         ])
           await rm(join(dir, left), { force: true });
+      // A copy too damaged for this is made again when it is used.
+      if (name.endsWith(".git")) await new Mirror(dir).restore().catch(() => {});
     }
   }
 

@@ -13,9 +13,11 @@ const CREDIT = 5;
 const HEAD = 9;
 const PIECE = 64 * 1024;
 /** What one connection may have on its way without the other side having read it. */
-const WINDOW = 1024 * 1024;
+const WINDOW = 256 * 1024;
 const MAX_FRAME = 4 * 1024 * 1024;
 const MAX_STREAMS = 1024;
+/** Frames the other side has not taken. More than all streams need: it makes us answer and does not listen. */
+const MAX_PENDING = 100_000;
 
 class Stream extends Duplex {
   readonly #mux: Mux;
@@ -29,7 +31,7 @@ class Stream extends Duplex {
   #gone = false;
 
   constructor(mux: Mux, id: number) {
-    super({ allowHalfOpen: true, highWaterMark: PIECE * 4 });
+    super({ allowHalfOpen: true, highWaterMark: PIECE });
     this.#mux = mux;
     this.#id = id;
   }
@@ -94,6 +96,7 @@ export class Mux {
   readonly #streams = new Map<number, Stream>();
   readonly #parity: number;
   #next: number;
+  #pending = 0;
   /** The other side opened a connection. */
   onStream: (to: string, stream: Duplex) => void = (_, stream) => stream.destroy();
   onControl: (message: Record<string, unknown>) => void = () => {};
@@ -106,15 +109,21 @@ export class Mux {
     this.#next = this.#parity + 2;
     let rest: Buffer[] = [];
     let size = 0;
+    /** Bytes until there is something to do. Looking at every byte of a slow frame would cost its square. */
+    let need = HEAD;
     input.on("data", (chunk: Buffer) => {
       rest.push(chunk);
       size += chunk.length;
-      if (size < HEAD) return;
+      if (size < need) return;
+      need = HEAD;
       let all = rest.length === 1 ? chunk : Buffer.concat(rest);
       while (all.length >= HEAD) {
         const length = all.readUInt32BE(0);
         if (length > MAX_FRAME) return this.onBroken();
-        if (all.length < HEAD + length) break;
+        if (all.length < HEAD + length) {
+          need = HEAD + length;
+          break;
+        }
         this.#take(all[4]!, all.readUInt32BE(5), all.subarray(HEAD, HEAD + length));
         all = all.subarray(HEAD + length);
       }
@@ -167,9 +176,11 @@ export class Mux {
     head.writeUInt32BE(data?.length ?? 0, 0);
     head[4] = type;
     head.writeUInt32BE(id, 5);
+    if (++this.#pending > MAX_PENDING) return this.onBroken();
+    const sent = () => (this.#pending--, done?.());
     this.#output.cork();
-    this.#output.write(head, data ? undefined : () => done?.());
-    if (data) this.#output.write(data, () => done?.());
+    this.#output.write(head, data ? undefined : sent);
+    if (data) this.#output.write(data, sent);
     // At once: a frame waits for nobody.
     this.#output.uncork();
   }

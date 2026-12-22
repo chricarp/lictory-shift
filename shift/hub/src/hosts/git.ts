@@ -33,6 +33,46 @@ async function upstream(hub: Hub, p: ProjectRow, purpose: Purpose) {
     "Basic " + Buffer.from(credential.username + ":" + credential.password).toString("base64");
   return { authorization, url: p.cloneUrl.endsWith(".git") ? p.cloneUrl : p.cloneUrl + ".git" };
 }
+export const refusedPush = () =>
+  new Response("Shift takes only this job's branch.\n", { status: 403 });
+/** A large repository takes its time, as its large files do. */
+export const gitTimeout = (req: Request, info: boolean) =>
+  AbortSignal.any([req.signal, AbortSignal.timeout(info ? 60_000 : 3_600_000)]);
+/**
+ * What a push may change: its job's branch and checkpoints. Whoever takes a node's credential gets no
+ * further. Reads the commands ahead of the pack and returns the whole body again, or null.
+ */
+export async function pushOf(row: { jobId: string; branch: string | null }, req: Request) {
+  const allowed = (ref: string) =>
+    ref === `refs/heads/${row.branch}` || ref.startsWith(`refs/lictory-shift/${row.jobId}/`);
+  if (!req.body || req.headers.has("content-encoding")) return null;
+  const parts = req.body.values();
+  let head = Buffer.alloc(0);
+  let at = 0;
+  for (;;) {
+    const length = head.toString("latin1", at, at + 4);
+    if (length === "0000") break;
+    const size = Number.parseInt(length, 16);
+    if (length.length === 4 && !(size > 4 && at + size <= 65536)) return null;
+    if (length.length < 4 || head.length < at + size) {
+      const next = await parts.next();
+      if (next.done) return null;
+      head = Buffer.concat([head, next.value]);
+      continue;
+    }
+    const line = head
+      .toString("utf8", at + 4, at + size)
+      .split("\0")[0]!
+      .replace(/\n$/, "");
+    const ref = line.match(/^[0-9a-f]{40,64} [0-9a-f]{40,64} (.+)$/)?.[1];
+    if (ref ? !allowed(ref) : !/^shallow [0-9a-f]{40,64}$/.test(line)) return null;
+    at += size;
+  }
+  return (async function* () {
+    yield head;
+    yield* parts;
+  })();
+}
 export async function serveGit(hub: Hub, org: string, id: string, req: Request) {
   const denied = () =>
     new Response(null, { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Shift"' } });
@@ -64,7 +104,7 @@ export async function serveGit(hub: Hub, org: string, id: string, req: Request) 
   const purpose = service === "git-upload-pack" ? "read" : "publish";
   if (purpose === "publish" && match[3] !== "publish") return denied();
   const [row] = await hub.db
-    .select({ project, source: job.sourceKind })
+    .select({ project, source: job.sourceKind, jobId: job.id, branch: job.branch })
     .from(project)
     .innerJoin(
       job,
@@ -91,6 +131,8 @@ export async function serveGit(hub: Hub, org: string, id: string, req: Request) 
     return denied();
   const remote = await upstream(hub, row.project, purpose);
   if (lfs) return serveLfs(hub.config.SHIFT_URL, remote, lfs, req);
+  const body = info || purpose === "read" ? req.body : await pushOf(row, req);
+  if (!info && !body) return refusedPush();
   const res = await send(remote.url + (info ? "/info/refs?service=" : "/") + service, {
     method: req.method,
     headers: {
@@ -100,8 +142,8 @@ export async function serveGit(hub: Hub, org: string, id: string, req: Request) 
         req.headers.get("content-encoding") === "gzip" && { "content-encoding": "gzip" }),
       ...(!info && { "Content-Type": "application/x-" + service + "-request" }),
     },
-    ...(!info && { body: req.body as import("undici").BodyInit, duplex: "half" as const }),
-    signal: AbortSignal.any([req.signal, AbortSignal.timeout(600000)]),
+    ...(!info && { body: body as import("undici").BodyInit, duplex: "half" as const }),
+    signal: gitTimeout(req, info),
   });
   const type = "application/x-" + service + (info ? "-advertisement" : "-result");
   if (res.headers.get("content-type") !== type) {

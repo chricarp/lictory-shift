@@ -14,6 +14,9 @@ type Frame =
     }
   | { _tag: "Pong" | "Defect" };
 
+/** The engine shares its user with the agent, so what answers may be the agent, without end. */
+const MAX_BYTES = 64 * 2 ** 20;
+
 /** The engine answered with a failure, so asking the same again gives the same. */
 export class EngineRefused extends Error {}
 
@@ -39,8 +42,10 @@ export class EngineClient {
   #socket: WebSocket | null = null;
   #waiting = new Map<string, Waiting>();
   #next = 0;
+  /** What the engine sent made no sense, so connecting again would not help. */
+  #broken: Error | null = null;
   /** Called when the connection ends. Everything still waiting has been rejected by then. */
-  onClose: () => void = () => {};
+  onClose: (broken: Error | null) => void = () => {};
 
   constructor(url: string, token: string) {
     this.#url = url;
@@ -57,7 +62,12 @@ export class EngineClient {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(30_000),
     });
-    const text = await res.text();
+    const decoder = new TextDecoder();
+    let text = "";
+    for await (const part of res.body ?? []) {
+      text += decoder.decode(part, { stream: true });
+      if (text.length > MAX_BYTES) throw new EngineRefused("The engine's answer is too large.");
+    }
     if (!res.ok)
       throw new EngineRefused(`The engine answered ${res.status}: ${text.slice(0, 500)}`);
     return text ? JSON.parse(text) : null;
@@ -79,14 +89,23 @@ export class EngineClient {
       });
     });
     this.#socket = socket;
-    socket.addEventListener("message", ({ data }) => this.#receive(String(data)));
+    socket.addEventListener("message", ({ data }) => {
+      if (this.#broken) return;
+      try {
+        this.#receive(String(data));
+      } catch (error) {
+        // An error that leaves this listener would end the node, and every job on it.
+        this.#broken = new Error(`The engine sent what Shift cannot read: ${String(error)}`);
+        socket.close();
+      }
+    });
     socket.addEventListener("close", () => {
       if (this.#socket !== socket) return;
       this.#socket = null;
       const waiting = [...this.#waiting.values()];
       this.#waiting.clear();
       for (const w of waiting) w.reject(new Error("The connection to the engine ended."));
-      this.onClose();
+      this.onClose(this.#broken);
     });
   }
 
@@ -106,8 +125,9 @@ export class EngineClient {
         // The engine sends the next chunk after this.
         if (this.#socket) this.#send({ _tag: "Ack", requestId: frame.requestId });
       } else {
+        const done = frame.exit._tag === "Success";
         this.#waiting.delete(frame.requestId);
-        if (frame.exit._tag === "Success") waiting.resolve(frame.exit.value);
+        if (done) waiting.resolve((frame.exit as { value: unknown }).value);
         else
           waiting.reject(new EngineRefused(says(frame.exit) ?? "The engine refused the request."));
       }

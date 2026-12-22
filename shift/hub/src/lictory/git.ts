@@ -5,6 +5,7 @@ import type { BodyInit } from "undici";
 import { job, attempt, project, lictorySession as session } from "../db/schema.ts";
 import { sameHash, type Hub } from "../domain/core.ts";
 import { gitCredential } from "../hosts/credentials.ts";
+import { gitTimeout, pushOf, refusedPush } from "../hosts/git.ts";
 import { invalidResponse, send } from "../hosts/http.ts";
 import { readLfs, serveLfs } from "../hosts/lfs.ts";
 import { sessionGit } from "./sessions.ts";
@@ -57,7 +58,7 @@ export async function serveRepository(hub: Hub, org: string, attemptId: string, 
   const purpose = service === "git-upload-pack" ? "read" : "publish";
   if (purpose === "publish" && match[2] !== "publish") return denied();
   const [binding] = await hub.db
-    .select({ project, session })
+    .select({ project, session, jobId: job.id, branch: job.branch })
     .from(session)
     .innerJoin(
       job,
@@ -111,11 +112,13 @@ export async function serveRepository(hub: Hub, org: string, attemptId: string, 
       lfs,
       req,
     );
+  const body = info || purpose === "read" ? req.body : await pushOf(binding, req);
+  if (!info && !body) return refusedPush();
   const res = await send(base + (info ? "/info/refs?service=" : "/") + service, {
     method: req.method,
     headers,
-    ...(!info && { body: req.body as BodyInit, duplex: "half" as const }),
-    signal: AbortSignal.any([req.signal, AbortSignal.timeout(600000)]),
+    ...(!info && { body: body as BodyInit, duplex: "half" as const }),
+    signal: gitTimeout(req, info),
   });
   const type = "application/x-" + service + (info ? "-advertisement" : "-result");
   if (res.headers.get("content-type") !== type) {

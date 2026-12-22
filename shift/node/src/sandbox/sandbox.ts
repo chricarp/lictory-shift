@@ -52,8 +52,12 @@ export type SandboxHost = {
   check(): Promise<void>;
   /** `egress`: the only way out, where the sandbox can hold its agent to it. */
   open(attemptId: string, egress?: Egress | null): Promise<Sandbox>;
+  /** Ends and removes what is left of one attempt. */
+  remove(attemptId: string): Promise<void>;
   /** Gets an image ready for later jobs and copies the Node it contains into `folder`. */
   fetch?(image: string, folder: string): Promise<void>;
+  /** Lets go of an image no version here needs any more, unless something else uses it. */
+  discard?(image: string): Promise<void>;
   /** Runs a command in a throwaway sandbox like the ones jobs get. */
   probe(argv: string[]): Promise<RunResult>;
   /** Ends and removes everything an earlier run of this node left, by the node's own marks. */

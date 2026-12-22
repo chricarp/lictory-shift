@@ -144,7 +144,8 @@ export class Transcript {
   }
 
   #write(key: string, type: NodeEventType, data: Record<string, unknown>) {
-    const now = JSON.stringify(data);
+    // Its digest: the outputs of a long job do not fit in memory.
+    const now = createHash("sha256").update(JSON.stringify(data)).digest("base64url");
     if (this.#written.get(key) === now) return;
     this.#written.set(key, now);
     this.#port.emit(type, data);

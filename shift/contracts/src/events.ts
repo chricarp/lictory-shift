@@ -109,8 +109,15 @@ export const usage = z.object({
 });
 export type Usage = z.infer<typeof usage>;
 
+/** PostgreSQL refuses a NUL and half a character. Agents print both, and cutting makes the second. */
+export const storable = (text: string) => text.toWellFormed().replaceAll("\0", "\ufffd");
+
 const cut = (value: string, max: number) =>
-  value.length > max ? `${value.slice(0, max)}\n… (${value.length - max} more characters)` : value;
+  storable(
+    value.length > max
+      ? `${value.slice(0, max)}\n… (${value.length - max} more characters)`
+      : value,
+  );
 
 /** Bounds every string and the payload as a whole, so one runaway output never bloats the log. */
 export function boundEvent(data: Record<string, unknown>): Record<string, unknown> {
@@ -122,7 +129,7 @@ export function boundEvent(data: Record<string, unknown>): Record<string, unknow
       return Object.fromEntries(
         Object.entries(value)
           .slice(0, 100)
-          .map(([k, v]) => [k.slice(0, 100), walk(v, max, depth + 1)]),
+          .map(([k, v]) => [storable(k.slice(0, 100)), walk(v, max, depth + 1)]),
       );
     return value;
   };

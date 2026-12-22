@@ -17,8 +17,12 @@ It asks for the token, so the token gets into no history and no process list. Fo
 
 It installs exactly the hub's version of the node, checked by its checksum, takes Node itself from the engine image,
 makes the user `lictory-shift` and the service `lictory-shift-node`, and says whether the node joined. Run it again to
-repair or update. `--uninstall` gives running jobs back first, then removes everything but Docker and the image.
+repair or update. `--uninstall` gives running jobs back first, then removes everything but Docker and the image, also
+what a killed node left in Docker.
 `--help` lists the options.
+
+Join each machine by itself. A copy of one that has joined is the same node to the hub, and the two take each other's
+jobs away: before you make an image of a machine, uninstall the node.
 
 Settings are in `/etc/lictory-shift/node.env`; restart the service after a change. [`src/config.ts`](src/config.ts)
 says what each does. The usual ones: `SHIFT_NODE_SLOTS` (jobs at once), `SHIFT_NODE_MEMORY_MB` and `SHIFT_NODE_CPUS`
@@ -37,7 +41,8 @@ When the hub gets a newer version, nodes follow, one at a time in each pool. A n
 not come up in three starts, the old one returns. A node that failed or stays away stops the update of its pool until
 someone looks. `SHIFT_NODE_UPDATES=false`, or `--no-updates`, turns it off for a machine.
 
-An update takes a new default engine image along. An image of your own stays as it is: rebuild it yourself.
+An update takes a new default engine image along, and removes the one that only versions before the last needed. An
+image of your own stays as it is: rebuild it yourself.
 
 ### Without the installer
 
@@ -86,8 +91,9 @@ A container has no network. Its only way out is an HTTP proxy in the supervisor,
 - Only HTTP, HTTPS and what can use an HTTP proxy get out. Git over SSH and databases on the internet do not. npm, pnpm,
   pip, cargo, Go, git, curl, Node and Java find the proxy through the environment; other tools may need its address,
   `HTTPS_PROXY`.
-- If the machine itself needs a proxy, set `HTTPS_PROXY` in the node's settings. For names this machine cannot look up,
-  that proxy decides what is private.
+- If the machine itself needs a proxy, set `HTTPS_PROXY` in the node's settings (`HTTP_PROXY` too for a hub or
+  repository on plain HTTP). That proxy looks names up again, and for names this machine cannot look up it alone decides
+  what is private. With `open`, jobs see its address, password included.
 - An allowed host is a way out for data. Name few.
 
 ### What the sandbox does not do
@@ -107,17 +113,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends openjdk-21-jdk-
 USER shift
 ```
 
+The last line matters: a node does not start with an image whose user is root.
+
 Claude Code, Codex, Copilot, OpenCode and Pi are in the image, each with a pinned version you can change or leave out:
 `node deploy/engine/build.ts my-engine --build-arg CODEX= --build-arg KIRO=1`. Kiro and Antigravity are off by default.
 
 ## When something goes wrong
 
-| What               | What happens                                                                                          |
-| ------------------ | ----------------------------------------------------------------------------------------------------- |
-| The hub is away    | Jobs go on. After 90 s without it the node stops them and publishes nothing: they may run elsewhere.  |
-| The node is killed | Its sandboxes end by themselves. The jobs go on elsewhere from their last checkpoint.                 |
-| The branch moved   | Nothing is overwritten. The job fails and says so; its work is in its checkpoint.                     |
-| The disk fills up  | The node takes nothing below `SHIFT_NODE_MIN_DISK_MB`, and at half of it gives the youngest job back. |
+| What                   | What happens                                                                                                    |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------- |
+| The hub is away        | Jobs go on. After 90 s without it the node stops them and publishes nothing: they may run elsewhere.            |
+| The node is killed     | Its sandboxes end by themselves. The jobs go on elsewhere from their last checkpoint.                           |
+| The branch moved       | Nothing is overwritten. The job fails and says so; its work is in its checkpoint.                               |
+| The disk fills up      | The node takes nothing below `SHIFT_NODE_MIN_DISK_MB`, and at half of it gives back the job that uses the most. |
+| Sandboxes do not start | The node gives the job back and waits, longer each time up to five minutes, before it takes another.            |
+| Time is up             | The agent stops and its work is saved, for which the job has two more minutes.                                  |
 
 Checkpoints are refs of the repository, `refs/lictory-shift/<job>/<generation>/<n>`. The hub removes them when the
 work is over.

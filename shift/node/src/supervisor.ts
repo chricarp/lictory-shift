@@ -50,6 +50,14 @@ export class Supervisor {
   /** A claim is on its way and may bring a job. */
   #starting = false;
   #switchTo: string | null = null;
+  /** Attempts in a row that this machine could not run. */
+  #setbacks = 0;
+  #notBefore = 0;
+  /** Whether jobs can run here has to be looked at again. */
+  #doubt = false;
+  /** Attempts whose sandbox could not be removed. */
+  readonly #left = new Set<string>();
+  #weighing = false;
 
   private constructor(input: {
     config: Config;
@@ -182,8 +190,8 @@ export class Supervisor {
     this.#waiting = true;
     info("Waiting for running jobs", { running: this.#attempts.size });
     const { signal } = this.#drain;
-    const until = Date.now() + this.#config.SHIFT_NODE_UPDATE_WAIT_MINUTES * 60_000;
-    while ((this.#attempts.size || this.#starting) && Date.now() < until && !signal.aborted)
+    const until = performance.now() + this.#config.SHIFT_NODE_UPDATE_WAIT_MINUTES * 60_000;
+    while ((this.#attempts.size || this.#starting) && performance.now() < until && !signal.aborted)
       await sleep(250, undefined, { signal }).catch(() => {});
     if (signal.aborted) return;
     this.#switchTo = offer.version;
@@ -253,15 +261,19 @@ export class Supervisor {
         this.#accepts = answer.acceptsWork;
         this.#leaseMs = (answer.leaseSeconds ?? LEASE_SECONDS) * 1000;
         this.#met.resolve();
-        if (!this.#worked) await this.#installation?.works();
-        this.#worked = true;
-        if (answer.update && !this.#updating && this.#installation)
-          void this.#update(answer.update);
         for (const { attemptId, held } of answer.attempts) {
           const lease = this.#attempts.get(attemptId)?.attempt.lease;
           if (held) lease?.renew(sent, this.#leaseMs);
           else lease?.lose("The hub gave this attempt to someone else.");
         }
+        // After the leases: a disk that is full must not cost them.
+        if (!this.#worked)
+          await this.#installation?.works(this.#host).then(
+            () => (this.#worked = true),
+            (error) => this.#failed(`Could not finish the update: ${reason(error)}`),
+          );
+        if (answer.update && !this.#updating && this.#installation)
+          void this.#update(answer.update);
       } catch (error) {
         if (isHubError(error, "unauthorized")) {
           for (const { attempt } of this.#attempts.values()) attempt.lease.lose();
@@ -283,18 +295,52 @@ export class Supervisor {
     }
   }
 
-  /** A full disk breaks every job at once, so the youngest gives way before that. */
+  /** A full disk breaks every job at once, so the one that takes the most gives way before that. */
   #guardDisk() {
     const limit = this.#config.SHIFT_NODE_MIN_DISK_MB;
     if (this.#freeDisk >= limit) return;
     this.#failed(
       `Only ${this.#freeDisk} MB of disk are free. The node takes no work below ${limit} MB.`,
     );
-    if (this.#freeDisk < limit / 2)
-      [...this.#attempts.values()]
-        .map((a) => a.attempt)
-        .toSorted((a, b) => b.startedAt - a.startedAt)[0]
-        ?.release("The node ran low on disk space.");
+    if (this.#freeDisk >= limit / 2 || this.#weighing) return;
+    this.#weighing = true;
+    // Counting takes a while and the next heartbeat does not wait for it.
+    void Promise.all(
+      [...this.#attempts.values()].map(async ({ attempt }) => ({
+        attempt,
+        use: await attempt.diskUse(),
+      })),
+    ).then((all) => {
+      this.#weighing = false;
+      all
+        .toSorted((a, b) => b.use - a.use || b.attempt.startedAt - a.attempt.startedAt)[0]
+        ?.attempt.release("The node ran low on disk space, and this job used the most.");
+    });
+  }
+
+  /** Waits longer each time. A broken machine is always free, and would take and lose every job there is. */
+  #setback() {
+    this.#doubt = true;
+    this.#notBefore = performance.now() + Math.min(300_000, 5000 * 3 ** this.#setbacks++);
+  }
+  /** Removes what an attempt could not, and looks whether jobs can run here after one that did not. */
+  async #fit(): Promise<boolean> {
+    if (!this.#doubt && !this.#left.size) return true;
+    if (performance.now() < this.#notBefore) return false;
+    try {
+      for (const id of this.#left) {
+        await this.#host.remove(id);
+        this.#left.delete(id);
+      }
+      if (this.#doubt) await this.#host.check();
+      this.#doubt = false;
+      return true;
+    } catch (error) {
+      this.#setback();
+      this.#failed(`Jobs cannot run here: ${reason(error)}`);
+      warn("Jobs cannot run here", { error: reason(error) });
+      return false;
+    }
   }
 
   async #take() {
@@ -309,7 +355,8 @@ export class Supervisor {
         free <= 0 ||
         !this.#accepts ||
         this.#waiting ||
-        (await this.#state.freeDiskMb()) < minDisk
+        (await this.#state.freeDiskMb()) < minDisk ||
+        !(await this.#fit())
       ) {
         await Promise.race([
           sleep(1000, undefined, { signal }).catch(() => {}),
@@ -339,8 +386,10 @@ export class Supervisor {
 
   async #start(assignment: Assignment, sent: number) {
     const { attemptId, leaseToken } = assignment;
-    secrets.add(leaseToken);
-    await this.#state.saveLease({ attemptId, leaseToken });
+    // Without it a restart gives the job back later. That is no reason to lose it now.
+    await this.#state
+      .saveLease({ attemptId, leaseToken })
+      .catch((error) => warn("Could not note a lease", { error: reason(error) }));
     // The poll may have waited long, but the hub granted the lease after it began.
     const lease = new Lease(sent, this.#leaseMs);
     const attempt = new Attempt({
@@ -353,8 +402,11 @@ export class Supervisor {
     });
     const done = attempt.run().finally(async () => {
       if (attempt.problem) this.#failed(attempt.problem);
+      if (attempt.worked) this.#setbacks = 0;
+      else if (attempt.unfit) this.#setback();
+      if (!attempt.clean) this.#left.add(attemptId);
       this.#attempts.delete(attemptId);
-      await this.#state.dropLease(attemptId);
+      await this.#state.dropLease(attemptId).catch(() => {});
     });
     this.#attempts.set(attemptId, { attempt, done });
     this.#sleeper?.abort();

@@ -425,17 +425,17 @@ test("registration rejects personal runners, reused tokens and insecure addresse
 test("a Shift code host connection stays behind the git proxy and expires with the Lictory lease", async () => {
   const token = randomUUID();
   const git = createServer((req, res) => {
+    const push = req.url === "/acme/payments.git/git-receive-pack";
     if (
-      req.url !== "/acme/payments.git/info/refs?service=git-upload-pack" ||
+      (!push && req.url !== "/acme/payments.git/info/refs?service=git-upload-pack") ||
       req.headers.authorization !==
         "Basic " + Buffer.from("x-access-token:" + token).toString("base64")
     ) {
       res.writeHead(401).end();
       return;
     }
-    res
-      .writeHead(200, { "content-type": "application/x-git-upload-pack-advertisement" })
-      .end("0000");
+    const type = push ? "git-receive-pack-result" : "git-upload-pack-advertisement";
+    res.writeHead(200, { "content-type": "application/x-" + type }).end("0000");
   });
   git.listen(0, "127.0.0.1");
   await once(git, "listening");
@@ -462,18 +462,18 @@ test("a Shift code host connection stays behind the git proxy and expires with t
     });
     await mapProject(hub, org.owner, id, org.project.id, true);
     const a = await start();
-    const credential = await app.request("/node/v1/attempts/" + a.attemptId + "/git-credential", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: "Bearer " + machine.credential,
-      },
-      body: JSON.stringify({ leaseToken: a.leaseToken, purpose: "read" }),
-    });
-    const { username, password } = (await credential.json()) as {
-      username: string;
-      password: string;
+    const credential = async (purpose: "read" | "publish") => {
+      const response = await app.request("/node/v1/attempts/" + a.attemptId + "/git-credential", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer " + machine.credential,
+        },
+        body: JSON.stringify({ leaseToken: a.leaseToken, purpose }),
+      });
+      return (await response.json()) as { username: string; password: string };
     };
+    const { username, password } = await credential("read");
     expect(password).not.toContain(token);
     const request = () =>
       app.request(a.repository.cloneUrl + "/info/refs?service=git-upload-pack", {
@@ -484,6 +484,19 @@ test("a Shift code host connection stays behind the git proxy and expires with t
     const response = await request();
     expect(response.status).toBe(200);
     expect(await response.text()).toBe("0000");
+    const pusher = await credential("publish");
+    const push = async (ref: string) => {
+      const line = `${"0".repeat(40)} ${"1".repeat(40)} ${ref}\0report-status`;
+      const size = (Buffer.byteLength(line) + 4).toString(16).padStart(4, "0");
+      const { status } = await app.request(a.repository.cloneUrl + "/git-receive-pack", {
+        method: "POST",
+        headers: { authorization: `Basic ${btoa(`${pusher.username}:${pusher.password}`)}` },
+        body: size + line + "0000",
+      });
+      return status;
+    };
+    expect(await push("refs/heads/main")).toBe(403);
+    expect(await push(`refs/heads/${a.repository.branch}`)).toBe(200);
     await hub.db
       .update(lictorySession)
       .set({ expiresAt: sql`now()-interval '1 second'` })

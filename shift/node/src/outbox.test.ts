@@ -81,3 +81,12 @@ test("an event the hub would refuse does not block the ones after it", async () 
   expect(h.kept.map((e) => e.type)).toEqual(["error", "message"]);
   expect(JSON.stringify(h.kept)).not.toContain("a-secret-value");
 });
+
+test("an agent that never stops talking ends its attempt before it fills the node's memory", async () => {
+  const onError = vi.fn<(e: unknown) => void>();
+  // A hub that is away.
+  const outbox = new Outbox(() => new Promise(() => {}), redactor(), onError, 1);
+  for (let i = 0; i < 6000; i++) say(outbox, "x".repeat(12_000));
+  expect(onError).toHaveBeenCalledOnce();
+  expect(outbox.lastSeq).toBeLessThan(3000);
+});

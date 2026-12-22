@@ -2,7 +2,7 @@ import { join } from "node:path";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { UNCOMMITTED, type GitCredential, type Mirror } from "./git.ts";
 import { fetchObjects, LfsHost, NoLfs, objectPath, output, pack, sendObjects } from "./lfs.ts";
-import type { Pointer } from "./pointer.ts";
+import { OBJECTS, type Pointer } from "./pointer.ts";
 import type { RunOptions } from "./proc.ts";
 import type { Sandbox } from "./sandbox/sandbox.ts";
 
@@ -253,11 +253,11 @@ export class Workspace {
     if (!wanted.length) return;
     const { code } = await this.#sandbox.run(["git", "lfs", "version"], { timeoutMs: 30_000 });
     if (code !== 0) throw new Error("git-lfs is not installed where jobs run.");
-    const folder = join(this.#mirror.dir, "lfs/objects");
+    const folder = join(this.#mirror.dir, OBJECTS);
     let problem: string | null = null;
     let there: Pointer[] = [];
     try {
-      ({ there, problem } = await fetchObjects(this.#lfs("read"), wanted, folder));
+      ({ there, problem } = await fetchObjects(this.#lfs("read"), wanted, this.#mirror.dir));
     } catch (error) {
       signal.throwIfAborted();
       problem = (error as Error).message;
@@ -382,8 +382,12 @@ export class Workspace {
       );
     // Asking for the credential is also the last look at the lease.
     const host = await this.#host("publish");
-    if (head !== branch)
+    if (head !== branch) {
+      const { defaultBranch } = await this.#mirror.look(host, [], this.#signal);
+      if (name === defaultBranch)
+        throw new JobError(`${name} became the default branch. Choose another branch for the job.`);
       await this.#mirror.push(host, head, `refs/heads/${name}`, branch, this.#signal);
+    }
     return { branch: name, headSha: head, files };
   }
 

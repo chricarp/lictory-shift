@@ -3,6 +3,13 @@ import { info, reason, secrets, warn } from "./log.ts";
 import { release } from "./release.ts";
 import { Supervisor } from "./supervisor.ts";
 
+// Names are looked up on these threads, and each job may keep a few of them waiting.
+process.env.UV_THREADPOOL_SIZE ??= "128";
+// Node would print the error as it is, and it may hold a secret.
+process.on("uncaughtException", (error) => {
+  warn("The node crashed", { error: reason(error), stack: error?.stack });
+  process.exit(1);
+});
 if (process.argv.includes("--version")) {
   // Everything is loaded by now, so this also says that the node starts here.
   console.log(release.version);

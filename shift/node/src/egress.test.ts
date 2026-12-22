@@ -1,11 +1,14 @@
 import { once } from "node:events";
 import { createServer, request, type IncomingMessage } from "node:http";
 import { connect, createServer as listen, type AddressInfo } from "node:net";
-import { networkInterfaces } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+import os, { networkInterfaces } from "node:os";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { Egress, HUB_ALIAS, reach, type EgressRules } from "./egress.ts";
 
 const lookups: string[] = [];
+/** Holds every answer back. */
+let waitFor: Promise<void> | null = null;
 const names: Record<string, string[]> = {
   "internal.example.test": ["10.1.2.3"],
   "metadata.example.test": ["169.254.169.254"],
@@ -15,6 +18,7 @@ const names: Record<string, string[]> = {
 vi.mock("node:dns/promises", () => ({
   lookup: async (name: string) => {
     lookups.push(name);
+    await waitFor;
     if (!names[name]) throw new Error(`No such host: ${name}`);
     return names[name].map((address) => ({ address, family: address.includes(":") ? 6 : 4 }));
   },
@@ -24,6 +28,7 @@ const closing: (() => void)[] = [];
 afterEach(() => {
   vi.unstubAllEnvs();
   lookups.length = 0;
+  waitFor = null;
   for (const close of closing.splice(0)) close();
 });
 const at = (server: { address(): unknown }) => (server.address() as AddressInfo).port;
@@ -104,6 +109,9 @@ describe("which addresses a job may reach", () => {
     ["::ffff:a9fe:a9fe", "never"],
     ["fe80::1", "never"],
     ["fd00:ec2::254", "never"],
+    ["fd20:ce::254", "never"],
+    ["fd00:42::42", "never"],
+    ["fd00:c1::a9fe:a9fe", "never"],
     ["100.100.100.200", "never"],
     ["168.63.129.16", "never"],
     ["224.0.0.1", "never"],
@@ -118,6 +126,18 @@ describe("which addresses a job may reach", () => {
       .filter((a) => a && !a.internal);
     for (const { address } of mine as { address: string }[])
       expect(reach(address)).not.toBe("internet");
+    // Nor is what is on the same wire: other machines of the company.
+    const spy = vi.spyOn(os, "networkInterfaces").mockReturnValue({
+      eth0: [
+        { family: "IPv4", address: "198.20.1.5", cidr: "198.20.1.5/24" },
+        { family: "IPv6", address: "2a01:4f8::5", cidr: "2a01:4f8::5/64" },
+      ] as os.NetworkInterfaceInfo[],
+    });
+    syncBuiltinESMExports();
+    expect(["198.20.1.9", "2a01:4f8::9"].map(reach)).toEqual(["own", "own"]);
+    expect(["198.20.2.9", "2a01:4f8:1::9"].map(reach)).toEqual(["internet", "internet"]);
+    spy.mockRestore();
+    syncBuiltinESMExports();
   });
 });
 
@@ -256,4 +276,61 @@ test("behind this machine's own proxy, the internet goes through it and refusals
     `GET http://unknown-here.example.test/x Basic ${Buffer.from("user:pass").toString("base64")}`,
     "CONNECT unknown-here.example.test:443",
   ]);
+});
+
+test("an HTTPS company proxy gets TLS for both requests and tunnels", async () => {
+  const starts: number[] = [];
+  const outer = listen((socket) => {
+    socket.once("data", (chunk) => {
+      starts.push((chunk as Buffer)[0]!);
+      socket.destroy();
+    });
+  }).listen(0, "127.0.0.1");
+  await once(outer, "listening");
+  closing.push(() => outer.close());
+  for (const key of ["http_proxy", "https_proxy"])
+    vi.stubEnv(key, `https://127.0.0.1:${at(outer)}`);
+  vi.stubEnv("no_proxy", "");
+  const { get, tunnel } = await open();
+  expect((await get("http://unknown-here.example.test/x")).status).toBe(502);
+  expect((await tunnel("unknown-here.example.test:443")).status).toBe(502);
+  expect(starts).toEqual([22, 22]); // TLS handshake records.
+});
+
+test("a hub on the other side of this machine's proxy is reached through it", async () => {
+  const asked: string[] = [];
+  const outer = createServer(
+    (req, res) => (asked.push(`${req.method} ${req.url}`), res.end("hub")),
+  );
+  outer.on("connect", (req, socket) => {
+    asked.push(`CONNECT ${req.url}`);
+    socket.end("HTTP/1.1 200 OK\r\n\r\n");
+  });
+  outer.listen(0, "127.0.0.1");
+  await once(outer, "listening");
+  closing.push(() => outer.close());
+  for (const key of ["http_proxy", "https_proxy"]) vi.stubEnv(key, `http://127.0.0.1:${at(outer)}`);
+  vi.stubEnv("no_proxy", "127.0.0.1");
+  const { tunnel } = await open();
+  expect((await tunnel("hub.example.test:443")).status).toBe(200);
+  const plain = await open({ hub: "http://hub.example.test" });
+  expect((await plain.get("http://hub.example.test/x")).text).toBe("hub");
+  expect(asked).toEqual(["CONNECT hub.example.test:443", "GET http://hub.example.test/x"]);
+  // One on this machine's loopback is not behind any proxy.
+  const address = await hub();
+  const near = await open({ hub: address });
+  expect((await near.get(`${near.egress.hubUrl(address)}/y`)).status).toBe(200);
+  expect(asked).toHaveLength(2);
+});
+
+test("one job keeps few names waiting at a time, and asks for each once", async () => {
+  const { tunnel } = await open();
+  const gate = Promise.withResolvers<void>();
+  waitFor = gate.promise;
+  const all = Array.from({ length: 12 }, (_, i) => tunnel(`slow-${i % 6}.example.test:443`));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(lookups).toHaveLength(2);
+  gate.resolve();
+  for (const { status } of await Promise.all(all)) expect(status).toBe(502);
+  expect(lookups.toSorted()).toEqual(Array.from({ length: 6 }, (_, i) => `slow-${i}.example.test`));
 });

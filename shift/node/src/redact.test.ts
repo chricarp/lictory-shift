@@ -35,3 +35,12 @@ test("text that grows never shows the start of a secret", () => {
 test("short values blank nothing", () => {
   expect(redactor("true", "", null).text("true or false")).toBe("true or false");
 });
+
+test("a secret is forgotten once nobody has it any more", () => {
+  const { add, text } = redactor("stays-for-good");
+  const [one, two] = [add("shared-secret"), add("shared-secret", "of-the-second")];
+  one();
+  expect(text("shared-secret of-the-second")).toBe("[redacted] [redacted]");
+  two();
+  expect(text("shared-secret stays-for-good")).toBe("shared-secret [redacted]");
+});

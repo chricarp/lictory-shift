@@ -1,16 +1,24 @@
-import { writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { readConfig } from "./config.ts";
 import { Supervisor } from "./supervisor.ts";
-import { folder } from "./test/host.ts";
+import { folder, repository } from "./test/host.ts";
 
 type Call = { path: string; body: Record<string, unknown> };
-async function node(over: Record<string, string>, heartbeat: () => [number, object]) {
+async function node(
+  over: Record<string, string>,
+  heartbeat: () => [number, object],
+  work: () => object | null = () => null,
+) {
   const calls: Call[] = [];
+  const answers: Record<string, () => object> = {
+    claim: () => ({ assignment: work() }),
+    events: () => ({ acked: (calls.at(-1)!.body.events as { seq: number }[]).at(-1)!.seq }),
+  };
   const server = createServer(async (req, res) => {
     // The live workspace's connection is not what these tests are about.
     if (req.method !== "POST") return void res.writeHead(404).end();
@@ -31,7 +39,7 @@ async function node(over: Record<string, string>, heartbeat: () => [number, obje
           ]
         : path === "heartbeat"
           ? heartbeat()
-          : [200, { assignment: null }];
+          : [200, answers[path]?.() ?? null];
     if (path === "claim") await sleep(100);
     res.writeHead(status).end(JSON.stringify(answer));
   });
@@ -48,7 +56,7 @@ async function node(over: Record<string, string>, heartbeat: () => [number, obje
     SHIFT_ENGINE: engine,
     ...over,
   });
-  return { calls, supervisor: await Supervisor.open(config), config };
+  return { calls, supervisor: await Supervisor.open(config), config, engine };
 }
 const fine = (): [number, object] => [200, { acceptsWork: true, attempts: [], leaseSeconds: 6 }];
 const count = (calls: Call[], path: string) => calls.filter((c) => c.path === path).length;
@@ -91,5 +99,64 @@ test("a node the hub removed stops and says what to do", async () => {
   ]);
   await expect(supervisor.run()).rejects.toThrow("enroll again");
   // The folder is free again for the next try.
-  await expect(Supervisor.open(config)).resolves.toBeInstanceOf(Supervisor);
+  const again = await Supervisor.open(config);
+  await expect(again.run()).rejects.toThrow("enroll again");
+});
+
+const assignment = (n: number, cloneUrl: string) => ({
+  attemptId: `att${n}`,
+  leaseToken: `lease-token-${n}`,
+  generation: 1,
+  job: { id: "job", name: "PAY-1", title: "Pay", prompt: "Do it.", interactive: false, url: "" },
+  repository: {
+    cloneUrl,
+    baseBranch: "main",
+    branch: "shift/pay-1",
+    resumeRef: null,
+    setupCommand: null,
+  },
+  profile: {
+    harness: "acp",
+    command: ["agent"],
+    model: null,
+    options: {},
+    runtimeMode: "full-access",
+    gateway: null,
+    environment: {},
+  },
+  inputCursor: 0,
+  deadline: new Date(Date.now() + 60_000).toISOString(),
+  maxSeconds: 60,
+});
+
+test("a machine that lost its engine does not take one job after another and lose them all", async () => {
+  const { url } = repository();
+  let given = 0;
+  let broken = true;
+  const { supervisor, calls, engine } = await node({ SHIFT_NODE_SLOTS: "1" }, fine, () =>
+    broken ? assignment(++given, url) : null,
+  );
+  rmSync(engine);
+  const over = supervisor.run();
+  await sleep(4000);
+  expect(given).toBe(1);
+  expect(count(calls, "release")).toBe(1);
+  // Whole again, it asks for work after its wait.
+  broken = false;
+  const before = count(calls, "claim");
+  writeFileSync(engine, 'console.log("t3 v1.0.0")');
+  await vi.waitUntil(() => count(calls, "claim") > before, { timeout: 8000 });
+  supervisor.drain();
+  await over;
+});
+
+test("a repository nobody can read does not hold up the work of others", async () => {
+  let given = 0;
+  const { supervisor, calls } = await node({ SHIFT_NODE_SLOTS: "1" }, fine, () =>
+    given < 4 ? assignment(++given, "file:///nowhere") : null,
+  );
+  const over = supervisor.run();
+  await vi.waitUntil(() => count(calls, "release") === 4, { timeout: 10_000 });
+  supervisor.drain();
+  await over;
 });

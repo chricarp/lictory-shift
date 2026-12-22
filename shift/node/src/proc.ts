@@ -15,6 +15,8 @@ export type RunOptions = {
   onOutput?: ((text: string) => void) | undefined;
   /** Most of what is kept of each stream. The end is kept. */
   keepBytes?: number;
+  /** `latin1` keeps every byte one character, for output that is no text. */
+  encoding?: "utf8" | "latin1";
 };
 export type RunResult = { code: number; stdout: string; stderr: string };
 
@@ -37,7 +39,7 @@ export function killGroup(child: ChildProcess | number, signal: NodeJS.Signals =
   }
 }
 
-const tail = (limit: number) => {
+const tail = (limit: number, encoding: BufferEncoding) => {
   const chunks: Buffer[] = [];
   let size = 0;
   return {
@@ -46,7 +48,7 @@ const tail = (limit: number) => {
       size += chunk.length;
       while (size - chunks[0]!.length >= limit) size -= chunks.shift()!.length;
     },
-    text: () => Buffer.concat(chunks).toString("utf8"),
+    text: () => Buffer.concat(chunks).toString(encoding),
   };
 };
 
@@ -55,7 +57,7 @@ const tail = (limit: number) => {
  * whole group. Rejects when it cannot start or was stopped; an exit code is the caller's to read.
  */
 export async function run(argv: string[], options: RunOptions = {}): Promise<RunResult> {
-  const { signal, timeoutMs, keepBytes = 1024 * 1024 } = options;
+  const { signal, timeoutMs, keepBytes = 1024 * 1024, encoding = "utf8" } = options;
   signal?.throwIfAborted();
   const [file, ...args] = argv;
   const child = spawn(file!, args, {
@@ -64,8 +66,8 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<Run
     detached: true,
     stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
-  const stdout = tail(keepBytes);
-  const stderr = tail(Math.min(keepBytes, 256 * 1024));
+  const stdout = tail(keepBytes, encoding);
+  const stderr = tail(Math.min(keepBytes, 256 * 1024), "utf8");
   const watch = (stream: Readable, into: typeof stdout) => {
     const decoder = new StringDecoder("utf8");
     stream.on("data", (chunk: Buffer) => {

@@ -6,7 +6,7 @@ import { buffer } from "node:stream/consumers";
 import { expect, test } from "vitest";
 import { Mirror } from "./git.ts";
 import { fetchObjects, LfsHost, NoLfs, objectPath, pack, sendObjects } from "./lfs.ts";
-import { readPointer } from "./pointer.ts";
+import { OBJECTS, readPointer } from "./pointer.ts";
 import { folder, git, repository, serve } from "./test/host.ts";
 import { largeFiles, pointerTo } from "./test/lfs.ts";
 import { run } from "./proc.ts";
@@ -30,7 +30,7 @@ test("objects arrive whole, once, and never with our credential at the storage",
   const dir = folder();
   expect(await fetchObjects(host, wanted, dir)).toMatchObject({ problem: null });
   for (const { oid } of wanted)
-    expect(pointerTo(readFileSync(join(dir, objectPath(oid)))).oid).toBe(oid);
+    expect(pointerTo(readFileSync(join(dir, OBJECTS, objectPath(oid)))).oid).toBe(oid);
   expect(store.asked).toEqual(["download", "download"]);
   for (const { headers } of store.seen) expect(headers.authorization).toBeUndefined();
   // They are here for the next attempt.
@@ -39,7 +39,7 @@ test("objects arrive whole, once, and never with our credential at the storage",
 
   const out = folder();
   await run(["tar", "-xf", "-", "-C", out], {
-    stdin: await buffer(pack(dir, wanted.slice(0, 3), signal)),
+    stdin: await buffer(pack(join(dir, OBJECTS), wanted.slice(0, 3), signal)),
     env: { PATH: process.env.PATH! },
   });
   expect(
@@ -55,7 +55,7 @@ test("content that is not what its pointer says stays out, in both directions", 
   const dir = folder();
   const found = await fetchObjects(host, [good, other], dir);
   expect(found).toMatchObject({ there: [{ oid: other.oid }], problem: expect.any(String) });
-  expect(existsSync(join(dir, objectPath(good.oid)))).toBe(false);
+  expect(existsSync(join(dir, OBJECTS, objectPath(good.oid)))).toBe(false);
 
   const mine = pointerTo(randomBytes(200_000));
   for (const content of [randomBytes(200_000), randomBytes(200_001), randomBytes(10)])

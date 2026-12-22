@@ -18,6 +18,8 @@ export class Lease {
   }
   /** Aborts when the attempt is lost. After that nothing of it may reach the host or the hub. */
   get signal(): AbortSignal {
+    if (this.#timer && performance.now() >= this.#until)
+      this.lose("The hub did not renew the lease in time.");
     return this.#end.signal;
   }
   renew(sentAt: number, ms: number): void {
@@ -25,9 +27,11 @@ export class Lease {
     // A late answer to an early request must not shorten what a newer one gave.
     this.#until = Math.max(this.#until, sentAt + ms);
     if (this.#timer) clearTimeout(this.#timer);
+    const left = this.#until - performance.now();
+    if (left <= 0) return this.lose("The hub did not renew the lease in time.");
     this.#timer = setTimeout(
       () => this.lose("The hub did not renew the lease in time."),
-      Math.max(0, this.#until - performance.now()),
+      Math.ceil(left),
     );
   }
   lose(why?: string): void {

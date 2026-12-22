@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { Mirror, Mirrors } from "./git.ts";
@@ -102,4 +103,64 @@ test("a damaged copy is made again, and copies nobody uses give way", async () =
   await fetch("two");
   await mirrors.use("one", () => mirrors.evict(async () => false));
   expect(execFileSync("ls", [dir], { encoding: "utf8" }).trim()).toBe(copy.split("/").at(-1));
+});
+
+test("files made to look like pointers cost no time and hide none", async () => {
+  const repo = repository();
+  const mirror = new Mirror(repo.bare);
+  // Each line begins what could be a pointer, and none ever ends.
+  const trap = "1\nversion https:\n".repeat(60);
+  const real = `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 12\n`;
+  git(repo.seed, "checkout", "--quiet", "-B", "odd", "main");
+  for (let i = 0; i < 1500; i++) writeFileSync(join(repo.seed, `f${i}`), `${i}\n${trap}`);
+  writeFileSync(join(repo.seed, "bytes"), Buffer.from([0xff, 0xfe, 0, 0xc3, 10]));
+  writeFileSync(join(repo.seed, "z-real"), real);
+  git(repo.seed, "add", "--all");
+  git(repo.seed, "commit", "--quiet", "--message", "Odd");
+  git(repo.seed, "push", "--quiet", "origin", "odd");
+  const started = performance.now();
+  const found = await mirror.pointers(repo.has("refs/heads/odd"), [repo.has("refs/heads/main")]);
+  expect(found).toEqual([{ oid: "a".repeat(64), size: 12 }]);
+  expect(performance.now() - started).toBeLessThan(3000);
+});
+
+test("two jobs that start on a new copy at once both get it", async () => {
+  const repo = repository();
+  for (let i = 0; i < 300; i++) git(repo.bare, "tag", `v${i}`, "main");
+  const host = { url: repo.url, credential: null };
+  const base = repo.has("refs/heads/main");
+  const mirrors = new Mirrors(folder());
+  await Promise.all(
+    ["a", "b", "c", "d"].map((name) =>
+      mirrors.use("one", async (mirror) => {
+        const to = `refs/shift/${name}/base`;
+        await mirror.fetch(host, [{ from: "refs/heads/main", to }], base, signal);
+        expect(await mirror.resolve(to)).toBe(base);
+      }),
+    ),
+  );
+});
+
+test("a sandbox cannot send more than the limit, and nothing half written stays", async () => {
+  const repo = repository();
+  const agent = repository();
+  writeFileSync(join(agent.seed, "big"), randomBytes(3_000_000));
+  git(agent.seed, "add", "--all");
+  git(agent.seed, "commit", "--quiet", "--message", "Big");
+  const host = { url: repo.url, credential: null };
+  const mirrors = new Mirrors(folder());
+  const command = ["git", "upload-pack", "--strict", join(agent.seed, ".git")];
+  const dir = await mirrors.use("one", async ({ dir }) => {
+    const mirror = new Mirror(dir, 1_000_000);
+    await mirror.fetch(host, main, repo.has("refs/heads/main"), signal);
+    await expect(mirror.take(command, "HEAD", "refs/shift/a/head", signal)).rejects.toThrow();
+    return dir;
+  });
+  expect(readdirSync(join(dir, "objects/pack")).filter((n) => n.startsWith("tmp_"))).toEqual([]);
+  const mirror = new Mirror(dir);
+  await mirror.take(command, "HEAD", "refs/shift/a/head", signal);
+  expect(git(dir, "for-each-ref", "refs/shift")).not.toBe("");
+  // As after a kill.
+  await mirrors.sweep();
+  expect(git(dir, "for-each-ref", "refs/shift")).toBe("");
 });

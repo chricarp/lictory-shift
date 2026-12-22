@@ -1,6 +1,7 @@
 /** Hides known secrets in text and in anything that holds text. */
 export type Redactor = {
-  add(...secrets: (string | null | undefined)[]): void;
+  /** Returns what forgets them again: a node runs for months and every push has a credential of its own. */
+  add(...secrets: (string | null | undefined)[]): () => void;
   text(value: string): string;
   /** For text that is still growing: also holds back an end that could be the start of a secret. */
   partial(value: string): string;
@@ -12,8 +13,14 @@ const MARK = "[redacted]";
 export function redactor(...initial: (string | null | undefined)[]): Redactor {
   // Longest first, so a secret that contains another is replaced whole.
   let known: string[] = [];
+  const added = new Set<Set<string>>();
+  const sort = () => {
+    known = [...new Set([...added].flatMap((forms) => [...forms]))].toSorted(
+      (a, b) => b.length - a.length,
+    );
+  };
   const add = (...secrets: (string | null | undefined)[]) => {
-    const forms = new Set(known);
+    const forms = new Set<string>();
     for (const secret of secrets) {
       // Short values such as "true" or a port would blank half the log.
       if (!secret || secret.length < 8) continue;
@@ -29,7 +36,12 @@ export function redactor(...initial: (string | null | undefined)[]): Redactor {
       // A key file is printed line by line.
       for (const line of secret.split("\n")) if (line.trim().length >= 16) forms.add(line.trim());
     }
-    known = [...forms].toSorted((a, b) => b.length - a.length);
+    if (!forms.size) return () => {};
+    added.add(forms);
+    sort();
+    return () => {
+      if (added.delete(forms)) sort();
+    };
   };
   const text = (value: string) =>
     known.reduce(

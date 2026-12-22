@@ -84,6 +84,8 @@ export const executionAuthorized = sql`(${job.authority} = 'shift' or exists (
   select 1 from lictory_session ls where ls.organization_id = ${job.organizationId}
     and ls.job_id = ${job.id} and ls.lease_id is not null and ls.expires_at > clock_timestamp()
 ))`;
+/** At its deadline a node stops the agent and saves the work. Its lease lasts that much longer. */
+const GRACE = sql`interval '2 minutes'`;
 const live = inArray(attempt.state, [...liveAttemptStates]);
 const system: Actor = { kind: "system", id: "shift", name: "Shift" };
 
@@ -127,7 +129,7 @@ export async function heartbeat(
           and(
             owned,
             gt(attempt.leaseExpiresAt, sql`clock_timestamp()`),
-            gt(attempt.deadline, sql`clock_timestamp()`),
+            gt(attempt.deadline, sql`clock_timestamp() - ${GRACE}`),
             inArray(
               attempt.jobId,
               w.tx
@@ -394,6 +396,7 @@ async function assign(
     allowedHosts: target.policy.allowedHosts ?? null,
     inputCursor,
     deadline: deadline.toISOString(),
+    maxSeconds: minutes * 60,
   };
 }
 
