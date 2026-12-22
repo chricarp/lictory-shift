@@ -296,6 +296,8 @@ export function harnessSetup(
       promptSuggestionsEnabled: false,
       keepAwakeWhileAgentsWork: false,
       sidebarAutoSettleAfterDays: null,
+      // What an earlier attempt was cut off from goes on with what Shift says about it.
+      continueThreadsAfterServerUpdate: false,
       agentFeedback: { mode: "off" },
     },
     files: [...files].map(([path, text]) => ({ path, text })),

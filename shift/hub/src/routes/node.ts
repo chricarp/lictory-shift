@@ -7,9 +7,11 @@ import {
   gitCredentialRequest,
   heartbeatRequest,
   inputsRequest,
+  MAX_SESSION,
   MAX_WORK,
   NODE_API,
   releaseRequest,
+  sessionRequest,
   startRequest,
   workReadRequest,
   workRequest,
@@ -29,6 +31,7 @@ import {
   started,
   withLease,
 } from "../domain/leases.ts";
+import { keepSession, readSession } from "../domain/sessions.ts";
 import { keepWork, readWork, saveDiff } from "../domain/work.ts";
 import { ticket } from "../lictory/git.ts";
 import { leaseCredential } from "../hosts/git.ts";
@@ -159,6 +162,21 @@ export const nodeRoutes = router()
   .post("/attempts/:id/work/read", body(workReadRequest), async (c) => {
     const lease = { attemptId: c.req.param("id"), leaseToken: c.req.valid("json").leaseToken };
     return c.body(new Uint8Array(await readWork(c.var.hub, c.var.node, lease)), 200, {
+      "Content-Type": "application/octet-stream",
+    });
+  })
+  .post("/attempts/:id/session", upTo(MAX_SESSION + 4096), async (c) => {
+    const whole = Buffer.from(await c.req.arrayBuffer());
+    const line = whole.subarray(0, 4096).indexOf("\n");
+    const about = sessionRequest.safeParse(readLine(whole.subarray(0, Math.max(0, line))));
+    if (!about.success) throw new ProtocolError("invalid", "Say first whose session this is.");
+    const { hub, node } = c.var;
+    await keepSession(hub, node, c.req.param("id"), about.data, whole.subarray(line + 1));
+    return c.json(done);
+  })
+  .post("/attempts/:id/session/read", body(workReadRequest), async (c) => {
+    const lease = { attemptId: c.req.param("id"), leaseToken: c.req.valid("json").leaseToken };
+    return c.body(new Uint8Array(await readSession(c.var.hub, c.var.node, lease)), 200, {
       "Content-Type": "application/octet-stream",
     });
   })

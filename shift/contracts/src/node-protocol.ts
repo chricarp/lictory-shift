@@ -242,8 +242,14 @@ export const workRequest = leased.extend({
   head: commit,
 });
 export const workReadRequest = leased;
-/** The agents' own files of their conversations: this as one line of JSON, then the archive. */
-export const sessionRequest = leased;
+/**
+ * The agents' own files of their conversations: this as one line of JSON, then the archive. An empty
+ * archive takes back the one before.
+ */
+export const sessionRequest = leased.extend({
+  /** People's input up to here had reached the agent. */
+  inputSeq: z.number().int().nonnegative(),
+});
 /** A longer conversation is not kept: the next attempt starts from the job's log. */
 export const MAX_SESSION = 32 * 2 ** 20;
 export const releaseRequest = leased.extend({

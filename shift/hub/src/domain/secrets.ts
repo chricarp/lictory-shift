@@ -14,14 +14,14 @@ const keyId = (key: string) =>
 const bound = (organizationId: string, id: string, purpose: string) =>
   Buffer.from(JSON.stringify([organizationId, id, purpose]));
 
-function encrypt({ SHIFT_ENCRYPTION_KEY: key }: Keys, aad: Buffer, value: string): Buffer {
+function encrypt({ SHIFT_ENCRYPTION_KEY: key }: Keys, aad: Buffer, value: string | Buffer): Buffer {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", Buffer.from(key, "hex"), iv);
   cipher.setAAD(aad);
-  const body = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  const body = Buffer.concat([cipher.update(value as string, "utf8"), cipher.final()]);
   return Buffer.concat([keyId(key), iv, cipher.getAuthTag(), body]);
 }
-function decrypt(keys: Keys, aad: Buffer, stored: Buffer): string {
+function decrypt(keys: Keys, aad: Buffer, stored: Buffer): Buffer {
   const key = [keys.SHIFT_ENCRYPTION_KEY, keys.SHIFT_ENCRYPTION_KEY_OLD].find(
     (k) => k && keyId(k).equals(stored.subarray(0, 4)),
   );
@@ -32,8 +32,23 @@ function decrypt(keys: Keys, aad: Buffer, stored: Buffer): string {
   const decipher = createDecipheriv("aes-256-gcm", Buffer.from(key, "hex"), stored.subarray(4, 16));
   decipher.setAAD(aad);
   decipher.setAuthTag(stored.subarray(16, 32));
-  return Buffer.concat([decipher.update(stored.subarray(32)), decipher.final()]).toString("utf8");
+  return Buffer.concat([decipher.update(stored.subarray(32)), decipher.final()]);
 }
+/** The same protection for what a table keeps itself, because it is large. */
+export const seal = (
+  config: Keys,
+  organizationId: string,
+  id: string,
+  purpose: string,
+  value: Buffer,
+): Buffer => encrypt(config, bound(organizationId, id, purpose), value);
+export const unseal = (
+  config: Keys,
+  organizationId: string,
+  id: string,
+  purpose: string,
+  stored: Buffer,
+): Buffer => decrypt(config, bound(organizationId, id, purpose), stored);
 
 export async function storeSecret(
   tx: Executor,
@@ -65,7 +80,7 @@ export async function readSecret(
       ),
     );
   if (!row) throw new Error(`Secret ${id} (${purpose}) is missing.`);
-  return decrypt(config, bound(organizationId, id, purpose), row.ciphertext);
+  return decrypt(config, bound(organizationId, id, purpose), row.ciphertext).toString("utf8");
 }
 export async function deleteSecret(
   tx: Executor,

@@ -75,6 +75,7 @@ import { assignEnvironment } from "./environment.ts";
 import { grantHelpers } from "./helpers.ts";
 import { credentialProblem, grantModelAccess } from "./model-access.ts";
 import { organizationRules } from "./settings.ts";
+import { sessionKnows } from "./sessions.ts";
 import { continuation, firstPrompt, type Answered } from "./prompt.ts";
 import { giveBack, park, reconcile, stopped } from "./recovery.ts";
 import { bundleIn, offerUpdate } from "./releases.ts";
@@ -426,6 +427,8 @@ async function assign(
           )
       : [];
   const told = last?.acked ?? 0;
+  // What an agent heard after its conversation was last saved it has to hear again.
+  const known = Math.min(told, (generation > 1 ? await sessionKnows(w, row) : null) ?? told);
   const answers = generation > 1 ? await answersOf(w, row) : [];
   const saved = await moveJob(w, row, "assign", "assigned", { generation });
   await w.tx.insert(attempt).values({
@@ -489,8 +492,8 @@ async function assign(
         generation > 1 && row.sourceKind !== "review"
           ? continuation({
               job: saved,
-              messages: messages.filter((m) => m.seq > told),
-              answers: answers.filter((a) => a.seq > told),
+              messages: messages.filter((m) => m.seq > known),
+              answers: answers.filter((a) => a.seq > known),
             })
           : null,
       ...(publishOnly && { publishOnly }),

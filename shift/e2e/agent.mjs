@@ -2,7 +2,7 @@
 // prompt says, so tests decide what "the agent" does while everything around it is real.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -14,6 +14,13 @@ if (process.argv.includes("--version")) {
 const folders = new Map();
 /** The engine's own tools, by session. */
 const servers = new Map();
+/** As Copilot it remembers its sessions, in the folder the real one has for them. */
+const memory = process.argv.includes("--acp")
+  ? join(process.env.HOME, ".copilot/session-state")
+  : null;
+const said = (sessionId) => join(memory, `${sessionId}.json`);
+const heard = (sessionId) =>
+  memory && existsSync(said(sessionId)) ? JSON.parse(readFileSync(said(sessionId), "utf8")) : [];
 const asked = new Map();
 const canceled = new Set();
 let next = 0;
@@ -65,6 +72,22 @@ async function callTool(sessionId, name, args) {
   return error ? `refused, ${error.message}` : result.content.map((c) => c.text).join("\n");
 }
 
+/** One call to the model through the gateway. Gives up over it after a few tries, as harnesses do. */
+async function think() {
+  const { COPILOT_PROVIDER_BASE_URL: base, COPILOT_PROVIDER_API_KEY: key } = process.env;
+  for (let tries = 1; ; tries++) {
+    const answer = await fetch(`${base}/chat/completions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: process.env.COPILOT_MODEL, messages: [] }),
+    }).catch((error) => ({ ok: false, status: 0, text: () => error.message }));
+    const text = await answer.text();
+    if (answer.ok) return JSON.parse(text).choices[0].message.content;
+    if (tries === 3 || answer.status === 402) throw new Error(`${answer.status} ${text}`);
+    await sleep(200);
+  }
+}
+
 async function turn(sessionId, prompt) {
   const cwd = folders.get(sessionId);
   const update = (body) => send({ method: "session/update", params: { sessionId, update: body } });
@@ -75,11 +98,17 @@ async function turn(sessionId, prompt) {
       content: { type: "text", text },
     });
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
-  const block = [...prompt.matchAll(/```steps\n([\s\S]*?)\n```/g)].at(-1);
+  const steps = (text) => [...text.matchAll(/```steps\n([\s\S]*?)\n```/g)].at(-1);
+  // Told only to go on, it does again what it remembers.
+  const block =
+    steps(prompt) ??
+    (/continue\.$/i.test(prompt.trim()) ? steps(heard(sessionId).join("\n")) : null);
   if (!block) return say(`Heard: ${prompt.trim().slice(-200)}`);
   for (const step of JSON.parse(block[1])) {
     if (canceled.has(sessionId)) return;
     if (step.say) say(step.say);
+    if (step.recall) say(`Prompts so far: ${heard(sessionId).length}`);
+    if (step.model) say(await think());
     if (step.reveal) say(`It is ${process.env[step.reveal]}.`);
     // `{attempt}` tells apart what different attempts wrote.
     if (step.write && !(step.once && existsSync(join(cwd, step.write))))
@@ -100,13 +129,13 @@ async function turn(sessionId, prompt) {
       });
       say(`${stdout}${stderr}`);
     }
-    // Waits for a file the test makes.
     // `{ call: "delegate_task", with: {…} }` uses a tool the engine gives its agents.
     if (step.call) say(`${step.call}: ${await callTool(sessionId, step.call, step.with ?? {})}`);
     if (step.tools) say(`Tools: ${(await listTools(sessionId)).join(" ")}`);
     // Leaves something running, as an agent's shell does.
     if (step.leave)
       spawn("sh", ["-c", step.leave], { cwd, detached: true, stdio: "ignore" }).unref();
+    // Waits for a file the test makes.
     if (step.hold) while (!existsSync(step.hold) && !canceled.has(sessionId)) await sleep(50);
     if (step.request) {
       const toolCallId = `call-${++calls}`;
@@ -146,7 +175,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (method === "initialize")
     return answer({
       protocolVersion: 1,
-      agentCapabilities: { loadSession: false, promptCapabilities: {} },
+      agentCapabilities: { loadSession: memory !== null, promptCapabilities: {} },
       agentInfo: { name: "scripted", version: "1.0.0" },
       authMethods: [],
     });
@@ -156,6 +185,13 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
     servers.set(sessionId, params.mcpServers ?? []);
     return answer({ sessionId });
   }
+  if (method === "session/load") {
+    if (!memory || !existsSync(said(params.sessionId)))
+      return send({ id, error: { code: -32002, message: "No such session." } });
+    folders.set(params.sessionId, params.cwd);
+    servers.set(params.sessionId, params.mcpServers ?? []);
+    return answer({});
+  }
   if (method === "session/cancel") {
     canceled.add(params.sessionId);
     return;
@@ -163,6 +199,10 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (method === "session/prompt") {
     canceled.delete(params.sessionId);
     const text = params.prompt.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+    if (memory) {
+      mkdirSync(memory, { recursive: true });
+      writeFileSync(said(params.sessionId), JSON.stringify([...heard(params.sessionId), text]));
+    }
     try {
       await turn(params.sessionId, text);
     } catch (error) {

@@ -64,14 +64,22 @@ export class Transcript {
   readonly #open = new Map<string, OpenRequest>();
   /** Requests answered from the console, which knows it. */
   readonly #answered = new Set<string>();
+  /** What an earlier attempt's log has already. Null until the first snapshot says what that is. */
+  #past: Set<string> | null;
   #fetching: Promise<unknown> = Promise.resolve();
   /** The agent's last message: a job's summary. */
   summary: string | null = null;
   #summaryAt = -1;
   lastError: string | null = null;
 
-  constructor(port: TranscriptPort) {
+  /** `resumed`: the thread began in an earlier attempt. */
+  constructor(port: TranscriptPort, resumed = false) {
     this.#port = port;
+    this.#past = resumed ? null : new Set();
+  }
+  /** Whether what is new can be told from what is not. */
+  get ready(): boolean {
+    return this.#past !== null;
   }
 
   read(item: StreamItem): void {
@@ -83,6 +91,10 @@ export class Transcript {
 
   #snapshot(p: Projection) {
     for (const run of p.runs) this.#runs.set(run.id, run);
+    if (!this.#past) {
+      this.#past = new Set([...p.turnItems, ...p.providerTurns].map((past) => past.id));
+      return;
+    }
     for (const request of p.runtimeRequests) this.#runtimeRequest(request);
     for (const turn of p.providerTurns) this.#usage.set(turn.id, turn);
     for (const thread of p.providerThreads) this.#thread(thread);
@@ -133,8 +145,8 @@ export class Transcript {
   get usage(): Usage | null {
     const total = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
     let known = false;
-    for (const { turnTokenUsage: u } of this.#usage.values()) {
-      if (!u || u.usageStatus === "unavailable") continue;
+    for (const { id, turnTokenUsage: u } of this.#usage.values()) {
+      if (this.#past?.has(id) || !u || u.usageStatus === "unavailable") continue;
       known = true;
       total.inputTokens += (u.inputTokens ?? 0) + (u.otherUsage?.inputTokens ?? 0);
       total.outputTokens += (u.outputTokens ?? 0) + (u.otherUsage?.outputTokens ?? 0);
@@ -197,6 +209,7 @@ export class Transcript {
   }
 
   #item(item: TurnItem) {
+    if (this.#past?.has(item.id)) return;
     const id = shortId(item.id);
     const done = ended.has(item.status);
     switch (item.type) {

@@ -1,14 +1,18 @@
+import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { answerRequest } from "@lictory/shift-hub/domain/jobs";
+import { answerRequest, followUpJob } from "@lictory/shift-hub/domain/jobs";
 import { createProfile } from "@lictory/shift-hub/domain/models";
+import { seal } from "@lictory/shift-hub/domain/secrets";
 import { listRequests } from "@lictory/shift-hub/domain/views";
-import { profile } from "@lictory/shift-hub/db/schema";
+import { jobSession, profile } from "@lictory/shift-hub/db/schema";
 import { eq } from "drizzle-orm";
 import { beforeAll, expect, test } from "vitest";
 import { openFactory, script, until } from "./world.ts";
 
+/** The helper's profile, which can do a job alone, too. */
+let alone = "";
 const factory = await openFactory(30);
 const { hub, org, dir } = factory;
 const agent = fileURLToPath(new URL("agent.mjs", import.meta.url));
@@ -27,6 +31,7 @@ beforeAll(async () => {
     connectionId: null,
     model: null,
   });
+  alone = helper;
   await hub.db
     .update(profile)
     .set({ helpers: [helper], runtimeMode: "auto-accept-edits" })
@@ -98,4 +103,49 @@ test("the agent sees only the tools that work here", async () => {
   expect(said).toContain("delegate_task");
   expect(said).not.toMatch(/t3_thread_launch|link_pull_request|Scheduled/);
   expect(said).toMatch(/schedule_task: (refused|.*not found|.*unknown)/i);
+});
+
+test("a job that is taken up again goes on in the agent's own conversation", async () => {
+  const { id } = await factory.start(
+    [{ write: "one.txt", text: "one" }, { recall: true }, { say: "First part done." }],
+    { profileId: alone },
+  );
+  const messages = async () =>
+    (await factory.events(id)).filter((e) => e.type === "message").map((e) => e.data.text);
+  expect((await ended(id)).state).toBe("completed");
+  const kept = await hub.db.select().from(jobSession).where(eq(jobSession.jobId, id));
+  expect(kept).toHaveLength(1);
+  // What the agents saw is in there, and the database shows none of it.
+  expect(kept[0]!.archive.includes("statev2")).toBe(false);
+
+  await followUpJob(
+    hub,
+    org.owner,
+    id,
+    `Go on.\n\n${script([{ recall: true }, { say: "Second part done." }])}`,
+  );
+  await until("the second turn", async () => (await messages()).includes("Second part done."));
+  const all = await messages();
+  expect(all.filter((m) => String(m).startsWith("Prompts so far"))).toEqual([
+    "Prompts so far: 1",
+    "Prompts so far: 2",
+  ]);
+  // The log has every message once, although the engine showed the first turn again.
+  expect(all.filter((m) => m === "First part done.")).toHaveLength(1);
+
+  await ended(id);
+  // Of no use to this engine: then the job's own record has to do.
+  const theirs = randomBytes(5000);
+  await hub.db
+    .update(jobSession)
+    .set({ archive: seal(hub.config, org.organizationId, id, "job.session", theirs) })
+    .where(eq(jobSession.jobId, id));
+  await followUpJob(
+    hub,
+    org.owner,
+    id,
+    `And on.\n\n${script([{ recall: true }, { say: "Third part done." }])}`,
+  );
+  await until("the third turn", async () => (await messages()).includes("Third part done."));
+  expect((await messages()).at(-2)).toBe("Prompts so far: 1");
 });

@@ -59,13 +59,11 @@ test("a helper that cannot work now is left out and named, and the job starts", 
 test("one person's own profile helps no shared one", async () => {
   const shop = await addShop(hub);
   const mika = await addMember(hub, shop.organizationId, "member", "Mika");
-  const own = await addModel(
-    hub,
-    shop,
-    URL,
-    { wire: "openai-responses", connection: { credentialKind: "person" } },
-    mika,
-  );
+  const own = await addModel(hub, shop, URL, {
+    by: mika,
+    wire: "openai-responses",
+    connection: { credentialKind: "person" },
+  });
   await expect(
     addModel(hub, shop, URL, {
       wire: "anthropic-messages",
