@@ -28,6 +28,7 @@ import {
 import { actor, can, loadPerson, refresh, requireCan, type Principal } from "./access.ts";
 import {
   hash,
+  logError,
   newId,
   newSecret,
   notFound,
@@ -39,6 +40,7 @@ import {
   type Write,
 } from "./core.ts";
 import { ownerLeft } from "./schedules.ts";
+import { prepareTrial } from "./trial.ts";
 import { bundleIn } from "./releases.ts";
 import packageInfo from "../../package.json" with { type: "json" };
 
@@ -133,7 +135,7 @@ export async function newUser(w: Write, email: string, name: string, passwordHas
 export async function setup(hub: Hub, input: z.infer<typeof setupInput>) {
   if (!sameHash(hash(input.token), hash(bootstrap(hub)))) throw invalidLink();
   const password = await hashPassword(input.password);
-  return write(hub, newId("org"), async (w) => {
+  const made = await write(hub, newId("org"), async (w) => {
     if (
       !(await needsSetup(w.tx)) ||
       !(await w.tx.insert(setupComplete).values({ id: true }).onConflictDoNothing().returning())
@@ -147,8 +149,11 @@ export async function setup(hub: Hub, input: z.infer<typeof setupInput>) {
       { kind: "person", id: person.id, name: person.name },
     );
     await w.notify("settings", w.organizationId);
-    return { organizationId: w.organizationId };
+    return { organizationId: w.organizationId, userId: person.id };
   });
+  const owner = await loadPerson(hub.db, made.organizationId, made.userId);
+  await prepareTrial(hub, owner!).catch((error: unknown) => logError(error, { task: "trial" }));
+  return { organizationId: made.organizationId };
 }
 
 export async function me(hub: Hub, p: Principal) {

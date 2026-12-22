@@ -24,6 +24,7 @@ import {
   type Actor,
   type Hub,
   type Write,
+  own,
 } from "./core.ts";
 import { lockJob, moveJob, saveJob, stopAttempt } from "./jobs.ts";
 import { ProtocolError, type NodeRow } from "./leases.ts";
@@ -81,7 +82,10 @@ export const updatePool = (hub: Hub, principal: Principal, id: string, input: Po
   manage(hub, principal, async (w, by) => {
     await requirePool(w.tx, w.organizationId, id);
     await requireProjects(w, input.projectIds);
-    await w.tx.update(pool).set(input).where(eq(pool.id, id));
+    await w.tx
+      .update(pool)
+      .set(input)
+      .where(own(pool, w.organizationId, id));
     await w.audit(
       by,
       "pool.update",
@@ -98,12 +102,24 @@ export const deletePool = (hub: Hub, principal: Principal, id: string) =>
     const [nodes] = await w.tx
       .select({ n: count() })
       .from(node)
-      .where(and(eq(node.poolId, id), ne(node.state, "removed")));
+      .where(
+        and(
+          eq(node.organizationId, w.organizationId),
+          eq(node.poolId, id),
+          ne(node.state, "removed"),
+        ),
+      );
     if (nodes!.n) throw new ShiftError("conflict", "Move or remove this pool's nodes first.");
     const [used] = await w.tx
       .select({ n: count() })
       .from(profile)
-      .where(and(eq(profile.poolId, id), isNull(profile.archivedAt)));
+      .where(
+        and(
+          eq(profile.organizationId, w.organizationId),
+          eq(profile.poolId, id),
+          isNull(profile.archivedAt),
+        ),
+      );
     if (used!.n)
       throw new ShiftError(
         "conflict",
@@ -114,9 +130,15 @@ export const deletePool = (hub: Hub, principal: Principal, id: string) =>
       .from(pool)
       .where(and(eq(pool.organizationId, w.organizationId), eq(pool.isDefault, true)));
     // Removed nodes and archived profiles stay for the history they appear in.
-    await w.tx.update(node).set({ poolId: fallback!.id }).where(eq(node.poolId, id));
-    await w.tx.update(profile).set({ poolId: null }).where(eq(profile.poolId, id));
-    await w.tx.delete(pool).where(eq(pool.id, id));
+    await w.tx
+      .update(node)
+      .set({ poolId: fallback!.id })
+      .where(and(eq(node.organizationId, w.organizationId), eq(node.poolId, id)));
+    await w.tx
+      .update(profile)
+      .set({ poolId: null })
+      .where(and(eq(profile.organizationId, w.organizationId), eq(profile.poolId, id)));
+    await w.tx.delete(pool).where(own(pool, w.organizationId, id));
     await w.audit(by, "pool.remove", { kind: "pool", id, name: row.name });
     await w.notify("node", id);
   });
@@ -191,7 +213,7 @@ export async function enroll(
       .select({ organization: organization.name, pool: pool.name })
       .from(pool)
       .innerJoin(organization, eq(organization.id, pool.organizationId))
-      .where(eq(pool.id, used.poolId));
+      .where(own(pool, w.organizationId, used.poolId));
     return { nodeId, credential, ...names! };
   });
 }
@@ -241,13 +263,22 @@ export const setNode = (
     if (stops) for (const { jobId } of running) await lockJob(w.tx, w.organizationId, jobId);
     const row = await lockNode(w, id);
     requireStep(nodeMachine, row.state, step);
-    await w.tx.update(node).set({ state: nodeMachine.steps[step].to[0]! }).where(eq(node.id, id));
+    await w.tx
+      .update(node)
+      .set({ state: nodeMachine.steps[step].to[0]! })
+      .where(own(node, w.organizationId, id));
     // An expired lease is what the recovery sweep looks for.
     if (stops)
       await w.tx
         .update(attempt)
         .set({ leaseExpiresAt: sql`now() - interval '1 second'` })
-        .where(and(eq(attempt.nodeId, id), inArray(attempt.state, [...liveAttemptStates])));
+        .where(
+          and(
+            eq(attempt.organizationId, w.organizationId),
+            eq(attempt.nodeId, id),
+            inArray(attempt.state, [...liveAttemptStates]),
+          ),
+        );
     await w.audit(
       by,
       `node.${step}`,
@@ -270,7 +301,10 @@ export const admitNode = (hub: Hub, principal: Principal, id: string) =>
           ? "Ask an administrator to let this machine in."
           : "Only an owner can let this machine into private projects.",
       );
-    await w.tx.update(node).set({ reach }).where(eq(node.id, id));
+    await w.tx
+      .update(node)
+      .set({ reach })
+      .where(own(node, w.organizationId, id));
     await w.audit(
       by,
       "node.admit",
@@ -289,7 +323,10 @@ export const moveNode = (
   manage(hub, principal, async (w, by) => {
     await requirePool(w.tx, w.organizationId, input.poolId);
     const row = await lockNode(w, id);
-    await w.tx.update(node).set(input).where(eq(node.id, id));
+    await w.tx
+      .update(node)
+      .set(input)
+      .where(own(node, w.organizationId, id));
     await w.audit(
       by,
       "node.update",

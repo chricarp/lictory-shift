@@ -1,9 +1,54 @@
 CREATE FUNCTION refuse_audit_change() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    -- The one change allowed: names go when a person who left asks for it.
+    IF to_jsonb(NEW) = to_jsonb(OLD) || '{"names": null}' THEN RETURN NEW; END IF;
+  END IF;
   RAISE EXCEPTION 'The audit log is append-only.';
 END $$;
 --> statement-breakpoint
 CREATE TRIGGER audit_entry_append_only BEFORE UPDATE OR DELETE ON "audit_entry" FOR EACH ROW EXECUTE FUNCTION refuse_audit_change();
+--> statement-breakpoint
+CREATE TRIGGER audit_entry_keep BEFORE TRUNCATE ON "audit_entry" FOR EACH STATEMENT EXECUTE FUNCTION refuse_audit_change();
+--> statement-breakpoint
+CREATE TRIGGER audit_seal_append_only BEFORE UPDATE OR DELETE ON "audit_seal" FOR EACH ROW EXECUTE FUNCTION refuse_audit_change();
+--> statement-breakpoint
+CREATE TRIGGER audit_seal_keep BEFORE TRUNCATE ON "audit_seal" FOR EACH STATEMENT EXECUTE FUNCTION refuse_audit_change();
+--> statement-breakpoint
+CREATE FUNCTION audit_names_digest(names jsonb) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT encode(sha256(convert_to(names::text, 'UTF8')), 'hex')
+$$;
+--> statement-breakpoint
+CREATE FUNCTION salt_audit_names() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  -- Salted, so nobody can guess an erased name from its digest.
+  NEW.names := coalesce(NEW.names, '{}') || jsonb_build_object('salt', gen_random_uuid());
+  NEW.names_digest := audit_names_digest(NEW.names);
+  RETURN NEW;
+END $$;
+--> statement-breakpoint
+CREATE TRIGGER audit_entry_names BEFORE INSERT ON "audit_entry" FOR EACH ROW EXECUTE FUNCTION salt_audit_names();
+--> statement-breakpoint
+CREATE FUNCTION audit_hash(e audit_entry, previous text) RETURNS text LANGUAGE sql STABLE AS $$
+  SELECT encode(sha256(convert_to(previous || jsonb_build_object(
+    'id', e.id, 'organization', e.organization_id, 'actor', e.actor, 'action', e.action, 'target', e.target,
+    'outcome', e.outcome, 'data', e.data, 'names', e.names_digest, 'at', extract(epoch FROM e.created_at)
+  )::text, 'UTF8')), 'hex')
+$$;
+--> statement-breakpoint
+CREATE FUNCTION seal_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  last audit_seal;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('audit'), hashtext(NEW.organization_id));
+  SELECT * INTO last FROM audit_seal WHERE organization_id = NEW.organization_id ORDER BY seq DESC LIMIT 1;
+  INSERT INTO audit_seal (organization_id, seq, entry_id, hash)
+    VALUES (NEW.organization_id, coalesce(last.seq, 0) + 1, NEW.id, audit_hash(NEW, coalesce(last.hash, '')));
+  RETURN NULL;
+END $$;
+--> statement-breakpoint
+-- At commit, so the chain has the order of commits and nothing waits for its lock while it holds a job.
+CREATE CONSTRAINT TRIGGER audit_entry_seal AFTER INSERT ON "audit_entry" DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION seal_audit();
 --> statement-breakpoint
 CREATE FUNCTION search_words(value text) RETURNS tsvector LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT to_tsvector('simple', regexp_replace(value, '[^[:alnum:]]+', ' ', 'g'))

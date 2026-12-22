@@ -11,10 +11,11 @@ import { ProtocolError, type NodeRow } from "../domain/leases.ts";
 export type Env = { Variables: { hub: Hub; auth: Auth; principal: Principal; node: NodeRow } };
 export const router = () => new Hono<Env>();
 
-const statuses: Record<ApiErrorKind | ProtocolErrorKind, ContentfulStatusCode> = {
+export const statuses: Record<ApiErrorKind | ProtocolErrorKind, ContentfulStatusCode> = {
   unauthenticated: 401,
   unauthorized: 401,
   forbidden: 403,
+  second_factor: 403,
   not_found: 404,
   invalid: 400,
   conflict: 409,

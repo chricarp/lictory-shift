@@ -34,7 +34,8 @@ export async function destination(config: Config, url: URL) {
 
 // Connect to the checked address, retaining the original TLS identity. Never follow a redirect,
 // including for discovery and key requests supplied by an OIDC issuer.
-export async function guardedFetch(config: Config, url: URL, init: RequestInit = {}) {
+// Fails unless the answer is a success; `any` hands every answer back.
+export async function guardedFetch(config: Config, url: URL, init: RequestInit = {}, any = false) {
   const signal = AbortSignal.timeout(10_000);
   const { host, address } = await destination(config, url);
   const headers = new Headers(init.headers);
@@ -65,10 +66,10 @@ export async function guardedFetch(config: Config, url: URL, init: RequestInit =
         });
         res.on("end", () => {
           const status = res.statusCode ?? 500;
-          if (status < 200 || status >= 300)
+          if (status < 200 || status > 599 || (!any && status >= 300))
             return reject(new Error(`The endpoint returned HTTP ${status}.`));
           resolve(
-            new Response([204, 205].includes(status) ? null : Buffer.concat(chunks), {
+            new Response([204, 205, 304].includes(status) ? null : Buffer.concat(chunks), {
               status,
               headers: { "content-type": res.headers["content-type"] ?? "" },
             }),

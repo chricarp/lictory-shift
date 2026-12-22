@@ -20,7 +20,7 @@ import {
   type Principal,
   type ProjectRow,
 } from "./access.ts";
-import { newId, notFound, ShiftError, write, type Hub, type Write } from "./core.ts";
+import { newId, notFound, ShiftError, write, type Hub, type Write, own } from "./core.ts";
 import { policyOf } from "./settings.ts";
 
 function checkRepository(hub: Hub, url: string): void {
@@ -191,7 +191,7 @@ export function updateProject(
         ...columns(input),
         ...(policyChanged && { policyVersion: row.policyVersion + 1, policyChangedBy: by.id }),
       })
-      .where(eq(project.id, id));
+      .where(own(project, w.organizationId, id));
     await w.audit(
       by,
       "project.update",
@@ -209,7 +209,7 @@ export const setProjectPaused = (hub: Hub, principal: Principal, id: string, pau
     await w.tx
       .update(project)
       .set({ pausedAt: paused ? new Date() : null, stopped: false })
-      .where(eq(project.id, id));
+      .where(own(project, w.organizationId, id));
     await w.audit(by, paused ? "project.pause" : "project.resume", {
       kind: "project",
       id,
@@ -223,7 +223,7 @@ export const setProjectArchived = (hub: Hub, principal: Principal, id: string, a
     await w.tx
       .update(project)
       .set({ archivedAt: archived ? new Date() : null })
-      .where(eq(project.id, id));
+      .where(own(project, w.organizationId, id));
     await w.audit(by, archived ? "project.archive" : "project.restore", {
       kind: "project",
       id,

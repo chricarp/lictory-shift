@@ -137,7 +137,7 @@ export async function authorize(hub: Hub, jobId: string, secret: string, kind: K
   const binding = await lookup(hub.db, kind, secret);
   if (binding.jobId !== jobId) throw refused();
   const [current] = await hub.db
-    .select({ bound: session.activeOrganizationId })
+    .select()
     .from(session)
     .where(
       and(
@@ -147,8 +147,8 @@ export async function authorize(hub: Hub, jobId: string, secret: string, kind: K
       ),
     );
   if (!current) throw refused();
-  const person = await sessionPerson(hub, binding.userId, current.bound, binding.organizationId);
-  if (!person) throw refused();
+  const person = await sessionPerson(hub, current);
+  if (person.organizationId !== binding.organizationId) throw refused();
   const held = await live(hub.db, person, jobId);
   if (held.attemptId !== binding.attemptId) throw refused();
   return { person, binding, ...held };

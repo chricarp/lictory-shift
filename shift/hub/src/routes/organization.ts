@@ -5,20 +5,32 @@ import {
   inviteInput,
   oidcInput,
   organizationRole,
+  organizationSettings,
 } from "@lictory/shift-contracts";
 import { z } from "zod";
-import { configureWebhook, exportAudit, listAudit, readWebhook } from "../auth/audit.ts";
-import { configureSso, readSso, records, testSso } from "../auth/oidc.ts";
+import {
+  auditActions,
+  configureWebhook,
+  exportAudit,
+  listAudit,
+  readWebhook,
+  retryWebhook,
+} from "../auth/audit.ts";
+import { beginTest, configureSso, readSso, records, setScim, testSso } from "../auth/oidc.ts";
+import { rememberFlow } from "../auth/public.ts";
 import { createToken, listTokens, revokeToken } from "../auth/tokens.ts";
 import {
   cancelInvitation,
   changeMember,
+  clearSecondFactor,
   invitations,
   invite,
   me,
   members,
   requestReset,
 } from "../domain/organizations.ts";
+import { erasePerson, formerMembers } from "../domain/retention.ts";
+import { readSettings, updateSettings } from "../domain/settings.ts";
 import { body, done, query, router } from "./kit.ts";
 
 export const organization = router()
@@ -35,6 +47,24 @@ export const organization = router()
   .post("/members/:userId/reset", async (c) =>
     c.json(await requestReset(c.var.hub, c.var.principal, c.req.param("userId")), 201),
   )
+  .delete("/members/:userId/second-factor", async (c) => {
+    await clearSecondFactor(c.var.hub, c.var.principal, c.req.param("userId"));
+    return c.json(done);
+  })
+  .get("/former-members", async (c) =>
+    c.json({ members: await formerMembers(c.var.hub, c.var.principal) }),
+  )
+  .delete("/former-members/:userId", async (c) => {
+    await erasePerson(c.var.hub, c.var.principal, c.req.param("userId"));
+    return c.json(done);
+  })
+  .get("/organization/settings", async (c) =>
+    c.json(await readSettings(c.var.hub, c.var.principal)),
+  )
+  .patch("/organization/settings", body(organizationSettings.partial()), async (c) => {
+    await updateSettings(c.var.hub, c.var.principal, c.req.valid("json"));
+    return c.json(done);
+  })
   .get("/invitations", async (c) =>
     c.json({ invitations: await invitations(c.var.hub, c.var.principal) }),
   )
@@ -56,8 +86,11 @@ export const organization = router()
   .get("/audit", query(auditFilter), async (c) =>
     c.json(await listAudit(c.var.hub, c.var.principal, c.req.valid("query"))),
   )
-  .get("/audit/export", query(auditFilter), (c) =>
-    c.body(exportAudit(c.var.hub, c.var.principal, c.req.valid("query")), 200, {
+  .get("/audit/actions", async (c) =>
+    c.json({ actions: await auditActions(c.var.hub, c.var.principal) }),
+  )
+  .get("/audit/export", query(auditFilter), async (c) =>
+    c.body(await exportAudit(c.var.hub, c.var.principal, c.req.valid("query")), 200, {
       "Content-Type": "application/x-ndjson",
       "Content-Disposition": 'attachment; filename="audit.ndjson"',
     }),
@@ -73,17 +106,33 @@ export const organization = router()
     await configureWebhook(c.var.hub, c.var.principal, null);
     return c.json(done);
   })
+  .post("/audit/webhook/retry", async (c) => {
+    await retryWebhook(c.var.hub, c.var.principal);
+    return c.json(done);
+  })
   .get("/sso", async (c) => c.json(await readSso(c.var.hub, c.var.principal)))
   .post(
     "/sso/records",
     body(oidcInput.pick({ issuer: true, clientId: true, domains: true })),
     (c) => c.json({ records: records(c.var.hub, c.var.principal, c.req.valid("json")) }),
   )
-  .post("/sso/test", body(oidcInput), async (c) =>
+  .post("/sso/check", body(oidcInput), async (c) =>
     c.json(await testSso(c.var.hub, c.var.principal, c.req.valid("json"))),
   )
   .put("/sso", body(oidcInput), async (c) => {
     await configureSso(c.var.hub, c.var.principal, c.req.valid("json"));
+    return c.json(done);
+  })
+  .post("/sso/test", async (c) => {
+    const { url, cookie } = await beginTest(c.var.hub, c.var.principal);
+    rememberFlow(c, cookie);
+    return c.json({ url });
+  })
+  .post("/sso/scim", async (c) =>
+    c.json({ token: await setScim(c.var.hub, c.var.principal, true) }, 201),
+  )
+  .delete("/sso/scim", async (c) => {
+    await setScim(c.var.hub, c.var.principal, false);
     return c.json(done);
   })
   .delete("/sso", async (c) => {

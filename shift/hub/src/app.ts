@@ -1,11 +1,14 @@
 import { API } from "@lictory/shift-contracts/api";
 import { NODE_API } from "@lictory/shift-contracts/node-protocol";
-import { sql } from "drizzle-orm";
+import { health } from "./worker/health.ts";
+import { deliveries } from "./routes/deliveries.ts";
 import type { Auth } from "./auth/auth.ts";
 import { authRoutes, limited } from "./auth/http.ts";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
+import { auditOnce } from "./auth/audit.ts";
 import { principalOf } from "./auth/principal.ts";
+import { scim } from "./auth/scim.ts";
 import { ShiftError, type Hub } from "./domain/core.ts";
 import { gatewayRoutes } from "./gateway/routes.ts";
 import { connections } from "./routes/connections.ts";
@@ -20,6 +23,7 @@ import { mcp } from "./routes/mcp.ts";
 import { models } from "./routes/models.ts";
 import { nodeRoutes } from "./routes/node.ts";
 import { organization } from "./routes/organization.ts";
+import { environment } from "./routes/environment.ts";
 import { projects } from "./routes/projects.ts";
 import { publicRoutes } from "./routes/public.ts";
 import { usage } from "./routes/usage.ts";
@@ -31,11 +35,36 @@ const api = router()
   .route("/", lictoryGit)
   .use(limited("token", 120))
   .use(async (c, next) => {
-    c.set("principal", await principalOf(c.var.hub, c.var.auth, c.req.raw.headers, c.req.method));
+    const { hub } = c.var;
+    const by = await principalOf(hub, c.var.auth, c.req.raw.headers, c.req.method);
+    c.set("principal", by);
     await next();
+    const path = c.req.path.slice(API.length);
+    if (c.req.method !== "GET") {
+      if (c.error instanceof ShiftError && c.error.kind === "forbidden")
+        await auditOnce(
+          hub,
+          by,
+          "access.refuse",
+          { kind: "address", id: `${c.req.method} ${path}` },
+          { minutes: 1, data: { reason: c.error.message }, outcome: "refused" },
+        );
+      return;
+    }
+    const [, id, what] = path.match(/^\/jobs\/([^/]+)\/(events|diff|patch)$/) ?? [];
+    if (id && c.res.ok)
+      await auditOnce(
+        hub,
+        by,
+        what === "events" ? "transcript.read" : "diff.read",
+        { kind: "job", id },
+        { minutes: 60 },
+      );
   })
+  .route("/", deliveries)
   .route("/", jobs)
   .route("/", projects)
+  .route("/", environment)
   .route("/", fleet)
   .route("/", models)
   .route("/", connections)
@@ -83,14 +112,13 @@ export function createApp(hub: Hub, auth: Auth) {
     c.set("auth", auth);
     await next();
   });
-  app.get("/healthz", (c) => c.json({ ok: true }));
-  app.get("/readyz", async (c) => {
-    await hub.db.execute(sql`select 1`);
-    return c.json({ ok: true });
-  });
+  app.route("/", health);
+  if (hub.config.SHIFT_ROLE === "worker") return app;
+  if (hub.config.SHIFT_ROLE === "gateway") return app.route("/", gatewayRoutes);
   // Before anyone is known: a body is held in memory whole.
   app.use("/api/*", (c, next) => (large.test(c.req.path) ? next() : small(c, next)));
   app.use("/mcp", small);
+  app.use("/scim/*", small);
   app.use(`${NODE_API}/enroll`, small);
   app.use("/mcp", limited("token", 120));
   app.route("/", authRoutes);
@@ -99,6 +127,7 @@ export function createApp(hub: Hub, auth: Auth) {
     .route("/", nodeRoutes)
     .route("/", gatewayRoutes)
     .route("/", mcp)
+    .route("/", scim)
     .route("/", api)
     .route("/", consoleRoutes());
 }

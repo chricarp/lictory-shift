@@ -66,6 +66,16 @@ export const implicitProjectRole: Record<OrganizationRole, ProjectRole | null> =
 /** Roles that also reach private projects without being added to them. */
 export const reachesPrivateProjects: readonly OrganizationRole[] = ["owner"];
 
+/** Whose code a machine may hold: what the person who let it in may read. `none` waits for an administrator. */
+export const nodeReaches = ["none", "organization", "private"] as const;
+export type NodeReach = (typeof nodeReaches)[number];
+export const nodeReachOf = (role: OrganizationRole): NodeReach =>
+  reachesPrivateProjects.includes(role)
+    ? "private"
+    : implicitProjectRole[role] && organizationGrants[role].includes("manageFleet")
+      ? "organization"
+      : "none";
+
 /** An API token acts as its owner narrowed by its scopes, or as a service account with only them. */
 export const tokenScopes = ["jobs:read", "jobs:write", "fleet:read", "audit:read"] as const;
 export type TokenScope = (typeof tokenScopes)[number];

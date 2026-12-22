@@ -66,6 +66,15 @@ export const configSchema = z.object({
     .max(512)
     .optional()
     .describe("First owner setup token. If unset, the hub prints a one-time link."),
+  SHIFT_SETUP_MACHINE_TOKEN: z
+    .string()
+    .min(24)
+    .optional()
+    .describe("Join token for one machine, good for a day after setup. `try.sh` sets it."),
+  SHIFT_SETUP_REPOSITORY: z
+    .url()
+    .optional()
+    .describe("Repository of the first project, made at setup. `try.sh` sets it."),
   SHIFT_IDENTITY_PRIVATE_HOSTS: z
     .string()
     .optional()

@@ -10,6 +10,7 @@ import {
   setProjectPaused,
   updateProject,
 } from "../domain/projects.ts";
+import { deleteProject } from "../domain/retention.ts";
 import { body, done, query, router } from "./kit.ts";
 
 export const projects = router()
@@ -28,6 +29,10 @@ export const projects = router()
   .put("/projects/:id", body(projectInput), async (c) => {
     await updateProject(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
     return c.json(await readProject(c.var.hub, c.var.principal, c.req.param("id")));
+  })
+  .delete("/projects/:id", async (c) => {
+    await deleteProject(c.var.hub, c.var.principal, c.req.param("id"));
+    return c.json(done);
   })
   .post(
     "/projects/:id/steps",

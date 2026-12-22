@@ -1,9 +1,24 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { ApiErrorKind, LiveEvent, Machine } from "@lictory/shift-contracts";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
 import type { Config } from "../config.ts";
 import type { Database, Executor, Transaction } from "../db/client.ts";
-import { auditEntry, auditWebhook, outbox } from "../db/schema.ts";
+import { user } from "../db/auth-schema.ts";
+import {
+  apiToken,
+  auditEntry,
+  connection,
+  job,
+  jobRequest,
+  modelConnection,
+  node,
+  outbox,
+  pool,
+  profile,
+  project,
+  schedule,
+} from "../db/schema.ts";
 import type { Bus } from "../live/bus.ts";
 
 export type Hub = { db: Database; config: Config; bus: Bus };
@@ -44,7 +59,41 @@ export type Actor = {
   name: string;
   tokenId?: string;
 };
-export type Topic = LiveEvent["topic"] | "work" | "input" | "sweep";
+export type Topic = LiveEvent["topic"] | "work" | "outbox" | "input" | "sweep";
+
+export type Subject = { kind: string; id: string; name?: string };
+
+/** What an entry's subject is called now. The log must read without the rows it names. */
+async function subjectName(tx: Transaction, organizationId: string, { kind, id }: Subject) {
+  if (kind === "person")
+    return (await tx.select({ name: user.name }).from(user).where(eq(user.id, id)))[0]?.name;
+  if (kind === "job") {
+    const [row] = await tx
+      .select({ key: project.key, number: job.number, title: job.title })
+      .from(job)
+      .innerJoin(project, eq(project.id, job.projectId))
+      .where(and(eq(job.id, id), eq(job.organizationId, organizationId)));
+    return row && `${row.key}-${row.number} ${row.title}`;
+  }
+  const from = {
+    project: [project, project.name],
+    profile: [profile, profile.name],
+    node: [node, node.name],
+    pool: [pool, pool.name],
+    schedule: [schedule, schedule.title],
+    request: [jobRequest, jobRequest.title],
+    connection: [connection, connection.name],
+    model_connection: [modelConnection, modelConnection.name],
+    token: [apiToken, apiToken.name],
+  } as const;
+  const [table, name] = from[kind as keyof typeof from] ?? [];
+  if (!table) return undefined;
+  const [row] = await tx
+    .select({ name })
+    .from(table)
+    .where(and(eq(table.id, id), eq(table.organizationId, organizationId)));
+  return row?.name;
+}
 
 /** What a write can add to its own transaction: an audit entry, a queued effect, a live notice. */
 export type Write = {
@@ -53,12 +102,13 @@ export type Write = {
   audit(
     actor: Actor,
     action: string,
-    target: { kind: string; id: string; name?: string },
+    target: Subject,
     data?: Record<string, unknown>,
+    outcome?: "refused" | "failed",
   ): Promise<void>;
   /** Queues an effect on another system. Queued again under the same key it changes nothing. */
   enqueue(kind: string, key: string, payload: Record<string, unknown>, runAt?: Date): Promise<void>;
-  notify(topic: Topic, id: string, projectId?: string): Promise<void>;
+  notify(topic: Topic, id: string, projectId?: string, states?: LiveEvent["states"]): Promise<void>;
 };
 
 export function write<T>(
@@ -71,20 +121,17 @@ export function write<T>(
 export const writer = (tx: Transaction, organizationId: string): Write => ({
   tx,
   organizationId,
-  audit: async (actor, action, target, data = {}) => {
-    const [entry] = await tx
-      .insert(auditEntry)
-      .values({ organizationId, actor, action, target, data })
-      .returning({ id: auditEntry.id });
-    const [hook] = await tx
-      .select({ secretId: auditWebhook.secretId })
-      .from(auditWebhook)
-      .where(eq(auditWebhook.organizationId, organizationId));
-    if (hook)
-      await writer(tx, organizationId).enqueue("audit.deliver", `audit:${entry!.id}`, {
-        entryId: entry!.id,
-        secretId: hook.secretId,
-      });
+  audit: async ({ name, ...actor }, action, target, data = {}, outcome) => {
+    const about = target.name ?? (await subjectName(tx, organizationId, target)) ?? null;
+    await tx.insert(auditEntry).values({
+      organizationId,
+      actor,
+      action,
+      target: { kind: target.kind, id: target.id },
+      data,
+      outcome,
+      names: { actor: name, target: about },
+    });
   },
   enqueue: async (kind, key, payload, runAt) => {
     await tx
@@ -95,9 +142,9 @@ export const writer = (tx: Transaction, organizationId: string): Write => ({
       sql`select pg_notify('shift', ${JSON.stringify({ organizationId, topic: "outbox", id: kind })})`,
     );
   },
-  notify: async (topic, id, projectId) => {
+  notify: async (topic, id, projectId, states) => {
     await tx.execute(
-      sql`select pg_notify('shift', ${JSON.stringify({ organizationId, topic, id, projectId })})`,
+      sql`select pg_notify('shift', ${JSON.stringify({ organizationId, topic, id, projectId, states })})`,
     );
   },
 });
@@ -115,7 +162,16 @@ export function rootCause(error: unknown): Error {
   return cause instanceof Error ? cause : new Error(String(cause));
 }
 /** Logs a failure we did not expect. */
+/** One row of an organization, or the join to it: an ID alone never finds another tenant's. */
+export const own = (
+  table: { id: PgColumn; organizationId: PgColumn },
+  organizationId: string | PgColumn,
+  id: string | PgColumn,
+) => and(eq(table.organizationId, organizationId), eq(table.id, id));
+
 export function logError(error: unknown, facts: Record<string, unknown>): void {
   const { message, stack } = rootCause(error);
-  console.error(JSON.stringify({ level: "error", message, ...facts, stack }));
+  console.error(
+    JSON.stringify({ time: new Date().toISOString(), level: "error", message, ...facts, stack }),
+  );
 }

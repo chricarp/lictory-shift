@@ -21,12 +21,14 @@ export const apiTokenInput = z.object({
   service: z.boolean().default(false),
   scopes: z.array(z.enum(tokenScopes)).min(1).max(tokenScopes.length),
   projectIds: z.array(z.string().min(1).max(128)).min(1).max(200).nullable().default(null),
-  expiresAt: z.iso.datetime().nullable().default(null),
+  /** Absent: 90 days from now, or the organization's longest if that is shorter. */
+  expiresAt: z.iso.datetime().optional(),
 });
 export const auditFilter = z.object({
   actor: name.optional(),
   action: name.optional(),
   target: name.optional(),
+  outcome: z.enum(["done", "refused", "failed"]).optional(),
   from: z.iso.datetime().optional(),
   to: z.iso.datetime().optional(),
   cursor: z.coerce.number().int().positive().optional(),
@@ -39,7 +41,23 @@ const https = z
     const url = URL.parse(value);
     return !!url && !url.username && !url.password && !url.hash;
   });
-export const auditWebhookInput = z.object({ url: https, secret: z.string().min(32).max(4096) });
+export const auditWebhookInput = z.object({
+  url: https,
+  /** Signs every body: `X-Shift-Signature: sha256=…`. */
+  secret: z.string().min(32).max(4096),
+  /** For receivers that ask for a token of their own. */
+  header: z
+    .object({
+      name: z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,99}$/),
+      value: z
+        .string()
+        .min(1)
+        .max(4096)
+        .regex(/^[\x20-\x7e]+$/),
+    })
+    .nullable()
+    .default(null),
+});
 
 export const TOKEN_DAYS = 90;
 export const organizationSettings = z.object({

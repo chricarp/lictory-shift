@@ -9,14 +9,16 @@ import { periodic } from "./periodic.ts";
 const effects: Effects = { ...hostEffects, ...lictoryEffects };
 
 /** Runs a task now, when woken, and at least every `everyMs`. A failure is logged and tried again. */
-function repeat(name: string, everyMs: number, task: () => Promise<unknown>) {
+function repeat(name: string, everyMs: number, task: (again: () => void) => Promise<unknown>) {
   let stopped = false;
   let woken = false;
   let wake = () => {};
   const loop = (async () => {
     while (!stopped) {
       woken = false;
-      await task().catch((error: unknown) => logError(error, { task: name }));
+      await task(() => {
+        woken = true;
+      }).catch((error: unknown) => logError(error, { task: name }));
       if (!woken && !stopped)
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, everyMs);
@@ -42,12 +44,7 @@ export function startWorker(hub: Hub) {
     await recoverLost(hub);
     await passed(hub);
   });
-  // A slow host occupies only its own slot. Each slot refills independently.
-  const deliveries = Array.from({ length: 8 }, () =>
-    repeat("outbox", 2000, async () => {
-      while (await drainOutbox(hub, effects, 1));
-    }),
-  );
+  const deliveries = deliveryPool(hub, effects);
   const others = periodic.map(({ name, everyMs, run }) => repeat(name, everyMs, () => run(hub)));
   const stopListening = hub.bus.subscribe((n) =>
     n.topic === "sweep"
@@ -60,4 +57,13 @@ export function startWorker(hub: Hub) {
     stopListening();
     await Promise.all([bridge, recovery, ...deliveries, ...others].map((t) => t.stop()));
   };
+}
+
+// Each slot refills independently, and stops between deliveries even under sustained load.
+export function deliveryPool(hub: Hub, handlers: Effects) {
+  return Array.from({ length: 8 }, () =>
+    repeat("outbox", 2000, async (again) => {
+      if (await drainOutbox(hub, handlers, 1)) again();
+    }),
+  );
 }

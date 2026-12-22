@@ -1,14 +1,15 @@
 import { and, asc, eq, gt, isNull, or, sql } from "drizzle-orm";
-import { organizationRole } from "@lictory/shift-contracts";
 import { member, user } from "../db/auth-schema.ts";
-import { apiToken, signInProvider } from "../db/schema.ts";
+import { apiToken } from "../db/schema.ts";
 import { can, loadPerson, type Person, type Principal } from "../domain/access.ts";
 import { hash, ShiftError, type Hub } from "../domain/core.ts";
+import { organizationRules, signOnProblem } from "../domain/settings.ts";
 import type { Auth } from "./auth.ts";
 
 const signIn = () => new ShiftError("unauthenticated", "Sign in to continue.");
+const DAY = 86_400_000;
 
-/** Who makes this request. The organization a client names counts only when the person belongs to it. */
+/** Who makes this request, from their session or API token. */
 export async function principalOf(
   hub: Hub,
   auth: Auth,
@@ -18,67 +19,52 @@ export async function principalOf(
   const bearer = headers.get("authorization")?.match(/^Bearer (shift_\S+)$/)?.[1];
   if (bearer) return tokenPrincipal(hub, bearer);
   if (headers.has("authorization")) throw signIn();
-  const session = await auth.api.getSession({ headers });
-  if (!session) throw signIn();
+  const current = await auth.api.getSession({ headers });
+  if (!current) throw signIn();
   // A cookie travels with any request a browser makes, so writes must come from our own pages.
   if (
     !["GET", "HEAD"].includes(method) &&
     headers.get("origin") !== new URL(hub.config.SHIFT_URL).origin
   )
     throw new ShiftError("forbidden", `Requests must come from ${hub.config.SHIFT_URL}.`);
-  const person = await sessionPerson(
-    hub,
-    session.user.id,
-    session.session.activeOrganizationId,
-    headers.get("x-shift-organization"),
-  );
+  return sessionPerson(hub, current.session);
+}
+
+export type Session = {
+  userId: string;
+  createdAt: Date;
+  /** Set by single sign-on, for the organization whose provider vouched. */
+  activeOrganizationId?: string | null;
+};
+/** The member behind a session, as long as the organization accepts how and when they signed in. */
+export async function sessionPerson(hub: Hub, session: Session): Promise<Person> {
+  const bound = session.activeOrganizationId;
+  const [row] = await hub.db
+    .select({ organizationId: member.organizationId, secondFactor: user.twoFactorEnabled })
+    .from(member)
+    .innerJoin(user, eq(user.id, member.userId))
+    .where(
+      and(eq(member.userId, session.userId), bound ? eq(member.organizationId, bound) : undefined),
+    )
+    .orderBy(asc(member.createdAt))
+    .limit(1);
+  const person = row && (await loadPerson(hub.db, row.organizationId, session.userId));
   if (!person)
     throw new ShiftError("forbidden", "Ask an administrator to invite you to this organization.");
+  const rules = await organizationRules(hub.db, person.organizationId);
+  if (session.createdAt.getTime() + rules.sessionHours * 3_600_000 < Date.now()) throw signIn();
+  if (bound) return { ...person, federated: true };
+  // The provider can be down or set up wrong, so owners keep a way in.
+  if (rules.enforced && !can(person, "manageOwners"))
+    throw new ShiftError("forbidden", "Use single sign-on for this organization.");
+  if (rules.requireSecondFactor && can(person, "manageMembers") && !row.secondFactor)
+    throw new ShiftError("second_factor", "Set up a second factor to continue.");
   return person;
 }
 
-// Password sessions may switch between memberships. Default to the oldest membership that accepts
-// this sign-in method so an SSO-only tenant cannot lock someone out of another organization.
-export async function sessionPerson(
-  hub: Hub,
-  userId: string,
-  bound?: string | null,
-  wanted?: string | null,
-) {
-  const memberships = await hub.db
-    .select({
-      organizationId: member.organizationId,
-      role: member.role,
-      name: user.name,
-      enforced: sql<boolean>`coalesce((${signInProvider.settings}->>'enforce')::boolean,false)`,
-    })
-    .from(member)
-    .innerJoin(user, eq(user.id, member.userId))
-    .leftJoin(signInProvider, eq(signInProvider.organizationId, member.organizationId))
-    .where(
-      and(
-        eq(member.userId, userId),
-        bound ? eq(member.organizationId, bound) : undefined,
-        wanted ? eq(member.organizationId, wanted) : undefined,
-      ),
-    )
-    .orderBy(asc(member.createdAt));
-  for (const row of memberships) {
-    const person: Person = {
-      kind: "person",
-      userId,
-      organizationId: row.organizationId,
-      name: row.name,
-      role: organizationRole.parse(row.role),
-      token: null,
-      federated: !!bound,
-    };
-    if (bound || !row.enforced || can(person, "manageOwners")) return person;
-  }
-  if (memberships.length)
-    throw new ShiftError("forbidden", "Use single sign-on for this organization.");
-  return null;
-}
+/** When a token stops working: at its own end, or when the organization's longest life is over. */
+export const tokenEnd = (row: { createdAt: Date; expiresAt: Date | null }, maxDays: number) =>
+  new Date(Math.min(row.expiresAt?.getTime() ?? Infinity, row.createdAt.getTime() + maxDays * DAY));
 
 async function tokenPrincipal(hub: Hub, value: string): Promise<Principal> {
   const [row] = await hub.db
@@ -91,25 +77,31 @@ async function tokenPrincipal(hub: Hub, value: string): Promise<Principal> {
         or(isNull(apiToken.expiresAt), gt(apiToken.expiresAt, sql`now()`)),
       ),
     );
-  if (!row)
+  const rules = row && (await organizationRules(hub.db, row.organizationId));
+  if (!row || tokenEnd(row, rules!.tokenMaxDays).getTime() < Date.now())
     throw new ShiftError(
       "unauthenticated",
       "This token is not valid. It may have expired or been revoked.",
     );
+  const person = row.userId ? await loadPerson(hub.db, row.organizationId, row.userId) : null;
+  if (row.userId) {
+    if (!person)
+      throw new ShiftError("unauthenticated", "This token's owner is no longer a member.");
+    const problem = await signOnProblem(hub.db, row.organizationId, row.userId, rules);
+    if (problem) throw new ShiftError("unauthenticated", `This token is paused. ${problem}`);
+  }
   if (!row.lastUsedAt || Date.now() - row.lastUsedAt.getTime() > 60_000)
     await hub.db
       .update(apiToken)
       .set({ lastUsedAt: sql`now()` })
       .where(and(eq(apiToken.organizationId, row.organizationId), eq(apiToken.id, row.id)));
   const token = { id: row.id, scopes: row.scopes, projectIds: row.projectIds };
-  if (!row.userId)
-    return {
-      kind: "service",
-      organizationId: row.organizationId,
-      name: row.name,
-      token: { ...token, projectIds: row.projectIds ?? [] },
-    };
-  const person = await loadPerson(hub.db, row.organizationId, row.userId);
-  if (!person) throw new ShiftError("unauthenticated", "This token's owner is no longer a member.");
-  return { ...person, token };
+  return person
+    ? { ...person, token }
+    : {
+        kind: "service",
+        organizationId: row.organizationId,
+        name: row.name,
+        token: { ...token, projectIds: row.projectIds ?? [] },
+      };
 }

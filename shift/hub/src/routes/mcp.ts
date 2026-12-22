@@ -1,5 +1,6 @@
 import { startJobInput } from "@lictory/shift-contracts/api";
 import { z } from "zod";
+import { auditOnce } from "../auth/audit.ts";
 import { principalOf } from "../auth/principal.ts";
 import type { Principal } from "../domain/access.ts";
 import { ShiftError, type Hub } from "../domain/core.ts";
@@ -176,7 +177,17 @@ async function answer(
         return text(JSON.stringify(await chosen.run(hub, by, input.data as never)));
       } catch (error) {
         // The agent can act on a refusal; anything else is ours.
-        if (error instanceof ShiftError) return text(error.message, true);
+        if (error instanceof ShiftError) {
+          if (error.kind === "forbidden")
+            await auditOnce(
+              hub,
+              by,
+              "access.refuse",
+              { kind: "tool", id: name },
+              { minutes: 1, data: { reason: error.message }, outcome: "refused" },
+            );
+          return text(error.message, true);
+        }
         throw error;
       }
     }
