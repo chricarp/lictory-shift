@@ -33,6 +33,8 @@ export const answerInput = z.object({
 });
 
 export const personRef = z.object({ id: z.string(), name: z.string() });
+export const changeDecision = z.enum(["approve", "withdraw-approval", "merge", "rerun-review", "override-review"]);
+export type ChangeDecision = z.infer<typeof changeDecision>;
 export const changeView = z.object({
   state: z.enum(changeStates),
   branch: z.string().nullable(),
@@ -43,6 +45,19 @@ export const changeView = z.object({
   review: z.enum(["none", "approved", "changes_requested"]),
   /** Why Shift or a person cannot merge now. Empty: every gate passes. */
   blockers: z.array(z.string()),
+  autopilotBlockers: z.array(z.string()).optional(),
+  warnings: z.array(z.string()).optional(),
+  decisions: z.array(changeDecision).optional(),
+  publishedHeadSha: z.string().nullable().optional(),
+  fourEyes: z.boolean().optional(),
+  reviewJobId: z.string().nullable().optional(),
+  missingChecks: z.array(z.string()).optional(),
+  evidence: z.array(z.object({
+    kind: z.enum(["check","review","agent_review","approval"]),
+    name: z.string(), conclusion: z.enum(["pending","success","failure","neutral"]),
+    userId: z.string().nullable(), url: z.string().nullable(), detail: z.string().nullable(),
+    at: z.string(), required: z.boolean(), discounted: z.string().nullable()
+  })).optional(),
   mergedSha: z.string().nullable(),
   /** The last thing the host refused, with what to do. */
   problem: z.string().nullable(),
@@ -141,7 +156,42 @@ export type ApiError = { error: { kind: ApiErrorKind; message: string } };
 
 /** Topics of the organization's live stream. A client refetches what a topic names. */
 export type LiveEvent = {
-  topic: "job" | "request" | "node" | "project" | "settings";
+  topic: "job" | "log" | "usage" | "request" | "node" | "project" | "settings";
   id: string;
   projectId?: string;
+};
+
+export type AttentionKind =
+  | "question"
+  | "permission"
+  | "failed"
+  | "change_blocked"
+  | "change_ready"
+  | "message";
+export type AttentionItem = {
+  kind: AttentionKind;
+  job: JobView;
+  requestId?: string;
+  request?: RequestView;
+  since: string;
+  mine: boolean;
+  action: "answer" | "retry" | "send_back" | "review" | "message";
+  reason: string | null;
+  cause: string | null;
+};
+export type Attention = {
+  items: AttentionItem[];
+  counts: Record<AttentionKind, number>;
+  total: number;
+  causes: { cause: string; count: number }[];
+  next: string | null;
+};
+export type Summary = {
+  since: string;
+  finished: number;
+  merged: number;
+  waiting: number;
+  failed: Record<string, number>;
+  costMicroUsd: number | null;
+  unpriced: number;
 };
