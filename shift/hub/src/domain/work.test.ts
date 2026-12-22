@@ -1,0 +1,233 @@
+import { NODE_API, type Assignment } from "@lictory/shift-contracts/node-protocol";
+import type { DiffFile, Publication } from "@lictory/shift-contracts/work";
+import { eq } from "drizzle-orm";
+import { beforeEach, expect, test } from "vitest";
+import { breaker, change, job, jobWork, outbox } from "../db/schema.ts";
+import { addNode, addOrganization, openWorld } from "../test/world.ts";
+import { locked, readiness } from "./changes.ts";
+import { write } from "./core.ts";
+import { followUpJob, messageJob, startJob } from "./jobs.ts";
+import { claim } from "./leases.ts";
+import { readJob } from "./views.ts";
+import { publishJob, readDiff, readPatch } from "./work.ts";
+
+const { hub, app } = await openWorld();
+const [A, B, C] = ["a", "b", "c"].map((c) => c.repeat(40)) as [string, string, string];
+let org: Awaited<ReturnType<typeof addOrganization>>;
+let on: Awaited<ReturnType<typeof addNode>>;
+beforeEach(async () => {
+  org = await addOrganization(hub);
+  on = await addNode(hub, org.owner, org.poolId);
+});
+
+const call = async (a: Assignment, path: string, data: Buffer | object) => {
+  const raw = Buffer.isBuffer(data);
+  const res = await app.request(`${NODE_API}/attempts/${a.attemptId}/${path}`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${on.credential}`,
+      "content-type": raw ? "application/octet-stream" : "application/json",
+    },
+    body: raw
+      ? new Uint8Array(data)
+      : JSON.stringify({ leaseToken: a.leaseToken, ...(data as object) }),
+  });
+  return { status: res.status, body: Buffer.from(await res.arrayBuffer()) };
+};
+const keep = (a: Assignment, head: string, bundle: string) =>
+  call(
+    a,
+    "work",
+    Buffer.from(`${JSON.stringify({ leaseToken: a.leaseToken, base: C, head })}\n${bundle}`),
+  );
+const start = () =>
+  startJob(hub, org.owner, { projectId: org.project.id, title: "Pay", task: "Do it." });
+async function take() {
+  await hub.db
+    .update(job)
+    .set({ notBefore: null })
+    .where(eq(job.organizationId, org.organizationId));
+  const given = (await claim(hub, on.node))!;
+  expect((await call(given, "start", { baseSha: C })).status).toBe(200);
+  return given;
+}
+async function finish(
+  a: Assignment,
+  publication: Publication,
+  over: { head?: string; files?: string[]; pushed?: null; held?: string; lastSeq?: number } = {},
+) {
+  const { head = A, files = ["one.txt"], pushed, held = null, lastSeq = 0 } = over;
+  const { status } = await call(a, "finish", {
+    outcome: "completed",
+    summary: "Done.",
+    error: null,
+    publication,
+    startSha: C,
+    headSha: head,
+    held,
+    pushed: pushed === null ? null : { branch: a.repository.branch, headSha: head, files },
+    lastSeq,
+    usage: null,
+  });
+  expect(status).toBe(200);
+}
+/** The host shows the pull request, and all is well with it. */
+const observed = (id: string, headSha = A) =>
+  hub.db
+    .update(change)
+    .set({ state: "open", number: 1, observedAt: new Date(), headSha })
+    .where(eq(change.jobId, id));
+const gate = (id: string) =>
+  write(hub, org.organizationId, async (w) => readiness(w, await locked(w, id)));
+const view = (id: string) => readJob(hub, org.owner, id);
+
+test("a follow-up that takes the change back leaves nothing to merge", async () => {
+  const { job: row } = await start();
+  await finish(await take(), "updated");
+  await observed(row.id);
+  const before = (await gate(row.id)).blockers;
+  await followUpJob(hub, org.owner, row.id, "Take it back.");
+  await finish(await take(), "emptied", { head: B, files: [] });
+  // Whatever the host still says about the old commit or the new one.
+  for (const head of [A, B]) {
+    await observed(row.id, head);
+    const now = await gate(row.id);
+    expect(now.blockers.length).toBeGreaterThan(before.length);
+    expect(now.autopilotBlockers.length).toBeGreaterThan(before.length);
+  }
+  expect((await view(row.id)).attempts.at(-1)).toMatchObject({
+    publication: "emptied",
+    startSha: C,
+    headSha: B,
+  });
+  // New work makes it a change again.
+  await followUpJob(hub, org.owner, row.id, "Do it after all.");
+  await finish(await take(), "updated");
+  await observed(row.id);
+  expect((await gate(row.id)).blockers).toEqual(before);
+});
+
+test("work the host refuses is kept, and published later without a model or a budget", async () => {
+  const { job: row } = await start();
+  const first = await take();
+  expect(first.repository).toMatchObject({ resumeRef: null, resumeSha: null });
+  expect(first.job.trailers).toEqual([
+    "Shift-Job: PAY-1",
+    "Shift-Requested-By: Olivia Owner",
+    "Shift-Agent: Default",
+  ]);
+  expect((await keep(first, A, "bundle \0 one")).status).toBe(200);
+  await finish(first, "kept", { pushed: null, held: "Access denied." });
+  const kept = await view(row.id);
+  expect(kept).toMatchObject({ state: "completed", change: { problem: "Access denied." } });
+  expect(kept.steps).toContain("publish");
+
+  await publishJob(hub, org.owner, row.id);
+  const second = await take();
+  expect(second).toMatchObject({
+    job: { publishOnly: true },
+    repository: { resumeRef: null, resumeSha: A },
+    profile: { gateway: null, environment: {} },
+  });
+  const read = await call(second, "work/read", {});
+  expect(read.body.toString()).toBe("bundle \0 one");
+  await finish(second, "updated");
+  expect(await hub.db.select().from(jobWork).where(eq(jobWork.jobId, row.id))).toEqual([]);
+  expect((await view(row.id)).steps).not.toContain("publish");
+  await expect(publishJob(hub, org.owner, row.id)).rejects.toMatchObject({ kind: "conflict" });
+});
+
+test("a host that is away has the job wait, then publish what the agent finished", async () => {
+  const { job: row } = await start();
+  const first = await take();
+  await keep(first, A, "one");
+  await call(first, "release", {
+    reason: "The code host is away.",
+    cause: "host",
+    done: { summary: "All done." },
+    lastSeq: 0,
+  });
+  expect(await view(row.id)).toMatchObject({
+    state: "queued",
+    wait: { on: "host" },
+    summary: "All done.",
+  });
+  // A message is work for the agent after all.
+  await messageJob(hub, org.owner, row.id, "And one more thing.");
+  await hub.db.delete(breaker);
+  expect((await take()).job).not.toHaveProperty("publishOnly");
+});
+
+test("a later checkpoint on the host replaces what the hub kept", async () => {
+  const { job: row } = await start();
+  const first = await take();
+  await keep(first, A, "one");
+  const ref = `refs/lictory-shift/${row.id}/1/2`;
+  const event = (seq: number, data: object) =>
+    call(first, "events", {
+      events: [{ seq, type: "checkpoint", at: new Date().toISOString(), data }],
+    });
+  // Only this attempt's own names count.
+  await event(1, { ref: "hub", sha: B });
+  await event(2, { ref: "refs/heads/main", sha: B });
+  expect(await hub.db.select().from(jobWork).where(eq(jobWork.jobId, row.id))).toHaveLength(1);
+  await event(3, { ref, sha: B });
+  await call(first, "release", { reason: "Restart.", cause: "node", lastSeq: 3 });
+  expect((await take()).repository).toMatchObject({ resumeRef: ref, resumeSha: B });
+});
+
+const file = (path: string, more: Partial<DiffFile> = {}): DiffFile => ({
+  path,
+  status: "added",
+  additions: 1,
+  deletions: 0,
+  patch: "+1",
+  ...more,
+});
+test("people read the change while the agent works and after, and nobody else does", async () => {
+  const { job: row } = await start();
+  expect(await readDiff(hub, org.owner, row.id)).toMatchObject({ head: null, files: [] });
+  const a = await take();
+  const show = (files: DiffFile[], patch: string | null) =>
+    call(a, "diff", { base: C, head: A, files, truncated: false, patch });
+  expect((await show([file("one.txt")], "From \u00fc\n")).status).toBe(200);
+  expect(await readDiff(hub, org.owner, row.id)).toEqual({
+    base: C,
+    head: A,
+    attemptId: a.attemptId,
+    live: true,
+    files: [file("one.txt")],
+    truncated: false,
+  });
+  // Bytes, not characters.
+  const { name, patch } = await readPatch(hub, org.owner, row.id);
+  expect([name, patch.toString("hex")]).toEqual(["PAY-1.patch", "46726f6d20fc0a"]);
+
+  await finish(a, "updated");
+  expect((await readDiff(hub, org.owner, row.id)).live).toBe(false);
+  expect((await show([], null)).status).toBe(409);
+
+  const other = await addOrganization(hub);
+  for (const read of [readDiff, readPatch])
+    await expect(read(hub, other.owner, row.id)).rejects.toMatchObject({ kind: "not_found" });
+  const foreign = await addNode(hub, other.owner, other.poolId);
+  on = { ...foreign };
+  expect((await show([], null)).status).toBe(409);
+});
+
+test("files the host held back keep Autopilot away and can be published again", async () => {
+  const { job: row } = await start();
+  const a = await take();
+  const files = [file("one.txt"), file("ci.yml", { held: "No workflows." })];
+  await call(a, "diff", { base: C, head: A, files, truncated: false, patch: null });
+  await finish(a, "updated", { held: "Not published: ci.yml." });
+  await observed(row.id);
+  const now = await gate(row.id);
+  expect(now.autopilotBlockers.join()).toContain("ci.yml");
+  expect(now.blockers.join()).not.toContain("ci.yml");
+  expect(await view(row.id)).toMatchObject({ change: { problem: "Not published: ci.yml." } });
+  expect((await view(row.id)).steps).toContain("publish");
+  expect(await hub.db.select().from(outbox).where(eq(outbox.kind, "change.publish"))).not.toEqual(
+    [],
+  );
+});

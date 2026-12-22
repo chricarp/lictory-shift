@@ -5,7 +5,7 @@ import { attempt, job, project } from "../db/schema.ts";
 import type { ProjectRow } from "../domain/access.ts";
 import { sameHash, ShiftError, type Hub } from "../domain/core.ts";
 import { gitCredential } from "./credentials.ts";
-import { boundedText, invalidResponse, send } from "./http.ts";
+import { boundedText, HostError, invalidResponse, send } from "./http.ts";
 import { readLfs, serveLfs } from "./lfs.ts";
 
 type Purpose = "read" | "publish";
@@ -166,7 +166,15 @@ export async function proxyGit(
     },
     ...(!info && { body: body as import("undici").BodyInit, duplex: "half" as const }),
     signal: gitTimeout(req, info),
+  }).catch((error) => {
+    // The node has to know a no from a host that is away. A 401 would be about its own credential.
+    if (!(error instanceof HostError) || error.status < 400 || error.status >= 500) throw error;
+    return new Response(`${error.message}\n`, {
+      status: error.status === 401 ? 403 : error.status,
+      headers: { "Content-Type": "text/plain" },
+    });
   });
+  if (res instanceof Response) return res;
   const type = "application/x-" + service + (info ? "-advertisement" : "-result");
   if (res.headers.get("content-type") !== type) {
     await res.body?.cancel();

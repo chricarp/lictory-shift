@@ -1,0 +1,240 @@
+import { jobMachine, liveAttemptStates } from "@lictory/shift-contracts";
+import type {
+  diffRequest,
+  finishRequest,
+  workRequest,
+} from "@lictory/shift-contracts/node-protocol";
+import { isPublished, type JobDiff } from "@lictory/shift-contracts/work";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import type { z } from "zod";
+import type { Executor } from "../db/client.ts";
+import { user } from "../db/auth-schema.ts";
+import { attempt, job, jobChange, jobWork, project, type profile } from "../db/schema.ts";
+import { readableProjects, type Principal } from "./access.ts";
+import { updateChange } from "./changes.ts";
+import { notFound, own, ShiftError, type Hub, type Write } from "./core.ts";
+import { jobName, moveJob, requireStartable, saveJob, steer, type JobRow } from "./jobs.ts";
+import { ProtocolError, withLease, type NodeRow } from "./leases.ts";
+
+// The change an agent made: what people read of it, and its commits while the code host does not take them.
+
+type AttemptRow = typeof attempt.$inferSelect;
+type Lease = { attemptId: string; leaseToken: string };
+
+export const saveDiff = (
+  hub: Hub,
+  by: NodeRow,
+  attemptId: string,
+  { leaseToken, ...change }: z.output<typeof diffRequest>,
+) =>
+  withLease(hub, by, { attemptId, leaseToken }, async (w, row) => {
+    if (row.sourceKind === "review")
+      throw new ProtocolError("invalid", "Review jobs have no change.");
+    const values = { ...change, attemptId, updatedAt: sql`now()` };
+    await w.tx
+      .insert(jobChange)
+      .values({ jobId: row.id, organizationId: w.organizationId, ...values })
+      .onConflictDoUpdate({ target: jobChange.jobId, set: values });
+    await w.notify("job", row.id, row.projectId);
+  });
+
+async function visible(hub: Hub, principal: Principal, id: string) {
+  const [found] = await hub.db
+    .select({ key: project.key, number: job.number, branch: job.branch })
+    .from(job)
+    .innerJoin(project, own(project, job.organizationId, job.projectId))
+    .where(and(own(job, principal.organizationId, id), readableProjects(principal)));
+  if (!found) throw notFound("job");
+  return found;
+}
+const changeOf = (principal: Principal, id: string) =>
+  and(eq(jobChange.organizationId, principal.organizationId), eq(jobChange.jobId, id));
+
+export async function readDiff(hub: Hub, principal: Principal, id: string): Promise<JobDiff> {
+  await visible(hub, principal, id);
+  const [found] = await hub.db
+    .select({
+      base: jobChange.base,
+      head: jobChange.head,
+      attemptId: jobChange.attemptId,
+      live: sql<boolean>`coalesce(${inArray(attempt.state, [...liveAttemptStates])}, false)`,
+      files: jobChange.files,
+      truncated: jobChange.truncated,
+    })
+    .from(jobChange)
+    .leftJoin(attempt, own(attempt, jobChange.organizationId, jobChange.attemptId))
+    .where(changeOf(principal, id));
+  return (
+    found ?? { base: null, head: null, attemptId: null, live: false, files: [], truncated: false }
+  );
+}
+
+/** The whole change as a mailbox for `git am`. */
+export async function readPatch(hub: Hub, principal: Principal, id: string) {
+  const { key, number, branch } = await visible(hub, principal, id);
+  const [found] = await hub.db
+    .select({ patch: jobChange.patch, files: sql<number>`jsonb_array_length(${jobChange.files})` })
+    .from(jobChange)
+    .where(changeOf(principal, id));
+  if (!found?.files) throw new ShiftError("not_found", "This job has not changed anything.");
+  if (found.patch === null)
+    throw new ShiftError(
+      "not_found",
+      `There is no patch of this change: it is too large or was removed. Look at the branch ${branch}.`,
+    );
+  // One character is one byte: a patch may hold files in any encoding.
+  return { name: `${jobName(key, number)}.patch`, patch: Buffer.from(found.patch, "latin1") };
+}
+
+const mine = (w: Write, row: JobRow) =>
+  and(eq(jobWork.organizationId, w.organizationId), eq(jobWork.jobId, row.id));
+/** The host has the work, so nobody needs it here. */
+export const dropWork = (w: Write, row: JobRow) => w.tx.delete(jobWork).where(mine(w, row));
+
+/** Takes commits the code host did not. The next attempt starts from them. */
+export const keepWork = (
+  hub: Hub,
+  by: NodeRow,
+  attemptId: string,
+  { leaseToken, base, head }: z.output<typeof workRequest>,
+  bundle: Buffer,
+) =>
+  withLease(hub, by, { attemptId, leaseToken }, async (w, row) => {
+    if (row.sourceKind === "review")
+      throw new ProtocolError("invalid", "Review jobs have no work to keep.");
+    const values = { attemptId, base, head, bundle, createdAt: sql`now()` };
+    await w.tx
+      .insert(jobWork)
+      .values({ jobId: row.id, organizationId: w.organizationId, ...values })
+      .onConflictDoUpdate({ target: jobWork.jobId, set: values });
+    await saveJob(w, row, {
+      checkpointRef: null,
+      checkpointSha: head,
+      ...(head !== row.checkpointSha && { recoveries: 0 }),
+    });
+  });
+
+export const readWork = (hub: Hub, by: NodeRow, lease: Lease): Promise<Buffer> =>
+  withLease(hub, by, lease, async (w, row) => {
+    const [found] = await w.tx.select({ bundle: jobWork.bundle }).from(jobWork).where(mine(w, row));
+    if (!found) throw new ProtocolError("invalid", "The hub no longer has it.");
+    return Buffer.from(found.bundle);
+  });
+
+/** Where the next attempt finds what the last one saved. */
+export async function savedWork(w: Write, row: JobRow) {
+  const [kept] = await w.tx.select({ head: jobWork.head }).from(jobWork).where(mine(w, row));
+  return kept
+    ? { resumeRef: null, resumeSha: kept.head }
+    : { resumeRef: row.checkpointRef, resumeSha: row.checkpointSha };
+}
+
+/** What every commit of this attempt says it came from. */
+export async function trailers(
+  w: Write,
+  row: JobRow,
+  key: string,
+  agent: Pick<typeof profile.$inferSelect, "name" | "model">,
+): Promise<string[]> {
+  const [person] = row.requestedBy
+    ? await w.tx.select({ name: user.name }).from(user).where(eq(user.id, row.requestedBy))
+    : [];
+  return Object.entries({
+    "Shift-Job": jobName(key, row.number),
+    "Shift-Requested-By": person?.name,
+    "Shift-Agent": agent.name,
+    "Shift-Model": agent.model,
+  }).flatMap(([name, value]) => (value ? [`${name}: ${value.replace(/\s+/g, " ").trim()}`] : []));
+}
+
+/** Notes what became of an attempt's work, after the push itself was recorded. */
+export async function recordPublication(
+  w: Write,
+  row: JobRow,
+  held: AttemptRow,
+  input: Pick<z.output<typeof finishRequest>, "publication" | "startSha" | "headSha" | "held">,
+): Promise<void> {
+  const { publication = null, startSha = null, headSha = null, held: problem } = input;
+  await w.tx
+    .update(attempt)
+    .set({ publication, startSha, headSha })
+    .where(own(attempt, w.organizationId, held.id));
+  if (problem) return void (await updateChange(w, row.id, { problem }));
+  if (!publication || publication === "kept") return;
+  const gone = await dropWork(w, row).returning({ id: jobWork.jobId });
+  if (gone.length) await saveJob(w, row, { checkpointSha: null });
+}
+
+export type Unpublished = { blocker: string | null; heldFiles: string[] };
+/** Work the code host does not show, by job. What it proves about its own commit is no proof of that. */
+export async function unpublished(
+  db: Executor,
+  organizationId: string,
+  jobIds: string[],
+): Promise<Map<string, Unpublished>> {
+  if (!jobIds.length) return new Map();
+  const rows = await db
+    .selectDistinctOn([attempt.jobId], {
+      jobId: attempt.jobId,
+      publication: attempt.publication,
+      heldFiles: sql<string[]>`array(select f->>'path' from job_change c,
+        jsonb_array_elements(c.files) f where c.job_id = ${attempt.jobId}
+        and c.organization_id = ${organizationId} and f ? 'held')`,
+    })
+    .from(attempt)
+    .where(
+      and(
+        eq(attempt.organizationId, organizationId),
+        inArray(attempt.jobId, jobIds),
+        isNotNull(attempt.publication),
+      ),
+    )
+    .orderBy(attempt.jobId, desc(attempt.generation));
+  return new Map(
+    rows.flatMap(({ jobId, publication, heldFiles }) => {
+      const blocker = isPublished(publication)
+        ? null
+        : publication === "emptied"
+          ? "The agent took this change back. There is nothing to merge."
+          : "The code host does not have the newest work. Publish it again first.";
+      return blocker || heldFiles.length ? [[jobId, { blocker, heldFiles }] as const] : [];
+    }),
+  );
+}
+/** Whether publishing again could bring the host something it does not have. */
+export async function mayPublish(db: Executor, organizationId: string, jobId: string) {
+  const [latest] = await db
+    .select({ publication: attempt.publication })
+    .from(attempt)
+    .where(
+      and(
+        eq(attempt.organizationId, organizationId),
+        eq(attempt.jobId, jobId),
+        isNotNull(attempt.publication),
+      ),
+    )
+    .orderBy(desc(attempt.generation))
+    .limit(1);
+  if (latest?.publication === "kept") return true;
+  return !!(await unpublished(db, organizationId, [jobId])).get(jobId)?.heldFiles.length;
+}
+
+/** Brings saved work to the host again, without the agent. */
+export const publishJob = (hub: Hub, principal: Principal, jobId: string) =>
+  steer(hub, principal, jobId, async (w, row, by, target) => {
+    requireStartable(target);
+    if (
+      jobMachine.allows(row.state, "publish") &&
+      !(await mayPublish(w.tx, w.organizationId, jobId))
+    )
+      throw new ShiftError("conflict", jobMachine.steps.publish.refused);
+    await moveJob(
+      w,
+      row,
+      "publish",
+      "queued",
+      { nextReason: "publish", recoveries: 0, notBefore: null, error: null },
+      by,
+    );
+    await w.audit(by, "job.publish", { kind: "job", id: row.id });
+  });

@@ -55,6 +55,7 @@ import {
   type Actor,
   type Hub,
   type Write,
+  own,
 } from "./core.ts";
 import {
   answerLocked,
@@ -207,7 +208,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
     const [self] = await tx
       .select({ node, pool })
       .from(node)
-      .innerJoin(pool, eq(pool.id, node.poolId))
+      .innerJoin(pool, own(pool, node.organizationId, node.poolId))
       .where(and(eq(node.id, by.id), eq(node.organizationId, by.organizationId)));
     if (
       !self ||
@@ -219,7 +220,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
     const [busy] = await tx
       .select({ n: count() })
       .from(attempt)
-      .where(and(eq(attempt.nodeId, by.id), live));
+      .where(and(eq(attempt.organizationId, by.organizationId), eq(attempt.nodeId, by.id), live));
     if (busy!.n >= self.node.machine.slots) return null;
 
     const counts = tx
@@ -241,8 +242,8 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
       })
       .from(job)
       .leftJoin(counts, eq(counts.projectId, job.projectId))
-      .innerJoin(project, eq(project.id, job.projectId))
-      .innerJoin(profile, eq(profile.id, job.profileId))
+      .innerJoin(project, own(project, job.organizationId, job.projectId))
+      .innerJoin(profile, own(profile, job.organizationId, job.profileId))
       .where(
         and(
           eq(job.organizationId, by.organizationId),
@@ -322,8 +323,11 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
       const [chosen] = await tx
         .select({ profile, connection: modelConnection })
         .from(profile)
-        .leftJoin(modelConnection, eq(modelConnection.id, profile.connectionId))
-        .where(eq(profile.id, row.profileId));
+        .leftJoin(
+          modelConnection,
+          own(modelConnection, profile.organizationId, profile.connectionId),
+        )
+        .where(own(profile, w.organizationId, row.profileId));
       const problem = await requesterProblem(tx, row, target.visibility);
       if (problem) {
         await moveJob(w, row, "hold", "held", { reason: problem }, system);
@@ -333,7 +337,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
       const [current] = await tx
         .select({ node, pool })
         .from(node)
-        .innerJoin(pool, eq(pool.id, node.poolId))
+        .innerJoin(pool, own(pool, node.organizationId, node.poolId))
         .where(and(eq(node.id, by.id), eq(node.organizationId, by.organizationId)))
         .for("update", { of: node });
       if (!current) return null;
@@ -399,8 +403,7 @@ async function assign(
   const generation = row.generation + 1;
   const minutes = chosen.profile.maxMinutes;
   const deadline = new Date(Date.now() + minutes * 60_000);
-  const messages =
-    generation > 1 || row.lastInputSeq > 0 ? await messagesAfter(w.tx, row.id, 0) : [];
+  const messages = generation > 1 || row.lastInputSeq > 0 ? await messagesAfter(w.tx, row, 0) : [];
   // firstPrompt bounds message history at 30,000 characters. Deliver the rest whole by polling.
   let room = 30_000;
   const overflow = messages.findIndex(({ from, text }, i) => {
@@ -526,6 +529,7 @@ async function answersOf(w: Write, row: JobRow): Promise<Answered[]> {
     .innerJoin(
       jobInput,
       and(
+        eq(jobInput.organizationId, jobRequest.organizationId),
         eq(jobInput.jobId, jobRequest.jobId),
         eq(jobInput.kind, "answer"),
         sql`${jobInput.data}->>'request' = ${jobRequest.id}`,
@@ -619,7 +623,7 @@ export const started = (
     await w.tx
       .update(attempt)
       .set({ state: "running", startedAt: sql`now()` })
-      .where(eq(attempt.id, held.id));
+      .where(own(attempt, w.organizationId, held.id));
     await moveJob(w, row, "start", "running", {
       startedAt: row.startedAt ?? new Date(),
       baseSha: row.baseSha ?? input.baseSha,
@@ -667,7 +671,10 @@ export const appendEvents = (
         row,
         fresh.map((e) => ({ type: e.type, data: e.data, at: new Date(e.at) })),
       );
-      await w.tx.update(attempt).set({ acceptedSeq: acked }).where(eq(attempt.id, held.id));
+      await w.tx
+        .update(attempt)
+        .set({ acceptedSeq: acked })
+        .where(own(attempt, w.organizationId, held.id));
     }
     if (input.usage) await recordHarnessUsage(w, row, held, input.usage);
     await followEvents(hub, w, row, held, fresh);
@@ -761,7 +768,13 @@ async function followEvents(
   const [open] = await w.tx
     .select({ n: count() })
     .from(jobRequest)
-    .where(and(eq(jobRequest.jobId, row.id), eq(jobRequest.state, "open")));
+    .where(
+      and(
+        eq(jobRequest.organizationId, w.organizationId),
+        eq(jobRequest.jobId, row.id),
+        eq(jobRequest.state, "open"),
+      ),
+    );
   if (turn === "failed" && held.trouble && !open!.n) {
     // The work is saved. It goes on when the model does.
     await giveBack(hub, w, Object.keys(set).length ? await saveJob(w, row, set) : row, held, {
@@ -776,18 +789,22 @@ async function followEvents(
       : turn === "idle" || turn === "failed"
         ? "Waiting for a message."
         : null;
-  if (publishing) await w.tx.update(attempt).set(clockStops).where(eq(attempt.id, held.id));
+  if (publishing)
+    await w.tx
+      .update(attempt)
+      .set(clockStops)
+      .where(own(attempt, w.organizationId, held.id));
   if (waits && jobMachine.allows(row.state, "wait")) {
     await w.tx
       .update(attempt)
       .set({ state: "waiting", ...clockStops })
-      .where(eq(attempt.id, held.id));
+      .where(own(attempt, w.organizationId, held.id));
     await moveJob(w, row, "wait", "waiting", { ...set, wait: { on: "person", text: waits } });
   } else if (!waits && turn === "working" && jobMachine.allows(row.state, "proceed")) {
     await w.tx
       .update(attempt)
       .set({ state: "running", ...clockRuns })
-      .where(eq(attempt.id, held.id));
+      .where(own(attempt, w.organizationId, held.id));
     await moveJob(w, row, "proceed", "running", set);
   } else if (Object.keys(set).length) await saveJob(w, row, set);
 }
@@ -964,7 +981,10 @@ export const readInputs = (
   withLease(hub, by, { attemptId, leaseToken }, async (w, row, held) => {
     if (after > row.lastInputSeq) throw new ProtocolError("invalid", "There is no such input yet.");
     if (after > held.inputAcked)
-      await w.tx.update(attempt).set({ inputAcked: after }).where(eq(attempt.id, held.id));
+      await w.tx
+        .update(attempt)
+        .set({ inputAcked: after })
+        .where(own(attempt, w.organizationId, held.id));
     const rows = await w.tx
       .select()
       .from(jobInput)
@@ -1016,10 +1036,10 @@ export const finished = (
       // A message that arrived while the agent was finishing is not lost: the agent goes back for it.
       const unread =
         input.outcome === "completed"
-          ? await messagesAfter(w.tx, row.id, Math.max(held.inputAcked, held.prompted))
+          ? await messagesAfter(w.tx, row, Math.max(held.inputAcked, held.prompted))
           : [];
       await endAttempt(w, row, input.outcome, input.error, { cause });
-      if (input.pushed) await recordPushed(w, row, input.pushed);
+      if (input.pushed) await recordPushed(w, row, input.pushed, input.publication);
       await recordPublication(w, row, held, input);
       const done = await moveJob(w, row, "finish", input.outcome, {
         summary: row.sourceKind === "review" ? input.summary : (input.summary ?? row.summary),

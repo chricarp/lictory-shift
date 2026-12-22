@@ -1,16 +1,21 @@
 import {
   claimRequest,
+  diffRequest,
   enrollRequest,
   eventsRequest,
   finishRequest,
   gitCredentialRequest,
   heartbeatRequest,
   inputsRequest,
+  MAX_WORK,
   NODE_API,
   releaseRequest,
   startRequest,
+  workReadRequest,
+  workRequest,
 } from "@lictory/shift-contracts/node-protocol";
 import { and, eq } from "drizzle-orm";
+import { bodyLimit } from "hono/body-limit";
 import { project } from "../db/schema.ts";
 import { enroll, nodeByCredential } from "../domain/fleet.ts";
 import {
@@ -24,9 +29,25 @@ import {
   started,
   withLease,
 } from "../domain/leases.ts";
+import { keepWork, readWork, saveDiff } from "../domain/work.ts";
 import { ticket } from "../lictory/git.ts";
 import { leaseCredential } from "../hosts/git.ts";
 import { body, done, router } from "./kit.ts";
+
+const readLine = (line: Buffer): unknown => {
+  try {
+    return JSON.parse(line.toString());
+  } catch {
+    return null;
+  }
+};
+const upTo = (maxSize: number) =>
+  bodyLimit({
+    maxSize,
+    onError: () => {
+      throw new ProtocolError("invalid", "This is more than the hub takes.");
+    },
+  });
 
 /** What nodes call. Outbound from the node only. */
 export const nodeRoutes = router()
@@ -120,6 +141,25 @@ export const nodeRoutes = router()
     }
     return c.json({
       inputs: (await woken) ? (await readInputs(hub, node, id, leaseToken, after)).inputs : [],
+    });
+  })
+  .post("/attempts/:id/diff", upTo(MAX_WORK), body(diffRequest), async (c) => {
+    await saveDiff(c.var.hub, c.var.node, c.req.param("id"), c.req.valid("json"));
+    return c.json(done);
+  })
+  // One line of JSON, then the bundle.
+  .post("/attempts/:id/work", upTo(MAX_WORK + 4096), async (c) => {
+    const whole = Buffer.from(await c.req.arrayBuffer());
+    const line = whole.subarray(0, 4096).indexOf("\n");
+    const about = workRequest.safeParse(readLine(whole.subarray(0, Math.max(0, line))));
+    if (!about.success) throw new ProtocolError("invalid", "Say first whose work this is.");
+    await keepWork(c.var.hub, c.var.node, c.req.param("id"), about.data, whole.subarray(line + 1));
+    return c.json(done);
+  })
+  .post("/attempts/:id/work/read", body(workReadRequest), async (c) => {
+    const lease = { attemptId: c.req.param("id"), leaseToken: c.req.valid("json").leaseToken };
+    return c.body(new Uint8Array(await readWork(c.var.hub, c.var.node, lease)), 200, {
+      "Content-Type": "application/octet-stream",
     });
   })
   .post("/attempts/:id/finish", body(finishRequest), async (c) => {

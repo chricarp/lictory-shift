@@ -134,9 +134,11 @@ export class Attempt {
   }
   #failure(error: unknown): Verdict {
     const said = this.#redact.text(reason(error));
-    if (error instanceof JobError) return { kind: "failed", error: said };
+    if (error instanceof JobError)
+      return { kind: "failed", error: said, cause: this.#engine ? "agent" : "setup" };
     if (isHubError(error, "lease_lost")) this.lease.lose(said);
     if (this.lease.signal.aborted) return { kind: "release", reason: said };
+    if (error instanceof HostError) return { kind: "release", reason: said, cause: "host" };
     this.#problem = said;
     return { kind: "release", reason: said };
   }
@@ -237,7 +239,11 @@ export class Attempt {
         assignment,
         credential: this.#credential,
         keeper: {
-          put: async (at, file) => hub.keepWork(at, await readFile(file)),
+          // First what was said before: an older checkpoint on the host must not replace this.
+          put: async (at, file) => {
+            await this.#outbox.flush();
+            return hub.keepWork(at, await readFile(file));
+          },
           get: async (file) => writeFile(file, await hub.keptWork(), { mode: 0o600 }),
         },
         dir: join(config.SHIFT_NODE_DIR, "kept"),
