@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { projectInput, type MachineReport, type OrganizationRole } from "@lictory/shift-contracts";
 import type { z } from "zod";
 import postgres from "postgres";
-import { afterAll } from "vitest";
+import { afterAll, inject } from "vitest";
 import { createApp } from "../app.ts";
 import { createAuth } from "../auth/auth.ts";
 import { configSchema } from "../config.ts";
@@ -16,16 +16,17 @@ import { createOrganization } from "../domain/organizations.ts";
 import { createProject } from "../domain/projects.ts";
 import { and, eq } from "drizzle-orm";
 import { openBus } from "../live/bus.ts";
-import { adminUrl, databaseUrl, TEMPLATE } from "./database.ts";
+import { adminUrl, databaseUrl } from "./database.ts";
 
 /** A hub on its own database. Call once per test file, at the top. */
 export async function openWorld(env: Record<string, string> = {}) {
-  const name = `${TEMPLATE}_${randomBytes(6).toString("hex")}`;
+  const template = inject("template");
+  const name = `${template}_${randomBytes(6).toString("hex")}`;
   const admin = postgres(adminUrl, { max: 1, onnotice: () => {} });
   // Cloning takes a lock on the template, so files that start together wait for each other.
-  await admin`select pg_advisory_lock(7446114)`;
-  await admin.unsafe(`create database "${name}" template "${TEMPLATE}"`);
-  await admin`select pg_advisory_unlock(7446114)`;
+  await admin`select pg_advisory_lock(hashtext(${template}))`;
+  await admin.unsafe(`create database "${name}" template "${template}"`);
+  await admin`select pg_advisory_unlock(hashtext(${template}))`;
   const url = databaseUrl(name);
   const connection = connect(url, 10);
   const config = configSchema.parse({
@@ -49,16 +50,14 @@ export async function openWorld(env: Record<string, string> = {}) {
 
 export async function addUser(hub: Hub, name: string): Promise<string> {
   const id = newId("usr");
-  await hub.db
-    .insert(user)
-    .values({
-      id,
-      name,
-      email: `${id}@example.test`,
-      emailVerified: true,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    });
+  await hub.db.insert(user).values({
+    id,
+    name,
+    email: `${id}@example.test`,
+    emailVerified: true,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
   return id;
 }
 export async function addMember(
@@ -103,15 +102,13 @@ export async function addOrganization(hub: Hub, over: Partial<z.input<typeof pro
   );
   const owner = (await loadPerson(hub.db, organizationId, ownerId))!;
   const profileId = newId("prof");
-  await hub.db
-    .insert(profile)
-    .values({
-      id: profileId,
-      organizationId,
-      name: "Default",
-      harness: "claude",
-      runtimeMode: "auto-accept-edits",
-    });
+  await hub.db.insert(profile).values({
+    id: profileId,
+    organizationId,
+    name: "Default",
+    harness: "claude",
+    runtimeMode: "auto-accept-edits",
+  });
   const project = await createProject(hub, owner, {
     name: "Payments",
     key: "PAY",

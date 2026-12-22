@@ -11,7 +11,8 @@
     "typecheck": "tsc -p .",
     "start": "node src/main.ts",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "node src/db/migrate.ts"
+    "db:migrate": "node src/db/migrate.ts",
+    "db:regenerate": "flock ../node_modules/.migrations node scripts/regenerate.ts"
   },
   "dependencies": {
     "@better-auth/sso": "1.7.31",

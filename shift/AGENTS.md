@@ -38,4 +38,4 @@ pnpm db:up            # disposable PostgreSQL on 127.0.0.1:5544
 pnpm typecheck && pnpm lint && pnpm test
 ```
 
-Schema changes: edit `hub/src/db/schema.ts`, then `pnpm --filter @lictory/shift-hub db:generate --name <what>`.
+Schema changes: edit `hub/src/db/schema.ts`, then `pnpm --filter @lictory/shift-hub db:regenerate`. Before the first release there is one migration.
