@@ -58,7 +58,7 @@ test("one status and one action for every place a job can stand in", () => {
   expect(at({ change: { state: "pushed" } }, { hosted: false, mayMerge: true })).toEqual([
     "Branch pushed",
     "review",
-    null,
+    "take",
   ]);
   expect(at({ steps: ["followUp", "publish"], change: { problem: "Refused." } })).toEqual([
     "Merge issue",

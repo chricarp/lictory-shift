@@ -31,6 +31,7 @@ import { draftOf } from "../review/draft.ts";
 import { objections } from "../review/proof.tsx";
 import { Review } from "../review/review.tsx";
 import { standingOf, statusOf, type Action } from "../review/standing.ts";
+import { TakeAlong } from "../review/take-along.tsx";
 import type { JobTab } from "../router.tsx";
 import { BackLink, Page, PageLoading, useTitle } from "../shell/page.tsx";
 import { useNow } from "../ui/bits.tsx";
@@ -128,7 +129,10 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   const [sent, setSent] = useState(0);
   const live = job.endedAt === null && job.startedAt !== null;
 
-  const run: Record<Exclude<Action, "merge" | "approve" | "keep" | "source">, () => unknown> = {
+  const run: Record<
+    Exclude<Action, "merge" | "approve" | "keep" | "source" | "take">,
+    () => unknown
+  > = {
     answer: () => document.getElementById("request")?.focus(),
     resume: () => takeStep(id, "resume"),
     retry: () => takeStep(id, "retry"),
@@ -156,6 +160,8 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
         return <ApproveButton key={action} job={job} main={i === 0} />;
       case "keep":
         return tab === "compare" ? null : <KeepButton key={action} job={job} />;
+      case "take":
+        return <TakeAlong key={action} job={job} files main={i === 0} />;
       case "source":
         return (
           <a
@@ -261,7 +267,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   );
 }
 const words: Record<
-  Exclude<Action, "merge" | "approve" | "keep" | "source">,
+  Exclude<Action, "merge" | "approve" | "keep" | "source" | "take">,
   readonly [string, ReactNode]
 > = {
   answer: ["Answer", null],
@@ -389,7 +395,7 @@ function Tabs({
           aria-controls={`panel-${tab}`}
           tabIndex={tab === value ? 0 : -1}
           onClick={() => onChange(tab)}
-          className="-mb-px h-9 border-b-2 border-transparent font-medium text-muted-foreground hover:text-foreground aria-selected:border-foreground aria-selected:text-foreground touch:h-10"
+          className="-mb-px h-9 border-b-2 border-transparent font-medium text-muted-foreground hover:text-foreground aria-selected:border-foreground aria-selected:text-foreground touch:h-10 forced-colors:border-0! forced-colors:aria-selected:border-b-4!"
         >
           {label}
         </button>

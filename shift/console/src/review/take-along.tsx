@@ -11,7 +11,15 @@ const quoted = (name: string) =>
   /^[\w./-]+$/.test(name) ? name : `'${name.replaceAll("'", "'\\''")}'`;
 
 /** The change on the person's own machine, or on the code host. */
-export function TakeAlong({ job, files }: { job: JobDetail; files: boolean }) {
+export function TakeAlong({
+  job,
+  files,
+  main = false,
+}: {
+  job: JobDetail;
+  files: boolean;
+  main?: boolean;
+}) {
   const { branch, publishedHeadSha, number, state } = job.change;
   const url = webLink(job.change.url);
   const pushed = branch && state !== "none" && state !== "merged" && publishedHeadSha !== null;
@@ -19,7 +27,7 @@ export function TakeAlong({ job, files }: { job: JobDetail; files: boolean }) {
   return (
     <Menu
       trigger={
-        <Button size="sm">
+        <Button size={main ? "md" : "sm"} variant={main ? "primary" : "secondary"}>
           Take it with you
           <ChevronDown aria-hidden />
         </Button>

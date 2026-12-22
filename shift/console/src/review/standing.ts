@@ -59,7 +59,8 @@ export type Action =
   | "approve"
   | "sendBack"
   | "review"
-  | "source";
+  | "source"
+  | "take";
 export type Standing = { text: string; action: Action | null; second: Action | null };
 
 const short = (sha: string | null) => sha?.slice(0, 7) ?? "";
@@ -127,13 +128,13 @@ export function standingOf(
     );
   if (change.state === "merging") return say(`Merging ${short(change.headSha)}`);
   if (change.state === "closed") return say("The pull request was closed without a merge");
+  if (change.state === "pushed" && !change.problem)
+    return hosted
+      ? say(still + "Opening the pull request", "review")
+      : // Nothing here can merge it: whoever decides takes it with them.
+        say(still + "Nobody checked this. No code host is connected", "review", "take");
   if (change.state === "pushed")
-    return say(
-      still +
-        (change.problem ??
-          (hosted ? "Opening the pull request" : "Nobody checked this. No code host is connected")),
-      change.problem && has("followUp") ? "sendBack" : "review",
-    );
+    return say(still + change.problem, has("followUp") ? "sendBack" : "review");
 
   const may = (decision: string) => change.decisions?.includes(decision as never) ?? false;
   const red = change.checks === "failed" || change.review === "changes_requested";

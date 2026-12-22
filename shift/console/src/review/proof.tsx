@@ -194,10 +194,12 @@ export function ProofCard({
               passed: r.what,
               failed: `${r.what} failed`,
               running: "Running",
-              unclear: "Result unclear",
+              unclear: r.output ? "Read its output" : "Result unclear",
             }[r.result]
       }
-      detail={!stale && r.result === "failed" ? (r.output?.slice(-1500) ?? null) : null}
+      detail={
+        !stale && ["failed", "unclear"].includes(r.result) ? (r.output?.slice(-1500) ?? null) : null
+      }
       {...(!stale &&
         r.result === "failed" && {
           quote: {

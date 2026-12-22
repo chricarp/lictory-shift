@@ -130,4 +130,7 @@
   .diff .code[data-kind="del"] {
     border-left-style: dashed;
   }
+  .diff .number button {
+    border: 0;
+  }
 }
