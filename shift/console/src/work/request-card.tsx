@@ -1,11 +1,13 @@
 import type { RequestView } from "@lictory/shift-contracts/api";
 import { requestedAction } from "@lictory/shift-contracts/requests";
-import { useId, useState } from "react";
+import { useId, useState, type MouseEvent } from "react";
 import { api } from "../lib/api.ts";
 import { visibleText } from "../lib/format.ts";
 import { cn } from "../lib/cn.ts";
 import { refreshJob, useProjects } from "../lib/queries.ts";
+import { storage } from "../lib/store.ts";
 import { Button } from "../ui/button.tsx";
+import { useSteady } from "../ui/steady.ts";
 import { act } from "../ui/toast.tsx";
 
 // The engine passes on a decision ID, never the label. Persistent grants have no
@@ -23,6 +25,10 @@ export function details({ title, detail, action }: RequestView) {
   };
 }
 
+const SHORT = 12;
+/** Too long to take in at a glance, so that a harmful end cannot hide below a harmless start. */
+export const isLong = (code: string) => code.split("\n").length > SHORT || code.length > 900;
+
 /** What the agent asks, and the answer a person gives it. */
 export function RequestAnswer({
   request,
@@ -35,38 +41,54 @@ export function RequestAnswer({
   const group = useId();
   const question = request.kind === "question";
   const [option, setOption] = useState<string | null>(null);
-  const [text, setText] = useState("");
+  const draft = `answer.${request.id}`;
+  const [text, write] = useState(() => storage.read(draft, "", "session"));
+  const setText = (value: string) => {
+    write(value);
+    storage.write(draft, value, "session");
+  };
   const [busy, setBusy] = useState(false);
+  const [missed, setMissed] = useState(false);
+  const steady = useSteady<HTMLDivElement>();
   const allow = once(request.options);
   const { reason, code } = details(request);
-  const answer = (decision: "approve" | "deny" | "answer", optionId: string | null) => async () => {
-    if (busy) return;
-    setBusy(true);
-    const worked = await act(
-      () =>
-        api.requests[":id"].answer.$post({
-          param: { id: request.id },
-          json: {
-            decision,
-            optionId,
-            text: text.trim() || null,
-          },
-        }),
-      decision === "answer" ? "Answer sent" : decision === "approve" ? "Allowed once" : "Denied",
-    );
-    // Also when it was refused: someone else may have answered first.
-    await refreshJob(request.jobId);
-    setBusy(false);
-    if (worked) {
-      setText("");
-      if (document.activeElement === document.body)
-        document.querySelector<HTMLElement>("#main h1")?.focus({ preventScroll: true });
-    }
-  };
+  const [read, setRead] = useState(!code || question || !isLong(code));
+  const answer =
+    (decision: "approve" | "deny" | "answer", optionId: string | null) =>
+    async (event: MouseEvent) => {
+      if (busy) return;
+      if (steady.ignores(event)) return setMissed(true);
+      setMissed(false);
+      setBusy(true);
+      const worked = await act(
+        () =>
+          api.requests[":id"].answer.$post({
+            param: { id: request.id },
+            json: {
+              decision,
+              optionId,
+              text: text.trim() || null,
+            },
+          }),
+        decision === "answer" ? "Answer sent" : decision === "approve" ? "Allowed once" : "Denied",
+      );
+      // Also when it was refused: someone else may have answered first.
+      await refreshJob(request.jobId);
+      setBusy(false);
+      if (worked) {
+        setText("");
+        if (document.activeElement === document.body)
+          document.querySelector<HTMLElement>("#main h1")?.focus({ preventScroll: true });
+      }
+    };
   const allowed = may(request.projectId, "answerRequest");
   const choices = question ? request.options : [];
   return (
-    <div className={cn("space-y-3", className)}>
+    <div
+      ref={steady.box}
+      onPointerDownCapture={steady.onPointerDownCapture}
+      className={cn("space-y-3", className)}
+    >
       {reason && (
         <p className="whitespace-pre-wrap break-words text-muted-foreground">
           {visibleText(reason)}
@@ -76,10 +98,19 @@ export function RequestAnswer({
         <pre
           tabIndex={0}
           aria-label="Details"
-          className="max-h-52 wrap-anywhere overflow-auto rounded-md bg-code px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-words shadow-edge"
+          className={cn(
+            "wrap-anywhere rounded-md bg-code px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-words shadow-edge",
+            read ? "max-h-[60dvh] overflow-auto" : "max-h-32 overflow-hidden",
+          )}
         >
           {visibleText(code)}
         </pre>
+      )}
+      {!read && (
+        <Button size="sm" onClick={() => setRead(true)}>
+          Show all{" "}
+          {code!.split("\n").length > SHORT ? `${code!.split("\n").length} lines` : "of it"}
+        </Button>
       )}
       {!ready ? null : !allowed ? (
         <p className="text-muted-foreground">You cannot answer for this project.</p>
@@ -147,7 +178,8 @@ export function RequestAnswer({
                   <Button
                     variant="solid"
                     size="sm"
-                    disabled={busy}
+                    disabled={busy || !read}
+                    title={read ? undefined : "Show all of it first"}
                     onClick={answer("approve", allow)}
                   >
                     Allow once
@@ -157,6 +189,11 @@ export function RequestAnswer({
                   Deny
                 </Button>
               </>
+            )}
+            {missed && (
+              <span role="status" className="self-center text-xs text-warning">
+                It just moved. Press again.
+              </span>
             )}
           </div>
         </>

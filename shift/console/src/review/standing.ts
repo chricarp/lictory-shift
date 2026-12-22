@@ -1,0 +1,161 @@
+import { changeMachine, isPublished, jobMachine } from "@lictory/shift-contracts";
+import type { JobDetail, JobView } from "@lictory/shift-contracts/api";
+import { jobStateLabel, jobStateTone, type Tone } from "../lib/labels.ts";
+
+// Where a job stands, in one status, one sentence and the one thing to do next. The hub decided
+// what is possible: this only words it.
+
+export type Status = { label: string; tone: Tone };
+type Change = JobView["change"];
+
+/** The outcome of a change, or null while there is none. */
+export function changeStatus(change: Change): Status | null {
+  switch (change.state) {
+    case "none":
+      return null;
+    case "pushed":
+      return change.problem
+        ? { label: "Not published", tone: "attention" }
+        : { label: "Branch pushed", tone: "neutral" };
+    case "merging":
+      return { label: "Merging", tone: "info" };
+    case "merged":
+      return { label: "Merged", tone: "merged" };
+    case "closed":
+      return { label: "Closed", tone: "neutral" };
+    case "open":
+      if (change.checks === "failed") return { label: "Checks failed", tone: "danger" };
+      if (change.review === "changes_requested")
+        return { label: "Changes requested", tone: "danger" };
+      if (change.problem) return { label: "Merge issue", tone: "attention" };
+      if (change.checks === "pending") return { label: "Checks pending", tone: "neutral" };
+      if (!change.blockers.length) return { label: "Ready to merge", tone: "success" };
+      if (change.review === "none") return { label: "Needs review", tone: "attention" };
+      return { label: "Blocked", tone: "attention" };
+  }
+}
+/** One status per job: while it runs, how it runs; after that, what became of its change. */
+export function statusOf(job: JobView): Status {
+  if (job.openRequests > 0) return { label: "Needs an answer", tone: "attention" };
+  if (job.state === "completed") {
+    if (job.group && job.group.choice !== "kept")
+      return job.group.choice
+        ? { label: "Not kept", tone: "neutral" }
+        : { label: "To compare", tone: "attention" };
+    const change = changeStatus(job.change);
+    if (change) return change;
+  }
+  return { label: jobStateLabel[job.state], tone: jobStateTone[job.state] };
+}
+
+export type Action =
+  | "answer"
+  | "resume"
+  | "retry"
+  | "publish"
+  | "finish"
+  | "keep"
+  | "merge"
+  | "approve"
+  | "sendBack"
+  | "review"
+  | "source";
+export type Standing = { text: string; action: Action | null; second: Action | null };
+
+const short = (sha: string | null) => sha?.slice(0, 7) ?? "";
+const sentence = (text: string) =>
+  /[.!?…]$|^$/.test(text.trim()) ? text.trim() : `${text.trim()}.`;
+
+export function standingOf(
+  job: JobDetail,
+  { hosted, mayMerge }: { hosted: boolean; mayMerge: boolean },
+): Standing {
+  const has = (step: string) => job.steps.includes(step);
+  const say = (text: string, action: Action | null = null, second: Action | null = null) => ({
+    text: sentence(text),
+    action,
+    second,
+  });
+  const { change } = job;
+  const last = job.attempts.at(-1);
+
+  if (job.openRequests > 0)
+    return say(
+      job.openRequests > 1 ? `The agent asks ${job.openRequests} things` : "The agent asks you",
+      "answer",
+    );
+  if (jobMachine.allows(job.state, "resume"))
+    return say(job.wait?.text ?? "On hold", has("resume") ? "resume" : null);
+  if (job.wait) return say(job.wait.text, has("finish") ? "finish" : null);
+  if (jobMachine.allows(job.state, "cancel")) return say("");
+  if (jobMachine.allows(job.state, "retry")) {
+    const what = job.error ?? job.reason ?? (job.state === "canceled" ? "Canceled" : "It failed");
+    return say(what, has("retry") ? "retry" : null, has("publish") ? "publish" : null);
+  }
+
+  if (job.group && job.group.choice !== "kept") {
+    const kept = job.peers.find((p) => p.choice === "kept");
+    if (kept) return say(`${kept.name} was kept instead`);
+    const working = job.peers.filter((p) => jobMachine.allows(p.state, "cancel")).length;
+    return say(
+      working
+        ? `${working} of ${job.peers.length} agents still ${working === 1 ? "works" : "work"} on this task`
+        : `${job.peers.length} agents did this task. Keep one`,
+      has("keep") ? "keep" : null,
+    );
+  }
+  if (job.authority === "lictory")
+    return say("Lictory decides about this change", job.source.url ? "source" : null);
+  if (has("publish"))
+    return say(
+      change.problem ?? "The code host does not have the newest work",
+      "publish",
+      has("followUp") ? "sendBack" : null,
+    );
+  if (last && !isPublished(last.publication) && last.publication === "emptied")
+    return say("The agent took its change back. Nothing is left to merge");
+
+  // The last run answered and changed nothing: the change is still the one from before.
+  const still =
+    last?.publication === "unchanged" && job.attempts.length > 1
+      ? `No new commit, still ${short(change.headSha)}. `
+      : "";
+  if (change.state === "none") return say("Finished without changes");
+  if (change.state === "merged")
+    return say(
+      `Merged into ${job.baseBranch}${change.mergedSha ? ` as ${short(change.mergedSha)}` : ""}`,
+    );
+  if (change.state === "merging") return say(`Merging ${short(change.headSha)}`);
+  if (change.state === "closed") return say("The pull request was closed without a merge");
+  if (change.state === "pushed")
+    return say(
+      still +
+        (change.problem ??
+          (hosted ? "Opening the pull request" : "Nobody checked this. No code host is connected")),
+      change.problem && has("followUp") ? "sendBack" : "review",
+    );
+
+  const may = (decision: string) => change.decisions?.includes(decision as never) ?? false;
+  const red = change.checks === "failed" || change.review === "changes_requested";
+  if (red || change.problem)
+    return say(
+      still + (red ? change.blockers.join(" ") || change.problem! : change.problem!),
+      has("followUp") ? "sendBack" : "review",
+      may("merge") ? "merge" : null,
+    );
+  if (may("merge")) {
+    const checked = {
+      none: "Not checked",
+      pending: "Optional checks still run",
+      passed: "Checks passed",
+      failed: "Optional checks failed",
+    }[change.checks];
+    const reviewed = change.review === "approved" ? "approved" : "not reviewed";
+    return say(`${still}${checked}, ${reviewed}. Nothing blocks ${short(change.headSha)}`, "merge");
+  }
+  const text = still + change.blockers.join(" ");
+  if (may("approve") && change.review === "none") return say(text, "approve");
+  const who =
+    mayMerge || !changeMachine.allows(change.state, "requestMerge") ? "" : " A maintainer decides.";
+  return say(text.trim() ? sentence(text) + who : "Waiting for the code host", "review");
+}

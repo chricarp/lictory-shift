@@ -11,7 +11,7 @@ import { readConfig } from "../../hub/src/config.ts";
 import { member } from "../../hub/src/db/auth-schema.ts";
 import { connect } from "../../hub/src/db/client.ts";
 import { migrateDatabase } from "../../hub/src/db/migrate.ts";
-import { connection as link, pool, usageRecord } from "../../hub/src/db/schema.ts";
+import { connection as link, jobChange, pool, usageRecord } from "../../hub/src/db/schema.ts";
 import { createToken } from "../../hub/src/auth/tokens.ts";
 import { loadPerson, type Person } from "../../hub/src/domain/access.ts";
 import { createBudget } from "../../hub/src/domain/budgets.ts";
@@ -46,6 +46,7 @@ import { storeSecret } from "../../hub/src/domain/secrets.ts";
 import { saveSchedule } from "../../hub/src/domain/schedules.ts";
 import type { Proof } from "../../hub/src/hosts/port.ts";
 import { openBus } from "../../hub/src/live/bus.ts";
+import { cartChange, chargeChange, handlerChange, refundChange } from "./diffs.ts";
 
 const config = readConfig({
   SHIFT_URL: "http://127.0.0.1:4800",
@@ -379,6 +380,18 @@ async function end(r: Run, summary: string, files: string[] | null, error: strin
     usage: null,
   });
 }
+/** What the change looks like, as the node would have reported it. */
+const changed = async (r: Run, files: ReturnType<typeof refundChange>) =>
+  void (await hub.db.insert(jobChange).values({
+    jobId: r.jobId,
+    organizationId,
+    attemptId: r.attemptId,
+    base: sha("base"),
+    head: head(r),
+    files,
+    truncated: false,
+    patch: files.map((f) => f.patch).join(""),
+  }));
 let pulls = 411;
 const check = (
   name: string,
@@ -626,6 +639,7 @@ await emit(
   62,
 );
 await end(refund, refundSummary, refundFiles);
+await changed(refund, refundChange());
 await observe(refund, [...passed, reviewed], refundFiles);
 await decideChange(hub, await load(people[3]!), refund.jobId, head(refund), "approve");
 await age(refund, 97, 61);
@@ -652,6 +666,7 @@ await end(flaky, "The cart is keyed by the visitor, not the session.", [
   "app/cart/store.ts",
   "app/session.ts",
 ]);
+await changed(flaky, cartChange());
 // Autopilot would send the job back at once; the seed wants the red pull request to stay.
 await allow("assist");
 await observe(
@@ -692,6 +707,7 @@ await emit(
 await end(pending, "Expired cards answer `402` without a call to the processor.", [
   "src/charge.ts",
 ]);
+await changed(pending, chargeChange());
 await observe(pending, [check("test", "pending"), check("lint", "success")], ["src/charge.ts"]);
 await age(pending, 41, 27);
 
@@ -733,6 +749,52 @@ await emit(wrong, [...preparing, say("Starting with the query parser.")], 500, 4
 await cancelJob(hub, priya, wrong.jobId);
 await age(wrong, 501, 497);
 
+// The same task for two agents, waiting for a person to keep one result.
+const { job: one } = await startJob(hub, olivia, {
+  projectId: payments.id,
+  title: "Explain a refused refund to the customer",
+  task: "The API answers 409 without a reason a customer understands. Say why, and what they can do.",
+  priority: "urgent",
+  profileId: careful.id,
+  alsoProfileIds: [codex.id],
+});
+for (const [i, files] of [refundChange().slice(1), refundChange().slice(0, 2)].entries()) {
+  const given = await claim(hub, builder.row);
+  if (!given) throw new Error(`The node did not get both jobs beside ${one.id}`);
+  const lease = { attemptId: given.attemptId, leaseToken: given.leaseToken };
+  await started(hub, builder.row, given.attemptId, { ...lease, baseSha: sha("base") });
+  const [{ branch }] =
+    (await sql`select branch from job where id = ${given.job.id}`) as unknown as [
+      { branch: string },
+    ];
+  const r: Run = { on: builder, ...lease, jobId: given.job.id, branch, seq: 0 };
+  await emit(
+    r,
+    [
+      ...preparing,
+      edit(["src/api/refunds.ts", 7, 3]),
+      run("pnpm test", i ? " Tests  1 failed | 66 passed" : testOutput, i),
+    ],
+    170 - i * 9,
+    150 - i * 9,
+  );
+  await end(
+    r,
+    "A refused refund now says how much is left.",
+    files.map((f) => f.path),
+  );
+  await changed(r, files);
+  await spend(
+    r,
+    payments,
+    i ? codex.model : careful.model,
+    620_000 - i * 210_000,
+    9_400,
+    900_000 - i * 310_000,
+  );
+  await age(r, 172, 150 - i * 9);
+}
+
 /** Ten thousand events, to prove the transcript stays smooth. */
 const long = await begin(
   mateo,
@@ -763,6 +825,7 @@ for (let n = 1; marathon.length < 10_000; n++) {
   );
 }
 await emit(long, marathon.slice(0, 10_000), 420, 1);
+await changed(long, handlerChange(24));
 await age(long, 425, 1);
 await spend(long, payments, codex.model, 4_200_000, 61_000, 4_100_000);
 

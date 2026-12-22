@@ -1,0 +1,133 @@
+/* The diff. Color repeats what the sign before each line says. */
+:root {
+  --diff-add: color-mix(in srgb, var(--success) 9%, transparent);
+  --diff-add-mark: color-mix(in srgb, var(--success) 24%, transparent);
+  --diff-del: color-mix(in srgb, var(--destructive) 8%, transparent);
+  --diff-del-mark: color-mix(in srgb, var(--destructive) 22%, transparent);
+  --hl-keyword: #a21caf;
+  --hl-string: #0f6b3a;
+  --hl-number: #9a3e06;
+  --hl-title: #1d4ed8;
+  --hl-type: #0b6477;
+}
+.dark {
+  --diff-add: color-mix(in srgb, var(--success) 11%, transparent);
+  --diff-add-mark: color-mix(in srgb, var(--success) 28%, transparent);
+  --diff-del: color-mix(in srgb, var(--destructive) 12%, transparent);
+  --diff-del-mark: color-mix(in srgb, var(--destructive) 32%, transparent);
+  --hl-keyword: #e59bf0;
+  --hl-string: #8fdcab;
+  --hl-number: #f7b588;
+  --hl-title: #9db8ff;
+  --hl-type: #7fd3e6;
+}
+.diff {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 20px;
+  tab-size: 4;
+}
+.diff td {
+  padding: 0;
+  vertical-align: top;
+}
+.diff .code {
+  position: relative;
+  padding: 0 12px 0 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.diff .code[data-kind="add"] {
+  background: var(--diff-add);
+}
+.diff .code[data-kind="del"] {
+  background: var(--diff-del);
+}
+.diff .code[data-kind]::before {
+  position: absolute;
+  left: 7px;
+  color: var(--muted-foreground);
+  content: attr(data-sign);
+}
+.diff mark {
+  border-radius: 2px;
+  color: inherit;
+  background: var(--diff-add-mark);
+}
+.diff [data-kind="del"] mark {
+  background: var(--diff-del-mark);
+}
+.diff .number {
+  user-select: none;
+}
+.diff .number button {
+  display: block;
+  width: 100%;
+  height: 20px;
+  padding-right: 6px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.diff .number button:focus-visible {
+  outline-offset: -2px;
+}
+@media (hover: hover) {
+  .diff tr:hover .number button:not(:disabled) {
+    color: var(--ink-foreground);
+    background: var(--ink);
+  }
+}
+.diff tr[data-chosen] .code {
+  box-shadow: inset 2px 0 0 var(--warning);
+}
+.diff [data-hl="keyword"],
+.diff [data-hl="literal"],
+.diff [data-hl="selector-tag"] {
+  color: var(--hl-keyword);
+}
+.diff [data-hl="string"],
+.diff [data-hl="regexp"],
+.diff [data-hl="code"],
+.diff [data-hl="addition"] {
+  color: var(--hl-string);
+}
+.diff [data-hl="number"],
+.diff [data-hl="symbol"],
+.diff [data-hl="bullet"],
+.diff [data-hl="variable"],
+.diff [data-hl="template-variable"] {
+  color: var(--hl-number);
+}
+.diff [data-hl="title"],
+.diff [data-hl="section"],
+.diff [data-hl="name"],
+.diff [data-hl="selector-class"],
+.diff [data-hl="selector-id"] {
+  color: var(--hl-title);
+}
+.diff [data-hl="type"],
+.diff [data-hl="built_in"],
+.diff [data-hl="attr"],
+.diff [data-hl="attribute"],
+.diff [data-hl="property"] {
+  color: var(--hl-type);
+}
+.diff [data-hl="comment"],
+.diff [data-hl="quote"],
+.diff [data-hl="meta"] {
+  color: var(--muted-foreground);
+}
+@media (forced-colors: active) {
+  .diff .code[data-kind="add"],
+  .diff .code[data-kind="del"] {
+    border-left: 2px solid CanvasText;
+  }
+  .diff .code[data-kind="del"] {
+    border-left-style: dashed;
+  }
+}

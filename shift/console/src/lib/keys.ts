@@ -15,7 +15,11 @@ const overlaid = () =>
  * Page-wide shortcuts: `mod+k`, `n`, `/`. Single letters stay quiet while someone types or a dialog
  * is open, so a screen reader's or speech user's stray key does nothing there.
  */
-export function useShortcuts(shortcuts: Record<string, (() => void) | undefined>) {
+export function useShortcuts(
+  shortcuts: Record<string, (() => void) | undefined>,
+  /** Before the page around it, so that a letter can mean something else here. */
+  { first = false } = {},
+) {
   const latest = useRef(shortcuts);
   latest.current = shortcuts;
   useEffect(() => {
@@ -28,7 +32,7 @@ export function useShortcuts(shortcuts: Record<string, (() => void) | undefined>
       event.preventDefault();
       run();
     };
-    window.addEventListener("keydown", listen);
-    return () => window.removeEventListener("keydown", listen);
-  }, []);
+    window.addEventListener("keydown", listen, first);
+    return () => window.removeEventListener("keydown", listen, first);
+  }, [first]);
 }

@@ -1,147 +1,200 @@
 import type { JobDetail } from "@lictory/shift-contracts/api";
-import { ArrowUp, CirclePlay, RotateCw, Square, SquareArrowOutUpRight } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
-import { api } from "../lib/api.ts";
-import { refreshJob } from "../lib/queries.ts";
-import { useMe } from "../lib/session.ts";
-import { storage } from "../lib/store.ts";
-import { Button } from "../ui/button.tsx";
-import { Problem } from "../ui/states.tsx";
-import { act } from "../ui/toast.tsx";
+import { useQuery } from "@tanstack/react-query";
+import { ArrowUp, Bot, MessageSquare, Square, X } from "lucide-react";
+import { useState, type FormEvent, type RefObject } from "react";
+import { api, read } from "../lib/api.ts";
+import { plural, visibleText } from "../lib/format.ts";
+import { queries, refreshJob } from "../lib/queries.ts";
+import { useStore, type Store } from "../lib/store.ts";
+import { clearDraft, compose, isEmpty, settle, type Draft } from "../review/draft.ts";
+import { Button, IconButton } from "../ui/button.tsx";
+import { Select } from "../ui/select.tsx";
+import { act, toast } from "../ui/toast.tsx";
 import { takeStep } from "./steps.ts";
-import { openWorkspace, waitsForPerson } from "./workspace.ts";
 
 const touch = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
+const MOST = 50_000;
 
-/** Talks to the agent while it works, and sends it back to its branch after it finished. */
-export function Composer({ job }: { job: JobDetail }) {
-  const { me } = useMe();
-  const key = `draft.${me?.person.id}.${job.id}`;
-  const [text, setText] = useState(() => storage.read(key, "", "session"));
+export type Mode = "message" | "back" | "retry";
+/** What a message does to the job now. Null: this person cannot send one. */
+export const modeOf = (job: JobDetail): Mode | null =>
+  job.steps.includes("followUp")
+    ? "back"
+    : job.steps.includes("message")
+      ? "message"
+      : job.steps.includes("retry")
+        ? "retry"
+        : null;
+
+/** Talks to the agent while it works, and sends it back with everything collected in the review. */
+export function Composer({
+  job,
+  mode,
+  draft,
+  field,
+  onSent,
+  showComments,
+}: {
+  job: JobDetail;
+  mode: Mode;
+  draft: Store<Draft>;
+  field: RefObject<HTMLTextAreaElement | null>;
+  onSent: () => void;
+  showComments: () => void;
+}) {
+  const now = useStore(draft);
+  const { text, quotes } = now;
+  const comments = settle(now).comments.length;
   const [busy, setBusy] = useState(false);
-  const field = useRef<HTMLTextAreaElement>(null);
-  const change = (value: string) => {
-    setText(value);
-    storage.write(key, value, "session");
-  };
-  useLayoutEffect(() => {
-    const box = field.current;
-    if (!box) return;
-    box.style.height = "0";
-    box.style.height = `${Math.min(box.scrollHeight, 220)}px`;
-  }, [text]);
+  const [profileId, setProfileId] = useState<string | null>(null);
+  const nothing = isEmpty(settle(now));
 
-  const sendBack = job.steps.includes("followUp");
-  const canWrite = sendBack || job.steps.includes("message");
-  if (!canWrite) return <Ended job={job} />;
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
-    if (busy || !text.trim()) return;
+    if (busy || nothing) return;
+    const message = compose(settle(draft.get()), job.change.headSha);
+    if (message.length > MOST)
+      return toast(
+        `This is ${(message.length - MOST).toLocaleString("en")} characters too long. Send some comments first.`,
+        true,
+      );
     setBusy(true);
-    const request = { param: { id: job.id }, json: { text } };
+    const param = { id: job.id };
     const worked = await act(() =>
-      sendBack
-        ? api.jobs[":id"]["follow-ups"].$post(request)
-        : api.jobs[":id"].messages.$post(request),
+      mode === "back"
+        ? read(api.jobs[":id"]["follow-ups"].$post({ param, json: { text: message } }))
+        : mode === "retry"
+          ? read(api.jobs[":id"].retry.$post({ param, json: { message, profileId } }))
+          : read(api.jobs[":id"].messages.$post({ param, json: { text: message } })),
     );
-    if (worked) change("");
+    if (worked) {
+      clearDraft(draft);
+      onSent();
+    }
     await refreshJob(job.id);
     setBusy(false);
     field.current?.focus();
   };
+  const label = { back: "Send back", message: "Send", retry: "Try again" }[mode];
   return (
     <form
       onSubmit={submit}
-      className="mx-auto w-full max-w-3xl px-4 pb-4 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-6"
+      className="mx-auto w-full max-w-3xl px-4 pb-3 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))] md:px-6"
     >
       <div className="rounded-xl bg-card shadow-edge transition-shadow focus-within:shadow-[inset_0_0_0_1px_var(--ring),0_0_0_3px_color-mix(in_srgb,var(--ring)_18%,transparent)]">
-        <textarea
-          ref={field}
-          readOnly={busy}
-          value={text}
-          rows={1}
-          aria-label={sendBack ? "Send the agent back" : "Message to the agent"}
-          placeholder={sendBack ? "Send back with changes" : "Message the agent"}
-          onChange={(e) => change(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key !== "Enter" || e.nativeEvent.isComposing || e.shiftKey) return;
-            if (touch && !e.metaKey && !e.ctrlKey) return;
-            void submit(e);
-          }}
-          className="block w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-sm leading-6 outline-none! touch:text-base"
-        />
-        <div className="flex items-center gap-2 px-2 pb-2">
-          {job.steps.includes("openWorkspace") && (
-            <Button
-              // In full where a person has to do something, and the same button in small elsewhere.
-              variant={waitsForPerson(job) ? "secondary" : "ghost"}
-              size={waitsForPerson(job) ? "sm" : "icon"}
-              title="Files, terminal and conversation, in a new tab"
-              onClick={() => openWorkspace(job.id)}
-            >
-              <SquareArrowOutUpRight aria-hidden />
-              <span className={waitsForPerson(job) ? "" : "sr-only"}>Open workspace</span>
-            </Button>
+        {(comments > 0 || quotes.length > 0) && (
+          <ul aria-label="Goes along" className="flex flex-wrap gap-1.5 px-2.5 pt-2.5">
+            {comments > 0 && (
+              <li>
+                <Button size="sm" onClick={showComments}>
+                  <MessageSquare aria-hidden />
+                  {plural(comments, "comment")}
+                </Button>
+              </li>
+            )}
+            {quotes.map((q) => (
+              <li
+                key={q.id}
+                className="flex max-w-full min-w-0 items-center rounded-full bg-muted pl-3 text-xs shadow-edge"
+              >
+                <span className="truncate">{visibleText(q.title)}</span>
+                <IconButton
+                  label={`Remove: ${q.title}`}
+                  onClick={() =>
+                    draft.set((d) => ({ ...d, quotes: d.quotes.filter((o) => o.id !== q.id) }))
+                  }
+                >
+                  <X aria-hidden />
+                </IconButton>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="flex items-end gap-1.5 p-1.5">
+          <textarea
+            ref={field}
+            readOnly={busy}
+            value={text}
+            rows={1}
+            aria-label={
+              { back: "Send the agent back", message: "Message to the agent", retry: "Try again" }[
+                mode
+              ]
+            }
+            placeholder={
+              {
+                back: "What should change?",
+                message: ["queued", "held"].includes(job.state)
+                  ? "Read when the job starts"
+                  : "Message the agent",
+                retry: "What should be different this time?",
+              }[mode]
+            }
+            onChange={(e) => {
+              const value = e.target.value;
+              draft.set((d) => ({ ...d, text: value }));
+            }}
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || e.nativeEvent.isComposing || e.shiftKey) return;
+              // On glass, and where it starts a whole run, a line break is only a line break.
+              if ((touch || mode !== "message") && !e.metaKey && !e.ctrlKey) return;
+              void submit(e);
+            }}
+            className="field-sizing-content max-h-52 min-h-8 min-w-0 flex-1 resize-none bg-transparent px-2 py-1 text-sm leading-6 outline-none! touch:text-base"
+          />
+          {mode === "retry" && !nothing && (
+            <OtherAgent job={job} value={profileId} onChange={setProfileId} />
           )}
-          <span className="min-w-0 flex-1 truncate pl-1.5 text-xs text-muted-foreground">
-            {sendBack
-              ? "Runs again on the same branch"
-              : job.state === "queued" || job.state === "held"
-                ? "Read when the job starts"
-                : ""}
-          </span>
-          {job.steps.includes("interrupt") && !text.trim() && (
+          {job.steps.includes("interrupt") && (
             <Button
-              size="sm"
               onClick={() => takeStep(job.id, "interrupt")}
-              title="Stop the current turn"
+              title="Stops what the agent does now. The job stays open."
+              className="px-3"
             >
               <Square aria-hidden className="fill-current" />
-              Interrupt
+              <span className="max-sm:sr-only">Interrupt</span>
             </Button>
           )}
           <Button
             type="submit"
             variant="solid"
-            size="icon"
-            aria-label={sendBack ? "Send back" : "Send"}
-            title={sendBack ? "Send back" : "Send"}
-            disabled={!text.trim()}
+            disabled={nothing}
             busy={busy}
+            className="px-3"
+            title={mode === "message" ? undefined : `${label} (Ctrl or ⌘ + Enter)`}
           >
             <ArrowUp aria-hidden />
+            {label}
           </Button>
         </div>
       </div>
     </form>
   );
 }
-function Ended({ job }: { job: JobDetail }) {
-  const step = (["retry", "resume"] as const).find((s) => job.steps.includes(s));
-  const words =
-    job.authority === "lictory"
-      ? "Lictory decides about this job."
-      : job.change.state === "merged"
-        ? "Merged. Start a new job for more."
-        : null;
-  if (!step && !words && !job.error) return null;
+
+function OtherAgent({
+  job,
+  value,
+  onChange,
+}: {
+  job: JobDetail;
+  value: string | null;
+  onChange: (id: string) => void;
+}) {
+  const { data } = useQuery(queries.profiles(false, job.projectId));
   return (
-    <div className="mx-auto w-full max-w-3xl px-4 pb-4 max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-6">
-      {job.error && (
-        <Problem className="mb-3 rounded-xl px-4 py-3 tone [--tone:var(--destructive)]">
-          {job.error}
-        </Problem>
-      )}
-      <div className="flex items-center justify-center gap-3 text-muted-foreground">
-        {step ? (
-          <Button onClick={() => takeStep(job.id, step)}>
-            {step === "retry" ? <RotateCw aria-hidden /> : <CirclePlay aria-hidden />}
-            {step === "retry" ? "Try again" : "Resume"}
-          </Button>
-        ) : (
-          words
-        )}
-      </div>
-    </div>
+    <Select
+      look="quiet"
+      label="Agent"
+      value={value ?? job.profile?.id ?? null}
+      onChange={onChange}
+      options={(data ?? []).map((p) => ({
+        value: p.id,
+        label: p.name,
+        ...((p.problem ?? p.wait?.text) && { note: p.problem ?? p.wait!.text }),
+        icon: <Bot aria-hidden />,
+        disabled: Boolean(p.problem),
+      }))}
+    />
   );
 }

@@ -1,20 +1,23 @@
 import type { AttemptReason } from "./labels.ts";
 import type { JobEventView } from "@lictory/shift-contracts/api";
+import { requestedAction } from "@lictory/shift-contracts/requests";
 import { deedOf } from "./deeds.ts";
 
 // Turns a job's log into what a person reads. The log is append-only: an item (a command, a message)
 // is written again when it changes, and here only its last version counts, at its first place.
 
 /** `from`: the helper it comes from, when it is not the job's own agent. */
-type Base = { key: string; at: string; from?: string };
+type Base = { key: string; seq: number; at: string; from?: string };
 export type Step = Base & {
-  kind: "command" | "tool" | "thinking" | "files" | "subagent" | "checkpoint";
+  /** `said`: a helper's words. They are its work for the agent, not an answer to a person. */
+  kind: "command" | "tool" | "thinking" | "files" | "subagent" | "said";
   title: string;
   status: "running" | "completed" | "failed";
   input?: unknown;
   output?: string;
   exitCode?: number | null;
   files?: { path: string; kind: string; additions?: number; deletions?: number }[];
+  diff?: string;
 };
 export type Entry =
   | Step
@@ -28,14 +31,26 @@ export type Entry =
       requestKey: string;
       title: string;
       detail: string | null;
-      answer: { by: string; decision: string; text: string | null } | null;
+      /** The whole command or action, when the title is only its start. */
+      code: string | null;
+      options: readonly { id: string; label: string }[];
+      answer: { by: string; at: string; decision: string; words: string | null } | null;
     })
   | (Base & { kind: "error"; text: string })
   | (Base & { kind: "marker"; tone: "neutral" | "danger" | "success" | "warning"; text: string });
 
 export type Row =
   | { type: "entry"; key: string; entry: Exclude<Entry, Step>; at: string }
-  | { type: "group"; key: string; steps: readonly Step[]; shown: number; live: boolean }
+  /** Everything below came after the reader's last visit. */
+  | { type: "seen"; key: string }
+  | {
+      type: "group";
+      key: string;
+      from: string | undefined;
+      steps: readonly Step[];
+      shown: number;
+      live: boolean;
+    }
   | { type: "step"; key: string; step: Step; last: boolean };
 
 const stepKinds = new Set<Entry["kind"]>([
@@ -44,9 +59,9 @@ const stepKinds = new Set<Entry["kind"]>([
   "thinking",
   "files",
   "subagent",
-  "checkpoint",
+  "said",
 ]);
-const isStep = (entry: Entry): entry is Step => stepKinds.has(entry.kind);
+export const isStep = (entry: Entry): entry is Step => stepKinds.has(entry.kind);
 export const requestKey = (generation: number, externalId: string) => `${generation}:${externalId}`;
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
@@ -118,6 +133,7 @@ function read(event: JobEventView, task: string): Entry | null {
   const from = text((data.agent as { name?: unknown } | undefined)?.name);
   const base = {
     key: item ? `${generation}:${type}:${item}` : `#${seq}`,
+    seq,
     at,
     ...(from && { from }),
   };
@@ -125,7 +141,16 @@ function read(event: JobEventView, task: string): Entry | null {
     words ? { ...base, kind: "marker", tone, text: words } : null;
   switch (type) {
     case "message":
-      return text(data.text).trim() ? { ...base, kind: "agent", text: text(data.text) } : null;
+      if (!text(data.text).trim()) return null;
+      return from
+        ? {
+            ...base,
+            kind: "said",
+            title: text(data.text).trim().split("\n")[0]!,
+            status: "completed",
+            output: text(data.text),
+          }
+        : { ...base, kind: "agent", text: text(data.text) };
     case "person_message":
       return {
         ...base,
@@ -181,6 +206,7 @@ function read(event: JobEventView, task: string): Entry | null {
         title: files.length === 1 ? files[0]!.path : `${files.length} files`,
         status: "completed",
         files,
+        ...(text(data.diff) && { diff: text(data.diff) }),
       };
     }
     case "subagent":
@@ -194,34 +220,25 @@ function read(event: JobEventView, task: string): Entry | null {
             ? "completed"
             : "running",
       };
-    case "checkpoint":
-      return {
-        ...base,
-        kind: "checkpoint",
-        title: `Checkpoint ${text(data.sha).slice(0, 7)}`,
-        status: "completed",
-      };
     case "plan":
       return text(data.text).trim() ? { ...base, kind: "plan", text: text(data.text) } : null;
-    case "request":
+    case "request": {
+      const title = text(data.title);
+      const code = data.kind === "permission" ? requestedAction(data.action) : null;
+      const detail = text(data.detail);
       return {
         ...base,
         kind: "request",
         requestKey: requestKey(generation, text(data.requestId)),
-        title: text(data.title),
-        detail: text(data.detail) || null,
+        title,
+        detail: detail && detail !== title && !code?.startsWith(detail) ? detail : null,
+        code: code === title ? null : code,
+        options: Array.isArray(data.options) ? data.options : [],
         answer: null,
       };
+    }
     case "error":
       return { ...base, kind: "error", text: text(data.message) || "The agent reported an error." };
-    case "status": {
-      const words = {
-        preparing: "Preparing the workspace",
-        setup: "Running setup",
-        publishing: "Publishing the branch",
-      }[text(data.phase)];
-      return words ? marker(text(data.message) || words) : null;
-    }
     case "created":
       // The task opens the conversation, as what the person asked for.
       return { ...base, kind: "person", text: task, by: who(data) };
@@ -231,6 +248,10 @@ function read(event: JobEventView, task: string): Entry | null {
         `${attemptText[reason] ?? "Started"} on ${text(data.node) || "a node"}${generation > 1 ? ` · attempt ${generation}` : ""}${without(data.missingHelpers)}`,
       );
     }
+    case "interrupted":
+      return marker(`${who(data)} interrupted the agent`);
+    case "undelivered":
+      return marker(text(data.message), "warning");
     case "lost":
       return marker(`${text(data.node) || "The node"} stopped responding`, "warning");
     case "state":
@@ -247,8 +268,8 @@ function read(event: JobEventView, task: string): Entry | null {
           return data.to === "failed" ? marker("Failed", "danger") : marker("Finished", "success");
         case "requeue":
           return data.to === "queued"
-            ? marker("Back in the queue from the last checkpoint")
-            : marker("Stopped after losing several nodes", "danger");
+            ? marker(text(data.reason) || "Back in the queue")
+            : marker(text(data.reason) || "Stopped", "danger");
         default:
           return null;
       }
@@ -287,15 +308,22 @@ export function createReader(task: string) {
         const key = requestKey(Number(event.data.generation), text(event.data.externalId));
         const index = entries.findLastIndex((e) => e.kind === "request" && e.requestKey === key);
         const asked = entries[index];
-        if (asked?.kind === "request")
+        if (asked?.kind === "request") {
+          const chosen = asked.options.find((o) => o.id === event.data.optionId)?.label;
           entries[index] = {
             ...asked,
             answer: {
               by: who(event.data),
+              at: event.at,
               decision: text(event.data.decision),
-              text: text(event.data.text) || null,
+              // What a permission's option is called repeats the decision.
+              words:
+                [event.data.decision === "answer" && chosen, text(event.data.text)]
+                  .filter(Boolean)
+                  .join("\n") || null,
             },
           };
+        }
         continue;
       }
       let entry = known.get(event);
@@ -306,7 +334,7 @@ export function createReader(task: string) {
       if (!entry) continue;
       const index = place.get(entry.key);
       if (index !== undefined && same(entries[index]!, entry)) {
-        entries[index] = { ...entry, at: entries[index]!.at };
+        entries[index] = { ...entry, at: entries[index]!.at, seq: entries[index]!.seq };
         continue;
       }
       place.set(entry.key, entries.length);
@@ -321,14 +349,27 @@ const repeats = (a: Extract<Entry, { kind: "deed" }>, b: Entry | undefined) =>
   (["by", "did", "about", "failed"] as const).every((field) => a[field] === b[field]);
 
 const TAIL = 5;
-/** Groups what the agent did between two messages. A finished group is one line until opened. */
+const FAILED = 3;
+/**
+ * Groups what the agent did between two messages, and what each helper did, under its own name. A
+ * finished group is one line until opened, except for what failed in it.
+ */
 export function layOut(
   entries: readonly Entry[],
-  { live, toggled }: { live: boolean; toggled: ReadonlySet<string> },
+  {
+    live,
+    toggled,
+    seen = Infinity,
+  }: { live: boolean; toggled: ReadonlySet<string>; seen?: number },
 ): Row[] {
   const rows: Row[] = [];
+  let news = seen < Infinity;
   for (let i = 0; i < entries.length;) {
     const entry = entries[i]!;
+    if (news && entry.seq > seen) {
+      if (rows.length) rows.push({ type: "seen", key: "seen" });
+      news = false;
+    }
     if (!isStep(entry)) {
       rows.push({ type: "entry", key: entry.key, entry, at: entry.at });
       i++;
@@ -338,24 +379,23 @@ export function layOut(
     }
     let end = i;
     while (end < entries.length && isStep(entries[end]!)) end++;
-    const steps = entries.slice(i, end) as Step[];
     const working = live && end === entries.length;
-    const key = `g:${steps[0]!.key}`;
-    const single = steps.length === 1;
-    // One step says as much as a header about one step would.
-    const shown = single
-      ? 1
-      : toggled.has(key)
-        ? steps.length
-        : working
-          ? Math.min(TAIL, steps.length)
-          : 0;
-    if (!single) rows.push({ type: "group", key, steps, shown, live: working });
-    steps
-      .slice(steps.length - shown)
-      .forEach((step, n) =>
-        rows.push({ type: "step", key: step.key, step, last: n === shown - 1 }),
+    for (const [from, steps] of Map.groupBy(entries.slice(i, end) as Step[], (s) => s.from)) {
+      const key = `g:${steps[0]!.key}`;
+      // One step says as much as a header about one step would.
+      const single = steps.length === 1 && !from;
+      const shown =
+        single || toggled.has(key)
+          ? steps
+          : working
+            ? steps.slice(from ? -1 : -TAIL)
+            : steps.filter((s) => s.status === "failed").slice(-FAILED);
+      if (!single)
+        rows.push({ type: "group", key, from, steps, shown: shown.length, live: working });
+      shown.forEach((step, n) =>
+        rows.push({ type: "step", key: step.key, step, last: n === shown.length - 1 }),
       );
+    }
     i = end;
   }
   return rows;
@@ -378,7 +418,7 @@ export function summarize(steps: readonly Step[]): { text: string; failed: numbe
         : `${verb} ${count} ${what}${count === 1 ? "" : "s"}`,
     )
     .join(", ");
-  const sentence = words || (n("thinking") ? "Thinking" : "Checkpoint");
+  const sentence = words || (n("said") ? "Reported" : "Thinking");
   return {
     text: sentence[0]!.toUpperCase() + sentence.slice(1),
     failed: steps.filter((s) => s.status === "failed").length,

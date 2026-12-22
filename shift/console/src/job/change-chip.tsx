@@ -8,48 +8,47 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   Hand,
+  Scale,
 } from "lucide-react";
-import type { Tone } from "../lib/labels.ts";
+import { changeStatus, statusOf } from "../review/standing.ts";
 import { Chip } from "../ui/bits.tsx";
+import { StateChip } from "./state-icon.tsx";
 
-type Change = JobView["change"];
-/** The one thing to know about a change now. Null when there is none. */
-export function changeSummary(
-  change: Change,
-): { label: string; tone: Tone; icon: typeof GitMerge } | null {
-  switch (change.state) {
-    case "none":
-      return null;
-    case "pushed":
-      return { label: "Branch pushed", tone: "neutral", icon: GitBranch };
-    case "merging":
-      return { label: "Merging", tone: "info", icon: GitMerge };
-    case "merged":
-      return { label: "Merged", tone: "merged", icon: GitMerge };
-    case "closed":
-      return { label: "Closed", tone: "neutral", icon: GitPullRequestClosed };
-    case "open":
-      if (change.checks === "failed")
-        return { label: "Checks failed", tone: "danger", icon: CircleAlert };
-      if (change.review === "changes_requested")
-        return { label: "Changes requested", tone: "danger", icon: CircleAlert };
-      if (change.checks === "pending")
-        return { label: "Checks pending", tone: "neutral", icon: Clock };
-      if (change.problem) return { label: "Merge issue", tone: "attention", icon: GitPullRequest };
-      if (!change.headSha) return { label: "Blocked", tone: "attention", icon: GitPullRequest };
-      if (!change.blockers.length)
-        return { label: "Ready to merge", tone: "success", icon: CircleCheck };
-      if (change.review === "none") return { label: "Needs review", tone: "attention", icon: Hand };
-      return { label: "Blocked", tone: "attention", icon: GitPullRequest };
-  }
+function iconOf({ state, checks, review, blockers }: JobView["change"], tone: string) {
+  if (tone === "danger") return CircleAlert;
+  if (state === "merged" || state === "merging") return GitMerge;
+  if (state === "closed") return GitPullRequestClosed;
+  if (state === "pushed") return GitBranch;
+  if (checks === "pending") return Clock;
+  if (!blockers.length) return CircleCheck;
+  return review === "none" ? Hand : GitPullRequest;
 }
-export function ChangeChip({ change }: { change: Change }) {
-  const summary = changeSummary(change);
-  if (!summary) return null;
-  const Icon = summary.icon;
+/** The one thing to know about a change now. */
+export function ChangeChip({ change }: { change: JobView["change"] }) {
+  const status = changeStatus(change);
+  if (!status) return null;
+  const Icon = iconOf(change, status.tone);
   return (
-    <Chip tone={summary.tone} icon={<Icon aria-hidden />}>
-      {summary.label}
+    <Chip tone={status.tone} icon={<Icon aria-hidden />}>
+      {status.label}
     </Chip>
+  );
+}
+/** The one status of a job: how it runs, and after that what became of its change. */
+export function StatusChip({ job }: { job: JobView }) {
+  const { label, tone } = statusOf(job);
+  if (label === changeStatus(job.change)?.label) return <ChangeChip change={job.change} />;
+  if (job.state === "completed" && job.group && job.group.choice !== "kept")
+    return (
+      <Chip tone={tone} icon={<Scale aria-hidden />}>
+        {label}
+      </Chip>
+    );
+  return job.openRequests > 0 ? (
+    <Chip tone={tone} icon={<Hand aria-hidden />}>
+      {label}
+    </Chip>
+  ) : (
+    <StateChip state={job.state} />
   );
 }

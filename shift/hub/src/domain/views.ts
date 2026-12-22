@@ -185,6 +185,13 @@ export type JobFilter = {
   search?: string;
   mine?: boolean;
 };
+const jobPattern = /^([a-z0-9]+)-(\d{1,9})$/i;
+function byName(org: string, name: RegExpMatchArray) {
+  return and(
+    sql`${job.projectId} in (select id from project where organization_id=${org} and key=${name[1]!.toUpperCase()})`,
+    eq(job.number, Number(name[2])),
+  );
+}
 export async function listJobs(
   hub: Hub,
   principal: Principal,
@@ -193,14 +200,9 @@ export async function listJobs(
   const limit = Math.min(filter.limit ?? 50, 100);
   const term = filter.search?.trim();
   const org = principal.organizationId;
-  const name = term?.match(/^([a-z0-9]+)-(\d{1,9})$/i);
+  const name = term?.match(jobPattern);
   const number = term?.match(/^#?(\d{1,9})$/);
-  const exact = name
-    ? and(
-        sql`${job.projectId} in (select id from project where organization_id=${org} and key=${name[1]!.toUpperCase()})`,
-        eq(job.number, Number(name[2])),
-      )
-    : undefined;
+  const exact = name ? byName(org, name) : undefined;
   const words = term
     ?.match(/[\p{L}\p{N}]+/gu)
     ?.map((w) => w + ":*")
@@ -255,8 +257,15 @@ export async function listJobs(
 export const runningStates = jobStates.filter((s) => jobMachine.allows(s, "cancel"));
 
 export async function readJob(hub: Hub, principal: Principal, id: string): Promise<JobDetail> {
-  const [found] = await load(hub, principal, eq(job.id, id), 1);
+  const name = id.match(jobPattern);
+  const [found] = await load(
+    hub,
+    principal,
+    name ? byName(principal.organizationId, name) : eq(job.id, id),
+    1,
+  );
   if (!found) throw notFound("job");
+  id = found.view.id;
   const attempts = await hub.db
     .select({ attempt, node: node.name })
     .from(attempt)
@@ -287,8 +296,27 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
         (s !== "publish" || publishable) &&
         (s !== "followUp" || !["merged", "merging"].includes(found.row.change.state)),
     );
+  // An approval is stored under who gave it. People read a name.
+  const { evidence } = found.view.change;
+  const approvers = evidence?.flatMap((e) => (e.kind === "approval" && e.userId) || []) ?? [];
+  const names = new Map(
+    approvers.length
+      ? (
+          await hub.db
+            .select({ id: user.id, name: user.name })
+            .from(user)
+            .where(inArray(user.id, approvers))
+        ).map((u) => [u.id, u.name])
+      : [],
+  );
   return {
     ...found.view,
+    change: {
+      ...found.view.change,
+      evidence: evidence?.map((e) =>
+        e.kind === "approval" ? { ...e, name: names.get(e.userId ?? "") ?? "Former member" } : e,
+      ),
+    },
     task: j.task,
     baseBranch: j.baseBranch,
     peers: j.groupId ? await readPeers(hub, principal.organizationId, j.groupId) : [],

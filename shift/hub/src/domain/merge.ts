@@ -193,7 +193,8 @@ export function mergeReadiness(
     );
     if (mine) decisions.push("withdraw-approval");
     else if (independent(principal.userId)) decisions.push("approve");
-    else result.warnings.push("Ask someone who did not start or steer this job to approve.");
+    else if (result.review !== "approved")
+      result.warnings.push("Ask someone who did not start or steer this job to approve.");
     if (!result.blockers.length) decisions.push("merge");
     if (p.policy.reviewProfileId && !p.pausedAt && !p.archivedAt) {
       decisions.push("rerun-review");

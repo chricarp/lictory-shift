@@ -8,8 +8,8 @@ import {
   ChevronRight,
   CircleAlert,
   Clock,
-  Flag,
   ListTodo,
+  MessageSquare,
   Paperclip,
   Pencil,
   SquareTerminal,
@@ -22,7 +22,6 @@ import { visibleText, clock, fullTime } from "../lib/format.ts";
 import type { JobLog } from "../lib/job-log.ts";
 import { useStore } from "../lib/store.ts";
 import {
-  createReader,
   layOut,
   requestKey,
   summarize,
@@ -33,7 +32,8 @@ import {
 import { Avatar } from "../ui/bits.tsx";
 import { Button } from "../ui/button.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
-import { RequestAnswer } from "../work/request-card.tsx";
+import { markWords, parsePatch } from "../review/diff.ts";
+import { FileDiff } from "../review/file-diff.tsx";
 import { Markdown } from "./markdown.tsx";
 import { Working } from "./state-icon.tsx";
 
@@ -41,17 +41,24 @@ const NEAR_END = 80;
 /** One job's log as a conversation. Only what is near the viewport is in the page. */
 export function Transcript({
   log,
-  task,
+  entries,
   live,
-  requests,
+  seen,
+  sent,
+  asked,
 }: {
   log: JobLog;
-  task: string;
+  entries: readonly Entry[];
   /** The agent still works, so the last group stays open and new rows are expected. */
   live: boolean;
-  requests: readonly RequestView[];
+  /** The last event of the reader's visit before this one. */
+  seen: number | undefined;
+  /** Goes up with each message this person sends: they want to see it land. */
+  sent: number;
+  /** Open requests. They stand above the composer, so here they are only a line. */
+  asked: readonly RequestView[];
 }) {
-  const { events, ready, complete, loadingOlder, error } = useStore(log.state);
+  const { ready, complete, loadingOlder, error } = useStore(log.state);
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
   const toggle = useCallback(
     (key: string) =>
@@ -62,12 +69,14 @@ export function Transcript({
       }),
     [],
   );
-  const [reader] = useState(() => createReader(task));
-  const entries = useMemo(() => reader(events), [reader, events]);
-  const rows = useMemo(() => layOut(entries, { live, toggled }), [entries, live, toggled]);
+  const rows = useMemo(
+    () => layOut(entries, { live, toggled, ...(seen !== undefined && { seen }) }),
+    [entries, live, toggled, seen],
+  );
+
   const open = useMemo(
-    () => new Map(requests.map((r) => [requestKey(r.generation, r.externalId), r])),
-    [requests],
+    () => new Set(asked.map((r) => requestKey(r.generation, r.externalId))),
+    [asked],
   );
 
   const scroller = useRef<HTMLDivElement>(null);
@@ -84,12 +93,28 @@ export function Transcript({
     followOnAppend: true,
     scrollEndThreshold: NEAR_END,
   });
+  // Rows get their real height only when they are in the page, so the end moves on the way there.
+  const toEnd = useCallback(() => {
+    let tries = 12;
+    const step = () => {
+      virtual.scrollToEnd({ behavior: "auto" });
+      const box = scroller.current;
+      if (box && box.scrollHeight - box.scrollTop - box.clientHeight > 2 && tries--)
+        requestAnimationFrame(step);
+    };
+    step();
+  }, [virtual]);
   const started = useRef(false);
+  const awaited = useRef(false);
+  useEffect(() => {
+    if (sent) awaited.current = true;
+  }, [sent]);
   useLayoutEffect(() => {
-    if (started.current || !rows.length) return;
+    if (!rows.length || (started.current && !awaited.current)) return;
     started.current = true;
-    virtual.scrollToEnd();
-  }, [rows.length, virtual]);
+    awaited.current = false;
+    toEnd();
+  }, [rows.length, toEnd]);
 
   const items = virtual.getVirtualItems();
   const top = items[0]?.index ?? 0;
@@ -142,16 +167,11 @@ export function Transcript({
                 <RowView
                   row={row}
                   open={
-                    row.type === "step"
-                      ? toggled.has(row.key)
-                      : row.type === "group" && toggled.has(row.key)
+                    row.type === "entry"
+                      ? row.entry.kind === "request" && open.has(row.entry.requestKey)
+                      : toggled.has(row.key)
                   }
                   toggle={toggle}
-                  request={
-                    row.type === "entry" && row.entry.kind === "request"
-                      ? open.get(row.entry.requestKey)
-                      : undefined
-                  }
                 />
               </div>
             );
@@ -162,7 +182,7 @@ export function Transcript({
         <Button
           size="sm"
           className="appear absolute bottom-3 left-1/2 -translate-x-1/2 bg-popover! shadow-panel!"
-          onClick={() => virtual.scrollToEnd({ behavior: "auto" })}
+          onClick={toEnd}
         >
           <ArrowDown aria-hidden />
           Latest
@@ -176,58 +196,39 @@ export function Transcript({
           </Button>
         </div>
       )}
-      <Announcer entries={entries} />
     </div>
   );
 }
 
 function sizeOf(row: Row): number {
-  if (row.type !== "entry") return 32;
+  if (row.type !== "entry") return row.type === "seen" ? 36 : 32;
   if (row.entry.kind === "marker" || row.entry.kind === "deed") return 36;
   const text = "text" in row.entry ? row.entry.text : row.entry.title;
   return 56 + Math.ceil(text.length / 95) * 24;
-}
-
-/** Says new messages aloud, one at a time and not the noise between them. */
-function Announcer({ entries }: { entries: readonly Entry[] }) {
-  const last = entries.findLast(
-    (e) => e.kind === "agent" || e.kind === "request" || e.kind === "error",
-  );
-  const first = useRef(last?.key);
-  const [words, setWords] = useState("");
-  const text = last && ("text" in last ? last.text : last.title);
-  useEffect(() => {
-    if (!last || last.key === first.current || !text) return;
-    // A message that is still being written is read once it rests.
-    const timer = setTimeout(() => {
-      first.current = last.key;
-      const cut = text.length > 240 ? `${text.slice(0, 240)}…` : text;
-      setWords(last.kind === "request" ? `The agent asks: ${cut}` : cut);
-    }, 1200);
-    return () => clearTimeout(timer);
-  }, [last, text]);
-  return (
-    <p role="status" className="sr-only">
-      {words}
-    </p>
-  );
 }
 
 const RowView = memo(function RowView({
   row,
   open,
   toggle,
-  request,
 }: {
   row: Row;
+  /** Unfolded, or for a request: not answered yet. */
   open: boolean;
   toggle: (key: string) => void;
-  request: RequestView | undefined;
 }) {
+  if (row.type === "seen")
+    return (
+      <p className="flex items-center gap-3 py-2 text-xs font-medium text-ring">
+        <span className="h-px flex-1 bg-current opacity-40" aria-hidden />
+        Since you last looked
+        <span className="h-px flex-1 bg-current opacity-40" aria-hidden />
+      </p>
+    );
   if (row.type === "group")
     return <GroupHeader row={row} open={open} toggle={() => toggle(row.key)} />;
   if (row.type === "step") return <StepRow row={row} open={open} toggle={() => toggle(row.key)} />;
-  return <EntryView entry={row.entry} request={request} />;
+  return <EntryView entry={row.entry} open={open} />;
 });
 
 function GroupHeader({
@@ -253,6 +254,12 @@ function GroupHeader({
           className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
           aria-hidden
         />
+        {row.from && (
+          <span className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground">
+            <Bot className="size-3.5" aria-hidden />
+            {visibleText(row.from)}
+          </span>
+        )}
         <span className="truncate">
           {row.live && !open && hidden > 0
             ? `${hidden} earlier ${hidden === 1 ? "step" : "steps"}`
@@ -270,7 +277,7 @@ const stepIcons = {
   thinking: Brain,
   files: Pencil,
   subagent: Bot,
-  checkpoint: Flag,
+  said: MessageSquare,
 };
 const inputText = (input: unknown) =>
   typeof input === "string" ? input : JSON.stringify(input, null, 2);
@@ -297,9 +304,10 @@ function StepRow({
   const more = Boolean(
     step.output ||
     step.input !== undefined ||
+    step.diff ||
     step.title.includes("\n") ||
     step.kind === "command" ||
-    step.kind === "files",
+    (step.files && step.files.length > 1),
   );
   const totals = step.files?.reduce<readonly [number, number]>(
     ([added, removed], f) => [added + (f.additions ?? 0), removed + (f.deletions ?? 0)],
@@ -309,12 +317,11 @@ function StepRow({
   const line = (
     <>
       <Icon className="size-3.5 shrink-0" aria-hidden />
-      {step.from && <span className="shrink-0 text-xs font-medium">{visibleText(step.from)}</span>}
       <span
         className={cn(
           "min-w-0 truncate",
           step.kind === "command" || step.kind === "files" ? "font-mono text-xs" : "",
-          step.kind !== "thinking" && step.kind !== "checkpoint" && "text-foreground",
+          step.kind !== "thinking" && "text-foreground",
         )}
       >
         {visibleText(step.title.split("\n")[0]!)}
@@ -370,13 +377,14 @@ function StepRow({
   );
 }
 function StepDetail({ step }: { step: Step }) {
-  if (step.kind === "thinking")
+  if (step.kind === "thinking" || step.kind === "said")
     return (
       <Markdown
         text={step.output!}
         className="pb-2 pl-5.5 text-[13px]! leading-5! text-muted-foreground"
       />
     );
+  if (step.diff) return <Edits diff={step.diff} path={step.files?.[0]?.path ?? ""} />;
   if (step.files)
     return (
       <ul className="space-y-0.5 pb-2 pl-5.5 font-mono text-xs">
@@ -428,6 +436,40 @@ function StepDetail({ step }: { step: Step }) {
   );
 }
 
+/** What one edit changed. The whole change is in the review. */
+function Edits({ diff, path }: { diff: string; path: string }) {
+  const parts = useMemo(
+    () =>
+      diff
+        .split(/^(?=diff --git )/m)
+        .map((patch) => ({
+          path: /^diff --git .* b\/(.+)$/m.exec(patch)?.[1] ?? path,
+          hunks: markWords(parsePatch(patch)),
+        }))
+        .filter((part) => part.hunks.length),
+    [diff, path],
+  );
+  return (
+    <div
+      tabIndex={0}
+      role="region"
+      aria-label="Edit"
+      className="mb-2 ml-5.5 max-h-96 overflow-auto rounded-lg bg-card shadow-edge"
+    >
+      {parts.map((part, i) => (
+        <div key={i}>
+          {parts.length > 1 && (
+            <p className="border-b px-3 py-1.5 font-mono text-xs wrap-anywhere">
+              {visibleText(part.path)}
+            </p>
+          )}
+          <FileDiff path={part.path} hunks={part.hunks} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 const At = ({ at }: { at: string }) => (
   <time dateTime={at} title={fullTime(at)} className="text-xs text-muted-foreground tabular-nums">
     {clock(at)}
@@ -446,13 +488,8 @@ const markerTone = {
   success: "text-success",
   warning: "text-warning",
 };
-function EntryView({
-  entry,
-  request,
-}: {
-  entry: Exclude<Entry, Step>;
-  request: RequestView | undefined;
-}) {
+const decided = { approve: "Allowed", deny: "Denied" } as Record<string, string>;
+function EntryView({ entry, open }: { entry: Exclude<Entry, Step>; open: boolean }) {
   switch (entry.kind) {
     case "person":
       return (
@@ -526,44 +563,69 @@ function EntryView({
           <At at={entry.at} />
         </p>
       );
-    case "request":
+    case "request": {
+      const { answer } = entry;
+      if (open)
+        return (
+          <p className="flex items-center gap-3 py-2 text-xs text-warning">
+            <span className="min-w-0 truncate">Asks: {visibleText(entry.title)}</span>
+            <span className="h-px min-w-6 flex-1 bg-border" aria-hidden />
+            <At at={entry.at} />
+          </p>
+        );
+      const Icon = !answer ? Clock : answer.decision === "deny" ? X : Check;
       return (
         <section
           aria-label={`Request: ${visibleText(entry.title)}`}
-          className={cn(
-            "my-2.5 rounded-xl px-4 py-3",
-            request
-              ? "bg-card shadow-[inset_0_0_0_1.5px_color-mix(in_srgb,var(--warning)_55%,transparent)]"
-              : "shadow-edge",
-          )}
+          className="my-2.5 rounded-xl px-4 py-3 shadow-edge"
         >
           <div className="flex items-start gap-2.5">
-            {request ? (
-              <CircleAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-            ) : entry.answer ? (
-              entry.answer.decision === "deny" ? (
-                <X className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />
-              ) : (
-                <Check className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />
-              )
-            ) : (
-              <Clock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-            )}
-            <div className="min-w-0 flex-1">
+            <Icon
+              className={cn(
+                "mt-0.5 size-4 shrink-0",
+                !answer
+                  ? "text-muted-foreground"
+                  : answer.decision === "deny"
+                    ? "text-destructive"
+                    : "text-success",
+              )}
+              aria-hidden
+            />
+            <div className="min-w-0 flex-1 space-y-1.5">
               <From name={entry.from} />
-              <p className="font-medium break-words">{visibleText(entry.title)}</p>
-              {request ? (
-                <RequestAnswer request={request} className="mt-2.5" />
-              ) : (
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {entry.answer
-                    ? `${{ approve: "Approved", deny: "Denied" }[entry.answer.decision] ?? "Answered"} by ${entry.answer.by}${entry.answer.text ? `: ${entry.answer.text}` : ""}`
-                    : "No longer open"}
+              <p className="font-medium whitespace-pre-wrap wrap-anywhere">
+                {visibleText(entry.title)}
+              </p>
+              {entry.detail && (
+                <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground">
+                  {visibleText(entry.detail)}
                 </p>
               )}
+              {entry.code && (
+                <pre
+                  tabIndex={0}
+                  aria-label="Command"
+                  className="max-h-60 overflow-auto rounded-md bg-code px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere shadow-edge"
+                >
+                  {visibleText(entry.code)}
+                </pre>
+              )}
+              {answer?.words && (
+                <p className="whitespace-pre-wrap wrap-anywhere">{visibleText(answer.words)}</p>
+              )}
+              <p className="text-xs text-muted-foreground">
+                {answer ? (
+                  <>
+                    {decided[answer.decision] ?? "Answered"} by {answer.by} · <At at={answer.at} />
+                  </>
+                ) : (
+                  "No longer open"
+                )}
+              </p>
             </div>
           </div>
         </section>
       );
+    }
   }
 }

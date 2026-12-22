@@ -16,6 +16,9 @@ export type WorkSearch = {
   mine?: true | undefined;
 };
 
+export const jobTabs = ["review", "activity", "compare"] as const;
+export type JobTab = (typeof jobTabs)[number];
+
 const root = createRootRoute({ component: Root, notFoundComponent: NotFound });
 const work = createRoute({
   getParentRoute: () => root,
@@ -31,6 +34,10 @@ const job = createRoute({
   getParentRoute: () => root,
   path: "/jobs/$jobId",
   component: lazyRouteComponent(() => import("./job/job.tsx"), "JobPage"),
+  validateSearch: (search: Record<string, unknown>): { view?: JobTab | undefined } => {
+    const view = jobTabs.find((tab) => tab === search.view);
+    return view ? { view } : {};
+  },
   loader: ({ params }) => void client.prefetchQuery(queries.job(params.jobId)),
 });
 const projects = createRoute({

@@ -82,12 +82,77 @@ test("finished steps fold, the running ones show their end, and a toggle opens a
   expect(opened).toHaveLength(3 + 8);
   expect(new Set(opened.map((r) => r.key)).size).toBe(opened.length);
 });
-test("a hidden step that failed is counted by its group", () => {
+test("a folded group still shows what failed in it", () => {
   const entries = createReader("")([command("a", "failed"), command("b", "completed")]);
-  const [group] = layOut(entries, { live: false, toggled: new Set() });
-  expect(group?.type === "group" && group.steps.filter((s) => s.status === "failed")).toHaveLength(
-    1,
-  );
+  const rows = layOut(entries, { live: false, toggled: new Set() });
+  expect(rows.map((r) => (r.type === "step" ? r.step.title : r.type))).toEqual(["group", "a"]);
+});
+test("each helper has one group under its name, however its steps are mixed with others", () => {
+  const helper = { agent: { id: "h", name: "Tester" } };
+  const by = (n: number) =>
+    event("command", { itemId: `h${n}`, command: "x", status: "completed", ...helper });
+  const entries = createReader("")([
+    command("a", "completed"),
+    by(1),
+    command("b", "completed"),
+    by(2),
+    event("message", { itemId: "m", text: "All green.", ...helper }),
+    say("Done."),
+  ]);
+  const rows = layOut(entries, { live: false, toggled: new Set() });
+  expect(rows.map((r) => (r.type === "group" ? [r.from, r.steps.length] : r.type))).toEqual([
+    [undefined, 2],
+    ["Tester", 3],
+    "entry",
+  ]);
+});
+test("an answered request keeps the whole action, the decision, the words and the person", () => {
+  const long = "rm -rf ./dist &&\ngit push --force origin main";
+  const [entry] = createReader("")([
+    event("request", {
+      requestId: "1",
+      kind: "permission",
+      title: "rm -rf ./dist &&",
+      detail: "The build is stale.",
+      action: { kind: "command", request: long },
+    }),
+    event("request_answered", {
+      externalId: "1",
+      generation: 1,
+      decision: "deny",
+      text: "Never force.",
+      by: { name: "Priya" },
+    }),
+  ]);
+  expect(entry).toMatchObject({
+    code: long,
+    detail: "The build is stale.",
+    answer: { by: "Priya", decision: "deny", words: "Never force." },
+  });
+  const [question] = createReader("")([
+    event("request", {
+      requestId: "2",
+      kind: "question",
+      title: "?",
+      options: [{ id: "0", label: "90 days" }],
+    }),
+    event("request_answered", {
+      externalId: "2",
+      generation: 1,
+      decision: "answer",
+      optionId: "0",
+    }),
+  ]);
+  expect(question).toMatchObject({ answer: { words: "90 days" } });
+});
+test("one line says where the last visit ended, and none when nothing is new", () => {
+  const events = [say("a"), say("b"), say("c")];
+  const entries = createReader("")(events);
+  const kinds = (seen: number) =>
+    layOut(entries, { live: false, toggled: new Set(), seen }).map((r) => r.type);
+  expect(kinds(events[0]!.seq)).toEqual(["entry", "seen", "entry", "entry"]);
+  expect(kinds(events[2]!.seq)).toEqual(["entry", "entry", "entry"]);
+  expect(kinds(0)).toEqual(["entry", "entry", "entry"]);
 });
 
 const deed = (itemId: string, name: string, input: object, state = "completed", who = "Priya") =>
