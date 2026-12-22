@@ -1,7 +1,8 @@
 import { and, asc, eq, gt, isNull, or, sql } from "drizzle-orm";
-import { member } from "../db/auth-schema.ts";
-import { apiToken } from "../db/schema.ts";
-import { loadPerson, type Principal } from "../domain/access.ts";
+import { organizationRole } from "@lictory/shift-contracts";
+import { member, user } from "../db/auth-schema.ts";
+import { apiToken, signInProvider } from "../db/schema.ts";
+import { can, loadPerson, type Person, type Principal } from "../domain/access.ts";
 import { hash, ShiftError, type Hub } from "../domain/core.ts";
 import type { Auth } from "./auth.ts";
 
@@ -16,6 +17,7 @@ export async function principalOf(
 ): Promise<Principal> {
   const bearer = headers.get("authorization")?.match(/^Bearer (shift_\S+)$/)?.[1];
   if (bearer) return tokenPrincipal(hub, bearer);
+  if (headers.has("authorization")) throw signIn();
   const session = await auth.api.getSession({ headers });
   if (!session) throw signIn();
   // A cookie travels with any request a browser makes, so writes must come from our own pages.
@@ -24,25 +26,58 @@ export async function principalOf(
     headers.get("origin") !== new URL(hub.config.SHIFT_URL).origin
   )
     throw new ShiftError("forbidden", `Requests must come from ${hub.config.SHIFT_URL}.`);
-  const wanted = headers.get("x-shift-organization");
-  const [found] = await hub.db
-    .select({ id: member.organizationId })
+  const person = await sessionPerson(
+    hub,
+    session.user.id,
+    session.session.activeOrganizationId,
+    headers.get("x-shift-organization"),
+  );
+  if (!person)
+    throw new ShiftError("forbidden", "Ask an administrator to invite you to this organization.");
+  return person;
+}
+
+// Password sessions may switch between memberships. Default to the oldest membership that accepts
+// this sign-in method so an SSO-only tenant cannot lock someone out of another organization.
+export async function sessionPerson(
+  hub: Hub,
+  userId: string,
+  bound?: string | null,
+  wanted?: string | null,
+) {
+  const memberships = await hub.db
+    .select({
+      organizationId: member.organizationId,
+      role: member.role,
+      name: user.name,
+      enforced: sql<boolean>`coalesce((${signInProvider.settings}->>'enforce')::boolean,false)`,
+    })
     .from(member)
+    .innerJoin(user, eq(user.id, member.userId))
+    .leftJoin(signInProvider, eq(signInProvider.organizationId, member.organizationId))
     .where(
       and(
-        eq(member.userId, session.user.id),
+        eq(member.userId, userId),
+        bound ? eq(member.organizationId, bound) : undefined,
         wanted ? eq(member.organizationId, wanted) : undefined,
       ),
     )
-    .orderBy(asc(member.createdAt))
-    .limit(1);
-  const person = found && (await loadPerson(hub.db, found.id, session.user.id));
-  if (!person)
-    throw new ShiftError(
-      "forbidden",
-      "You are not a member of an organization here. Ask an administrator to invite you.",
-    );
-  return person;
+    .orderBy(asc(member.createdAt));
+  for (const row of memberships) {
+    const person: Person = {
+      kind: "person",
+      userId,
+      organizationId: row.organizationId,
+      name: row.name,
+      role: organizationRole.parse(row.role),
+      token: null,
+      federated: !!bound,
+    };
+    if (bound || !row.enforced || can(person, "manageOwners")) return person;
+  }
+  if (memberships.length)
+    throw new ShiftError("forbidden", "Use single sign-on for this organization.");
+  return null;
 }
 
 async function tokenPrincipal(hub: Hub, value: string): Promise<Principal> {
@@ -65,7 +100,7 @@ async function tokenPrincipal(hub: Hub, value: string): Promise<Principal> {
     await hub.db
       .update(apiToken)
       .set({ lastUsedAt: sql`now()` })
-      .where(eq(apiToken.id, row.id));
+      .where(and(eq(apiToken.organizationId, row.organizationId), eq(apiToken.id, row.id)));
   const token = { id: row.id, scopes: row.scopes, projectIds: row.projectIds };
   if (!row.userId)
     return {
