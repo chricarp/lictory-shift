@@ -1,3 +1,4 @@
+import { useBadge } from "./badge.ts";
 import { useQuery } from "@tanstack/react-query";
 import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useState } from "react";
@@ -66,6 +67,7 @@ const Splash = () => (
 );
 
 function Shell() {
+  useBadge();
   useConnection();
   useGlobalShortcuts();
   const composing = useStore(newJob);

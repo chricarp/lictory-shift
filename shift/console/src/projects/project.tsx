@@ -27,7 +27,7 @@ import { Select } from "../ui/select.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
 import { act } from "../ui/toast.tsx";
 import { JobRow, rowKeys } from "../work/job-row.tsx";
-import { More } from "../work/work.tsx";
+import { More } from "../ui/more.tsx";
 import { inputOf } from "./form.ts";
 import { ProfileField, RepositoryFields } from "./repository-fields.tsx";
 

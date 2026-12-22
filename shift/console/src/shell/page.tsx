@@ -1,3 +1,4 @@
+import { titleFor } from "./badge.ts";
 import { Link, useRouter } from "@tanstack/react-router";
 import { ChevronLeft, SearchX } from "lucide-react";
 import { useEffect, type ReactNode } from "react";
@@ -7,7 +8,7 @@ import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
 
 export function useTitle(title: string | undefined) {
   useEffect(() => {
-    if (title) document.title = `${title} · Lictory Shift`;
+    if (title) titleFor(title);
   }, [title]);
 }
 
@@ -34,7 +35,7 @@ export function Page({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="shrink-0 border-b">
-        <div className="flex min-h-12 items-center gap-2 px-4 pt-[env(safe-area-inset-top)] md:px-5">
+        <div className="flex min-h-12 items-center touch:min-h-14 gap-2 px-4 pt-[env(safe-area-inset-top)] md:px-5">
           {back}
           <h1 tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold outline-none">
             {heading ?? title}

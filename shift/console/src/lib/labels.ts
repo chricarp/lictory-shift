@@ -34,6 +34,20 @@ export const jobStateTone: Record<JobState, Tone> = {
   failed: "danger",
   canceled: "neutral",
 };
+const causes: Partial<Record<string, string>> = {
+  agent: "the agent gave up",
+  setup: "setup",
+  provider: "the model provider",
+  rate_limit: "a rate limit",
+  budget: "a spent budget",
+  host: "the code host",
+  node: "a lost machine",
+  hub: "the hub was away",
+  memory: "out of memory",
+  time_limit: "the time limit",
+  checks: "checks",
+};
+export const causeLabel = (cause: string | null) => causes[cause ?? "agent"] ?? "other reasons";
 export const attemptStateLabel: Record<AttemptState, string> = {
   assigned: "Starting",
   running: "Running",
@@ -41,7 +55,7 @@ export const attemptStateLabel: Record<AttemptState, string> = {
   completed: "Finished",
   failed: "Failed",
   canceled: "Canceled",
-  lost: "Node lost",
+  lost: "Machine lost",
   released: "Handed back",
 };
 export const attemptReasonLabel: Record<AttemptReason, string> = {
@@ -82,7 +96,7 @@ export const organizationRoleLabel: Record<OrganizationRole, string> = {
 export const tokenScopeLabel: Record<TokenScope, string> = {
   "jobs:read": "Read jobs and projects",
   "jobs:write": "Start and steer jobs",
-  "fleet:read": "Read the fleet",
+  "fleet:read": "Read machines",
   "config:write": "Configure projects and agents",
   "audit:read": "Read the audit log",
 };

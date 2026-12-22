@@ -144,7 +144,7 @@ export function eligibility(
   if (!accepting.length)
     return waits(
       "machine",
-      "Machines in this pool are refusing work. Ask an operator to check Fleet.",
+      "Machines in this pool are refusing work. Ask an operator to check Machines.",
     );
   if (accepting.every((m) => m.running >= m.node!.machine.slots))
     return waits("slot", "Every available machine is busy.");

@@ -35,7 +35,7 @@ export const Logo = ({ className }: { className?: string }) => (
 const pages = [
   { to: "/", label: "Work", icon: LayoutList },
   { to: "/projects", label: "Projects", icon: Boxes },
-  { to: "/fleet", label: "Fleet", icon: Server },
+  { to: "/machines", label: "Machines", icon: Server },
   { to: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
@@ -48,7 +48,7 @@ const activeRow = {
 
 const usePages = () => {
   const { can } = useMe();
-  return pages.filter((p) => p.to !== "/fleet" || can("readFleet"));
+  return pages.filter((p) => p.to !== "/machines" || can("readFleet"));
 };
 
 export function Sidebar() {

@@ -1,35 +1,43 @@
-import type { JobView, RequestView } from "@lictory/shift-contracts/api";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import type { Doing } from "@lictory/shift-contracts/band";
+import type { JobView } from "@lictory/shift-contracts/api";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { ArrowRight, Boxes, Hand, ListPlus, Plus, Search, X } from "lucide-react";
+import { ArrowRight, Boxes, ListPlus, Play, Plus, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { visibleText } from "../lib/format.ts";
-import { useShortcuts } from "../lib/keys.ts";
 import { api, read } from "../lib/api.ts";
-import { act } from "../ui/toast.tsx";
-import { refreshJob, queries, useProjects, type JobFilter } from "../lib/queries.ts";
+import { clock, plural } from "../lib/format.ts";
+import { useShortcuts } from "../lib/keys.ts";
+import { useWide } from "../lib/media.ts";
+import { queries, refreshJob, useProjects, type JobFilter } from "../lib/queries.ts";
+import { useMe } from "../lib/session.ts";
 import type { WorkSearch } from "../router.tsx";
 import { newJob } from "../shell/new-job-state.ts";
 import { Page } from "../shell/page.tsx";
 import { on } from "../shell/shortcuts.ts";
-import { Kbd, Segmented, Time } from "../ui/bits.tsx";
+import { Kbd, Segmented } from "../ui/bits.tsx";
 import { Button, buttonClass, IconButton } from "../ui/button.tsx";
+import { More } from "../ui/more.tsx";
 import { Select } from "../ui/select.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
+import { act } from "../ui/toast.tsx";
+import { Away } from "./away.tsx";
+import { WorkBand } from "./band.tsx";
+import { Decisions } from "./decisions.tsx";
 import { FirstRun, useMaySetUp } from "./first-run.tsx";
 import { JobRow, moveRow, rowKeys } from "./job-row.tsx";
 import { useNeedsYou } from "./needs.ts";
-import { RequestAnswer } from "./request-card.tsx";
+import { byCause, remedy, type Held } from "./stuck.ts";
 
 const route = getRouteApi("/");
 const active = ["assigned", "running"] as const;
 const ended = ["completed", "failed", "canceled"] as const;
-const queued = ["queued", "held", "waiting"] as const;
+const pending = ["queued", "held", "waiting"] as const;
 
 export function Work() {
   const { q = "", project, mine = false } = route.useSearch();
   const navigate = route.useNavigate();
   const projects = useProjects();
+  const wide = useWide();
   const search = useRef<HTMLInputElement>(null);
   const [term, setTerm] = useState(q);
   useEffect(() => setTerm(q), [q]);
@@ -55,98 +63,100 @@ export function Work() {
   const canStart = projects.startable.some((p) => !project || p.id === project);
   const noProjects = projects.ready && !projects.list.length;
   const start = () => newJob.set(project ? { projectId: project } : {});
+  const filters = !noProjects && (
+    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 lg:justify-end">
+      <div className="relative min-w-36 flex-1 lg:max-w-64">
+        <Search
+          className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground"
+          aria-hidden
+        />
+        <input
+          ref={search}
+          type="search"
+          value={term}
+          onChange={(e) => setTerm(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              setTerm("");
+              e.currentTarget.blur();
+            }
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              moveRow(1);
+            }
+          }}
+          placeholder="Search jobs"
+          aria-label="Search jobs"
+          className="field h-8 pr-8 pl-8 touch:h-10"
+        />
+        {term ? (
+          <IconButton
+            label="Clear search"
+            className="absolute top-0.5 right-0.5 touch:top-0 touch:right-0"
+            onClick={() => {
+              setTerm("");
+              search.current?.focus();
+            }}
+          >
+            <X aria-hidden />
+          </IconButton>
+        ) : (
+          <span className="absolute top-1/2 right-2 -translate-y-1/2 touch:hidden">
+            <Kbd keys="/" />
+          </span>
+        )}
+      </div>
+      <Segmented
+        label="Whose jobs"
+        value={mine ? "mine" : "all"}
+        onChange={(value) =>
+          void navigate({
+            search: (now: WorkSearch) => ({ ...now, mine: value === "mine" || undefined }),
+            replace: true,
+          })
+        }
+        options={[
+          { value: "all", label: "All" },
+          { value: "mine", label: "Mine" },
+        ]}
+      />
+      {projects.list.length > 1 && (
+        <Select
+          look="quiet"
+          label="Project"
+          value={project ?? "all"}
+          onChange={(value) =>
+            void navigate({
+              search: (now: WorkSearch) => ({
+                ...now,
+                project: value === "all" ? undefined : value,
+              }),
+              replace: true,
+            })
+          }
+          options={[
+            { value: "all", label: "All projects" },
+            ...projects.list.map((p) => ({ value: p.id, label: p.name })),
+          ]}
+        />
+      )}
+    </div>
+  );
   return (
     <Page
       title="Work"
       actions={
-        canStart && (
-          <Button variant="primary" onClick={start} aria-keyshortcuts="n">
-            <Plus aria-hidden />
-            New job
-          </Button>
-        )
+        <>
+          {wide && filters}
+          {canStart && (
+            <Button variant="primary" onClick={start} aria-keyshortcuts="n">
+              <Plus aria-hidden />
+              New job
+            </Button>
+          )}
+        </>
       }
-      toolbar={
-        !noProjects && (
-          <div className="flex flex-wrap items-center gap-1.5 px-4 pb-2.5 md:px-5">
-            <div className="relative min-w-40 flex-1 md:max-w-72">
-              <Search
-                className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden
-              />
-              <input
-                ref={search}
-                type="search"
-                value={term}
-                onChange={(e) => setTerm(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    setTerm("");
-                    e.currentTarget.blur();
-                  }
-                  if (e.key === "ArrowDown") {
-                    e.preventDefault();
-                    moveRow(1);
-                  }
-                }}
-                placeholder="Search jobs"
-                aria-label="Search jobs"
-                className="field h-7 rounded-full pr-8 pl-8 touch:h-9"
-              />
-              {term ? (
-                <IconButton
-                  label="Clear search"
-                  className="absolute top-0 right-0 touch:size-9"
-                  onClick={() => {
-                    setTerm("");
-                    search.current?.focus();
-                  }}
-                >
-                  <X aria-hidden />
-                </IconButton>
-              ) : (
-                <span className="absolute top-1/2 right-2 -translate-y-1/2 touch:hidden">
-                  <Kbd keys="/" />
-                </span>
-              )}
-            </div>
-            <Segmented
-              label="Whose jobs"
-              value={mine ? "mine" : "all"}
-              onChange={(value) =>
-                void navigate({
-                  search: (now: WorkSearch) => ({ ...now, mine: value === "mine" || undefined }),
-                  replace: true,
-                })
-              }
-              options={[
-                { value: "all", label: "All" },
-                { value: "mine", label: "Mine" },
-              ]}
-            />
-            {projects.list.length > 1 && (
-              <Select
-                look="quiet"
-                label="Project"
-                value={project ?? "all"}
-                onChange={(value) =>
-                  void navigate({
-                    search: (now: WorkSearch) => ({
-                      ...now,
-                      project: value === "all" ? undefined : value,
-                    }),
-                    replace: true,
-                  })
-                }
-                options={[
-                  { value: "all", label: "All projects" },
-                  ...projects.list.map((p) => ({ value: p.id, label: p.name })),
-                ]}
-              />
-            )}
-          </div>
-        )
-      }
+      toolbar={!wide && filters && <div className="flex px-4 pb-2.5 md:px-5">{filters}</div>}
     >
       <div onKeyDown={rowKeys}>
         {q ? (
@@ -159,7 +169,7 @@ export function Work() {
   );
 }
 
-export function Section({
+function Section({
   title,
   count,
   children,
@@ -169,8 +179,8 @@ export function Section({
   children: ReactNode;
 }) {
   return (
-    <section aria-label={title}>
-      <h2 className="sticky top-0 z-10 flex h-8 items-center gap-2 border-b bg-tray px-4 text-xs font-semibold md:px-5">
+    <section aria-label={title} className="pt-3">
+      <h2 className="sticky top-0 z-10 flex h-9 items-center gap-2 border-b bg-background px-4 font-semibold md:px-5">
         {title}
         {count !== undefined && (
           <span className="font-normal text-muted-foreground tabular-nums">{count}</span>
@@ -180,13 +190,31 @@ export function Section({
     </section>
   );
 }
-const List = ({ jobs }: { jobs: readonly JobView[] }) => (
-  <ul className="border-b">
+const List = ({
+  jobs,
+  doing,
+  action,
+  quiet = false,
+}: {
+  jobs: readonly JobView[];
+  doing?: readonly Doing[] | undefined;
+  action?: (job: JobView) => ReactNode;
+  quiet?: boolean;
+}) => (
+  <ul>
     {jobs.map((job) => (
-      <JobRow key={job.id} job={job} />
+      <JobRow
+        key={job.id}
+        job={job}
+        doing={doing?.find((d) => d.jobId === job.id)}
+        action={action?.(job)}
+        quiet={quiet}
+      />
     ))}
   </ul>
 );
+const counted = (n: number, more: boolean) => (more ? `${n}+` : n);
+
 function Overview({
   filter,
   canStart,
@@ -200,21 +228,16 @@ function Overview({
 }) {
   const maySetUp = useMaySetUp();
   const running = useInfiniteQuery(queries.jobPages({ ...filter, states: active, limit: 50 }));
-  const waiting = useInfiniteQuery(queries.jobPages({ ...filter, states: queued, limit: 50 }));
-  const { query: needs, items, count, causes } = useNeedsYou(filter);
+  const waiting = useInfiniteQuery(queries.jobPages({ ...filter, states: pending, limit: 50 }));
   const recent = useInfiniteQuery(queries.jobPages({ ...filter, states: ended, limit: 30 }));
-  const [dismissed, setDismissed] = useState<JobView | null>(null);
-  const dismiss = (job: JobView, value: boolean) =>
-    act(async () => {
-      await read(
-        api.attention[":id"].$post({
-          param: { id: job.id },
-          json: { generation: job.generation, dismiss: value },
-        }),
-      );
-      setDismissed(value ? job : null);
-      await refreshJob(job.id);
-    });
+  const { query: needs, items, count } = useNeedsYou(filter);
+  const { data: doing } = useQuery({
+    ...queries.doing({
+      ...(filter.projectId && { projectId: filter.projectId }),
+      ...(filter.mine && { mine: "true" }),
+    }),
+    enabled: (running.data?.pages[0]?.jobs.length ?? 0) > 0,
+  });
   const all = [needs, running, waiting, recent];
   const failed = all.find((r) => r.isError && r.data === undefined);
   if (failed)
@@ -226,13 +249,19 @@ function Overview({
     );
   if (!running.data || !waiting.data || !recent.data || !needs.data)
     return <RowsLoading rows={9} label="Loading jobs" />;
+  // A job stands in the first section it belongs to. The lists arrive one after another.
   const shown = new Set<string>();
   const unique = (job: JobView) => !shown.has(job.id) && shown.add(job.id);
   const decisions = items.filter((i) => unique(i.job));
   const live = running.data.pages.flatMap((p) => p.jobs).filter(unique);
-  const pending = waiting.data.pages.flatMap((p) => p.jobs).filter(unique);
-  const past = recent.data.pages.flatMap((p) => p.jobs).filter(unique);
-  const nothing = !count && !live.length && !pending.length && !past.length && !dismissed;
+  const { queued, stuck } = byCause(waiting.data.pages.flatMap((p) => p.jobs).filter(unique));
+  // Results of one task are compared in one place.
+  const compared = new Set(decisions.flatMap((i) => i.job.group?.id ?? []));
+  const past = recent.data.pages
+    .flatMap((p) => p.jobs)
+    .filter((j) => unique(j) && !(j.group && compared.has(j.group.id)));
+  const stuckJobs = stuck.reduce((sum, g) => sum + g.jobs.length, 0);
+  const nothing = !count && !live.length && !queued.length && !stuckJobs && !past.length;
   if (nothing && maySetUp && !filter.mine && !filter.projectId) return <FirstRun />;
   if (nothing)
     return noProjects ? (
@@ -255,53 +284,35 @@ function Overview({
       />
     );
   return (
-    <>
-      {dismissed && (
-        <div role="status" className="flex items-center gap-2 px-4 py-2">
-          {dismissed.name} dismissed
-          <Button size="sm" onClick={() => dismiss(dismissed, false)}>
-            Undo
-          </Button>
-        </div>
-      )}
-      {count > 0 && (
-        <Section title="Needs you" count={count}>
-          {causes.map((g) => (
-            <p className="px-4 py-1 text-xs text-muted-foreground" key={g.cause}>
-              {g.count} jobs · {g.cause.replaceAll("_", " ")}
-            </p>
+    <div className="pb-8">
+      <Away {...filter} />
+      <WorkBand {...filter} />
+      {/* Stays when it is empty, so that undoing a dismissal has a place. */}
+      <Section title="Needs you" count={count}>
+        {!count && (
+          <p className="px-4 py-3 text-muted-foreground md:px-5">Nothing waits for you.</p>
+        )}
+        <Decisions items={decisions} />
+        <More query={needs} />
+      </Section>
+      {stuckJobs > 0 && (
+        <Section title="Stuck" count={counted(stuckJobs, waiting.hasNextPage)}>
+          {stuck.map((group) => (
+            <Stuck key={group.jobs[0]!.id} group={group} />
           ))}
-          <ul>
-            {decisions.map(({ job, request, reason, kind }) =>
-              request ? (
-                <RequestRow key={job.id} request={request} />
-              ) : (
-                <JobRow
-                  key={job.id}
-                  job={job}
-                  note={reason ?? undefined}
-                  dismiss={kind === "failed" ? () => void dismiss(job, true) : undefined}
-                />
-              ),
-            )}
-          </ul>
-          <More query={needs} />
         </Section>
       )}
-      <Section title="Running" count={running.hasNextPage ? `${live.length}+` : live.length}>
+      <Section title="Running" count={counted(live.length, running.hasNextPage)}>
         {live.length ? (
-          <List jobs={live} />
+          <List jobs={live} doing={doing} />
         ) : (
-          <p className="border-b px-4 py-3 text-muted-foreground md:px-5">Nothing is running.</p>
+          <p className="px-4 py-3 text-muted-foreground md:px-5">Nothing is running.</p>
         )}
         <More query={running} />
       </Section>
-      {(pending.length > 0 || waiting.hasNextPage) && (
-        <Section
-          title="Waiting"
-          count={waiting.hasNextPage ? `${pending.length}+` : pending.length}
-        >
-          <List jobs={pending} />
+      {(queued.length > 0 || waiting.hasNextPage) && (
+        <Section title="Queued" count={counted(queued.length, waiting.hasNextPage)}>
+          <List jobs={queued} />
           <More query={waiting} />
         </Section>
       )}
@@ -311,50 +322,68 @@ function Overview({
           <More query={recent} />
         </Section>
       )}
-    </>
-  );
-}
-export function More({
-  query,
-}: {
-  query: {
-    hasNextPage: boolean;
-    isFetchingNextPage: boolean;
-    fetchNextPage: () => Promise<unknown>;
-  };
-}) {
-  if (!query.hasNextPage) return null;
-  return (
-    <div className="flex justify-center py-4">
-      <Button size="sm" busy={query.isFetchingNextPage} onClick={() => query.fetchNextPage()}>
-        Show more
-      </Button>
     </div>
   );
 }
 
-function RequestRow({ request }: { request: RequestView }) {
+const FEW = 3;
+/** What holds these jobs, once, and where to end it. */
+function Stuck({ group: { on: cause, wait, jobs } }: { group: Held }) {
+  const [open, setOpen] = useState(false);
+  const { can } = useMe();
+  const { may } = useProjects();
+  const fix = remedy[cause];
+  const shown = open ? jobs : jobs.slice(0, FEW);
+  const resume = (job: JobView) =>
+    cause === "held" &&
+    may(job.projectId, "steerJob") && (
+      <Button
+        size="sm"
+        aria-label={`Resume ${job.name}`}
+        onClick={() =>
+          act(async () => {
+            await read(
+              api.jobs[":id"].steps.$post({ param: { id: job.id }, json: { step: "resume" } }),
+            );
+            await refreshJob(job.id);
+          }, `${job.name} resumed`)
+        }
+      >
+        <Play aria-hidden />
+        Resume
+      </Button>
+    );
+  const link =
+    cause === "paused"
+      ? { to: `/projects/${jobs[0]!.projectId}`, label: "Project" }
+      : fix && can(fix.needs)
+        ? fix
+        : null;
+  if (cause === "held" || cause === "person") return <List jobs={jobs} action={resume} />;
   return (
-    <li className="grid grid-cols-[1rem_minmax(0,1fr)] gap-x-3 border-b px-4 py-3 md:px-5">
-      <Hand className="mt-0.5 size-4 text-warning" aria-hidden />
-      <div className="min-w-0 max-w-3xl">
-        <div className="flex items-start gap-3">
-          <h3 className="min-w-0 flex-1 font-medium break-words">{visibleText(request.title)}</h3>
-          <Time at={request.createdAt} className="text-xs" />
-        </div>
-        <Link
-          data-row
-          to="/jobs/$jobId"
-          params={{ jobId: request.jobId }}
-          className="mt-0.5 mb-2.5 inline-flex max-w-full items-center gap-1.5 rounded-sm text-xs text-muted-foreground hover:text-foreground"
-        >
-          <span className="font-mono">{request.jobName}</span>
-          <span className="truncate">{visibleText(request.jobTitle)}</span>
-          <ArrowRight className="size-3 shrink-0" aria-hidden />
-        </Link>
-        <RequestAnswer request={request} />
+    <div className="border-b last:border-b-0">
+      <div className="flex items-center gap-3 px-4 pt-2.5 pb-1 md:px-5">
+        <p className="min-w-0 flex-1 wrap-anywhere">
+          {wait.text}
+          {/* What a budget says names its time already. */}
+          {wait.until && cause !== "budget" && (
+            <span className="text-muted-foreground"> Tries again at {clock(wait.until)}.</span>
+          )}
+        </p>
+        {link && (
+          <Link to={link.to} className={buttonClass("ghost", "sm", "-mr-2")}>
+            {link.label}
+            <ArrowRight aria-hidden />
+          </Link>
+        )}
       </div>
-    </li>
+      <List jobs={shown} quiet />
+      {jobs.length > shown.length && (
+        <Button variant="ghost" size="sm" className="mx-2 mb-1.5" onClick={() => setOpen(true)}>
+          {plural(jobs.length - shown.length, "more job")}
+        </Button>
+      )}
+    </div>
   );
 }
 

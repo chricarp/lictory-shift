@@ -43,7 +43,7 @@ const scope = (p: Principal, f: Filter) =>
 export async function attention(
   hub: Hub,
   p: Principal,
-  f: Filter & { cursor?: string; limit?: number } = {},
+  f: Filter & { cursor?: string; limit?: number; notifications?: boolean } = {},
 ): Promise<Attention> {
   const org = p.organizationId;
   const user = p.kind === "person" ? p.userId : "";
@@ -213,16 +213,26 @@ export async function attention(
         );
     }
   }
+  // An agent that stands still first, then what can be finished, then what went wrong.
+  const rank = {
+    question: 0,
+    permission: 0,
+    message: 0,
+    change_ready: 1,
+    change_blocked: 2,
+    failed: 2,
+  };
   items.sort(
     (a, b) =>
       Number(b.mine) - Number(a.mine) ||
+      rank[a.kind] - rank[b.kind] ||
       a.since.localeCompare(b.since) ||
       a.job.id.localeCompare(b.job.id),
   );
   const start = f.cursor ? items.findIndex((i) => i.job.id === f.cursor) + 1 : 0;
-  const page = items.slice(start, start + Math.min(f.limit ?? 50, 100));
+  const page = f.notifications ? items : items.slice(start, start + Math.min(f.limit ?? 50, 100));
   const requestIds = page.flatMap((i) => (i.requestId ? [i.requestId] : []));
-  if (requestIds.length) {
+  if (!f.notifications && requestIds.length) {
     const requests = await listRequests(hub, p, { ids: requestIds, open: true });
     for (const item of page)
       if (item.requestId) item.request = requests.find((r) => r.id === item.requestId);

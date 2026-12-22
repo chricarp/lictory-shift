@@ -29,13 +29,56 @@ const SHORT = 12;
 /** Too long to take in at a glance, so that a harmful end cannot hide below a harmless start. */
 export const isLong = (code: string) => code.split("\n").length > SHORT || code.length > 900;
 
+/** Sends a person's answer once, unless what they pressed had just moved there. */
+export function useAnswer<T extends HTMLElement>(request: RequestView) {
+  const [busy, setBusy] = useState(false);
+  const [missed, setMissed] = useState(false);
+  const steady = useSteady<T>();
+  /** Resolves true when it was taken. */
+  const send = async (
+    event: MouseEvent,
+    decision: "approve" | "deny" | "answer",
+    optionId: string | null,
+    text = "",
+  ): Promise<boolean> => {
+    if (busy) return false;
+    if (steady.ignores(event)) {
+      setMissed(true);
+      return false;
+    }
+    setMissed(false);
+    setBusy(true);
+    const worked = await act(
+      () =>
+        api.requests[":id"].answer.$post({
+          param: { id: request.id },
+          json: { decision, optionId, text: text.trim() || null },
+        }),
+      decision === "answer" ? "Answer sent" : decision === "approve" ? "Allowed once" : "Denied",
+    );
+    // Also when it was refused: someone else may have answered first.
+    await refreshJob(request.jobId);
+    setBusy(false);
+    return worked;
+  };
+  return { send, busy, missed, steady };
+}
+export const Moved = () => (
+  <span role="status" className="self-center text-xs text-warning">
+    It just moved. Press again.
+  </span>
+);
+
 /** What the agent asks, and the answer a person gives it. */
 export function RequestAnswer({
   request,
   className,
+  onAnswered,
 }: {
   request: RequestView;
   className?: string;
+  /** Where the person goes on. Absent: the page's heading, when nothing else has the focus. */
+  onAnswered?: () => void;
 }) {
   const { may, ready } = useProjects();
   const group = useId();
@@ -47,39 +90,18 @@ export function RequestAnswer({
     write(value);
     storage.write(draft, value, "session");
   };
-  const [busy, setBusy] = useState(false);
-  const [missed, setMissed] = useState(false);
-  const steady = useSteady<HTMLDivElement>();
+  const { send, busy, missed, steady } = useAnswer<HTMLDivElement>(request);
   const allow = once(request.options);
   const { reason, code } = details(request);
   const [read, setRead] = useState(!code || question || !isLong(code));
   const answer =
     (decision: "approve" | "deny" | "answer", optionId: string | null) =>
     async (event: MouseEvent) => {
-      if (busy) return;
-      if (steady.ignores(event)) return setMissed(true);
-      setMissed(false);
-      setBusy(true);
-      const worked = await act(
-        () =>
-          api.requests[":id"].answer.$post({
-            param: { id: request.id },
-            json: {
-              decision,
-              optionId,
-              text: text.trim() || null,
-            },
-          }),
-        decision === "answer" ? "Answer sent" : decision === "approve" ? "Allowed once" : "Denied",
-      );
-      // Also when it was refused: someone else may have answered first.
-      await refreshJob(request.jobId);
-      setBusy(false);
-      if (worked) {
-        setText("");
-        if (document.activeElement === document.body)
-          document.querySelector<HTMLElement>("#main h1")?.focus({ preventScroll: true });
-      }
+      if (!(await send(event, decision, optionId, text))) return;
+      setText("");
+      if (onAnswered) onAnswered();
+      else if (document.activeElement === document.body)
+        document.querySelector<HTMLElement>("#main h1")?.focus({ preventScroll: true });
     };
   const allowed = may(request.projectId, "answerRequest");
   const choices = question ? request.options : [];
@@ -190,11 +212,7 @@ export function RequestAnswer({
                 </Button>
               </>
             )}
-            {missed && (
-              <span role="status" className="self-center text-xs text-warning">
-                It just moved. Press again.
-              </span>
-            )}
+            {missed && <Moved />}
           </div>
         </>
       )}

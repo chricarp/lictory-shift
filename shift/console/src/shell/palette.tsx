@@ -68,7 +68,7 @@ export default function Palette() {
   const commands = useMemo((): Command[] => {
     const words = term.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const matches = (label: string) => words.every((w) => label.toLowerCase().includes(w));
-    const go = (to: "/" | "/projects" | "/fleet" | "/settings") => () => navigate({ to });
+    const go = (to: "/" | "/projects" | "/machines" | "/settings") => () => navigate({ to });
     const here = (job?.steps ?? []).flatMap((step): Command[] => {
       if (step === "openWorkspace")
         return [
@@ -153,7 +153,7 @@ export default function Palette() {
               label: "Fleet",
               hint: "3",
               icon: <Server aria-hidden />,
-              run: go("/fleet"),
+              run: go("/machines"),
             },
           ]
         : []),

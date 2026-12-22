@@ -5,6 +5,7 @@
 // Run the hub beside it with SHIFT_ROLE=api: a worker would try to reach the invented code host.
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Cause } from "@lictory/shift-contracts/causes";
 import { projectPolicy, type MachineReport, type NodeEventType } from "@lictory/shift-contracts";
 import { createAuth } from "../../hub/src/auth/auth.ts";
 import { readConfig } from "../../hub/src/config.ts";
@@ -280,6 +281,7 @@ const second = await join("builder-2", main!.id, {
   version: "0.2.9",
   updating: "0.3.0",
 });
+const third = await join("builder-3", main!.id, { freeMemoryMb: 52_000, slots: 4 });
 const vault = await join("vault-1", secure.id, {
   slots: 2,
   version: "0.2.9",
@@ -340,14 +342,18 @@ async function begin(
   where: { id: string },
   title: string,
   task: string,
-  over: { profileId?: string; interactive?: boolean; on?: typeof builder } = {},
+  over: {
+    profileId?: string;
+    interactive?: boolean;
+    on?: typeof builder;
+    priority?: "urgent" | "normal" | "low";
+  } = {},
 ): Promise<Run> {
   const { on = builder, ...input } = over;
   const { job: row } = await startJob(hub, who, {
     projectId: where.id,
     title,
     task,
-    priority: "urgent",
     ...input,
   });
   const given = await claim(hub, on.row);
@@ -369,13 +375,23 @@ async function emit(r: Run, lines: readonly Line[], from = 0, to = 0) {
   }
 }
 const head = (r: Run) => sha(`${r.jobId}:head`);
-async function end(r: Run, summary: string, files: string[] | null, error: string | null = null) {
+async function end(
+  r: Run,
+  summary: string,
+  files: string[] | null,
+  error: string | null = null,
+  cause?: Cause,
+) {
   await finished(hub, r.on.row, r.attemptId, {
     leaseToken: r.leaseToken,
     outcome: error ? "failed" : "completed",
     summary: error ? null : summary,
     error,
+    ...(cause && { cause }),
     pushed: files && { branch: r.branch, headSha: head(r), files },
+    publication: files ? "updated" : "none",
+    startSha: sha("base"),
+    headSha: files ? head(r) : sha("base"),
     lastSeq: r.seq,
     usage: null,
   });
@@ -432,6 +448,7 @@ const age = async (r: Pick<Run, "jobId">, created: number, updated = created) =>
     ended_at = case when ended_at is null then null else ${to}::timestamptz end
     where job_id = ${r.jobId}`;
   await sql`update job_request set created_at = ${to} where job_id = ${r.jobId}`;
+  await sql`update change set updated_at = ${to} where job_id = ${r.jobId}`;
   // What the hub wrote itself carries the time of the seed.
   await sql`update job_event e set at = least(greatest(coalesce(
       (select max(b.at) from job_event b where b.job_id = e.job_id and b.seq < e.seq and b.at <= ${to}),
@@ -581,7 +598,7 @@ for (const [i, title] of [
   "Add an index for open disputes",
   "Localize the receipt email",
 ].entries()) {
-  const at = 60 * 24 + i * 700;
+  const at = 60 * 27 + i * 700;
   const r = await begin(
     [olivia, mateo, priya][i % 3]!,
     i % 3 === 2 ? storefront : payments,
@@ -604,6 +621,97 @@ for (const [i, title] of [
     project: i % 3 === 2 ? storefront : payments,
     by: [careful, codex, small][i % 3]!,
   });
+}
+
+/** A working day and a night: what each machine ran, how it went, and when. */
+const day: [string, "pay" | "web", 0 | 1 | 2, number, number, string?, Cause?][] = [
+  // title, project, machine, hours ago, minutes, error, cause
+  ["Return the balance with every payout", "pay", 0, 23.4, 48],
+  ["Paginate the customer list", "pay", 0, 22.9, 31],
+  ["Give every form field a label", "web", 1, 22.7, 64],
+  ["Name the currency in refund errors", "pay", 2, 21.8, 26],
+  ["Preload the checkout fonts", "web", 1, 21.1, 22],
+  ["Split the invoice renderer", "pay", 0, 20.2, 95],
+  ["Remove moment from the bundle", "web", 2, 19.5, 73],
+  ["Validate IBANs before saving", "pay", 0, 17.6, 41],
+  ["Update dependencies", "pay", 1, 15.9, 38],
+  ["Find flaky tests of the ledger", "pay", 0, 14.8, 112],
+  ["Cache the exchange rates for an hour", "pay", 2, 14.1, 35],
+  ["Show delivery dates in the visitor's language", "web", 1, 13.2, 57],
+  ["Delete expired carts at night", "web", 2, 12.6, 29],
+  ["Explain why a card was refused", "pay", 0, 11.9, 66],
+  ["Type the webhook payloads", "pay", 1, 10.7, 84],
+  ["Drop support for API version 1", "pay", 2, 10.2, 118],
+  ["Lazy-load the map of stores", "web", 0, 8.6, 33],
+  ["Test the tax rules of Switzerland", "pay", 1, 7.8, 46],
+  [
+    "Compress product photos on upload",
+    "web",
+    0,
+    6.9,
+    52,
+    "sharp could not be built on this image: vips is missing.",
+    "setup",
+  ],
+  [
+    "Move the image tests to sharp",
+    "web",
+    2,
+    6.2,
+    9,
+    "sharp could not be built on this image: vips is missing.",
+    "setup",
+  ],
+  [
+    "Read orientation from photos",
+    "web",
+    0,
+    5.4,
+    8,
+    "sharp could not be built on this image: vips is missing.",
+    "setup",
+  ],
+  [
+    "Rewrite the price formatter",
+    "web",
+    1,
+    4.6,
+    240,
+    "The time limit of 4 hours was reached.",
+    "time_limit",
+  ],
+  ["Log slow queries with their plan", "pay", 2, 3.7, 44],
+  ["Sort disputes by deadline", "pay", 0, 2.9, 37],
+];
+for (const [i, [title, where, m, hours, long, error, cause]] of day.entries()) {
+  const project = where === "pay" ? payments : storefront;
+  const by = [careful, codex, small][i % 3]!;
+  const r = await begin([olivia, mateo, priya][i % 3]!, project, title, `${title}.`, {
+    profileId: by.id,
+    on: [builder, second, third][m]!,
+  });
+  const from = hours * 60;
+  const to = Math.max(from - long, 3);
+  await emit(r, [...preparing, run("pnpm test", testOutput), say(`${title}.`)], from, to);
+  const file = `src/${title.split(" ")[1]!.toLowerCase()}.ts`;
+  if (error) await end(r, "", null, error, cause);
+  else {
+    await end(r, `${title}. Covered by tests.`, [file]);
+    await observe(r, [...passed, reviewed], [file]);
+    if (i % 5 !== 4) await observe(r, [], [file], "merged");
+  }
+  await age(r, from, to);
+  await sql`update change set merged_at = ${minutes(to - 2).toISOString()} where job_id = ${r.jobId} and merged_at is not null`;
+  if (error) continue;
+  await spend(
+    r,
+    project,
+    by.model,
+    long * 21_000,
+    long * 420,
+    by.model === small.model ? null : long * 31_000,
+    to,
+  );
 }
 
 // Six weeks of model calls: quieter on weekends, and the GPUs have no price.
@@ -848,13 +956,13 @@ await emit(
       {
         requestId: "ask-1",
         kind: "permission",
-        title: "Run a command",
-        detail: "pnpm db:migrate --to 0042_signing_keys",
-        action: { command: "pnpm db:migrate --to 0042_signing_keys", cwd: "/workspace" },
+        title: "pnpm db:migrate --to 0042_signing_keys",
+        detail: "It writes to the development database outside the workspace.",
+        action: { kind: "command", request: "pnpm db:migrate --to 0042_signing_keys" },
         options: [
-          { id: "allow", label: "Allow once" },
-          { id: "always", label: "Always allow" },
-          { id: "deny", label: "Deny" },
+          { id: "accept", label: "Allow once" },
+          { id: "acceptForSession", label: "Allow for this session" },
+          { id: "decline", label: "Decline" },
         ],
       },
     ],
@@ -878,13 +986,14 @@ await emit(
     [
       "request",
       {
-        requestId: "ask-2",
+        requestId: "ask-2.1",
         kind: "question",
         title: "How long should access logs stay?",
-        detail: "The policy document names 90 days, the contract with Contoso 180.",
+        detail:
+          "- 90 days: what the policy document names\n- 180 days: what the contract with Contoso asks",
         options: [
-          { id: "90", label: "90 days" },
-          { id: "180", label: "180 days" },
+          { id: "0", label: "90 days" },
+          { id: "1", label: "180 days" },
         ],
       },
     ],
@@ -971,6 +1080,29 @@ await emit(
 await messageJob(hub, olivia, busy.jobId, "Keep the hero image eager, please.");
 await age(busy, 5, 0);
 
+for (const [i, title] of [
+  "Describe every error of the API",
+  "Test the invoice numbers of 2027",
+  "Rename the settlement tables",
+  "Find dead links in the help pages",
+].entries()) {
+  const r = await begin(
+    [mateo, priya][i % 2]!,
+    i === 3 ? storefront : payments,
+    title,
+    `${title}.`,
+    {
+      profileId: codex.id,
+      on: third,
+    },
+  );
+  await emit(r, [...preparing, say("Reading what is there first.")], 21 - i, 9);
+  await end(r, "", null, "OpenAI: too many requests.", "rate_limit");
+  await sql`update attempt set created_at = ${minutes(21 - i).toISOString()}, started_at = ${minutes(20.5 - i).toISOString()},
+    ended_at = ${minutes(8).toISOString()} where job_id = ${r.jobId}`;
+  await sql`update job set created_at = ${minutes(21 - i).toISOString()} where id = ${r.jobId}`;
+}
+
 const queued = async (
   who: Person,
   where: { id: string },
@@ -1035,7 +1167,7 @@ await createBudget(hub, olivia, {
   projectId: null,
   period: "day",
   limitMicroUsd: null,
-  limitTokens: 12_000_000,
+  limitTokens: 90_000_000,
 });
 await createBudget(hub, olivia, {
   projectId: payments.id,
@@ -1099,7 +1231,7 @@ if (process.argv.includes("--live")) {
   const runs = [long, busy, asks, question, pair];
   for (let tick = 0; on; tick++) {
     if (tick % 8 === 0)
-      for (const n of [builder, second, vault, waiting])
+      for (const n of [builder, second, third, vault, waiting])
         await heartbeat(hub, n.row, {
           machine: n.report,
           attempts: runs

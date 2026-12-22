@@ -172,7 +172,7 @@ export async function enroll(
   const refused = () =>
     new ProtocolError(
       "unauthorized",
-      "This join token is not valid. It works once, for an hour. Create a new one under Fleet.",
+      "This join token is not valid. It works once, for an hour. Create a new one under Machines.",
     );
   if (!found) throw refused();
   return write(hub, found.organizationId, async (w) => {

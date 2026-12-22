@@ -78,7 +78,7 @@ const projectMembers = createRoute({
 });
 const fleet = createRoute({
   getParentRoute: () => root,
-  path: "/fleet",
+  path: "/machines",
   component: lazyRouteComponent(() => import("./fleet/fleet.tsx"), "FleetPage"),
 });
 /** Shown by the root in place of the app. */

@@ -13,7 +13,7 @@ import { Field, Panel, TextInput } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
 import { Failed, Problem, RowsLoading } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
-import { More } from "../work/work.tsx";
+import { More } from "../ui/more.tsx";
 import { auditQuery, type AuditFilter } from "./audit-query.ts";
 import { SettingsActions } from "./settings.tsx";
 

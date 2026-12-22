@@ -211,6 +211,32 @@ export const queries = {
           api.projects[":id"].candidates.$get({ param: { id: projectId } }, { init: { signal } }),
         ).then((r) => r.people),
     }),
+  band: (query: { projectId?: string; mine?: "true"; machineId?: string } = {}) =>
+    queryOptions({
+      queryKey: ["band", query],
+      queryFn: ({ signal }) => read(api.band.$get({ query }, { init: { signal } })),
+      placeholderData: (before) => before,
+    }),
+  doing: (query: { projectId?: string; mine?: "true" } = {}) =>
+    queryOptions({
+      queryKey: ["doing", query],
+      queryFn: ({ signal }) =>
+        read(api.doing.$get({ query }, { init: { signal } })).then((r) => r.jobs),
+      placeholderData: (before) => before,
+      // What an agent does changes all the time and wakes no list, so it is asked for while seen.
+      refetchInterval: 5000,
+    }),
+  summary: (query: { since: string; projectId?: string; mine?: "true" }) =>
+    queryOptions({
+      queryKey: ["summary", query],
+      queryFn: ({ signal }) => read(api.summary.$get({ query }, { init: { signal } })),
+      placeholderData: (before) => before,
+    }),
+  stop: () =>
+    queryOptions({
+      queryKey: ["fleet", "stop"],
+      queryFn: ({ signal }) => read(api.stop.$get({}, { init: { signal } })).then((r) => r.stopped),
+    }),
   fleet: () =>
     queryOptions({
       queryKey: ["fleet"],
@@ -267,6 +293,10 @@ const refetch = throttleByKey(1500, (key) => {
 const refetchUsage = throttleByKey(15_000, () => {
   if (!document.hidden) void invalidate(["usage"]);
 });
+/** The picture of a day may lag a little. */
+const refetchBand = throttleByKey(10_000, () => {
+  if (!document.hidden) void invalidate(["band"]);
+});
 const stale = (...key: QueryKey) => refetch(JSON.stringify(key));
 
 function changedLists(event: LiveEvent) {
@@ -321,8 +351,11 @@ export function applyLive(event: LiveEvent): void {
         stale("attention");
       stale("settings", "profiles");
       stale("fleet");
+      stale("doing");
+      refetchBand("band");
       return;
     case "request":
+      refetchBand("band");
       stale("attention");
       stale("requests");
       return;
@@ -372,5 +405,6 @@ export const refreshJob = (id: string) => {
     invalidate(["requests"]),
     invalidate(["attention"]),
     invalidate(["jobs"]),
+    invalidate(["band"]),
   ]);
 };
