@@ -5,12 +5,13 @@ import type { Cause } from "@lictory/shift-contracts/causes";
 import { storable } from "@lictory/shift-contracts/events";
 import type { Assignment, JobInput } from "@lictory/shift-contracts/node-protocol";
 import { REGISTRIES } from "@lictory/shift-contracts/network";
+import { Clock } from "./clock.ts";
 import type { Config } from "./config.ts";
 import { Egress } from "./egress.ts";
 import { Engine, type Result } from "./engine/engine.ts";
 import { authorization, HostError, type GitCredential, type Mirrors } from "./git.ts";
 import { isHubError, type AttemptHub } from "./hub.ts";
-import type { Lease } from "./lease.ts";
+import { HubAway, type Lease } from "./lease.ts";
 import { info, reason, secrets, warn } from "./log.ts";
 import { pick } from "./environment.ts";
 import { Outbox } from "./outbox.ts";
@@ -22,8 +23,11 @@ import { few, JobError, Workspace, type Outcome } from "./workspace.ts";
 type Verdict =
   | { kind: "completed" }
   | { kind: "failed"; error: string; cause?: Cause }
-  /** `done`: the agent was, and only publishing is left. */
-  | { kind: "release"; reason: string; cause?: Cause; done?: true };
+  /** `done`: the agent was, and only publishing is left. `parked`: a person has to speak first. */
+  | { kind: "release"; reason: string; cause?: Cause; done?: true; parked?: true };
+
+/** A turn that failed this soon after the hub was away failed because of that. */
+const AWAY_MS = 120_000;
 
 /** An agent's first work is saved this soon. After that the interval decides. */
 const FIRST_CHECKPOINT_SECONDS = 15;
@@ -59,14 +63,30 @@ export class Attempt {
   #saving: Promise<boolean> = Promise.resolve(false);
   /** Some of its work is safe. */
   #saved = false;
+  /** People's input up to here reached the agent. */
+  #heard: number;
   /** People know that its newest work is not. */
   #unsaved = false;
   /** The agent finished a job that ends by itself: one more look for messages, then publish. */
   #closing = false;
   #wake: () => void = () => {};
+  /** Kept open for messages. A person can change it. */
+  #open: boolean;
+  /** The agent is quiet and waits for a message. */
+  #quiet = false;
+  /** What the agent asked and nobody answered yet. */
+  readonly #asked = new Set<string>();
+  #parking: NodeJS.Timeout | null = null;
+  #interrupted = false;
+  /** The hub is away since, or was until, this time. */
+  #away: { frozen: boolean; at: number } | null = null;
+  #freezing: Promise<void> = Promise.resolve();
+  #still = false;
+  readonly #clock: Clock;
   #problem: string | null = null;
   #worked = false;
   #unfit = false;
+  #opening = false;
   #clean = true;
   /** What makes the redactors forget this attempt's secrets, its git credentials apart. */
   readonly #forget: (() => void)[] = [];
@@ -78,6 +98,15 @@ export class Attempt {
     this.id = attemptId;
     this.leaseToken = leaseToken;
     this.lease = input.lease;
+    this.#open = input.assignment.job.interactive;
+    this.#heard = input.assignment.inputCursor;
+    this.#clock = new Clock(input.assignment.maxSeconds * 1000, () =>
+      this.#end({
+        kind: "failed",
+        error: "The job reached its time limit.",
+        cause: "time_limit",
+      }),
+    );
     const known = [leaseToken, profile.gateway?.key, ...Object.values(profile.environment)];
     this.#redact.add(...known);
     this.#forget.push(secrets.add(...known));
@@ -123,12 +152,38 @@ export class Attempt {
     return Number.parseInt(counted.stdout) || 0;
   }
 
-  /** Gives the job back after saving its work. */
-  release(why: string, planned = false): void {
-    this.#end({ kind: "release", reason: why, ...(planned && { cause: "node" as const }) });
+  /** Gives the job back after saving its work: this machine cannot keep it. */
+  release(why: string): void {
+    this.#end({ kind: "release", reason: why, cause: "node" });
+  }
+
+  /**
+   * The hub does not answer, or does again. Meanwhile the agent stands still: its model is behind the
+   * hub, and every call it made would only fail its turn.
+   */
+  freeze(still: boolean): void {
+    if (still === (this.#away?.frozen ?? false)) return;
+    this.#away = { frozen: still, at: performance.now() };
+    if (still) this.#clock.stop("hub");
+    else this.#clock.goOn("hub");
+    this.#freezing = this.#freezing.then(async () => {
+      const sandbox = await this.#sandbox?.catch(() => null);
+      // Before its agent starts, nothing in there needs the hub.
+      if (!sandbox || (still ? !this.#engine : !this.#still)) return;
+      this.#still = still;
+      await sandbox
+        .freeze(still)
+        .catch((error) =>
+          warn("Could not hold a job still", { attempt: this.id, error: reason(error) }),
+        );
+    });
+  }
+  get #hubWasAway(): boolean {
+    return !!this.#away && (this.#away.frozen || performance.now() - this.#away.at < AWAY_MS);
   }
   #end(verdict: Verdict) {
     this.#verdict.resolve(verdict);
+    if (this.#parking) clearTimeout(this.#parking);
     this.#over.abort(new Error("The attempt ended."));
     this.#wake();
   }
@@ -138,9 +193,10 @@ export class Attempt {
       return { kind: "failed", error: said, cause: this.#engine ? "agent" : "setup" };
     if (isHubError(error, "lease_lost")) this.lease.lose(said);
     if (this.lease.signal.aborted) return { kind: "release", reason: said };
+    if (error instanceof HubAway) return { kind: "release", reason: said, cause: "hub" };
     if (error instanceof HostError) return { kind: "release", reason: said, cause: "host" };
     this.#problem = said;
-    return { kind: "release", reason: said };
+    return { kind: "release", reason: said, ...(this.#opening && { cause: "node" as const }) };
   }
 
   /** Never rejects. When it resolves nothing of the attempt runs here any more. */
@@ -148,16 +204,6 @@ export class Attempt {
     const { assignment, mirrors, lease } = this.#in;
     const at = { attempt: this.id, job: assignment.job.name };
     info("Started", { ...at, generation: assignment.generation });
-    const deadline = setTimeout(
-      () =>
-        this.#end({
-          kind: "failed",
-          error: "The job reached its time limit.",
-          cause: "time_limit",
-        }),
-      // Longer waits overflow the timer.
-      Math.min(2 ** 31 - 1, assignment.maxSeconds * 1000),
-    );
     let every: NodeJS.Timeout | undefined;
     const saveLater = () => {
       const seconds = this.#in.config.SHIFT_NODE_CHECKPOINT_SECONDS;
@@ -178,8 +224,13 @@ export class Attempt {
           this.#work(mirror).catch((error) => this.#end(this.#failure(error)));
           let verdict = await this.#verdict.promise;
           clearTimeout(every);
+          this.#clock.end();
           // Stopping would cut off a checkpoint on its way. A lost lease already did.
           await this.#saving;
+          // What stands still cannot be stopped in order.
+          if (this.#away?.frozen) this.freeze(false);
+          await this.#freezing;
+          verdict = await this.#explain(verdict);
           await this.#engine?.stop().catch(() => {});
           if (!lease.signal.aborted)
             try {
@@ -207,7 +258,7 @@ export class Attempt {
       this.#unfit = true;
       warn("Attempt failed", { ...at, error: reason(error) });
     } finally {
-      clearTimeout(deadline);
+      this.#clock.end();
       clearTimeout(every);
       lease.signal.removeEventListener("abort", fenced);
       lease.close();
@@ -247,7 +298,9 @@ export class Attempt {
           get: async (file) => writeFile(file, await hub.keptWork(), { mode: 0o600 }),
         },
         dir: join(config.SHIFT_NODE_DIR, "kept"),
-        signal: lease.signal,
+        get signal() {
+          return lease.holding;
+        },
         say: (message) => this.#outbox.add("error", { message }),
       }));
     if (job.publishOnly) {
@@ -258,10 +311,10 @@ export class Attempt {
     }
     const egress = this.#wayOut();
     this.#clean = false;
-    this.#unfit = true;
+    this.#unfit = this.#opening = true;
     this.#sandbox = host.open(this.id, egress);
     const sandbox = await this.#sandbox;
-    this.#unfit = false;
+    this.#unfit = this.#opening = false;
     signal.throwIfAborted();
     const workspace = open(sandbox);
     const start = await workspace.prepare(signal);
@@ -275,28 +328,43 @@ export class Attempt {
     const engine = new Engine({
       sandbox,
       redact: this.#redact,
-      emit: (type, data) => this.#outbox.add(type, data),
+      emit: (type, data) => {
+        this.#outbox.add(type, data);
+        if (type === "request") this.#ask(String(data.requestId), true);
+        if (type === "request_withdrawn") this.#ask(String(data.requestId), false);
+      },
     });
     this.#engine = engine;
     engine.onLost = (error) => this.#end(this.#failure(error));
-    engine.onWorking = () => this.#outbox.add("status", { phase: "working" });
+    engine.onWorking = () => {
+      this.#quiet = false;
+      this.#waits();
+      this.#outbox.add("status", { phase: "working" });
+    };
     engine.onIdle = (result) =>
       void this.#idle(result).catch((error) => this.#end(this.#failure(error)));
     this.#outbox.add("status", { phase: "working" });
-    const prompt = [
-      job.prompt,
+    const notes = [
       start.earlier &&
         "Work of an earlier attempt no longer fits on this branch. It is on the local branch shift-earlier-work: take over what is still useful.",
       start.missing &&
         "The saved work of the earlier attempt is missing, whatever was said above. Look at what is here before you go on.",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
+    ];
+    const say = (first: string) => [first, ...notes].filter(Boolean).join("\n\n");
+    // Without them, or when the hub keeps none of this agent, the prompt tells it everything.
+    const kept = job.continuation ? await hub.keptSession().catch(() => null) : null;
+    signal.throwIfAborted();
     const shared = pick(config.SHIFT_NODE_PASS_ENV);
     // A region or a profile name is no secret; keys and tokens are longer.
     this.#redact.add(...Object.values(shared).filter((v) => v.length >= 16));
     this.#unfit = true;
-    await engine.start(assignment, prompt, shared, signal);
+    await engine.start(
+      assignment,
+      say(job.prompt),
+      shared,
+      signal,
+      kept && { archive: kept, prompt: say(job.continuation!) },
+    );
     this.#unfit = false;
     this.#worked = true;
     await this.#listen(engine);
@@ -376,42 +444,119 @@ export class Attempt {
       if (!answer.inputs.length && closing && this.#closing)
         return this.#end({ kind: "completed" });
       for (const input of answer.inputs) {
-        after = input.seq;
         if (input.kind === "finish") {
           // What came after it stays unconfirmed, and the hub sends the agent back for it.
-          await hub.inputs({ after, wait: 0 });
+          await hub.inputs({ after: input.seq, wait: 0 });
           return this.#end({ kind: "completed" });
         }
-        await this.#deliver(engine, input).catch((error) => {
-          this.#outbox.add("error", { message: `Could not reach the agent: ${reason(error)}` });
-        });
+        if (input.kind === "stop")
+          return this.#end({ kind: "release", reason: "Stopped by a person." });
+        // The engine takes a repeat under the same id once. What it refuses is said, never dropped.
+        await this.#deliver(engine, input, `shift:${this.id}:${input.seq}`).catch((error) =>
+          this.#outbox.add("undelivered", {
+            input: input.seq,
+            message: `Could not reach the agent: ${reason(error)}`.slice(0, 1000),
+          }),
+        );
+        after = this.#heard = input.seq;
+        if (this.#over.signal.aborted) return;
       }
     }
   }
-  async #deliver(engine: Engine, input: Exclude<JobInput, { kind: "finish" }>) {
+  async #deliver(
+    engine: Engine,
+    input: Exclude<JobInput, { kind: "finish" | "stop" }>,
+    id: string,
+  ) {
     if (input.kind === "message") {
-      this.#closing = false;
-      await engine.message(input.text);
-    } else if (input.kind === "interrupt") await engine.interrupt();
-    else if (input.kind === "answer") await engine.answer(input);
+      this.#closing = this.#interrupted = false;
+      await engine.message(input.text, id);
+    } else if (input.kind === "answer") {
+      await engine.answer(input, id);
+      this.#ask(input.requestId, false);
+    } else if (input.kind === "interrupt") {
+      this.#interrupted = true;
+      // It may be between two turns, or starting its first: until it is quiet, it is told again.
+      void this.#interrupt(engine);
+    } else {
+      this.#open = input.open;
+      if (!input.open && this.#quiet && !this.#asked.size) this.#end({ kind: "completed" });
+    }
+  }
+  async #interrupt(engine: Engine) {
+    for (const over = this.#over.signal; this.#interrupted && !over.aborted;) {
+      if (await engine.interrupt().catch(() => false)) {
+        if (this.#closing) await this.#stay("Interrupted.");
+        return;
+      }
+      await sleep(1000, undefined, { signal: over }).catch(() => {});
+    }
   }
 
   async #idle(result: Result) {
-    const { interactive } = this.#in.assignment.job;
-    if (!interactive && result.outcome === "completed") {
+    if (result.outcome === "failed" && !this.#interrupted) {
+      const starved = this.#starved();
+      if (this.#hubWasAway)
+        return this.#end({ kind: "release", reason: "The hub was away.", cause: "hub" });
+      if (!this.#open || (await starved))
+        return this.#end({ kind: "failed", error: result.error ?? "The agent failed." });
+      return this.#stay(result.error ?? undefined, true);
+    }
+    if (!this.#open && !this.#interrupted && result.outcome === "completed") {
       this.#closing = true;
       this.#wake();
       return;
     }
-    if (!interactive && result.outcome === "failed")
-      return this.#end({ kind: "failed", error: result.error ?? "The agent failed." });
+    await this.#stay(this.#interrupted ? "Interrupted." : undefined);
+  }
+  /** The agent is quiet and its job stays: until a person speaks, or it is parked. */
+  async #stay(message?: string, failed = false) {
+    this.#closing = false;
     // Saved first, so whoever sees the job waiting sees its work kept too.
     await this.#save();
     this.#report();
     this.#outbox.add("status", {
       phase: "idle",
-      ...(result.outcome === "interrupted" && { message: "Interrupted." }),
+      ...(message && { message: this.#redact.text(message).slice(0, 1000) }),
+      ...(failed && { failed }),
     });
+    this.#quiet = true;
+    this.#waits();
+  }
+  #ask(requestId: string, open: boolean) {
+    if (open) this.#asked.add(requestId);
+    else this.#asked.delete(requestId);
+    this.#waits();
+  }
+  /** While only a person can go on, no time runs, and after a while the job gives its place back. */
+  #waits() {
+    if (!this.#quiet && !this.#asked.size) {
+      this.#clock.goOn("person");
+      if (this.#parking) clearTimeout(this.#parking);
+      this.#parking = null;
+      return;
+    }
+    this.#clock.stop("person");
+    this.#parking ??= setTimeout(
+      () => this.#end({ kind: "release", reason: "Waiting for a person.", parked: true }),
+      this.#in.assignment.parkSeconds * 1000,
+    );
+  }
+
+  async #starved(): Promise<boolean> {
+    const sandbox = await this.#sandbox?.catch(() => null);
+    return (await sandbox?.starved().catch(() => false)) ?? false;
+  }
+  /** An agent whose memory ran out says only that something ended. */
+  async #explain(verdict: Verdict): Promise<Verdict> {
+    const unknown = verdict.kind !== "completed" && (!verdict.cause || verdict.cause === "agent");
+    if (!unknown || (verdict.kind === "release" && verdict.parked) || !(await this.#starved()))
+      return verdict;
+    return {
+      kind: "release",
+      cause: "memory",
+      reason: `The job ran out of memory. Jobs get ${this.#in.config.SHIFT_NODE_MEMORY_MB} MB on this machine (SHIFT_NODE_MEMORY_MB).`,
+    };
   }
 
   #report() {
@@ -423,19 +568,22 @@ export class Attempt {
   #save(): Promise<boolean> {
     this.#saving = this.#saving
       .then(async () => {
-        if (!this.#engine || !this.#workspace) return false;
+        if (!this.#engine || !this.#workspace || this.#away?.frozen) return false;
         this.lease.signal.throwIfAborted();
         this.#report();
         const done = await this.#workspace.checkpoint();
         this.#unsaved = false;
-        if (!done) return true;
-        this.#saved = true;
-        this.#outbox.add("checkpoint", done);
-        await this.#show(done.sha);
+        if (done) {
+          this.#saved = true;
+          this.#outbox.add("checkpoint", done);
+          await this.#show(done.sha);
+        }
+        await this.#remember();
         return true;
       })
       .catch((error) => {
-        if (this.lease.signal.aborted) return false;
+        // Without the hub nothing is saved, and everything is once it is back.
+        if (!this.lease.held || this.#away?.frozen) return false;
         this.#problem = `Could not save a checkpoint: ${reason(error)}`;
         warn("Checkpoint failed", { attempt: this.id, error: reason(error) });
         if (!this.#unsaved)
@@ -447,6 +595,21 @@ export class Attempt {
         return false;
       });
     return this.#saving;
+  }
+
+  /** Keeps the agents' conversations. Without them a later attempt still has the job's log. */
+  async #remember() {
+    const { job } = this.#in.assignment;
+    if (job.readOnly) return;
+    // Read first: what arrives meanwhile may be in there or not, and is then said again.
+    const inputSeq = this.#heard;
+    try {
+      const archive = await this.#engine!.sessions();
+      if (archive) await this.#in.hub.keepSession({ inputSeq }, archive);
+    } catch (error) {
+      this.lease.signal.throwIfAborted();
+      warn("Could not keep the conversation", { attempt: this.id, error: reason(error) });
+    }
   }
 
   /** Lets people read the change as it is. That it fails is no reason to lose anything. */
@@ -472,6 +635,8 @@ export class Attempt {
     let ending = verdict;
     let outcome: Partial<Outcome> = {};
     let held: string | null = null;
+    this.#clock.end();
+    await this.lease.back();
     await this.#engine?.written();
     this.#report();
     if (verdict.kind === "completed" && !assignment.job.readOnly && this.#workspace)
@@ -488,18 +653,19 @@ export class Attempt {
     const usage = this.#engine?.usage ?? null;
     if (ending.kind === "release") {
       // The machine may be going down: what the hub does not take soon, it finds out by the lease.
-      await Promise.race([
-        this.#outbox.flush().catch(() => {}),
-        sleep(15_000, undefined, { ref: false }),
-      ]);
+      const said = this.#outbox.flush();
+      // The hub parks a job over the question it was told.
+      if (ending.parked) await said;
+      else await Promise.race([said.catch(() => {}), sleep(15_000, undefined, { ref: false })]);
       await hub.release(
         {
           reason: this.#redact.text(ending.reason).slice(0, 400),
           lastSeq: this.#outbox.lastSeq,
           ...(ending.cause && { cause: ending.cause }),
+          ...(ending.parked && { parked: true }),
           ...(ending.done && { done: { summary: this.#summary() } }),
         },
-        { retry: false },
+        { retry: ending.cause !== "node" },
       );
       return ending;
     }
@@ -557,6 +723,11 @@ export class Attempt {
           };
         } catch (error) {
           this.lease.signal.throwIfAborted();
+          if (!this.lease.held) {
+            await this.lease.back();
+            tries--;
+            continue;
+          }
           if (isHubError(error) || error instanceof JobError) throw error;
           problem = error;
           kept ||= await workspace.keep().then(

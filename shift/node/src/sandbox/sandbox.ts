@@ -37,9 +37,15 @@ export type Sandbox = {
   start(
     args: (port: number, host: string) => string[],
     env: Record<string, string>,
+    /** A module in here that Node loads before the engine. */
+    preload?: string,
   ): Promise<string>;
   /** An address of the hub, as this sandbox reaches it. */
   hubUrl(url: string): string;
+  /** Holds everything in here still, or lets it go on where it was. */
+  freeze(still: boolean): Promise<void>;
+  /** Whether the system ended something in here because its memory was used up. */
+  starved(): Promise<boolean>;
   /** Ends the engine and everything it started. Files stay and `run` works. */
   stop(): Promise<void>;
   /** Ends everything and removes the files. */

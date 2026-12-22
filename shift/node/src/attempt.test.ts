@@ -39,6 +39,8 @@ function attempt(over: {
     diff: async () => ({}),
     keepWork: async () => ({}),
     keptWork: async () => Buffer.alloc(0),
+    keepSession: async () => ({}),
+    keptSession: async () => Buffer.alloc(0),
     ...over.hub,
   };
   const lease = new Lease(performance.now(), 60_000);
@@ -201,4 +203,15 @@ test("the disk an attempt takes is counted, and what hides from it counts most",
   chmodSync(join(a.sandbox, "home/hidden"), 0o700);
   a.running.release("Done.");
   await over;
+});
+
+test("while the hub is away no time runs, and the job goes on when it is back", async () => {
+  const a = attempt({ setup: "sleep 2; echo set up", deadlineMs: 1500 });
+  const over = a.running.run();
+  a.running.freeze(true);
+  await vi.waitUntil(() => a.said.some((e) => e.data.output === "set up\n"), { timeout: 10_000 });
+  a.running.freeze(false);
+  await over;
+  // The engine is missing here, which is as far as it gets. Its time limit did not end it.
+  expect(a.ends).toMatchObject([["release", expect.any(String)]]);
 });

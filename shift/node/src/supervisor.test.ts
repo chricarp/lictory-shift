@@ -160,3 +160,37 @@ test("a repository nobody can read does not hold up the work of others", async (
   supervisor.drain();
   await over;
 });
+
+test("a job outlives a hub that is away longer than a lease, and is given back only when it is over", async () => {
+  const { url } = repository();
+  let given = 0;
+  let away = false;
+  const held = {
+    acceptsWork: true,
+    leaseSeconds: 2,
+    attempts: [{ attemptId: "att1", held: true }],
+  };
+  const { supervisor, calls } = await node(
+    { SHIFT_NODE_SLOTS: "1" },
+    () => (away ? [503, {}] : [200, held]),
+    () => {
+      if (given++) return null;
+      const job = assignment(1, url);
+      return { ...job, repository: { ...job.repository, setupCommand: "sleep 6" } };
+    },
+  );
+  const over = supervisor.run();
+  await vi.waitUntil(() => supervisor.attempt("att1"), { timeout: 5000 });
+  const { lease } = supervisor.attempt("att1")!;
+  away = true;
+  await vi.waitUntil(() => !lease.held, { timeout: 5000 });
+  await sleep(1500);
+  expect(lease.signal.aborted).toBe(false);
+  expect(count(calls, "release")).toBe(0);
+  away = false;
+  await lease.back();
+  expect(supervisor.attempt("att1")).not.toBeNull();
+  await vi.waitUntil(() => count(calls, "release") === 1, { timeout: 15_000 });
+  supervisor.drain();
+  await over;
+});

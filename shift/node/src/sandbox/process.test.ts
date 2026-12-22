@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { folder } from "../test/host.ts";
 import { processHost } from "./process.ts";
 
@@ -98,5 +98,33 @@ test.skipIf(process.platform !== "linux")(
     ).toBe(1);
     expect(await gone([mine])).toBe(true);
     expect(alive(theirs)).toBe(true);
+  },
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a sandbox that is held still does nothing, and goes on where it was",
+  async () => {
+    const dir = folder();
+    const file = join(dir, "engine.mjs");
+    writeFileSync(
+      file,
+      `import { writeFileSync } from "node:fs"; let n = 0; setInterval(() => writeFileSync("n", String(++n)), 20);`,
+    );
+    const sandbox = await processHost({
+      dir: join(dir, "attempts"),
+      nodeId: "n4",
+      engine: file,
+    }).open("att4");
+    onTestFinished(() => sandbox.destroy());
+    await sandbox.start(() => [], {});
+    const count = join(sandbox.paths.workspace, "n");
+    await read(count);
+    await sandbox.freeze(true);
+    await sleep(100);
+    const held = readFileSync(count, "utf8");
+    await sleep(300);
+    expect(readFileSync(count, "utf8")).toBe(held);
+    await sandbox.freeze(false);
+    await vi.waitUntil(() => Number(readFileSync(count, "utf8")) > Number(held), 5000);
   },
 );

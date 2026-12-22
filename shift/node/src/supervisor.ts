@@ -58,6 +58,7 @@ export class Supervisor {
   /** Attempts whose sandbox could not be removed. */
   readonly #left = new Set<string>();
   #weighing = false;
+  #away = false;
 
   private constructor(input: {
     config: Config;
@@ -75,7 +76,10 @@ export class Supervisor {
     this.#config = input.config;
     this.#state = input.state;
     this.#credential = input.identity.credential;
-    this.#hub = new HubClient(input.config.SHIFT_URL, input.identity.credential);
+    // Whoever notices first: the next heartbeat goes out at once and finds out for all jobs.
+    this.#hub = new HubClient(input.config.SHIFT_URL, input.identity.credential, () => {
+      if (!this.#away) this.#sleeper?.abort();
+    });
     this.#host = input.host;
     this.#mirrors = new Mirrors(input.state.mirrors);
     this.#found = input.found;
@@ -204,7 +208,12 @@ export class Supervisor {
     info("Draining", { running: this.#attempts.size });
     this.#drain.abort();
     this.#met.resolve();
-    for (const { attempt } of this.#attempts.values()) attempt.release(why, true);
+    for (const { attempt } of this.#attempts.values()) attempt.release(why);
+    // Without the hub nothing can be saved or given back, and a machine that shuts down does not wait.
+    setTimeout(() => {
+      for (const { attempt } of this.#attempts.values())
+        if (this.#away || !attempt.lease.held) attempt.lease.lose("The hub was away.");
+    }, 20_000).unref();
   }
 
   attempt(id: string): Attempt | null {
@@ -217,7 +226,7 @@ export class Supervisor {
       try {
         await this.#hub
           .attempt(attemptId, leaseToken, AbortSignal.timeout(20_000))
-          .release({ reason: "The node restarted.", lastSeq: 0 });
+          .release({ reason: "The node restarted.", cause: "node", lastSeq: 0 });
       } catch (error) {
         // Over already, or the hub is away: then the lease ends by itself.
         if (!isHubError(error, "lease_lost"))
@@ -231,8 +240,16 @@ export class Supervisor {
     this.#lastError = { message: message.slice(0, 1000), at: new Date().toISOString() };
   }
 
+  /** The hub went away, or is back. Agents stand still meanwhile. */
+  #hubAway(away: boolean, error?: unknown) {
+    if (away === this.#away) return;
+    this.#away = away;
+    if (away) warn("The hub does not answer", { error: reason(error) });
+    else info("The hub is back");
+    for (const { attempt } of this.#attempts.values()) attempt.freeze(away);
+  }
+
   async #beat() {
-    let away = false;
     while (!this.#stopped) {
       const sent = performance.now();
       try {
@@ -250,12 +267,14 @@ export class Supervisor {
               }),
             },
             attempts: running.map((a) => ({ attemptId: a.id, leaseToken: a.leaseToken })),
+            refusing:
+              this.#freeDisk < this.#config.SHIFT_NODE_MIN_DISK_MB || this.#doubt || this.#waiting,
             lastError: this.#lastError,
           },
           { timeoutMs: Math.max(2000, this.#leaseMs / 6) },
         );
-        if (away) info("The hub is back");
-        away = false;
+        if (!this.#doubt && this.#freeDisk >= this.#config.SHIFT_NODE_MIN_DISK_MB)
+          this.#lastError = null;
         if (this.#accepts !== answer.acceptsWork)
           info(answer.acceptsWork ? "Taking work" : "Paused by the hub");
         this.#accepts = answer.acceptsWork;
@@ -266,6 +285,7 @@ export class Supervisor {
           if (held) lease?.renew(sent, this.#leaseMs);
           else lease?.lose("The hub gave this attempt to someone else.");
         }
+        this.#hubAway(false);
         // After the leases: a disk that is full must not cost them.
         if (!this.#worked)
           await this.#installation?.works(this.#host).then(
@@ -283,12 +303,11 @@ export class Supervisor {
             { cause: error },
           );
         }
-        if (!away) warn("The hub does not answer", { error: reason(error) });
-        away = true;
+        this.#hubAway(true, error);
       }
       this.#guardDisk();
       this.#sleeper = new AbortController();
-      const interval = Math.min(HEARTBEAT_SECONDS * 1000, this.#leaseMs / 6);
+      const interval = Math.min(this.#away ? 3000 : HEARTBEAT_SECONDS * 1000, this.#leaseMs / 6);
       await sleep(Math.max(0, interval - (performance.now() - sent)), undefined, {
         signal: this.#sleeper.signal,
       }).catch(() => {});
@@ -410,6 +429,7 @@ export class Supervisor {
     });
     this.#attempts.set(attemptId, { attempt, done });
     this.#sleeper?.abort();
-    if (this.#drain.signal.aborted) attempt.release("The node is shutting down.", true);
+    if (this.#drain.signal.aborted) attempt.release("The node is shutting down.");
+    if (this.#away) attempt.freeze(true);
   }
 }

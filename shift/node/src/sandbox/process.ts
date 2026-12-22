@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { plainEnvironment } from "../environment.ts";
 import { freePort, run } from "../proc.ts";
@@ -85,16 +86,33 @@ export function processHost(input: { dir: string; nodeId: string; engine: string
         ...Object.entries(base).map(([k, v]) => `${k}=${v}`),
         ...argv,
       ],
-      async start(args, env) {
+      async start(args, env, preload) {
         const port = await freePort();
         leash.start(
-          [process.execPath, input.engine, ...args(port, "127.0.0.1")],
+          [
+            process.execPath,
+            ...(preload ? [`--import=${pathToFileURL(preload)}`] : []),
+            input.engine,
+            ...args(port, "127.0.0.1"),
+          ],
           { ...base, ...env },
           paths.workspace,
         );
         return `http://127.0.0.1:${port}`;
       },
       hubUrl: (url) => url,
+      async freeze(still) {
+        // Twice: something may have been starting something else.
+        for (let round = 0; round < 2; round++)
+          for (const pid of marked(`SHIFT_ATTEMPT=${attemptId}`))
+            try {
+              process.kill(pid, still ? "SIGSTOP" : "SIGCONT");
+            } catch {
+              // Already gone.
+            }
+      },
+      // Without a limit of its own nothing tells whose memory it was.
+      starved: async () => false,
       stop: () => leash.stop(),
       async destroy() {
         await leash.drop();

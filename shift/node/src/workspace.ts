@@ -240,7 +240,11 @@ export class Workspace {
   readonly #credential: (purpose: "read" | "publish") => Promise<GitCredential>;
   readonly #keeper: Keeper;
   readonly #dir: string;
-  readonly #signal: AbortSignal;
+  /** Asked each time: the hub may be away for a while and come back. */
+  readonly #lease: { readonly signal: AbortSignal };
+  get #signal(): AbortSignal {
+    return this.#lease.signal;
+  }
   readonly #ours: string;
   #start: Start | null = null;
   readonly #say: (message: string) => void;
@@ -274,7 +278,7 @@ export class Workspace {
     this.#credential = input.credential;
     this.#keeper = input.keeper;
     this.#dir = input.dir;
-    this.#signal = input.signal;
+    this.#lease = input;
     this.#ours = `refs/shift/${input.assignment.attemptId}`;
   }
 

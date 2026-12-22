@@ -18,6 +18,7 @@ import {
   type inputsRequest,
   type ProtocolErrorKind,
   type releaseRequest,
+  type sessionRequest,
   type startRequest,
   type workRequest,
 } from "@lictory/shift-contracts/node-protocol";
@@ -57,7 +58,10 @@ type Options = {
 export class HubClient {
   readonly #base: string;
   readonly #credential: string | null;
-  constructor(url: string, credential: string | null) {
+  /** The hub did not answer a call that goes on trying. */
+  readonly #onAway: () => void;
+  constructor(url: string, credential: string | null, onAway: () => void = () => {}) {
+    this.#onAway = onAway;
     this.#base = url.replace(/\/+$/, "") + NODE_API;
     this.#credential = credential;
   }
@@ -132,6 +136,7 @@ export class HubClient {
       } catch (error) {
         if (options.retry === false || !isHubError(error, "unavailable", "rate_limited"))
           throw error;
+        if (isHubError(error, "unavailable")) this.#onAway();
         const wait = Math.min(10_000, 250 * 2 ** Math.min(tries, 6));
         await sleep(wait / 2 + Math.random() * (wait / 2), undefined, {
           ...(options.signal && { signal: options.signal }),
@@ -184,6 +189,15 @@ export class HubClient {
           { signal, timeoutMs: 10 * 60_000 },
         ),
       keptWork: () => post("work/read", {}, z.instanceof(Buffer), { timeoutMs: 10 * 60_000 }),
+      /** Has the hub keep the agents' conversations for a later attempt. */
+      keepSession: (about: Without<typeof sessionRequest>, archive: Buffer) =>
+        this.#call(
+          `${path}/session`,
+          Buffer.concat([Buffer.from(`${JSON.stringify({ leaseToken, ...about })}\n`), archive]),
+          anything,
+          { signal, timeoutMs: 5 * 60_000 },
+        ),
+      keptSession: () => post("session/read", {}, z.instanceof(Buffer), { timeoutMs: 5 * 60_000 }),
       finish: (body: Without<typeof finishRequest>) => post("finish", body, anything),
       release: (body: Without<typeof releaseRequest>, options: Options = {}) =>
         post("release", body, anything, options),
