@@ -70,13 +70,14 @@ export async function adapt(runtime: Runtime, image: string): Promise<string> {
     }
     await mkdir(join(dir, "home"));
     await writeFile(join(dir, "Dockerfile"), recipe(image));
-    const own = `${label}.own=${createHash("sha256").update(image).digest("hex").slice(0, 24)}`;
+    const own = `sh.lictory.shift.own=${createHash("sha256").update(image).digest("hex").slice(0, 24)}`;
     const args = ["--quiet", "--network=none", `--label=${label}`, `--label=${own}`];
     const built = await run(["build", ...args, `--tag=${name}`, dir], 30);
     if (built.code !== 0) throw new Error(built.stderr.trim().slice(-600));
     const all = await call([
       "image",
       "ls",
+      `--filter=label=${label}`,
       `--filter=label=${own}`,
       "--format={{.Repository}}:{{.Tag}}",
     ]);

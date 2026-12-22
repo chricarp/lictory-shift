@@ -178,10 +178,8 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
     return volume;
   }
   async function own(image: string): Promise<Image> {
-    tools ??= fillTools().catch((error) => {
-      tools = null;
-      throw error;
-    });
+    // Looked at for every job, since cleaning up Docker may take the volume, but filled only once at a time.
+    tools ??= fillTools().finally(() => (tools = null));
     const [volume, name] = await Promise.all([tools, adapt(theirs, image)]);
     return {
       name,

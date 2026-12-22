@@ -44,12 +44,14 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
     nodeId: string;
   };
   const mine = `label=sh.lictory.shift.node=${nodeId}`;
+  const tools = `lictory-shift-tools-${docker("image", "inspect", "--format={{.Id}}", usual).slice(7, 23)}`;
   afterAll(() => {
-    const volume = `lictory-shift-tools-${docker("image", "inspect", "--format={{.Id}}", usual).slice(7, 23)}`;
     const made = docker("image", "ls", "--quiet", "--filter", mine).split("\n").filter(Boolean);
     docker("rmi", "--force", usual, own, ...made);
-    execFileSync("docker", ["volume", "rm", "--force", volume]);
+    execFileSync("docker", ["volume", "rm", "--force", tools]);
   });
+  const gone = () =>
+    until("the containers to go", () => !docker("ps", "-aq", "--filter", mine), 30_000);
   const said = async (id: string, type = "message") =>
     (await factory.events(id))
       .filter((e) => e.type === type)
@@ -95,7 +97,7 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
     expect(log).toContain("length 20");
     expect(log).not.toContain("key-for-the-agent-too");
     expect(log).not.toContain("token-for-setup-only");
-    await until("the containers to go", () => !docker("ps", "-aq", "--filter", mine), 30_000);
+    await gone();
   });
 
   test("a service that ends, and an image that cannot work, say so", async () => {
@@ -121,6 +123,9 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
       await completed(factory, id);
       return id;
     };
+    await gone();
+    // As a clean-up of Docker does. The next job puts it back.
+    docker("volume", "rm", tools);
     expect(await said(await name(own))).toContain("22.04");
     const fallen = await name("registry.invalid/none:1");
     expect(await said(fallen)).toContain('VERSION_ID="13"');
