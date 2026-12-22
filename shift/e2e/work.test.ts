@@ -62,7 +62,13 @@ test("a host that takes nothing leaves a patch, and publishing later needs no ag
     { say: "Totals now add up." },
   ]);
   const kept = await completed(factory, id);
-  expect(kept.attempts).toMatchObject([{ publication: "kept" }]);
+  expect(kept.attempts).toMatchObject([
+    {
+      publication: "kept",
+      headSha: (await diff(id)).head,
+      startSha: factory.git("rev-parse", "main"),
+    },
+  ]);
   expect(kept.change.problem).toBeTruthy();
   expect(kept.steps).toContain("publish");
   expect(
