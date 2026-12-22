@@ -1,6 +1,6 @@
 import type { ProjectInput } from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
-import { useId } from "react";
+import { useEffect, useId, useRef } from "react";
 import { messageOf } from "../lib/api.ts";
 import { queries } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
@@ -9,24 +9,42 @@ import { Select } from "../ui/select.tsx";
 import { fullNameFrom } from "./form.ts";
 
 type Repository = ProjectInput["repository"];
+const noPush = "Shift cannot push here. Each job ends with a patch to download.";
 /** Where the code is: chosen from a connected host, or by its address. */
 export function RepositoryFields({
   value,
   onChange,
+  isNew = false,
 }: {
   value: Repository;
   onChange: (value: Repository) => void;
+  /** A new project starts with the first connected host, and takes the branch the host names. */
+  isNew?: boolean;
 }) {
   const { can } = useMe();
-  const { data: connections = [] } = useQuery({
+  const { data: hosts = [] } = useQuery({
     ...queries.connections(),
     enabled: can("manageConnections"),
   });
-  const { data: repositories = [], error } = useQuery({
+  const connections = hosts.filter((h) => h.configured);
+  const {
+    data: repositories = [],
+    error,
+    isLoading,
+  } = useQuery({
     ...queries.repositories(value.connectionId ?? ""),
     enabled: can("manageConnections") && value.connectionId !== null,
   });
+  const first = isNew ? (connections.find((h) => !h.problem) ?? connections[0])?.id : undefined;
+  const offered = useRef(false);
+  useEffect(() => {
+    if (!first || offered.current) return;
+    offered.current = true;
+    onChange({ ...value, connectionId: first });
+  }, [first, onChange, value]);
   const list = useId();
+  const chosen = repositories.find((r) => r.fullName === value.fullName);
+  const readOnly = chosen ? !chosen.canPush : value.connectionId === null && value.cloneUrl !== "";
   return (
     <>
       {connections.length > 0 && (
@@ -41,14 +59,18 @@ export function RepositoryFields({
               }
               options={[
                 ...connections.map((c) => ({ value: c.id, label: c.name })),
-                { value: "none", label: "None", note: "Public repository, no pull requests" },
+                { value: "none", label: "None", note: "Public repository, by its address" },
               ]}
             />
           )}
         </Field>
       )}
       {value.connectionId && can("manageConnections") ? (
-        <Field label="Repository" error={error ? messageOf(error) : null}>
+        <Field
+          label="Repository"
+          error={error ? messageOf(error) : null}
+          hint={readOnly ? noPush : isLoading ? "Asking for the repositories…" : undefined}
+        >
           {(wiring) => (
             <>
               <TextInput
@@ -70,15 +92,21 @@ export function RepositoryFields({
               />
               <datalist id={list}>
                 {repositories.map((r) => (
-                  <option key={r.fullName} value={r.fullName} />
+                  <option key={r.fullName} value={r.fullName}>
+                    {r.canPush ? "" : "Read only"}
+                  </option>
                 ))}
               </datalist>
             </>
           )}
         </Field>
       ) : null}
-      {(!value.connectionId || !repositories.some((r) => r.fullName === value.fullName)) && (
-        <Field label="Repository address">
+      {(!value.connectionId ||
+        (!isLoading && !chosen && (!isNew || (value.fullName !== "" && error !== null)))) && (
+        <Field
+          label="Repository address"
+          hint={!value.connectionId && readOnly ? noPush : undefined}
+        >
           {(wiring) => (
             <TextInput
               wiring={wiring}
@@ -99,22 +127,25 @@ export function RepositoryFields({
           )}
         </Field>
       )}
-      <Field label="Default branch">
-        {(wiring) => (
-          <TextInput
-            wiring={wiring}
-            required
-            spellCheck={false}
-            autoCapitalize="off"
-            value={value.defaultBranch}
-            onChange={(e) => onChange({ ...value, defaultBranch: e.target.value.trim() })}
-          />
-        )}
-      </Field>
+      {!(isNew && value.connectionId) && (
+        <Field label="Default branch">
+          {(wiring) => (
+            <TextInput
+              wiring={wiring}
+              required
+              spellCheck={false}
+              autoCapitalize="off"
+              value={value.defaultBranch}
+              onChange={(e) => onChange({ ...value, defaultBranch: e.target.value.trim() })}
+            />
+          )}
+        </Field>
+      )}
     </>
   );
 }
 export function ProfileField({
+  scheduleProject,
   label,
   value,
   onChange,
@@ -126,8 +157,11 @@ export function ProfileField({
   onChange: (value: string | null) => void;
   none: string;
   hint?: string;
+  scheduleProject?: string;
 }) {
-  const { data: profiles = [] } = useQuery(queries.profiles());
+  const { data: profiles = [] } = useQuery(
+    queries.profiles(false, scheduleProject, !!scheduleProject),
+  );
   return (
     <Field label={label} hint={hint}>
       {({ id, describedBy }) => (
@@ -141,7 +175,8 @@ export function ProfileField({
             ...profiles.map((p) => ({
               value: p.id,
               label: p.name,
-              ...(p.problem && { note: p.problem }),
+              disabled: !!scheduleProject && !!p.problem,
+              note: p.problem ?? p.wait?.text,
             })),
           ]}
         />

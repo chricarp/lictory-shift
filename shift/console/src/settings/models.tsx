@@ -2,16 +2,15 @@ import {
   harnesses,
   harnessIds,
   providerFacts,
-  type ConnectionTest,
   type Harness,
+  type ModelConnectionInput,
   type ModelEntry,
   type ModelProvider,
   type ModelWire,
 } from "@lictory/shift-contracts/profiles";
+import { priceList, priceOf } from "@lictory/shift-contracts/prices";
 import { useQuery } from "@tanstack/react-query";
 import {
-  CircleAlert,
-  CircleCheck,
   Cpu,
   Ellipsis,
   Pencil,
@@ -23,16 +22,16 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState } from "react";
 import { api, Failure, read } from "../lib/api.ts";
 import { plural } from "../lib/format.ts";
 import { wireLabel } from "../lib/labels.ts";
 import { queries, refreshSettings } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { useNewOnArrival } from "../shell/arrival.ts";
-import { Chip, Tooltip } from "../ui/bits.tsx";
+import { Chip, Time, Tooltip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
-import { Confirm, Dialog, DialogActions } from "../ui/dialog.tsx";
+import { Confirm } from "../ui/dialog.tsx";
 import {
   Checks,
   Field,
@@ -47,19 +46,18 @@ import { FormDialog } from "../ui/form-dialog.tsx";
 import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { Row, Rows } from "../ui/rows.tsx";
 import { Select } from "../ui/select.tsx";
-import { Empty } from "../ui/states.tsx";
-import { act } from "../ui/toast.tsx";
-import { draftOf, entryOf, halfPriced, type ModelDraft } from "./model-form.ts";
+import { Empty, Problem } from "../ui/states.tsx";
+import { act, toast } from "../ui/toast.tsx";
+import { draftOf, entryOf, freeName, halfPriced, listed, type ModelDraft } from "./model-form.ts";
 import { SettingsActions } from "./settings.tsx";
 
-type Connection = Awaited<
+export type Connection = Awaited<
   ReturnType<NonNullable<ReturnType<typeof queries.models>["queryFn"]>>
 >[number];
 
 export default function Models() {
   const query = useQuery(queries.models());
   const [editing, setEditing] = useState<Connection | "new" | null>(null);
-  const [testing, setTesting] = useState<Connection | null>(null);
   useNewOnArrival(() => setEditing("new"));
   const [removing, setRemoving] = useState<Connection | null>(null);
   const add = (
@@ -75,6 +73,14 @@ export default function Models() {
       );
       await refreshSettings();
     });
+  const check = (c: Connection) =>
+    act(async () => {
+      const { problem } = await read(
+        api["model-connections"][":id"].test.$post({ param: { id: c.id } }),
+      );
+      await refreshSettings();
+      if (!problem) toast(`${c.name} works`);
+    });
   return (
     <>
       {query.data && query.data.length > 0 && <SettingsActions>{add}</SettingsActions>}
@@ -89,7 +95,8 @@ export default function Models() {
         >
           {(c) => {
             const has = (step: Connection["steps"][number]) => c.steps.includes(step);
-            const unpriced = c.settings?.models.filter((m) => !m.price).length ?? 0;
+            const unpriced =
+              c.settings?.models.filter((m) => !priceOf(c.settings!, m.id)).length ?? 0;
             return (
               <Row
                 key={c.id}
@@ -103,6 +110,13 @@ export default function Models() {
                         : `${providerFacts[c.settings.provider].label} · ${plural(c.settings.models.length, "model")}`}
                       {c.owner && " · Only you"}
                       {unpriced > 0 && ` · ${unpriced} without a price`}
+                      {c.checkedAt && !c.problem && (
+                        <>
+                          {" · Checked "}
+                          <Time at={c.checkedAt} />
+                        </>
+                      )}
+                      {c.problem && <span className="block text-destructive">{c.problem}</span>}
                     </>
                   ) : (
                     `Belongs to ${c.owner?.name ?? "a former member"}`
@@ -126,8 +140,8 @@ export default function Models() {
                     }
                   >
                     {has("test") && (
-                      <MenuItem icon={<PlugZap aria-hidden />} onSelect={() => setTesting(c)}>
-                        Test
+                      <MenuItem icon={<PlugZap aria-hidden />} onSelect={() => check(c)}>
+                        Check now
                       </MenuItem>
                     )}
                     {has("update") && (
@@ -168,13 +182,8 @@ export default function Models() {
         <EditConnection
           connection={editing === "new" ? null : editing}
           onClose={() => setEditing(null)}
-          onMade={(made) => {
-            setEditing(null);
-            if (made.steps.includes("test")) setTesting(made);
-          }}
         />
       )}
-      {testing && <TestDialog connection={testing} onClose={() => setTesting(null)} />}
       <Confirm
         open={removing !== null}
         onClose={() => setRemoving(null)}
@@ -204,54 +213,36 @@ const signIns = harnessIds
   .filter((h) => harnesses[h].signIn)
   .map((value) => ({ value, label: harnesses[value].label }));
 
-function EditConnection({
+/**
+ * Connects models, or changes a connection. The hub asks the provider before it answers: what it
+ * refuses is saved all the same, and the form stays open on it to be put right.
+ */
+export function EditConnection({
   connection,
   onClose,
-  onMade,
 }: {
   connection: Connection | null;
   onClose: () => void;
-  onMade: (made: Connection) => void;
 }) {
   const { can } = useMe();
   const shares = can("manageConnections");
+  const { data: others = [] } = useQuery(queries.models());
+  // What this form has saved so far, if the provider did not take it.
+  const [made, setMade] = useState<Connection | null>(null);
   const stored = connection?.settings;
   const [provider, setProvider] = useState<ModelProvider>(stored?.provider ?? "anthropic");
   const facts = providerFacts[provider];
-  const [name, setName] = useState(connection?.name ?? facts.label);
+  const [name, setName] = useState(connection?.name ?? "");
   const [harness, setHarness] = useState<Harness>(stored?.harness ?? "claude");
   const [own, setOwn] = useState(connection ? connection.owner !== null : !shares);
   const [baseUrl, setBaseUrl] = useState(stored?.baseUrl ?? "");
-  const [wires, setWires] = useState<readonly ModelWire[]>(stored?.wires ?? ["openai-chat"]);
+  const [wires, setWires] = useState<readonly ModelWire[]>(stored?.wires ?? []);
   const [secret, setSecret] = useState("");
   const [models, setModels] = useState<readonly ModelDraft[]>(stored?.models.map(draftOf) ?? []);
   const signIn = provider === "harness-login" ? harnesses[harness].signIn : null;
   // A subscription belongs to one person, whoever adds it.
   const mustOwn = !shares || signIn?.shared === false;
   const secretKept = Boolean(stored?.hasSecret) && baseUrl.trim() === (stored?.baseUrl ?? "");
-  const where = {
-    provider,
-    credentialKind:
-      connection?.credentialKind ??
-      (mustOwn || own ? "person" : provider === "self-hosted" ? "private" : "workload"),
-    harness: signIn ? harness : null,
-    wires: provider === "self-hosted" || connection ? [...wires] : [],
-    baseUrl: baseUrl.trim() || null,
-    ...(secret.trim() && { secret: secret.trim() }),
-  } as const;
-  const choose = (next: ModelProvider) => {
-    if (name === facts.label) setName(providerFacts[next].label);
-    setProvider(next);
-    setModels([]);
-  };
-  const discover = async (): Promise<readonly ModelEntry[]> => {
-    const { models: found } = await read(
-      connection && secretKept && !secret.trim()
-        ? api["model-connections"][":id"].models.$get({ param: { id: connection.id } })
-        : api["model-connections"].discover.$post({ json: where }),
-    );
-    return found;
-  };
   const secretField = (wiring: Wiring) => {
     const props = {
       wiring,
@@ -272,48 +263,87 @@ function EditConnection({
       <TextInput {...props} type="password" onChange={(e) => setSecret(e.target.value)} />
     );
   };
+  const run = async () => {
+    const half = models.find(halfPriced);
+    if (half) throw new Failure("invalid", `Enter the input and output price of ${half.id}.`);
+    const base = signIn ? harnesses[harness].label : facts.label;
+    const json: ModelConnectionInput = {
+      provider,
+      credentialKind:
+        connection?.credentialKind ??
+        (mustOwn || own ? "person" : provider === "self-hosted" ? "private" : "workload"),
+      harness: signIn ? harness : null,
+      wires: [...wires],
+      baseUrl: baseUrl.trim() || null,
+      ...(secret.trim() && { secret: secret.trim() }),
+      name: connection
+        ? name
+        : freeName(
+            base,
+            others.filter((c) => c.id !== made?.id).map((c) => c.name),
+          ),
+      models: models.map(entryOf),
+    };
+    const id = connection?.id ?? made?.id;
+    const saved = await read(
+      id
+        ? api["model-connections"][":id"].$put({ param: { id }, json })
+        : api["model-connections"].$post({ json }),
+    );
+    if (!connection) setMade(saved);
+    await refreshSettings();
+    if (saved.problem) throw new Failure("invalid", saved.problem);
+    onClose();
+  };
   return (
     <FormDialog
-      title={connection ? `Edit ${connection.name}` : "Connect models"}
-      action={connection ? "Save" : "Connect"}
-      width="max-w-xl"
+      title={connection ? `Edit ${connection.name}` : "Connect a model"}
+      action={connection ? "Save" : made ? "Try again" : "Connect"}
+      width={connection ? "max-w-xl" : "max-w-md"}
       onClose={onClose}
-      run={async () => {
-        const half = models.find(halfPriced);
-        if (half) throw new Failure("invalid", `Enter the input and output price of ${half.id}.`);
-        const json = { ...where, name, models: models.map(entryOf) };
-        const made = await read(
-          connection
-            ? api["model-connections"][":id"].$put({ param: { id: connection.id }, json })
-            : api["model-connections"].$post({ json }),
-        );
-        await refreshSettings();
-        if (connection) onClose();
-        else onMade(made);
-      }}
+      run={run}
     >
+      {connection?.problem && <Problem>{connection.problem}</Problem>}
       {!connection && (
         <Field label="Provider">
-          {({ id }) => <Select id={id} value={provider} onChange={choose} options={providers} />}
+          {({ id }) => (
+            <Select
+              id={id}
+              value={provider}
+              disabled={made !== null}
+              onChange={setProvider}
+              options={providers}
+            />
+          )}
         </Field>
       )}
       {signIn && !connection && (
         <Field label="Agent">
-          {({ id }) => <Select id={id} value={harness} onChange={setHarness} options={signIns} />}
+          {({ id }) => (
+            <Select
+              id={id}
+              value={harness}
+              disabled={made !== null}
+              onChange={setHarness}
+              options={signIns}
+            />
+          )}
         </Field>
       )}
-      <Field label="Name">
-        {(wiring) => (
-          <TextInput
-            wiring={wiring}
-            required
-            maxLength={80}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        )}
-      </Field>
-      {provider !== "harness-login" && (
+      {connection && (
+        <Field label="Name">
+          {(wiring) => (
+            <TextInput
+              wiring={wiring}
+              required
+              maxLength={80}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          )}
+        </Field>
+      )}
+      {provider !== "harness-login" && (connection || facts.baseUrl === null) && (
         <Field
           label="Address"
           optional={facts.baseUrl !== null}
@@ -337,7 +367,7 @@ function EditConnection({
           )}
         </Field>
       )}
-      {provider === "self-hosted" && (
+      {provider === "self-hosted" && stored && stored.wires.length > 0 && (
         <Checks
           legend="Protocols it speaks"
           options={facts.wires.map((w) => ({ id: w, label: wireLabel[w] }))}
@@ -367,7 +397,7 @@ function EditConnection({
               : "Colleagues, schedules and issues cannot use it."
           }
           checked={mustOwn || own}
-          disabled={mustOwn}
+          disabled={mustOwn || made !== null}
           onChange={setOwn}
         />
       )}
@@ -377,7 +407,18 @@ function EditConnection({
           Every job that uses it can read this token, and so can anyone who starts one.
         </p>
       )}
-      {!signIn && <ModelList models={models} onChange={setModels} discover={discover} />}
+      {connection && !signIn && (
+        <ModelList
+          provider={provider}
+          models={models}
+          onChange={setModels}
+          discover={() =>
+            read(
+              api["model-connections"][":id"].models.$get({ param: { id: connection.id } }),
+            ).then((r) => r.models)
+          }
+        />
+      )}
     </FormDialog>
   );
 }
@@ -389,10 +430,12 @@ const priceFields = [
 ] as const;
 /** The models of a connection, chosen from what the provider offers or typed, with their prices. */
 function ModelList({
+  provider,
   models,
   onChange,
   discover,
 }: {
+  provider: ModelProvider;
   models: readonly ModelDraft[];
   onChange: (models: readonly ModelDraft[]) => void;
   discover: () => Promise<readonly ModelEntry[]>;
@@ -402,6 +445,7 @@ function ModelList({
   const [term, setTerm] = useState("");
   const typed = term.trim();
   const chosen = new Set(models.map((m) => m.id));
+  const listedAny = models.some((m) => listed(provider, m).input);
   const matching = (offered ?? []).filter((m) =>
     `${m.id} ${m.label ?? ""}`.toLowerCase().includes(typed.toLowerCase()),
   );
@@ -445,6 +489,7 @@ function ModelList({
                 <tr className="text-muted-foreground">
                   <th scope="col" className="px-3 pt-2 pb-1 text-left font-normal">
                     $ per million tokens
+                    {listedAny && `, list prices of ${priceList.date}`}
                   </th>
                   {priceFields.map(([key, label]) => (
                     <th key={key} scope="col" className="w-17 px-1 pt-2 pb-1 text-left font-normal">
@@ -471,7 +516,7 @@ function ModelList({
                           inputMode="decimal"
                           pattern="[0-9]*[.]?[0-9]*"
                           title="A number, such as 2.50"
-                          placeholder={key === "cached" ? "" : "?"}
+                          placeholder={listed(provider, m)[key] || (key === "cached" ? "" : "?")}
                           className="field h-7 px-1.5! text-xs! tabular-nums touch:h-9"
                           value={m[key]}
                           onChange={(e) =>
@@ -545,98 +590,3 @@ function ModelList({
     </section>
   );
 }
-
-const NONE = "";
-/** Asks the provider now. A model answers one word per protocol, which it bills. */
-function TestDialog({ connection, onClose }: { connection: Connection; onClose: () => void }) {
-  const models = connection.settings?.models ?? [];
-  const [model, setModel] = useState(models[0]?.id ?? NONE);
-  const [result, setResult] = useState<ConnectionTest | null>(null);
-  return (
-    <Dialog open onClose={onClose} title={`Test ${connection.name}`} width="max-w-md">
-      <div className="space-y-4">
-        <Field
-          label="Model"
-          hint={model ? "Asks for one word per protocol. The provider may bill it." : null}
-        >
-          {({ id, describedBy }) => (
-            <Select
-              id={id}
-              {...(describedBy && { describedBy })}
-              value={model}
-              onChange={(next) => {
-                setModel(next);
-                setResult(null);
-              }}
-              options={[
-                ...models.map((m) => ({ value: m.id, label: m.id })),
-                { value: NONE, label: "None, only ask for the list" },
-              ]}
-            />
-          )}
-        </Field>
-        <div role="status">
-          {result && (
-            <ul className="space-y-2">
-              {result.checks.map((c) => (
-                <TestLine key={c.name} ok={c.ok} ms={c.ms} name={checkName(c.name)}>
-                  {c.detail}
-                </TestLine>
-              ))}
-            </ul>
-          )}
-        </div>
-        <DialogActions>
-          <Button onClick={onClose}>{result?.ok ? "Done" : "Close"}</Button>
-          <Button
-            variant={result?.ok ? "secondary" : "primary"}
-            onClick={() =>
-              act(async () => {
-                setResult(null);
-                setResult(
-                  await read(
-                    api["model-connections"][":id"].test.$post({
-                      param: { id: connection.id },
-                      json: { model: model || null },
-                    }),
-                  ),
-                );
-              })
-            }
-          >
-            {result ? "Test again" : "Test"}
-          </Button>
-        </DialogActions>
-      </div>
-    </Dialog>
-  );
-}
-const checkName = (name: string) => (name in wireLabel ? wireLabel[name as ModelWire] : name);
-const TestLine = ({
-  ok,
-  name,
-  ms,
-  children,
-}: {
-  ok: boolean;
-  name: string;
-  ms: number;
-  children: ReactNode;
-}) => {
-  const Icon = ok ? CircleCheck : CircleAlert;
-  return (
-    <li className="flex gap-2.5">
-      <Icon
-        className={`mt-0.5 size-4 shrink-0 ${ok ? "text-success" : "text-destructive"}`}
-        aria-label={ok ? "Works" : "Failed"}
-      />
-      <div className="min-w-0 flex-1">
-        <p className="font-medium">{name}</p>
-        <p className="text-xs break-words text-muted-foreground">{children}</p>
-      </div>
-      <span className="text-xs text-muted-foreground tabular-nums">
-        {ms.toLocaleString("en")} ms
-      </span>
-    </li>
-  );
-};

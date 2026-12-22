@@ -16,7 +16,7 @@ import { Button } from "../ui/button.tsx";
 import { Dialog, DialogActions } from "../ui/dialog.tsx";
 import { Field, TextInput } from "../ui/form.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
-import { keyFrom } from "./form.ts";
+import { keyFrom, nameFrom } from "./form.ts";
 import { ProfileField, RepositoryFields } from "./repository-fields.tsx";
 
 export function ProjectsPage() {
@@ -113,22 +113,34 @@ const fresh = (): ProjectInput => ({
   setupCommand: null,
   policy: projectPolicy.parse({}),
 });
-function NewProject({ onClose }: { onClose: () => void }) {
+/** A repository agents work in. Choosing it fills in the rest. */
+export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: () => void }) {
   const navigate = useNavigate();
   const [draft, setDraft] = useState(fresh);
-  const [ownKey, setOwnKey] = useState(false);
+  // What a person typed stays, whichever repository they choose afterwards.
+  const [ownName, setOwnName] = useState<string | null>(null);
+  const [ownKey, setOwnKey] = useState<string | null>(null);
+  const [ownAgent, setOwnAgent] = useState<string | null | undefined>(undefined);
+  const { data: agents = [] } = useQuery(queries.profiles(false));
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const key = ownKey ? draft.key : keyFrom(draft.name);
+  const name = ownName ?? nameFrom(draft.repository.fullName);
+  const key = ownKey ?? keyFrom(name);
+  const shared = agents.filter((a) => !a.owner);
+  const defaultProfileId =
+    ownAgent === undefined ? ((shared.find((a) => !a.problem) ?? shared[0])?.id ?? null) : ownAgent;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
     setBusy(true);
     setProblem(null);
     try {
-      const project = await read(api.projects.$post({ json: { ...draft, key } }));
+      const project = await read(
+        api.projects.$post({ json: { ...draft, name, key, defaultProfileId } }),
+      );
       await client.invalidateQueries({ queryKey: ["projects"] });
       onClose();
+      if (onMade) return onMade();
       void navigate({ to: "/projects/$projectId", params: { projectId: project.id } });
     } catch (error) {
       setProblem(messageOf(error));
@@ -138,16 +150,20 @@ function NewProject({ onClose }: { onClose: () => void }) {
   return (
     <Dialog open onClose={onClose} title="New project">
       <form id="new-project" onSubmit={submit} className="space-y-4">
+        <RepositoryFields
+          isNew
+          value={draft.repository}
+          onChange={(repository) => setDraft({ ...draft, repository })}
+        />
         <div className="flex gap-3">
           <Field label="Name" className="flex-1">
             {(wiring) => (
               <TextInput
                 wiring={wiring}
                 required
-                autoFocus
                 maxLength={80}
-                value={draft.name}
-                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                value={name}
+                onChange={(e) => setOwnName(e.target.value)}
               />
             )}
           </Field>
@@ -160,24 +176,12 @@ function NewProject({ onClose }: { onClose: () => void }) {
                 pattern="[A-Z][A-Z0-9]{1,9}"
                 title="2 to 10 capital letters or digits, starting with a letter"
                 value={key}
-                onChange={(e) => {
-                  setOwnKey(true);
-                  setDraft({ ...draft, key: e.target.value.toUpperCase() });
-                }}
+                onChange={(e) => setOwnKey(e.target.value.toUpperCase())}
               />
             )}
           </Field>
         </div>
-        <RepositoryFields
-          value={draft.repository}
-          onChange={(repository) => setDraft({ ...draft, repository })}
-        />
-        <ProfileField
-          label="Default agent profile"
-          none="None"
-          value={draft.defaultProfileId}
-          onChange={(defaultProfileId) => setDraft({ ...draft, defaultProfileId })}
-        />
+        <ProfileField label="Agent" none="None" value={defaultProfileId} onChange={setOwnAgent} />
         <DialogActions problem={problem}>
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" busy={busy}>

@@ -189,12 +189,11 @@ const readable = (error: NodeJS.ErrnoException) =>
     EHOSTUNREACH: "Its host cannot be reached.",
     ENETUNREACH: "Its network cannot be reached.",
     ETIMEDOUT: "It did not accept a connection in time.",
-    DEPTH_ZERO_SELF_SIGNED_CERT:
-      "Its certificate is self-signed. Set NODE_EXTRA_CA_CERTS on the hub.",
+    DEPTH_ZERO_SELF_SIGNED_CERT: "Its certificate is self-signed. Add it to the hub's ca.pem.",
     SELF_SIGNED_CERT_IN_CHAIN:
-      "Its certificate comes from a private authority. Set NODE_EXTRA_CA_CERTS on the hub.",
+      "Its certificate comes from a private authority. Add that to the hub's ca.pem.",
     UNABLE_TO_VERIFY_LEAF_SIGNATURE:
-      "Its certificate cannot be verified. Set NODE_EXTRA_CA_CERTS on the hub.",
+      "Its certificate cannot be verified. Add its authority to the hub's ca.pem.",
   })[error.code ?? ""] ?? error.message;
 
 /** Some providers gzip even with Accept-Encoding: identity. Decode before inspecting or forwarding. */

@@ -1,33 +1,19 @@
 import {
   harnesses,
   harnessOptions,
-  nodeMachine,
   profileInput,
   providerFacts,
   modelConnectionInput,
-  type ConnectionTest,
-  type discoverModelsInput,
   type ModelConnectionView,
   type ModelEntry,
   type ProfileView,
-  type testConnectionInput,
 } from "@lictory/shift-contracts";
 import { and, asc, eq, isNull, isNotNull, ne, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
 import { user } from "../db/auth-schema.ts";
+import { modelConnection, pool, profile, project, projectMember, schedule } from "../db/schema.ts";
 import {
-  modelConnection,
-  node,
-  pool,
-  profile,
-  project,
-  projectMember,
-  schedule,
-} from "../db/schema.ts";
-import {
-  askOnce,
-  checkOpenRouterKey,
   endpointOf,
   hostProblem,
   invalid,
@@ -42,11 +28,14 @@ import {
   readableProjects,
   refresh,
   requireCan,
+  requireProject,
   type Principal,
 } from "./access.ts";
-import { budgetCheck, lockModelSettings, requirePrices } from "./budgets.ts";
+import { availability } from "./eligibility.ts";
+import { lockModelSettings, requirePrices } from "./budgets.ts";
 import { newId, notFound, ShiftError, write, type Hub, type Write } from "./core.ts";
-import { MODEL_SECRET, oneOwner, profileProblem } from "./model-access.ts";
+import { checkHelpers } from "./helpers.ts";
+import { MODEL_SECRET, profileProblem } from "./model-access.ts";
 import { deleteSecret, storeSecret } from "./secrets.ts";
 
 type Connection = typeof modelConnection.$inferSelect;
@@ -78,7 +67,7 @@ function connectionSteps(p: Principal, row: Connection): ConnectionStep[] {
   ];
 }
 /** A connection the principal may take this step on. A colleague's own one does not exist for others. */
-async function requireConnection(
+export async function requireConnection(
   tx: Executor,
   p: Principal,
   id: string,
@@ -112,8 +101,8 @@ function requireKind(p: Principal, kind: Connection["credentialKind"]): void {
 }
 
 /** Checks everything about a connection that does not need the provider. Returns it as stored. */
-function checkConnection(input: ConnectionInput): ConnectionInput {
-  const { provider, credentialKind: kind, baseUrl } = input;
+function checkConnection(hub: Hub, input: ConnectionInput): ConnectionInput {
+  const { provider, credentialKind: kind } = input;
   const facts = providerFacts[provider];
   if (input.secret !== undefined) invalid(secretProblem(provider, input.secret));
   if (new Set(input.models.map((m) => m.id)).size < input.models.length)
@@ -129,14 +118,23 @@ function checkConnection(input: ConnectionInput): ConnectionInput {
       );
     return { ...input, wires: [], baseUrl: null };
   }
+  const baseUrl = fromContainer(hub, provider, input.baseUrl);
   if (input.harness) invalid("Only an agent's own sign-in belongs to one agent.");
   if (baseUrl) invalid(urlProblem(baseUrl, kind === "person"));
   invalid(hostProblem(provider, baseUrl));
-  if (!input.wires.length && provider === "self-hosted")
-    invalid("Choose which protocols this server speaks.");
   const other = input.wires.find((w) => !facts.wires.includes(w));
   if (other) invalid(`${facts.label} does not speak ${other}.`);
-  return { ...input, wires: input.wires.length ? input.wires : [...facts.wires] };
+  const known = provider === "self-hosted" ? [] : [...facts.wires];
+  return { ...input, baseUrl, wires: input.wires.length ? input.wires : known };
+}
+/** In a container, localhost is the container. Whoever types it means the machine around it. */
+function fromContainer(hub: Hub, provider: Connection["provider"], baseUrl: string | null) {
+  const { SHIFT_LOCALHOST: outside } = hub.config;
+  if (!outside || !baseUrl || provider !== "self-hosted") return baseUrl;
+  const url = URL.parse(baseUrl);
+  if (!url || !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return baseUrl;
+  url.hostname = outside;
+  return url.href.replace(/\/$/, "");
 }
 const audited = ({
   name,
@@ -161,7 +159,7 @@ const target = (row: Pick<Connection, "id" | "name">) => ({
   name: row.name,
 });
 /** Clients read settings again, held-back work is looked at again, and the gateway checks its calls. */
-async function changed(w: Write, id: string): Promise<void> {
+export async function changed(w: Write, id: string): Promise<void> {
   await w.notify("settings", id);
   await w.notify("work", id);
 }
@@ -181,7 +179,7 @@ export function createConnection(
   principal: Principal,
   raw: z.input<typeof modelConnectionInput>,
 ): Promise<string> {
-  const input = checkConnection(modelConnectionInput.parse(raw));
+  const input = checkConnection(hub, modelConnectionInput.parse(raw));
   const { secret, ...columns } = input;
   return settings(hub, principal, async (w, now) => {
     requireKind(now, input.credentialKind);
@@ -214,7 +212,7 @@ export function updateConnection(
   id: string,
   raw: z.input<typeof modelConnectionInput>,
 ): Promise<void> {
-  const input = checkConnection(modelConnectionInput.parse(raw));
+  const input = checkConnection(hub, modelConnectionInput.parse(raw));
   const { secret, ...columns } = input;
   return settings(hub, principal, async (w, now) => {
     const row = await requireConnection(w.tx, now, id, "update");
@@ -233,6 +231,7 @@ export function updateConnection(
     const next = {
       ...row,
       ...columns,
+      wires: input.wires.length ? input.wires : row.wires,
       secretId: secret
         ? await storeSecret(w.tx, hub.config, w.organizationId, MODEL_SECRET, secret)
         : row.secretId,
@@ -371,10 +370,6 @@ export async function readConnection(
 // -------------------------------------------------------- asking providers
 
 const ASK_MS = 45_000;
-async function savedEndpoint(hub: Hub, principal: Principal, id: string) {
-  const row = await requireConnection(hub.db, principal, id, "test");
-  return { row, endpoint: await endpointOf(hub, row) };
-}
 const unanswered = (error: unknown): never => {
   throw error instanceof UpstreamError
     ? new ShiftError("invalid", `The provider did not list its models. ${error.message}`)
@@ -387,67 +382,11 @@ export async function discoverModels(
   principal: Principal,
   id: string,
 ): Promise<ModelEntry[]> {
-  const { endpoint } = await savedEndpoint(hub, principal, id);
-  return (await listModels(endpoint, AbortSignal.timeout(ASK_MS)).catch(unanswered)) ?? [];
-}
-/** The same before it is saved, with the credential just typed. */
-export async function previewModels(
-  principal: Principal,
-  input: z.output<typeof discoverModelsInput>,
-): Promise<ModelEntry[]> {
-  requireKind(principal, input.credentialKind);
-  const { provider, baseUrl, secret, credentialKind } = checkConnection({
-    ...input,
-    name: "preview",
-    models: [],
-    wires: input.wires.length ? input.wires : [...providerFacts[input.provider].wires],
-  });
-  if (provider === "harness-login") return [];
-  if (!secret && providerFacts[provider].secret === "required")
-    throw new ShiftError("invalid", `Enter the ${providerFacts[provider].secretHint}.`);
-  const endpoint = {
-    provider,
-    baseUrl,
-    publicOnly: credentialKind === "person",
-    secret: secret ?? null,
-  };
-  return (await listModels(endpoint, AbortSignal.timeout(ASK_MS)).catch(unanswered)) ?? [];
-}
-
-export async function testConnection(
-  hub: Hub,
-  principal: Principal,
-  id: string,
-  { model }: z.output<typeof testConnectionInput>,
-): Promise<ConnectionTest> {
-  const { row, endpoint } = await savedEndpoint(hub, principal, id);
-  if (model !== null && !row.models.some((m) => m.id === model))
-    throw new ShiftError("invalid", "This connection has no such model. Add it first.");
-  const checks: ConnectionTest["checks"] = [];
-  const check = async (name: string, run: (signal: AbortSignal) => Promise<string>) => {
-    const from = performance.now();
-    const [ok, detail] = await run(AbortSignal.timeout(ASK_MS)).then(
-      (text) => [true, text] as const,
-      (error: Error) => [false, error.message] as const,
-    );
-    checks.push({ name, ok, detail, ms: Math.round(performance.now() - from) });
-  };
-  await check("Models", async (signal) => {
-    if (row.provider === "openrouter") await checkOpenRouterKey(endpoint, signal);
-    const offered = await listModels(endpoint, signal);
-    if (!offered) return "This endpoint has no list of models. Choose a model to test it.";
-    const missing = row.models.filter((m) => !offered.some((o) => o.id === m.id));
-    return missing.length
-      ? `It offers ${offered.length} models, but does not list ${missing.map((m) => m.id).join(", ")}.`
-      : `It offers ${offered.length} models.`;
-  });
-  if (model !== null)
-    for (const wire of row.wires)
-      await check(wire, async (signal) => {
-        await askOnce(endpoint, wire, model, signal);
-        return `${model} answered.`;
-      });
-  return { ok: checks.every((c) => c.ok), checks };
+  const row = await requireConnection(hub.db, principal, id, "test");
+  return (
+    (await listModels(await endpointOf(hub, row), AbortSignal.timeout(ASK_MS)).catch(unanswered)) ??
+    []
+  );
 }
 
 // --------------------------------------------------------------- profiles
@@ -474,6 +413,7 @@ async function checkProfile(
   w: Write,
   now: Principal,
   input: z.output<typeof profileInput>,
+  id?: string,
 ): Promise<{ row: z.output<typeof profileInput>; connection: Connection | null }> {
   const { label } = harnesses[input.harness];
   const [connection] = input.connectionId
@@ -495,8 +435,6 @@ async function checkProfile(
 
   if (input.harness !== "acp" && input.command !== null)
     invalid(`Shift knows how to start ${label}. Leave the command out.`);
-  if (input.model === null && input.additionalModels.length)
-    invalid("Choose the model it uses first, then the others it may use.");
   const known = harnessOptions[input.harness];
   for (const [id, value] of known ? Object.entries(input.options) : []) {
     const option = known!.find((o) => o.id === id);
@@ -513,10 +451,8 @@ async function checkProfile(
       .where(and(eq(pool.id, input.poolId), eq(pool.organizationId, w.organizationId)));
     if (!found) throw notFound("pool");
   }
-  const row = {
-    ...input,
-    additionalModels: [...new Set(input.additionalModels)].filter((m) => m !== input.model),
-  };
+  const row = { ...input, helpers: [...new Set(input.helpers)].filter((h) => h !== id) };
+  await checkHelpers(w, row.helpers, connection ?? null);
   invalid(
     profileProblem(
       { ...row, archivedAt: null },
@@ -552,7 +488,7 @@ export function updateProfile(
   const input = profileInput.parse(raw);
   return settings(hub, principal, async (w, now) => {
     const before = await requireProfile(w, now, id);
-    const { row, connection } = await checkProfile(w, now, input);
+    const { row, connection } = await checkProfile(w, now, input, id);
     if (isPersonal(before.connection) !== isPersonal(connection))
       throw new ShiftError(
         "invalid",
@@ -597,14 +533,25 @@ export const setProfileArchived = (
             eq(schedule.enabled, true),
           ),
         );
+      const [leads] = await w.tx
+        .select({ n: sql<number>`count(*)::int` })
+        .from(profile)
+        .where(
+          and(
+            eq(profile.organizationId, w.organizationId),
+            isNull(profile.archivedAt),
+            sql`${profile.helpers} ? ${id}`,
+          ),
+        );
       const users = [
+        leads!.n && `${leads!.n} profile${leads!.n > 1 ? "s" : ""}`,
         projects!.n && `${projects!.n} project${projects!.n > 1 ? "s" : ""}`,
         schedules!.n && `${schedules!.n} schedule${schedules!.n > 1 ? "s" : ""}`,
       ].filter(Boolean);
       if (users.length)
         throw new ShiftError(
           "conflict",
-          `${users.join(" and ")} still start work with ${found.profile.name}. Choose another profile there first.`,
+          `${users.join(" and ")} still use ${found.profile.name}. Choose another profile there first.`,
         );
     } else
       invalid(
@@ -651,11 +598,14 @@ export async function listProfiles(
   hub: Hub,
   principal: Principal,
   archived = false,
+  projectId?: string,
+  scheduled = false,
 ): Promise<ProfileView[]> {
   await requireStarter(hub, principal);
   const manages = can(principal, "manageProfiles");
   const own = principal.kind === "person" ? principal.userId : "";
-  const [rows, machines, budgets] = await Promise.all([
+  const target = projectId ? await requireProject(hub.db, principal, projectId, "startJob") : null;
+  const [rows, check] = await Promise.all([
     hub.db
       .select({ profile, connection: modelConnection, owner: user.name })
       .from(profile)
@@ -675,40 +625,27 @@ export async function listProfiles(
         ),
       )
       .orderBy(asc(sql`lower(${profile.name})`)),
-    hub.db
-      .select({
-        poolId: node.poolId,
-        isDefault: pool.isDefault,
-        state: node.state,
-        machine: node.machine,
-      })
-      .from(node)
-      .innerJoin(pool, eq(pool.id, node.poolId))
-      .where(eq(node.organizationId, principal.organizationId)),
-    budgetCheck(hub.db, principal.organizationId, null),
+    availability(hub.db, principal.organizationId, target ? [target.id] : []),
   ]);
   return rows.map(({ profile: p, connection, owner }) => {
     const personal = isPersonal(connection);
     const mine = personal && isOwn(principal, connection!);
-    const machine = machines.some(
-      (m) =>
-        (p.poolId ? m.poolId === p.poolId : m.isDefault) &&
-        nodeMachine.allows(m.state, "drain") &&
-        (p.harness === "acp" || m.machine.harnesses.some((h) => h.id === p.harness)),
-    );
     const { organizationId: _, archivedAt, createdAt: __, ...fields } = p;
     return {
       ...fields,
       connection: connection && { id: connection.id, name: connection.name },
       owner: personal ? { id: connection!.ownerUserId!, name: owner ?? "Former member" } : null,
       archived: archivedAt !== null,
-      problem:
-        profileProblem(p, connection) ??
-        (personal && !mine ? oneOwner(connection!) : null) ??
-        (machine
-          ? null
-          : `No machine of its pool has ${harnesses[p.harness].label}. Add one or choose another pool.`) ??
-        budgets({ profile: p, connection }),
+      ...check(
+        target,
+        { profile: p, connection },
+        {
+          sourceKind: scheduled ? "schedule" : principal.token ? "api" : "person",
+          requestedBy: own,
+          runBy: own,
+          requestedByToken: principal.token?.id ?? null,
+        },
+      ),
       steps: (personal ? mine : manages)
         ? ["update", archivedAt ? ("restore" as const) : ("archive" as const)]
         : [],

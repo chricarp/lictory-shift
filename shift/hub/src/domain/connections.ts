@@ -1,12 +1,13 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { hostConfig, type hostInput, type manifestInput } from "@lictory/shift-contracts/hosts";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, ne } from "drizzle-orm";
 import type { z } from "zod";
 import { connection, project } from "../db/schema.ts";
-import { hostRow, hostWhere, repositories } from "../hosts/credentials.ts";
+import { hostRow, hostWhere } from "../hosts/credentials.ts";
 import { appClient, exchangeManifest, manifestForm, verifyInstallation } from "../hosts/github.ts";
 import { webBase } from "../hosts/http.ts";
 import { actor, refresh, requireCan, type Principal } from "./access.ts";
+import { askHost } from "./checks.ts";
 import {
   hash,
   newId,
@@ -29,6 +30,8 @@ const view = (hub: Hub, row: Row) => ({
   kind: row.kind,
   config: hostConfig.parse(row.config),
   problem: row.problem,
+  /** When it was last asked. Null: never. */
+  checkedAt: row.checkedAt?.toISOString() ?? null,
   webhookUrl: webhook(hub, row.organizationId, row.id),
   webhookEnabled: !!row.webhookSecretId,
   configured: !!row.secretId && (!row.config.appId || !!row.config.installationId),
@@ -42,7 +45,14 @@ export async function listConnections(hub: Hub, p: Principal) {
   const rows = await hub.db
     .select()
     .from(connection)
-    .where(and(eq(connection.organizationId, p.organizationId), ne(connection.kind, "lictory")))
+    .where(
+      and(
+        eq(connection.organizationId, p.organizationId),
+        ne(connection.kind, "lictory"),
+        // An app GitHub never made is nothing yet.
+        isNotNull(connection.secretId),
+      ),
+    )
     .orderBy(connection.name);
   return rows.map((row) => view(hub, row));
 }
@@ -154,23 +164,14 @@ export function removeConnection(hub: Hub, p: Principal, id: string) {
 }
 export async function listRepositories(hub: Hub, p: Principal, id: string) {
   requireCan(p, "manageConnections");
-  const row = await hostRow(hub.db, p.organizationId, id);
-  const record = async (problem: string | null) =>
-    write(hub, p.organizationId, async (w) => {
-      await admin(w, p);
-      const current = await locked(w, id);
-      if (current.secretId !== row.secretId || current.problem === problem) return;
-      await w.tx.update(connection).set({ problem }).where(hostWhere(w.organizationId, id));
-      await w.notify("settings", id);
-    });
-  try {
-    const rows = await repositories(hub, row);
-    await record(null);
-    return rows;
-  } catch (error) {
-    await record(error instanceof ShiftError ? error.message : "Check the connection and retry.");
-    throw error;
-  }
+  return askHost(hub, await hostRow(hub.db, p.organizationId, id));
+}
+/** Asks the host now and returns the connection with what it said. */
+export async function checkHost(hub: Hub, p: Principal, id: string) {
+  await listRepositories(hub, p, id).catch((error: unknown) => {
+    if (!(error instanceof ShiftError)) throw error;
+  });
+  return readConnection(hub, p, id);
 }
 
 const signState = (hub: Hub, value: string) =>
@@ -203,6 +204,16 @@ export function startManifest(hub: Hub, p: Principal, input: z.output<typeof man
     const id = newId("host");
     const state = manifestState(hub, id, w.organizationId, "app");
     const hubUrl = hub.config.SHIFT_URL;
+    // Setups somebody left before GitHub made the app hold a name and nothing else.
+    await w.tx
+      .delete(connection)
+      .where(
+        and(
+          eq(connection.organizationId, w.organizationId),
+          eq(connection.kind, "github"),
+          isNull(connection.secretId),
+        ),
+      );
     await w.tx.insert(connection).values({
       id,
       organizationId: w.organizationId,
@@ -217,6 +228,23 @@ export function startManifest(hub: Hub, p: Principal, input: z.output<typeof man
       ...manifestForm(baseUrl, hubUrl, webhook(hub, w.organizationId, id), input, state),
     };
   }).catch(unique);
+}
+/** For an app that was made and not installed: where on GitHub that goes on. */
+export function resumeManifest(hub: Hub, p: Principal, id: string) {
+  return write(hub, p.organizationId, async (w) => {
+    const by = await admin(w, p);
+    const row = await locked(w, id);
+    const { baseUrl, appId, installationId } = hostConfig.parse(row.config);
+    const { slug } = row.config;
+    if (!appId || installationId || typeof slug !== "string")
+      throw new ShiftError("conflict", "This connection has nothing left to install.");
+    const state = manifestState(hub, id, w.organizationId, "install");
+    await w.tx
+      .update(connection)
+      .set({ config: { baseUrl, appId, slug, ...pending(by.id, state) } })
+      .where(hostWhere(w.organizationId, id));
+    return { url: `${baseUrl}/apps/${slug}/installations/new?state=${state}` };
+  });
 }
 export async function finishManifest(
   hub: Hub,
@@ -253,15 +281,11 @@ export async function finishManifest(
       await w.tx
         .update(connection)
         .set({
-          config: { baseUrl, appId: app.appId, ...pending(by.id, next) },
+          config: { baseUrl, appId: app.appId, slug: app.slug, ...pending(by.id, next) },
           secretId: await storeSecret(w.tx, hub.config, org, "host:" + id, app.privateKey),
-          webhookSecretId: await storeSecret(
-            w.tx,
-            hub.config,
-            org,
-            "hook:" + id,
-            app.webhookSecret,
-          ),
+          webhookSecretId: app.webhookSecret
+            ? await storeSecret(w.tx, hub.config, org, "hook:" + id, app.webhookSecret)
+            : null,
           problem: "Install the GitHub App.",
         })
         .where(hostWhere(org, id));
@@ -270,7 +294,10 @@ export async function finishManifest(
     if (!("installationId" in step)) throw notFound("installation");
     await w.tx
       .update(connection)
-      .set({ config: { baseUrl, appId, installationId: step.installationId }, problem: null })
+      .set({
+        config: { baseUrl, appId, installationId: step.installationId, slug: row.config.slug },
+        problem: null,
+      })
       .where(hostWhere(org, id));
     await w.audit(by, "connection.create", { kind: "connection", id });
     await w.notify("settings", id);

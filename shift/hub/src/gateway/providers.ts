@@ -1,5 +1,6 @@
 import { createSign } from "node:crypto";
 import {
+  modelWires,
   providerFacts,
   type ModelEntry,
   type ModelProvider,
@@ -312,6 +313,34 @@ export async function askOnce(
       ),
       true,
     );
+}
+
+/**
+ * Which protocols a server speaks: an empty request to one it knows is refused for what it lacks, not
+ * for its address. Some servers answer 200 to any address, and none answers an empty request.
+ */
+export async function spokenWires(endpoint: Endpoint, signal: AbortSignal): Promise<ModelWire[]> {
+  const spoken = await Promise.all(
+    modelWires.map(async (wire) => {
+      const response = await send(
+        await targetFor(endpoint, wirePaths[wire]),
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" },
+          body: Buffer.from("{}"),
+        },
+        signal,
+      );
+      const status = response.statusCode!;
+      const body = await readSmall(response, 20_000);
+      if (status === 401 || status === 403)
+        throw new UpstreamError(refusal(status, body, endpoint.secret), true);
+      // Some say 404 for a model they lack.
+      const unknown = [404, 405, 501].includes(status) && !/model/i.test(body.toString("latin1"));
+      return unknown || status === 200 ? [] : [wire];
+    }),
+  );
+  return spoken.flat();
 }
 
 /** Checks a key where the list of models is public and proves nothing. */

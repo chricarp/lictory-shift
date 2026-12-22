@@ -22,7 +22,7 @@ test("the secret of a link leaves the address as soon as it is read", () => {
 test("editing a model keeps what the form does not show, and an empty price is unknown, not free", () => {
   const entry = {
     id: "m",
-    contextTokens: 200_000,
+    label: "Model M",
     price: {
       input: 5e6,
       cachedInput: 5e5,

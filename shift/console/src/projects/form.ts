@@ -45,3 +45,13 @@ export function fullNameFrom(address: string): string {
     return "";
   }
 }
+/** “Web app” from acme/web-app. */
+export function nameFrom(fullName: string): string {
+  const words = fullName
+    .split("/")
+    .at(-1)!
+    .split(/[-_.\s]+/)
+    .filter(Boolean)
+    .join(" ");
+  return (words.charAt(0).toUpperCase() + words.slice(1)).slice(0, 80);
+}

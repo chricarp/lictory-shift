@@ -1,13 +1,27 @@
+import { sample } from "@lictory/shift-contracts/sample";
 import { useQuery } from "@tanstack/react-query";
-import { Link, type LinkProps } from "@tanstack/react-router";
-import { Check } from "lucide-react";
+import { Check, X } from "lucide-react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
 import { queries, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
+import type { Host } from "../settings/code-hosts.tsx";
+import type { Connection } from "../settings/models.tsx";
 import { newJob } from "../shell/new-job-state.ts";
 import { Column } from "../shell/page.tsx";
-import { Button, buttonClass } from "../ui/button.tsx";
+import { Button } from "../ui/button.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
+
+// Most visits to Work never need these.
+const codeHosts = () => import("../settings/code-hosts.tsx");
+const AddNode = lazy(() => import("../fleet/dialogs.tsx").then((m) => ({ default: m.AddNode })));
+const NewProject = lazy(() =>
+  import("../projects/projects.tsx").then((m) => ({ default: m.NewProject })),
+);
+const EditHost = lazy(() => codeHosts().then((m) => ({ default: m.EditHost })));
+const EditConnection = lazy(() =>
+  import("../settings/models.tsx").then((m) => ({ default: m.EditConnection })),
+);
 
 /** Whether this person can bring an empty organization to its first job. */
 export function useMaySetUp() {
@@ -16,19 +30,29 @@ export function useMaySetUp() {
     can,
   );
 }
-const at = (section: string): LinkProps => ({
-  to: "/settings/$section",
-  params: { section },
-  hash: "new",
-});
 
-/** From nothing to the first job. Work shows it until there is one. */
+type Step = {
+  title: string;
+  /** What it is, or what was found. */
+  meta: string;
+  done: boolean;
+  problem?: string | null | undefined;
+  actions: { label: string; run: () => unknown }[];
+};
+type Open =
+  | { form: "model"; connection: Connection | null }
+  | { form: "host"; host: Host | null }
+  | { form: "project" | "machine" };
+
+/** From nothing to the first job, in any order. A step is done when the other side answered. */
 export function FirstRun() {
+  const [open, setOpen] = useState<Open | null>(null);
+  const close = () => setOpen(null);
   const models = useQuery(queries.models());
   const hosts = useQuery(queries.connections());
-  const fleet = useQuery(queries.fleet());
-  const profiles = useQuery(queries.profiles());
+  const fleet = useQuery({ ...queries.fleet(), refetchInterval: 15_000 });
   const projects = useProjects();
+  const profiles = useQuery(queries.profiles(false));
   const all = [models, hosts, fleet, profiles];
   const failed = all.find((q) => q.isError && !q.data);
   if (failed)
@@ -39,52 +63,90 @@ export function FirstRun() {
       />
     );
   if (!models.data || !hosts.data || !fleet.data || !profiles.data || !projects.ready)
-    return <RowsLoading rows={6} />;
-  const steps: { title: string; meta: string; done: boolean; action: string; link?: LinkProps }[] =
-    [
-      {
-        title: "Connect a model",
-        meta: "A provider or a server of your own",
-        // An agent may also sign in by itself on the node.
-        done: models.data.length > 0 || profiles.data.length > 0,
-        action: "Connect",
-        link: at("models"),
-      },
-      {
-        title: "Connect your code",
-        meta: "GitHub or GitLab",
-        done: hosts.data.some((h) => h.configured) || projects.list.length > 0,
-        action: "Connect",
-        link: at("code-hosts"),
-      },
-      {
-        title: "Add a node",
-        meta: "A machine that runs the agents",
-        done: fleet.data.nodes.length > 0,
-        action: "Add",
-        link: { to: "/fleet", hash: "new" },
-      },
-      {
-        title: "Create an agent profile",
-        meta: "An agent, its model and what it may do alone",
-        done: profiles.data.length > 0,
-        action: "Create",
-        link: at("profiles"),
-      },
-      {
-        title: "Create a project",
-        meta: "A repository agents work in",
-        done: projects.list.length > 0,
-        action: "Create",
-        link: { to: "/projects", hash: "new" },
-      },
-      {
-        title: "Start the first job",
-        meta: "What an agent should do",
-        done: false,
-        action: "Start",
-      },
-    ];
+    return <RowsLoading rows={4} />;
+
+  const enabled = models.data.filter((m) => m.enabled);
+  const model = enabled.find((m) => !m.problem && (m.checkedAt || m.settings?.harness));
+  const brokenModel = enabled.find((m) => m.problem && m.settings);
+  // An agent may also sign in by itself on the machine.
+  const agent = profiles.data.find(
+    (p) => !p.problem && (p.connection ? p.connection.id === model?.id : p.wait?.on !== "machine"),
+  );
+  const [project] = projects.list;
+  const host = hosts.data.find((h) => h.configured && !h.problem);
+  const unfinished = hosts.data.find((h) => !h.configured);
+  const brokenHost = hosts.data.find((h) => h.configured && h.problem);
+  const online = fleet.data.nodes.filter((n) => n.online && n.state === "active");
+  const machine = online.find((n) => !n.refusing);
+  const pool = fleet.data.pools.find((p) => p.isDefault);
+
+  const steps: Step[] = [
+    {
+      title: "Connect a model",
+      meta: agent
+        ? [agent.name, agent.model].filter(Boolean).join(" · ") +
+          (model?.settings?.harness ? " · the first job checks its sign-in" : "")
+        : "A key, or a server of your own",
+      done: agent !== undefined,
+      problem: agent ? null : brokenModel?.problem,
+      actions:
+        !agent && brokenModel
+          ? [
+              {
+                label: "Fix",
+                run: () => setOpen({ form: "model", connection: brokenModel }),
+              },
+            ]
+          : [{ label: "Connect", run: () => setOpen({ form: "model", connection: null }) }],
+    },
+    {
+      title: "Choose a repository",
+      meta: project
+        ? `${project.name} · ${project.repository.fullName}`
+        : host
+          ? `${host.name} is connected`
+          : "From GitHub or GitLab, or a public one by its address",
+      done: project !== undefined,
+      problem: project || host ? null : brokenHost?.problem,
+      actions: host
+        ? [{ label: "Choose", run: () => setOpen({ form: "project" }) }]
+        : [
+            { label: "By address", run: () => setOpen({ form: "project" }) },
+            brokenHost
+              ? { label: "Fix", run: () => setOpen({ form: "host", host: brokenHost }) }
+              : unfinished
+                ? {
+                    label: "Install app",
+                    run: async () => (await codeHosts()).finishApp(unfinished),
+                  }
+                : { label: "Connect", run: () => setOpen({ form: "host", host: null }) },
+          ],
+    },
+    {
+      title: "Add a machine",
+      meta: machine ? machine.name : "Linux with Docker. Agents run on it, each in a container.",
+      done: machine !== undefined,
+      problem: machine || !online.length ? null : `${online[0]!.name} takes no work. See Machines.`,
+      actions: [{ label: "Add", run: () => setOpen({ form: "machine" }) }],
+    },
+    {
+      title: "Start the first job",
+      meta: "Say what an agent should do",
+      done: false,
+      actions: project
+        ? [
+            {
+              label: "Start",
+              run: () =>
+                newJob.set({
+                  projectId: project.id,
+                  ...(project.repository.fullName === sample.fullName && { task: sample.task }),
+                }),
+            },
+          ]
+        : [],
+    },
+  ];
   const next = steps.findIndex((s) => !s.done);
   return (
     <Column>
@@ -98,56 +160,78 @@ export function FirstRun() {
           </p>
         </div>
         <ol className="overflow-hidden rounded-xl bg-card shadow-edge">
-          {steps.map(({ title, meta, done, action, link }, i) => {
-            const look = i === next ? "solid" : "ghost";
-            const label = `${action}: ${title}`;
-            return (
-              <li
-                key={title}
-                aria-current={i === next ? "step" : undefined}
-                className="flex min-h-15 items-center gap-3.5 border-b px-4 py-2.5 last:border-0"
-              >
-                <span
-                  className={cn(
-                    "grid size-6 shrink-0 place-items-center rounded-full text-xs font-semibold tabular-nums [&>svg]:size-3.5",
-                    done
-                      ? "bg-success/12 text-success"
-                      : i === next
-                        ? "bg-ink text-ink-foreground"
-                        : "text-muted-foreground shadow-edge",
-                  )}
-                  aria-hidden
-                >
-                  {done ? <Check /> : i + 1}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <h3 className={cn("font-medium", done && "text-muted-foreground")}>
-                    {title}
-                    {done && <span className="sr-only">, done</span>}
-                  </h3>
-                  {!done && <p className="text-xs leading-4 text-muted-foreground">{meta}</p>}
-                </div>
-                {!done &&
-                  (link ? (
-                    <Link {...link} aria-label={label} className={buttonClass(look, "sm")}>
-                      {action}
-                    </Link>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant={look}
-                      aria-label={label}
-                      disabled={i !== next}
-                      onClick={() => newJob.set({})}
-                    >
-                      {action}
-                    </Button>
-                  ))}
-              </li>
-            );
-          })}
+          {steps.map((step, i) => (
+            <StepRow key={step.title} step={step} number={i + 1} next={i === next} />
+          ))}
         </ol>
       </section>
+      <Suspense>
+        {open?.form === "model" && <EditConnection connection={open.connection} onClose={close} />}
+        {open?.form === "host" && <EditHost host={open.host} onClose={close} />}
+        {open?.form === "project" && <NewProject onClose={close} onMade={close} />}
+        {open?.form === "machine" && pool && (
+          <AddNode
+            poolId={pool.id}
+            pools={fleet.data.pools}
+            nodes={fleet.data.nodes}
+            release={fleet.data.release}
+            onClose={close}
+          />
+        )}
+      </Suspense>
     </Column>
+  );
+}
+
+function StepRow({ step, number, next }: { step: Step; number: number; next: boolean }) {
+  const { title, meta, done, problem, actions } = step;
+  const mark: ReactNode = done ? <Check /> : problem ? <X /> : number;
+  return (
+    <li
+      aria-current={next ? "step" : undefined}
+      className="flex min-h-15 items-center gap-3.5 border-b px-4 py-2.5 last:border-0"
+    >
+      <span
+        className={cn(
+          "grid size-6 shrink-0 place-items-center rounded-full text-xs font-semibold tabular-nums [&>svg]:size-3.5",
+          done
+            ? "bg-success/12 text-success"
+            : problem
+              ? "bg-destructive/12 text-destructive"
+              : next
+                ? "bg-ink text-ink-foreground"
+                : "text-muted-foreground shadow-edge",
+        )}
+        aria-hidden
+      >
+        {mark}
+      </span>
+      <div className="min-w-0 flex-1">
+        <h3 className="font-medium">
+          {title}
+          {done && <span className="sr-only">, done</span>}
+        </h3>
+        <p
+          className={cn(
+            "text-xs leading-4 break-words",
+            problem ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          {problem ?? meta}
+        </p>
+      </div>
+      {!done &&
+        actions.map(({ label, run }, i) => (
+          <Button
+            key={label}
+            size="sm"
+            variant={i < actions.length - 1 ? "ghost" : next ? "primary" : "secondary"}
+            aria-label={`${label}: ${title}`}
+            onClick={run}
+          >
+            {label}
+          </Button>
+        ))}
+    </li>
   );
 }

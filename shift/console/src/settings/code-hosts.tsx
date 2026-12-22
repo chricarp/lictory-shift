@@ -1,12 +1,12 @@
 import type { hostInput } from "@lictory/shift-contracts/hosts";
 import { useQuery } from "@tanstack/react-query";
-import { Ellipsis, FolderGit2, Pencil, Plus, PlugZap, Trash2 } from "lucide-react";
+import { ArrowUpRight, Ellipsis, FolderGit2, Pencil, Plus, PlugZap, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { api, read } from "../lib/api.ts";
-import { plural } from "../lib/format.ts";
+import { api, Failure, read } from "../lib/api.ts";
 import { queries, refreshSettings } from "../lib/queries.ts";
+import { useMe } from "../lib/session.ts";
 import { useNewOnArrival } from "../shell/arrival.ts";
-import { Chip } from "../ui/bits.tsx";
+import { Chip, Time } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
 import { Field, Panel, TextArea, TextInput, Toggle } from "../ui/form.tsx";
@@ -16,10 +16,11 @@ import { CopyText, Row, Rows } from "../ui/rows.tsx";
 import { Select } from "../ui/select.tsx";
 import { Empty } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
+import { freeName } from "./model-form.ts";
 import { openForm } from "./open-form.ts";
 import { SettingsActions } from "./settings.tsx";
 
-type Host = Awaited<
+export type Host = Awaited<
   ReturnType<NonNullable<ReturnType<typeof queries.connections>["queryFn"]>>
 >[number];
 type HostInput = (typeof hostInput)["_input"];
@@ -35,14 +36,11 @@ export default function CodeHosts() {
       Connect
     </Button>
   );
-  const test = (host: Host) =>
+  const check = (host: Host) =>
     act(async () => {
-      try {
-        const { count } = await read(api.connections[":id"].test.$post({ param: { id: host.id } }));
-        toast(`${host.name} works and sees ${plural(count, "repository", "repositories")}`);
-      } finally {
-        await refreshSettings();
-      }
+      const { problem } = await read(api.connections[":id"].test.$post({ param: { id: host.id } }));
+      await refreshSettings();
+      if (!problem) toast(`${host.name} works`);
     });
   return (
     <>
@@ -65,6 +63,12 @@ export default function CodeHosts() {
                   {h.config.baseUrl.replace(/^https?:\/\//, "")}
                   {h.config.appId ? " · GitHub App" : " · Token"}
                   {h.configured && (h.webhookEnabled ? " · Webhook" : " · Polling")}
+                  {h.configured && h.checkedAt && !h.problem && (
+                    <>
+                      {" · Checked "}
+                      <Time at={h.checkedAt} />
+                    </>
+                  )}
                   {h.problem && <span className="block text-destructive">{h.problem}</span>}
                 </>
               }
@@ -77,10 +81,15 @@ export default function CodeHosts() {
                   </IconButton>
                 }
               >
+                {!h.configured && (
+                  <MenuItem icon={<ArrowUpRight aria-hidden />} onSelect={() => finishApp(h)}>
+                    Install on GitHub
+                  </MenuItem>
+                )}
                 {h.configured && (
                   <>
-                    <MenuItem icon={<PlugZap aria-hidden />} onSelect={() => test(h)}>
-                      Test
+                    <MenuItem icon={<PlugZap aria-hidden />} onSelect={() => check(h)}>
+                      Check now
                     </MenuItem>
                     <MenuItem icon={<Pencil aria-hidden />} onSelect={() => setEditing(h)}>
                       Edit
@@ -117,6 +126,13 @@ export default function CodeHosts() {
   );
 }
 
+/** An app that was made and not installed yet goes on where GitHub asks for its repositories. */
+export const finishApp = (host: Host) =>
+  act(async () => {
+    const { url } = await read(api.connections[":id"].install.$post({ param: { id: host.id } }));
+    location.assign(url);
+  });
+
 const ways = [
   { value: "create", label: "GitHub, with a new app", note: "GitHub creates the app for you" },
   { value: "app", label: "GitHub, with an existing app" },
@@ -125,12 +141,31 @@ const ways = [
 ] as const;
 type Way = (typeof ways)[number]["value"];
 const home = (way: Way) => (way === "gitlab" ? "https://gitlab.com" : "https://github.com");
+/** The page that makes a token, with what Shift needs already ticked. */
+const tokenPage = (way: Way, baseUrl: string) =>
+  way === "gitlab"
+    ? `${baseUrl}/-/user_settings/personal_access_tokens?name=Shift&scopes=api,write_repository`
+    : `${baseUrl}/settings/personal-access-tokens/new?${new URLSearchParams({
+        name: "Shift",
+        contents: "write",
+        pull_requests: "write",
+        issues: "write",
+        statuses: "write",
+        actions: "read",
+      })}`;
+/** GitHub wants a name no other app has, of 34 characters at most. */
+const appName = (organization: string) =>
+  `Shift ${organization.replace(/[^\w -]/g, "").slice(0, 22)} ${Math.random().toString(36).slice(2, 6)}`;
 
-function EditHost({ host, onClose }: { host: Host | null; onClose: () => void }) {
+/** Connects a code host. What the host refuses is saved all the same, and the form stays open on it. */
+export function EditHost({ host, onClose }: { host: Host | null; onClose: () => void }) {
+  const { me } = useMe();
+  const { data: others = [] } = useQuery(queries.connections());
+  const [made, setMade] = useState<string | null>(null);
   const [way, setWay] = useState<Way>(
     host ? (host.kind === "gitlab" ? "gitlab" : host.config.appId ? "app" : "github") : "create",
   );
-  const [name, setName] = useState(host?.name ?? "");
+  const [name, setName] = useState(() => host?.name ?? appName(me?.organization.name ?? ""));
   const [baseUrl, setBaseUrl] = useState(host?.config.baseUrl ?? home("create"));
   const [owner, setOwner] = useState("");
   const [appId, setAppId] = useState(host?.config.appId ?? "");
@@ -148,8 +183,14 @@ function EditHost({ host, onClose }: { host: Host | null; onClose: () => void })
       openForm(action, { manifest: JSON.stringify(manifest) });
       return;
     }
+    const id = host?.id ?? made;
     const json: HostInput = {
-      name,
+      name: host
+        ? name
+        : freeName(
+            way === "gitlab" ? "GitLab" : "GitHub",
+            others.filter((h) => h.id !== id).map((h) => h.name),
+          ),
       kind: way === "gitlab" ? "gitlab" : "github",
       config: {
         baseUrl,
@@ -159,18 +200,20 @@ function EditHost({ host, onClose }: { host: Host | null; onClose: () => void })
       // Left out, the stored one stays. Null returns to polling.
       ...(!webhook ? { webhookSecret: null } : webhookSecret && { webhookSecret }),
     };
-    await read(
-      host
-        ? api.connections[":id"].$put({ param: { id: host.id }, json })
-        : api.connections.$post({ json }),
+    const saved = await read(
+      id ? api.connections[":id"].$put({ param: { id }, json }) : api.connections.$post({ json }),
     );
+    setMade(saved.id);
     await refreshSettings();
+    if (saved.problem) throw new Failure("invalid", saved.problem);
     onClose();
   };
   return (
     <FormDialog
       title={host ? `Edit ${host.name}` : "Connect a code host"}
-      action={way === "create" ? "Continue on GitHub" : host ? "Save" : "Connect"}
+      action={
+        way === "create" ? "Continue on GitHub" : host ? "Save" : made ? "Try again" : "Connect"
+      }
       width="max-w-lg"
       onClose={onClose}
       run={run}
@@ -181,6 +224,7 @@ function EditHost({ host, onClose }: { host: Host | null; onClose: () => void })
             <Select
               id={id}
               value={way}
+              disabled={made !== null}
               onChange={(next) => {
                 if (baseUrl === home(way)) setBaseUrl(home(next));
                 setWay(next);
@@ -190,18 +234,19 @@ function EditHost({ host, onClose }: { host: Host | null; onClose: () => void })
           )}
         </Field>
       )}
-      <Field label="Name">
-        {(wiring) => (
-          <TextInput
-            wiring={wiring}
-            required
-            autoFocus
-            maxLength={80}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        )}
-      </Field>
+      {(host || way === "create") && (
+        <Field label={way === "create" ? "Name of the app" : "Name"}>
+          {(wiring) => (
+            <TextInput
+              wiring={wiring}
+              required
+              maxLength={way === "create" ? 34 : 80}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          )}
+        </Field>
+      )}
       <Field label="Address">
         {(wiring) => (
           <TextInput
@@ -210,7 +255,7 @@ function EditHost({ host, onClose }: { host: Host | null; onClose: () => void })
             type="url"
             spellCheck={false}
             // Another host or app is another connection.
-            readOnly={host !== null}
+            readOnly={host !== null || made !== null}
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
           />
@@ -279,7 +324,19 @@ function EditHost({ host, onClose }: { host: Host | null; onClose: () => void })
               )}
             </Field>
           ) : (
-            <Field label="Token">
+            <Field
+              label="Token"
+              hint={
+                <a
+                  href={tokenPage(way, baseUrl.replace(/\/+$/, ""))}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline underline-offset-2 hover:text-foreground"
+                >
+                  Create one on {way === "gitlab" ? "GitLab" : "GitHub"}
+                </a>
+              }
+            >
               {(wiring) => (
                 <TextInput
                   wiring={wiring}
@@ -293,39 +350,35 @@ function EditHost({ host, onClose }: { host: Host | null; onClose: () => void })
               )}
             </Field>
           )}
-          <Toggle
-            label="Webhook"
-            hint="Off: Shift asks the host every so often."
-            checked={webhook}
-            onChange={setWebhook}
-          />
-          {webhook && (
+          {host && (
+            <Toggle
+              label="Webhook"
+              hint="Off: Shift asks the host every so often."
+              checked={webhook}
+              onChange={setWebhook}
+            />
+          )}
+          {host && webhook && (
             <>
               <Field label="Webhook secret">
                 {(wiring) => (
                   <TextInput
                     wiring={wiring}
-                    required={!host?.webhookEnabled}
+                    required={!host.webhookEnabled}
                     type="password"
                     autoComplete="off"
                     minLength={16}
                     maxLength={500}
-                    placeholder={host?.webhookEnabled ? "Stored" : ""}
+                    placeholder={host.webhookEnabled ? "Stored" : ""}
                     value={webhookSecret}
                     onChange={(e) => setWebhookSecret(e.target.value)}
                   />
                 )}
               </Field>
-              {host ? (
-                <div>
-                  <p className="mb-1.5 text-xs font-medium">Webhook address</p>
-                  <CopyText text={host.webhookUrl} label="Copy webhook address" />
-                </div>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  Its address shows under Edit once connected.
-                </p>
-              )}
+              <div>
+                <p className="mb-1.5 text-xs font-medium">Webhook address</p>
+                <CopyText text={host.webhookUrl} label="Copy webhook address" />
+              </div>
             </>
           )}
         </>

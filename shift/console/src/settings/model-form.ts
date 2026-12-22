@@ -1,4 +1,5 @@
-import type { ModelEntry, ModelPrice } from "@lictory/shift-contracts/profiles";
+import { listPrice } from "@lictory/shift-contracts/prices";
+import type { ModelEntry, ModelPrice, ModelProvider } from "@lictory/shift-contracts/profiles";
 import { Failure } from "../lib/api.ts";
 
 /** A model as it is typed: prices in dollars per million tokens. */
@@ -19,6 +20,22 @@ export const draftOf = (entry: ModelEntry): ModelDraft => ({
   output: dollars(entry.price?.output),
   entry,
 });
+/** What counts while nothing is typed: the vendor's own price. A typed price counts alone. */
+export function listed(provider: ModelProvider, draft: ModelDraft) {
+  const typed = draft.input || draft.cached || draft.output;
+  const price = typed ? undefined : (listPrice(provider, draft.id) ?? undefined);
+  return {
+    input: dollars(price?.input),
+    cached: dollars(price?.cachedInput),
+    output: dollars(price?.output),
+  };
+}
+/** “Anthropic”, then “Anthropic 2”. */
+export function freeName(base: string, taken: readonly string[]): string {
+  let name = base;
+  for (let n = 2; taken.includes(name); n++) name = `${base} ${n}`;
+  return name;
+}
 export const microUsd = (text: string) => Math.round(Number(text) * 1e6);
 
 /** Nothing typed is an unknown price, never a free one. Half a price is a mistake. */

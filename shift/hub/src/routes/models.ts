@@ -1,23 +1,18 @@
-import {
-  discoverModelsInput,
-  modelConnectionInput,
-  profileInput,
-  testConnectionInput,
-} from "@lictory/shift-contracts";
+import { modelConnectionInput, profileInput } from "@lictory/shift-contracts";
 import { z } from "zod";
+import { checkConnection } from "../domain/checks.ts";
 import {
   createConnection,
   createProfile,
   discoverModels,
   listConnections,
   listProfiles,
-  previewModels,
   readConnection,
   readProfile,
   removeConnection,
+  requireConnection,
   setConnectionEnabled,
   setProfileArchived,
-  testConnection,
   updateConnection,
   updateProfile,
 } from "../domain/models.ts";
@@ -30,17 +25,16 @@ export const models = router()
   .post("/model-connections", body(modelConnectionInput), async (c) => {
     const { hub, principal } = c.var;
     const id = await createConnection(hub, principal, c.req.valid("json"));
+    await checkConnection(hub, principal, id);
     return c.json(await readConnection(hub, principal, id), 201);
   })
-  .post("/model-connections/discover", body(discoverModelsInput), async (c) =>
-    c.json({ models: await previewModels(c.var.principal, c.req.valid("json")) }),
-  )
   .get("/model-connections/:id", async (c) =>
     c.json(await readConnection(c.var.hub, c.var.principal, c.req.param("id"))),
   )
   .put("/model-connections/:id", body(modelConnectionInput), async (c) => {
     const { hub, principal } = c.var;
     await updateConnection(hub, principal, c.req.param("id"), c.req.valid("json"));
+    await checkConnection(hub, principal, c.req.param("id"));
     return c.json(await readConnection(hub, principal, c.req.param("id")));
   })
   .delete("/model-connections/:id", async (c) => {
@@ -50,11 +44,13 @@ export const models = router()
   .get("/model-connections/:id/models", async (c) =>
     c.json({ models: await discoverModels(c.var.hub, c.var.principal, c.req.param("id")) }),
   )
-  .post("/model-connections/:id/test", body(testConnectionInput), async (c) =>
-    c.json(
-      await testConnection(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json")),
-    ),
-  )
+  .post("/model-connections/:id/test", async (c) => {
+    const { hub, principal } = c.var;
+    const id = c.req.param("id");
+    await requireConnection(hub.db, principal, id, "test");
+    await checkConnection(hub, principal, id);
+    return c.json(await readConnection(hub, principal, id));
+  })
   .post(
     "/model-connections/:id/steps",
     body(z.object({ step: z.enum(["enable", "disable"]) })),
@@ -64,10 +60,25 @@ export const models = router()
       return c.json(done);
     },
   )
-  .get("/profiles", query(z.object({ archived: z.stringbool().optional() })), async (c) =>
-    c.json({
-      profiles: await listProfiles(c.var.hub, c.var.principal, c.req.valid("query").archived),
-    }),
+  .get(
+    "/profiles",
+    query(
+      z.object({
+        projectId: z.string().optional(),
+        scheduled: z.stringbool().optional(),
+        archived: z.stringbool().optional(),
+      }),
+    ),
+    async (c) =>
+      c.json({
+        profiles: await listProfiles(
+          c.var.hub,
+          c.var.principal,
+          c.req.valid("query").archived,
+          c.req.valid("query").projectId,
+          c.req.valid("query").scheduled,
+        ),
+      }),
   )
   .post("/profiles", body(profileInput), async (c) => {
     const { hub, principal } = c.var;
