@@ -35,7 +35,16 @@ function cli(args: string[], env: Record<string, string> = {}, input?: string) {
   const child = spawn(
     process.execPath,
     [fileURLToPath(new URL("./main.ts", import.meta.url)), ...args],
-    { env: { ...process.env, NO_COLOR: "1", SHIFT_URL: url, SHIFT_TOKEN: full, ...env } },
+    {
+      env: {
+        ...process.env,
+        NO_COLOR: "1",
+        SHIFT_URL: url,
+        SHIFT_PROJECT: "PAY",
+        SHIFT_TOKEN: full,
+        ...env,
+      },
+    },
   );
   let [out, err] = ["", ""];
   child.stdout.on("data", (chunk) => (out += chunk));
@@ -50,7 +59,7 @@ function cli(args: string[], env: Record<string, string> = {}, input?: string) {
 
 test("starts a job, follows it, answers it and ends with its result", async () => {
   const following = cli(
-    ["start", "Fix the rounding", "--once", "k", "--watch"],
+    ["start", "Fix the rounding", "-", "--once", "k", "--watch"],
     {},
     "Totals are off.",
   );
@@ -73,7 +82,13 @@ test("starts a job, follows it, answers it and ends with its result", async () =
   });
   expect((await cli(["jobs"])).out).toMatch(/PAY-1\s+needs answer/);
   expect((await cli(["answer", "PAY-1", "maybe"])).code).toBe(64);
-  expect(await cli(["answer", "pay-1", "yes"])).toMatchObject({ code: 0 });
+  expect((await cli(["answer", "pay-1", "yes"])).code).toBe(64);
+  const [request] = JSON.parse((await cli(["answer", "pay-1", "--json"])).out);
+  const stopped = await cli(["watch", "PAY-1", "--exit-on-request", "--json"]);
+  expect(stopped.code).toBe(3);
+  expect(stopped.err).toContain(request.id);
+  expect((await cli(["answer", "pay-1", "stale", "yes"])).code).toBe(6);
+  expect(await cli(["answer", "pay-1", request.id, "yes"])).toMatchObject({ code: 0 });
   await finished(hub, node, given.attemptId, {
     ...lease,
     outcome: "failed",
@@ -92,7 +107,7 @@ test("starts a job, follows it, answers it and ends with its result", async () =
 
 test("says what a token may not do", async () => {
   const { code, err } = await cli(["start", "x"], { SHIFT_TOKEN: await token(["jobs:read"]) });
-  expect(code).toBe(1);
+  expect(code).toBe(6);
   expect(err).not.toContain("at ");
 });
 
@@ -103,3 +118,68 @@ async function claimSoon() {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
 }
+
+test("a shell loop does not feed the next task to this one, and failed input is explicit", async () => {
+  const start = await cli(
+    ["start", "Loop", "--once", "loop", "--json"],
+    {},
+    "This is another task",
+  );
+  expect(start.code).toBe(0);
+  const job = JSON.parse(start.out);
+  expect(job.task).toBe("Loop");
+  expect((await cli(["start", "Loop", "other", "--once", "loop"])).code).toBe(6);
+  expect((await cli(["start", "Loop", "-"], {}, "x".repeat(50001))).code).toBe(64);
+  expect((await cli(["watch", job.name, "--timeout", "0.1"])).code).toBe(4);
+  expect((await cli(["cancel", job.name])).code).toBe(0);
+  const final = await cli(["watch", job.name, "--json"]);
+  expect(final.code).toBe(2);
+  const lines = final.out
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(lines.at(-1)).toMatchObject({ id: job.id, state: "canceled" });
+  expect(lines[0]).toMatchObject({ seq: 1 });
+});
+
+test("watch recovers from an unavailable hub and collects its final result", async () => {
+  const started = await cli(["start", "Proxy", "--once", "proxy", "--json"]);
+  const job = JSON.parse(started.out);
+  const given = (await claim(hub, node))!;
+  expect(given.job.id).toBe(job.id);
+  await finished(hub, node, given.attemptId, {
+    leaseToken: given.leaseToken,
+    outcome: "failed",
+    summary: null,
+    error: "Failed.",
+    pushed: null,
+    lastSeq: 0,
+    usage: null,
+  });
+  let tries = 0;
+  const proxy = serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      if (tries++ === 0) return new Response("Offline", { status: 503 });
+      return app.fetch(req);
+    },
+  });
+  await new Promise((resolve) => proxy.once("listening", resolve));
+  try {
+    const { out, code } = await cli(["watch", job.name, "--json", "--timeout", "10"], {
+      SHIFT_URL: "http://127.0.0.1:" + (proxy.address() as AddressInfo).port,
+    });
+    expect(code).toBe(1);
+    expect(JSON.parse(out.trim().split("\n").at(-1)!)).toMatchObject({
+      name: job.name,
+      state: "failed",
+    });
+    expect(tries).toBeGreaterThan(2);
+    const again = await cli(["start", "Proxy", "--once", "proxy", "--json"]);
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.out)).toMatchObject({ name: job.name, state: "queued" });
+  } finally {
+    proxy.close();
+  }
+});

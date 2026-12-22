@@ -8,7 +8,7 @@ import { hc } from "hono/client";
 /** Something the person can fix. Printed without a stack. */
 export class UserError extends Error {
   readonly exitCode: number;
-  constructor(message: string, exitCode = 1) {
+  constructor(message: string, exitCode = 6) {
     super(message);
     this.exitCode = exitCode;
   }
@@ -54,12 +54,13 @@ export async function read<T>(
 ): Promise<Exclude<T, ApiError>> {
   const response = await request.catch((error: Error) => {
     const cause = (error.cause as Error | undefined)?.message;
-    throw new UserError(`Cannot reach the server${cause ? `: ${cause}` : "."}`);
+    throw new UserError(`Cannot reach the server${cause ? `: ${cause}` : "."}`, 5);
   });
   const body = (await response.json().catch(() => null)) as T | ApiError | null;
   if (!response.ok || body === null)
     throw new UserError(
       (body as ApiError | null)?.error?.message ?? `The server answered ${response.status}.`,
+      body === null || response.status >= 500 || response.status === 429 ? 5 : 6,
     );
   return body as Exclude<T, ApiError>;
 }

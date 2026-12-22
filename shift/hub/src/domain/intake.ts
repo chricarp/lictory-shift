@@ -124,7 +124,9 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
           task,
           interactive: false,
           priority: "normal",
-          profileId: null,
+          profileId: Object.hasOwn(target.policy.intake.agents ?? {}, approval.label)
+            ? target.policy.intake.agents![approval.label]!
+            : null,
           baseBranch: null,
           requestedBy: null,
           source: { kind: "issue", key, url: issue.url, label: approval.label },

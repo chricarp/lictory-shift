@@ -1,100 +1,184 @@
 #!/usr/bin/env node
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createInterface } from "node:readline/promises";
-import { parseArgs, type ParseArgsConfig } from "node:util";
-import type { JobDetail, LiveEvent } from "@lictory/shift-contracts/api";
-import { requestedAction } from "@lictory/shift-contracts/requests";
-import { eventText, jobRow, plain, table } from "./print.ts";
-import { connect, forget, read, save, UserError, type Client } from "./session.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { parseArgs } from "node:util";
+import { jobRow, plain, table } from "./print.ts";
+import { connect, forget, read, save, UserError } from "./session.ts";
+import { batch, submit } from "./batch.ts";
+import { factory } from "./factory.ts";
+import { local, matches, remote } from "./git.ts";
+import { question, timeout, watch } from "./watch.ts";
 
 const help = `Lictory Shift
-
-  login <url>                     Sign in with a personal token
-  logout
-  start <title> [task]            Start a job. The task can come from standard input
-      -p, --project <key>  --profile <name>  --base <branch>
+  login <hub> | logout
+  projects | agents | fleet
+  batch <tasks.jsonl|tasks.md>    --budget USD --until ISO-time --watch
+  collect | watch | cancel | retry <batch>
+  export | plan | apply           -f shift.yml
+  start <title> [task|-]          Use - to read stdin (50,000 characters)
+      -p, --project <key>  --agent <name>  --base <branch>
       --priority <urgent|normal|low>  --interactive  --watch
-      --once <key>                Starts one job however often it runs
-  jobs                            -p, --project <key>  --all  --mine  --search <text>
-  show <job>
-  watch <job>                     Follow until it ends. Exit code 0 completed, 1 failed, 2 canceled
-  say <job> <message>             Steer a running job, or send a finished one back
-  answer <job> <yes|no|text>      Answer what the job asks
-  cancel | hold | resume | retry | interrupt | finish <job>
-  projects
-  fleet
+      --once <key>                Replay safely. Retry a failed job with the same input
+  jobs [--all] [--search text]    Lists accept --mine -p KEY --limit N --cursor ID
+  attention | report --since <date>
+  show | diff | checkout <job>
+  handoff <job> [message]         Push local commits and continue the job
+  watch <job>                     --timeout seconds  --exit-on-request
+  say <job> <message> [--once key]
+  answer <job> [request-id yes|no|text]
+  cancel | hold | resume | retry | interrupt | finish | publish <job>
+  --json                          Watch prints JSON lines and ends with the job
 
-  --json prints what the server answered. In CI set SHIFT_URL and SHIFT_TOKEN.`;
-
+Exit 0 success, 1 failed, 2 canceled, 3 needs answer, 4 timeout, 5 unreachable,
+6 refused, 64 usage. In CI set SHIFT_URL and SHIFT_TOKEN.`;
+const str = { type: "string" } as const;
+const flag = { type: "boolean" } as const;
 const options = {
-  project: { type: "string", short: "p" },
-  profile: { type: "string" },
-  base: { type: "string" },
-  priority: { type: "string", default: "normal" },
-  interactive: { type: "boolean" },
-  watch: { type: "boolean", short: "w" },
-  once: { type: "string" },
-  all: { type: "boolean" },
-  mine: { type: "boolean" },
-  search: { type: "string" },
-  json: { type: "boolean" },
-  help: { type: "boolean", short: "h" },
-} as const satisfies ParseArgsConfig["options"];
+  budget: str,
+  until: str,
+  file: { ...str, short: "f" },
+  project: { ...str, short: "p" },
+  agent: str,
+  profile: str,
+  base: str,
+  priority: str,
+  interactive: flag,
+  watch: { ...flag, short: "w" },
+  once: str,
+  all: flag,
+  mine: flag,
+  search: str,
+  json: flag,
+  timeout: str,
+  "exit-on-request": flag,
+  limit: str,
+  cursor: str,
+  since: str,
+  help: { ...flag, short: "h" },
+  version: flag,
+} as const;
 
-function parse() {
-  try {
-    return parseArgs({ options, allowPositionals: true });
-  } catch (error) {
-    throw new UserError((error as Error).message, 64);
+async function task(input: string) {
+  if (input !== "-") return input;
+  let text = "";
+  process.stdin.setEncoding("utf8");
+  for await (const part of process.stdin) {
+    text += part;
+    if (text.length > 50000)
+      throw new UserError("Tasks accept up to 50,000 characters. Send a shorter excerpt.", 64);
   }
+  if (!text.trim() || text.includes("\0"))
+    throw new UserError("Send nonempty text without NUL characters.", 64);
+  return text;
 }
 
-async function main(): Promise<number> {
-  const { values: flags, positionals } = parse();
-  const [command, ...args] = positionals;
-  if (!command || flags.help) {
-    console.log(help);
-    return command || flags.help ? 0 : 64;
+async function login(raw: string) {
+  const parsed = URL.parse(raw.includes("://") ? raw : "https://" + raw);
+  if (
+    !parsed ||
+    parsed.username ||
+    parsed.password ||
+    !(
+      parsed.protocol === "https:" ||
+      (parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname))
+    )
+  )
+    throw new UserError("Use the HTTPS address of your hub.", 64);
+  const url = parsed.origin;
+  const token = "shift_" + randomBytes(32).toString("base64url");
+  const code = createHash("sha256").update(token).digest("hex");
+  console.error(`Open ${url}/cli/login and enter this code:\n${code}`);
+  for (let i = 0; i < 100; i++) {
+    const res = await fetch(url + "/api/v1/projects", {
+      headers: { authorization: "Bearer " + token },
+      signal: AbortSignal.timeout(10000),
+      redirect: "error",
+    }).catch(() => {
+      throw new UserError("Cannot reach the hub. Check its address and try again.", 5);
+    });
+    await res.body?.cancel();
+    if (res.ok) return save({ url, token });
+    if (res.status !== 401)
+      throw new UserError(`The hub answered ${res.status}. Check the address and try again.`);
+    await delay(3000);
   }
-  const need = (value: string | undefined, what: string) => {
-    if (!value) throw new UserError(`Say which ${what}: lictory-shift ${command} <${what}>`, 64);
-    return value;
+  throw new UserError("Login timed out. Run login again.", 4);
+}
+async function main() {
+  const {
+    values: f,
+    positionals: [cmd, ...args],
+  } = parseArgs({ options, allowPositionals: true });
+  const need = (v: string | undefined, name: string) => {
+    if (!v) throw new UserError(`Supply ${name}. See lictory-shift --help.`, 64);
+    return v;
   };
   const show = (body: unknown, text: string) =>
-    console.log(flags.json ? JSON.stringify(body, null, 2) : text);
-
-  if (command === "login") {
-    const url = new URL(need(args[0], "url")).origin;
-    const token = await secret(`Token from ${url}/settings/tokens: `);
-    await read(connect({ url, token }).api.projects.$get({ query: {} }));
-    console.log(`Signed in. Saved to ${save({ url, token })}.`);
+    console.log(f.json ? JSON.stringify(body) : plain(text));
+  if (f.version) {
+    const version = createHash("sha256")
+      .update(readFileSync(process.argv[1]!))
+      .digest("hex")
+      .slice(0, 12);
+    show({ version }, "lictory-shift " + version);
     return 0;
   }
-  if (command === "logout") {
+  if (!cmd || f.help) {
+    console.log(help);
+    return f.help ? 0 : 64;
+  }
+  if (cmd === "login") {
+    const file = await login(need(args[0], "hub URL"));
+    show({ file }, "Signed in. Saved to " + file);
+    return 0;
+  }
+  if (cmd === "logout") {
     forget();
+    show({ ok: true }, "Signed out.");
     return 0;
   }
-
-  const client = connect();
-  const { api } = client;
+  timeout(f);
+  const client = connect(),
+    { api } = client;
   const projects = async () => (await read(api.projects.$get({ query: {} }))).projects;
-  const projectId = async (key: string) => {
-    const found = (await projects()).find((p) => p.key === key.toUpperCase() || p.id === key);
-    if (!found) throw new UserError(`There is no project ${key}. See: lictory-shift projects`);
-    return found.id;
+  const project = async (key = f.project ?? process.env.SHIFT_PROJECT) => {
+    const list = await projects();
+    const origin = remote();
+    const choices = key
+      ? list.filter((p) => p.key === key.toUpperCase() || p.id === key)
+      : origin
+        ? list.filter((p) => matches(p.repository.cloneUrl, origin))
+        : list;
+    if (choices.length !== 1)
+      throw new UserError("Choose a project with --project KEY. See lictory-shift projects.", 64);
+    return choices[0]!;
   };
-  /** A job by its name (PAY-12) or id. */
-  const findJob = async (name: string | undefined): Promise<JobDetail> => {
-    const wanted = need(name, "job");
-    if (!/^[a-z][a-z0-9]{1,9}-\d+$/i.test(wanted))
-      return read(api.jobs[":id"].$get({ param: { id: wanted } }));
-    const { jobs } = await read(api.jobs.$get({ query: { search: wanted, limit: "100" } }));
-    const found = jobs.find((j) => j.name === wanted.toUpperCase());
-    if (!found) throw new UserError(`There is no job ${wanted}, or you cannot see it.`);
-    return read(api.jobs[":id"].$get({ param: { id: found.id } }));
+  const agents = async (projectId: string) =>
+    (await read(api.profiles.$get({ query: { projectId } }))).profiles;
+  const find = () => read(api.jobs[":id"].$get({ param: { id: need(args[0], "job") } }));
+  const once =
+    f.once === undefined
+      ? undefined
+      : { headers: { ...client.headers, "idempotency-key": need(f.once, "key") } };
+  const filters = async () => ({
+    ...(f.project && { projectId: (await project()).id }),
+    ...(f.mine && { mine: "true" }),
+  });
+  const more = (next: string | null) => {
+    if (next && !f.json) console.error("More results. Continue with --cursor " + next);
   };
-
-  switch (command) {
+  const cost = (n: number | null) => (n === null ? "unpriced" : "$" + (n / 1e6).toFixed(4));
+  if (args[0]?.startsWith("batch") && ["collect", "watch", "cancel", "retry"].includes(cmd))
+    return batch(client, args[0], cmd, f);
+  switch (cmd) {
+    case "batch":
+      return submit(client, (await project()).id, need(args[0], "task file"), f);
+    case "export":
+    case "plan":
+    case "apply":
+      await factory(client, cmd, f.file ?? "shift.yml", f.json);
+      break;
     case "projects": {
       const list = await projects();
       show(
@@ -104,230 +188,255 @@ async function main(): Promise<number> {
           ...list.map((p) => [p.key, p.name, p.repository.fullName]),
         ]),
       );
-      return 0;
+      break;
+    }
+    case "agents": {
+      const list = await agents((await project()).id);
+      show(
+        list,
+        table([
+          ["AGENT", "MODEL", "AVAILABILITY"],
+          ...list.map((p) => [p.name, p.model ?? p.harness, p.problem ?? p.wait?.text ?? "ready"]),
+        ]),
+      );
+      break;
     }
     case "fleet": {
       const fleet = await read(api.fleet.$get());
-      const rows = fleet.nodes.map((n) => [
-        n.name,
-        n.online ? n.state : "offline",
-        `${n.running}/${n.machine.slots}`,
-        n.machine.harnesses.map((h) => h.id).join(" "),
-      ]);
-      show(fleet, table([["NODE", "STATE", "JOBS", "AGENTS"], ...rows]));
-      return 0;
+      show(
+        fleet,
+        table([
+          ["MACHINE", "STATE", "JOBS", "AGENTS"],
+          ...fleet.nodes.map((n) => [
+            n.name,
+            n.online ? n.state : "offline",
+            n.running + "/" + n.machine.slots,
+            n.machine.harnesses.map((h) => h.id).join(" "),
+          ]),
+        ]),
+      );
+      break;
     }
-    case "jobs": {
-      const states = flags.all ? {} : { states: "queued,held,assigned,running,waiting" };
-      const found = await read(
-        api.jobs.$get({
+    case "report": {
+      const from = new Date(need(f.since, "--since date"));
+      if (!Number.isFinite(+from)) throw new UserError("Use an ISO date for --since.", 64);
+      const r = await read(
+        api.summary.$get({ query: { ...(await filters()), since: from.toISOString() } }),
+      );
+      show(
+        r,
+        `Since ${r.since}  ${r.finished} finished  ${r.merged} merged  ${r.waiting} waiting  ${Object.values(r.failed).reduce((a, b) => a + b, 0)} failed  ${cost(r.costMicroUsd)}  ${r.unpriced} unpriced`,
+      );
+      break;
+    }
+    case "attention": {
+      const r = await read(
+        api.attention.$get({
           query: {
-            ...states,
-            ...(flags.project && { projectId: await projectId(flags.project) }),
-            ...(flags.mine && { mine: "true" }),
-            ...(flags.search && { search: flags.search }),
+            ...(await filters()),
+            ...(f.limit && { limit: f.limit }),
+            ...(f.cursor && { cursor: f.cursor }),
           },
         }),
       );
       show(
-        found,
-        found.jobs.length
-          ? table([["JOB", "STATE", "PR", "TITLE", ""], ...found.jobs.map(jobRow)])
-          : "Nothing is running.",
+        r,
+        table([
+          ["JOB", "ACTION", "REASON"],
+          ...r.items.map((i) => [
+            i.job.name,
+            i.action,
+            i.request ? question(i.request) : (i.reason ?? i.job.title),
+          ]),
+        ]),
       );
-      return 0;
+      more(r.next);
+      break;
+    }
+    case "jobs": {
+      const r = await read(
+        api.jobs.$get({
+          query: {
+            ...(await filters()),
+            ...(!f.all && !f.search && { states: "queued,held,assigned,running,waiting,failed" }),
+            ...(f.limit && { limit: f.limit }),
+            ...(f.cursor && { before: f.cursor }),
+            ...(f.search && { search: f.search }),
+          },
+        }),
+      );
+      show(
+        r,
+        r.jobs.length
+          ? table([["JOB", "STATE", "PR", "TITLE", ""], ...r.jobs.map(jobRow)])
+          : "No matching jobs.",
+      );
+      more(r.next);
+      break;
     }
     case "start": {
-      const title = need(args[0], "title");
-      const task =
-        args[1] ?? (process.stdin.isTTY ? title : readFileSync(0, "utf8").trim() || title);
-      const key = flags.project ?? process.env.SHIFT_PROJECT;
-      const list = await projects();
-      const target = key ? await projectId(key) : list.length === 1 ? list[0]!.id : null;
-      if (!target) throw new UserError("Say which project: --project <key>", 64);
-      const job = await read(
+      if (args.length > 2) throw new UserError("Quote the task or use - to read stdin.", 64);
+      const title = need(args[0], "title"),
+        text = await task(args[1] ?? title);
+      const p = await project();
+      const agent = f.agent ?? f.profile;
+      const profileId = agent
+        ? need(
+            (await agents(p.id)).find(
+              (a) => a.id === agent || a.name.toLowerCase() === agent.toLowerCase(),
+            )?.id,
+            "a listed agent",
+          )
+        : null;
+      let job = await read(
         api.jobs.$post(
           {
             json: {
-              projectId: target,
+              projectId: p.id,
               title,
-              task,
-              baseBranch: flags.base ?? null,
-              interactive: flags.interactive ?? false,
-              priority: flags.priority as "normal",
-              profileId: flags.profile ? await profileId(client, flags.profile) : null,
+              task: text,
+              profileId,
+              baseBranch: f.base ?? null,
+              interactive: !!f.interactive,
+              priority: (f.priority ?? "normal") as "normal",
             },
           },
-          flags.once
-            ? { headers: { ...client.headers, "idempotency-key": flags.once } }
-            : undefined,
+          once,
         ),
       );
-      show(job, `${job.name}  ${client.url}/jobs/${job.id}`);
-      return flags.watch ? watch(client, job) : 0;
+      if (f.once && job.state === "failed" && job.steps.includes("retry")) {
+        const param = { id: job.id };
+        await read(api.jobs[":id"].retry.$post({ param, json: {} }));
+        job = await read(api.jobs[":id"].$get({ param }));
+      }
+      if (!f.watch || !f.json) show(job, `${job.name}  ${client.url}/jobs/${job.id}`);
+      if (f.watch) return watch(client, job.id, f);
+      break;
     }
     case "show": {
-      const job = await findJob(args[0]);
-      const change = job.change.url
-        ? `\n${job.change.url} (${job.change.state}, checks ${job.change.checks})`
-        : "";
-      const blockers = job.change.blockers.map((b) => `\n  ${b}`).join("");
+      const job = await find();
       show(
         job,
-        plain(
-          `${job.name}  ${job.title}\n${job.state}${job.reason ? `: ${job.reason}` : ""}${change}${blockers}${job.error ? `\n\n${job.error}` : ""}${job.summary ? `\n\n${job.summary}` : ""}`,
-        ),
+        [
+          job.name + "  " + job.title,
+          job.state,
+          job.reason,
+          job.change.branch,
+          job.change.url,
+          cost(job.usage.costMicroUsd),
+          ...job.change.blockers,
+          job.error,
+          job.summary,
+        ]
+          .filter(Boolean)
+          .join("\n"),
       );
-      return 0;
+      break;
+    }
+    case "diff": {
+      const diff = await read(api.jobs[":id"].diff.$get({ param: { id: (await find()).id } }));
+      show(
+        diff,
+        [
+          ...diff.files.map((file) => file.patch ?? file.path + " (patch unavailable)"),
+          diff.truncated ? "Incomplete diff. Download the patch or check out the branch." : "",
+        ].join("\n"),
+      );
+      break;
     }
     case "watch":
-      return watch(client, await findJob(args[0]));
+      return watch(client, need(args[0], "job"), f);
+    case "checkout":
+    case "handoff":
     case "say": {
-      const job = await findJob(args[0]);
-      const text = need(args.slice(1).join(" "), "message");
-      const to = job.steps.includes("followUp")
-        ? api.jobs[":id"]["follow-ups"]
-        : api.jobs[":id"].messages;
-      await read(to.$post({ param: { id: job.id }, json: { text } }));
-      return 0;
+      const job = await find();
+      const param = { id: job.id };
+      let text = args.slice(1).join(" ");
+      if (cmd !== "say") {
+        const value = local(
+          job,
+          (await project(job.projectId)).repository.cloneUrl,
+          cmd === "handoff",
+        );
+        if (cmd === "checkout") {
+          show({ branch: value }, value);
+          break;
+        }
+        text = "Continue from my commits through " + value + ". " + text;
+        try {
+          await read(api.jobs[":id"]["follow-ups"].$post({ param, json: { text } }, once));
+        } catch (error) {
+          throw new UserError(
+            `Pushed ${value}. Could not confirm continuation. Check ${job.name} before retrying. ${(error as Error).message}`,
+          );
+        }
+      } else {
+        const to = job.steps.includes("followUp")
+          ? api.jobs[":id"]["follow-ups"]
+          : api.jobs[":id"].messages;
+        await read(to.$post({ param, json: { text: need(text, "message") } }, once));
+      }
+      show({ ok: true, id: job.id }, job.name);
+      break;
     }
     case "answer": {
-      const job = await findJob(args[0]);
+      const job = await find();
       const { requests } = await read(
         api.requests.$get({ query: { jobId: job.id, open: "true" } }),
       );
-      const request = requests[0];
-      if (!request) throw new UserError(`${job.name} asks nothing.`);
-      const text = args.slice(1).join(" ");
-      if (!text) {
-        const parts = [request.title, request.detail, requestedAction(request.action)];
-        console.log(
-          plain(
-            [
-              ...parts.filter((part, i) => part && parts.indexOf(part) === i),
-              ...request.options.map((o) => `  ${o.label}`),
-            ].join("\n"),
-          ),
-        );
-        return 0;
+      if (args.length === 1) {
+        show(requests, requests.map(question).join("\n") || "No open requests.");
+        break;
       }
-      if (request.kind === "permission" && !/^(yes|no)$/i.test(text))
+      const text = need(args.slice(2).join(" "), "request ID and answer");
+      const r = requests.find((q) => q.id === args[1]);
+      if (!r)
+        throw new UserError("That request is no longer open. Run answer with only the job name.");
+      if (r.kind === "permission" && !/^(yes|no)$/i.test(text))
         throw new UserError("Answer yes or no.", 64);
-      const option = request.options.find(
+      const option = r.options.find(
         (o) => o.label.toLowerCase() === text.toLowerCase() || o.id === text,
       );
       const decision =
-        request.kind === "question" ? "answer" : text.toLowerCase() === "yes" ? "approve" : "deny";
-      await read(
-        api.requests[":id"].answer.$post({
-          param: { id: request.id },
-          json: {
-            decision,
-            optionId: option?.id ?? null,
-            text: request.kind === "question" && !option ? text : null,
-          },
-        }),
+        r.kind === "question" ? "answer" : text.toLowerCase() === "yes" ? "approve" : "deny";
+      show(
+        await read(
+          api.requests[":id"].answer.$post({
+            param: { id: r.id },
+            json: {
+              decision,
+              optionId: option?.id ?? null,
+              text: r.kind === "question" && !option ? text : null,
+            },
+          }),
+        ),
+        job.name,
       );
-      return 0;
+      break;
     }
     case "cancel":
     case "hold":
     case "resume":
     case "retry":
     case "interrupt":
-    case "finish": {
-      const job = await findJob(args[0]);
-      await read(api.jobs[":id"].steps.$post({ param: { id: job.id }, json: { step: command } }));
-      return 0;
+    case "finish":
+    case "publish": {
+      const job = await find();
+      show(
+        await read(api.jobs[":id"].steps.$post({ param: { id: job.id }, json: { step: cmd } })),
+        job.name,
+      );
+      break;
     }
     default:
-      throw new UserError(`There is no command ${command}. See: lictory-shift --help`, 64);
+      throw new UserError(`Unknown command ${cmd}. See lictory-shift --help.`, 64);
   }
+  return 0;
 }
-
-async function profileId(client: Client, name: string): Promise<string> {
-  const response = await fetch(`${client.url}/api/v1/profiles`, { headers: client.headers });
-  const { profiles } = await read<{ profiles: { id: string; name: string }[] }>(
-    Promise.resolve(response),
-  );
-  const found = profiles.find((p) => p.name.toLowerCase() === name.toLowerCase() || p.id === name);
-  if (!found) throw new UserError(`There is no profile ${name}.`);
-  return found.id;
-}
-
-/** Reads a secret without showing it. Piped input works too. */
-async function secret(prompt: string): Promise<string> {
-  if (!process.stdin.isTTY) return readFileSync(0, "utf8").trim();
-  process.stdout.write(prompt);
-  const lines = createInterface({ input: process.stdin, output: undefined, terminal: true });
-  const value = await lines.question("");
-  lines.close();
-  process.stdout.write("\n");
-  return value.trim();
-}
-
-const exits: Record<string, number> = { completed: 0, failed: 1, canceled: 2 };
-/** Prints the log until the job ends. Notices say when to look; the log itself is read by sequence, so a lost connection loses nothing. */
-async function watch({ api, url, headers }: Client, from: JobDetail): Promise<number> {
-  const param = { id: from.id };
-  let after = 0;
-  let wake = () => {};
-  const stop = new AbortController();
-  const listen = (async () => {
-    while (!stop.signal.aborted) {
-      const response = await fetch(`${url}/api/v1/live?log=${encodeURIComponent(from.id)}`, {
-        headers,
-        signal: stop.signal,
-      });
-      let rest = "";
-      for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
-        const parts = (rest + chunk).split("\n\n");
-        rest = parts.pop()!;
-        for (const part of parts) {
-          const data = part.match(/^data: (.+)$/m)?.[1];
-          if (!part.includes("event: change") || !data) continue;
-          const batch = JSON.parse(data) as LiveEvent | LiveEvent[];
-          if ((Array.isArray(batch) ? batch : [batch]).some((e) => e.id === from.id)) wake();
-        }
-      }
-    }
-  })().catch(() => {});
-  try {
-    for (;;) {
-      // Listening starts before the look, and a poll covers a stream that is down.
-      const woken = new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 5000);
-        wake = () => (clearTimeout(timer), resolve());
-      });
-      const job = await read(api.jobs[":id"].$get({ param }));
-      for (;;) {
-        const { events } = await read(
-          api.jobs[":id"].events.$get({ param, query: { after: String(after), limit: "500" } }),
-        );
-        for (const event of events) {
-          const text = eventText(event);
-          if (text !== null) console.log(text);
-          after = event.seq;
-        }
-        if (events.length < 500) break;
-      }
-      const exit = exits[job.state];
-      if (exit !== undefined) {
-        if (job.error) console.error(plain(job.error));
-        return exit;
-      }
-      await woken;
-    }
-  } finally {
-    stop.abort();
-    await listen;
-  }
-}
-
 try {
   process.exitCode = await main();
 } catch (error) {
-  if (!(error instanceof UserError)) throw error;
-  console.error(plain(error.message));
-  process.exitCode = error.exitCode;
+  const message = plain((error as Error).message);
+  console.error(process.argv.includes("--json") ? JSON.stringify({ error: message }) : message);
+  process.exitCode = error instanceof UserError ? error.exitCode : 64;
 }

@@ -293,6 +293,7 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
       (s) =>
         ((j.authority === "shift" && j.groupChoice !== "dropped") ||
           !["followUp", "retry"].includes(s)) &&
+        (!["resume", "retry"].includes(s) || !j.afterJobId) &&
         (s !== "publish" || publishable) &&
         (s !== "followUp" || !["merged", "merging"].includes(found.row.change.state)),
     );
@@ -318,6 +319,7 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
       ),
     },
     task: j.task,
+    detailsRemovedAt: iso(j.detailsRemovedAt),
     baseBranch: j.baseBranch,
     peers: j.groupId ? await readPeers(hub, principal.organizationId, j.groupId) : [],
     summary: j.summary,

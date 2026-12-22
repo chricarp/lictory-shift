@@ -58,7 +58,12 @@ test("one task goes to three agents, and starting it again starts nothing more",
   const again = await startJob(
     hub,
     org.owner,
-    { projectId: org.project.id, title: "Pay", task: "Do it.", alsoProfileIds: [org.profileId] },
+    {
+      projectId: org.project.id,
+      title: "Pay",
+      task: "Do it.",
+      alsoProfileIds: [org.profileId, org.profileId],
+    },
     "once",
   );
   expect(again).toMatchObject({ created: false, job: { id: first.id } });

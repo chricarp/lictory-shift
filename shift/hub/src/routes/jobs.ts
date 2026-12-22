@@ -1,5 +1,7 @@
 import { changeStates, jobStates } from "@lictory/shift-contracts";
 import { answerInput, messageInput, retryInput, startJobInput } from "@lictory/shift-contracts/api";
+import { batchInput } from "@lictory/shift-contracts/automation";
+import { startBatch, collectBatch } from "../domain/batches.ts";
 import { z } from "zod";
 import {
   answerRequest,
@@ -56,6 +58,12 @@ const steps = {
 
 const scope = listQuery.pick({ projectId: true, mine: true });
 export const jobs = router()
+  .post("/batches", body(batchInput), async (c) =>
+    c.json(await startBatch(c.var.hub, c.var.principal, c.req.valid("json")), 201),
+  )
+  .get("/batches/:id", async (c) =>
+    c.json(await collectBatch(c.var.hub, c.var.principal, c.req.param("id"))),
+  )
   .get(
     "/attention",
     query(scope.extend({ cursor: z.string().optional(), limit: listQuery.shape.limit })),
@@ -81,7 +89,7 @@ export const jobs = router()
       c.var.hub,
       c.var.principal,
       c.req.valid("json"),
-      c.req.header("idempotency-key")?.slice(0, 200),
+      c.req.header("idempotency-key"),
     );
     return c.json(await readJob(c.var.hub, c.var.principal, job.id), created ? 201 : 200);
   })
@@ -109,11 +117,23 @@ export const jobs = router()
     });
   })
   .post("/jobs/:id/messages", body(messageInput), async (c) => {
-    await messageJob(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json").text);
+    await messageJob(
+      c.var.hub,
+      c.var.principal,
+      c.req.param("id"),
+      c.req.valid("json").text,
+      c.req.header("idempotency-key"),
+    );
     return c.json(done);
   })
   .post("/jobs/:id/follow-ups", body(messageInput), async (c) => {
-    await followUpJob(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json").text);
+    await followUpJob(
+      c.var.hub,
+      c.var.principal,
+      c.req.param("id"),
+      c.req.valid("json").text,
+      c.req.header("idempotency-key"),
+    );
     return c.json(done);
   })
   .post(

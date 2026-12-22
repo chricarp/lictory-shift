@@ -1,5 +1,6 @@
 import { modelConnectionInput, profileInput } from "@lictory/shift-contracts";
 import { z } from "zod";
+import { requireCan } from "../domain/access.ts";
 import { checkConnection } from "../domain/checks.ts";
 import {
   createConnection,
@@ -19,9 +20,10 @@ import {
 import { body, done, query, router } from "./kit.ts";
 
 export const models = router()
-  .get("/model-connections", async (c) =>
-    c.json({ connections: await listConnections(c.var.hub, c.var.principal) }),
-  )
+  .get("/model-connections", async (c) => {
+    if (c.var.principal.token) requireCan(c.var.principal, "manageConnections");
+    return c.json({ connections: await listConnections(c.var.hub, c.var.principal) });
+  })
   .post("/model-connections", body(modelConnectionInput), async (c) => {
     const { hub, principal } = c.var;
     const id = await createConnection(hub, principal, c.req.valid("json"));

@@ -133,7 +133,9 @@ describe("connections", () => {
         expect((await api("POST", "/model-connections", { ...company, name: "More" })).status).toBe(
           403,
         );
-      expect((await api("GET", "/model-connections")).body).toEqual({ connections: [] });
+      const listed = await api("GET", "/model-connections");
+      if (person.token) expect(listed.status).toBe(403);
+      else expect(listed.body).toEqual({ connections: [] });
       const path = `/model-connections/${body.id}`;
       for (const [method, at, data] of [
         ["GET", path],
@@ -290,7 +292,7 @@ describe("a person's own connection", () => {
     );
     const { connectionId } = await addOwn();
     const api = apiOf(hub, await token(member));
-    expect((await api("GET", "/model-connections")).body).toEqual({ connections: [] });
+    expect((await api("GET", "/model-connections")).status).toBe(403);
     expect((await api("DELETE", `/model-connections/${connectionId}`)).status).toBe(404);
   });
   test("runs what its owner starts, and nobody else's work", async () => {

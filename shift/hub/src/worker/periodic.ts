@@ -1,12 +1,14 @@
 import { deliverAudit } from "../auth/audit.ts";
 import { checkConnections } from "../domain/checks.ts";
 import { cleanUp, expireDetails } from "../domain/retention.ts";
+import { advanceBatches } from "../domain/batches.ts";
 import { runSchedules } from "../domain/schedules.ts";
 import { collectCheckpoints, pollHosts } from "../hosts/effects.ts";
 import type { Hub } from "../domain/core.ts";
 
 /** Work done by the clock: schedules, reconciling with code hosts, cleaning up. Each takes its own rows and may run on several workers. */
 export const periodic: { name: string; everyMs: number; run: (hub: Hub) => Promise<unknown> }[] = [
+  { name: "batches", everyMs: 5000, run: advanceBatches },
   { name: "schedules", everyMs: 15000, run: runSchedules },
   { name: "hosts", everyMs: 120000, run: pollHosts },
   { name: "connections", everyMs: 60000, run: checkConnections },

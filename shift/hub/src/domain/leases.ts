@@ -30,6 +30,7 @@ import type { z } from "zod";
 import { user } from "../db/auth-schema.ts";
 import {
   attempt,
+  batch,
   gatewayKey,
   job,
   jobInput,
@@ -44,7 +45,7 @@ import {
 import { actor, loadPerson, requireProject } from "./access.ts";
 import { closeBreaker, hostKey, servicesUp, takeProbe } from "./breaker.ts";
 import { eligibility, executing } from "./eligibility.ts";
-import { budgetCheck } from "./budgets.ts";
+import { budgetCheck, priceProblem } from "./budgets.ts";
 import { recordPushed } from "./changes.ts";
 import {
   hash,
@@ -198,7 +199,8 @@ export async function heartbeat(
 
 /** Its last attempt is over. One that was stopped may still be saving its work. */
 const settled = sql`not exists (select 1 from attempt a where a.organization_id = ${job.organizationId}
-  and a.job_id = ${job.id} and a.state in ('assigned','running','waiting'))`;
+  and a.job_id = ${job.id} and a.state in ('assigned','running','waiting'))
+ and (${job.batchId} is null or not exists(select 1 from batch b where b.organization_id=${job.organizationId} and b.id=${job.batchId} and b.end_at<=now()))`;
 /** Among equals, work that has begun goes on before new work begins. */
 const begun = sql`${job.generation} = 0`;
 
@@ -329,6 +331,18 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
           own(modelConnection, profile.organizationId, profile.connectionId),
         )
         .where(own(profile, w.organizationId, row.profileId));
+      // An agent or its connection may have changed since the batch was submitted.
+      if (row.batchId) {
+        const [limits] = await tx
+          .select()
+          .from(batch)
+          .where(own(batch, w.organizationId, row.batchId));
+        const unknown = limits?.limitMicroUsd && priceProblem(chosen!);
+        if (unknown) {
+          await moveJob(w, row, "hold", "held", { reason: unknown }, system);
+          continue;
+        }
+      }
       const problem = await requesterProblem(tx, row, target.visibility);
       if (problem) {
         await moveJob(w, row, "hold", "held", { reason: problem }, system);

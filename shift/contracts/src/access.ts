@@ -77,5 +77,11 @@ export const nodeReachOf = (role: OrganizationRole): NodeReach =>
       : "none";
 
 /** An API token acts as its owner narrowed by its scopes, or as a service account with only them. */
-export const tokenScopes = ["jobs:read", "jobs:write", "fleet:read", "audit:read"] as const;
+export const tokenScopes = [
+  "jobs:read",
+  "jobs:write",
+  "fleet:read",
+  "audit:read",
+  "config:write",
+] as const;
 export type TokenScope = (typeof tokenScopes)[number];

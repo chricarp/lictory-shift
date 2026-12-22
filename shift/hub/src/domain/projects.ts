@@ -47,9 +47,11 @@ async function checkReferences(
 ): Promise<void> {
   const { modelConnections } = input.policy;
   await requireShared(w.tx, w.organizationId, modelConnections, before?.policy.modelConnections);
-  const profiles = [input.defaultProfileId, input.policy.reviewProfileId].filter(
-    (id) => id !== null,
-  );
+  const profiles = [
+    input.defaultProfileId,
+    input.policy.reviewProfileId,
+    ...Object.values(input.policy.intake.agents ?? {}),
+  ].filter((id) => id !== null);
   for (const id of profiles) {
     const [row] = await w.tx
       .select({ id: profile.id })
@@ -100,7 +102,8 @@ export function createProject(
   return write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
     requireCan(now, "createProject");
-    if (input.repository.connectionId) requireCan(now, "manageConnections");
+    if (input.repository.connectionId && !now.token?.scopes.includes("config:write"))
+      requireCan(now, "manageConnections");
     await checkReferences(w, input);
     const by = actor(now);
     const id = newId("prj");
@@ -157,7 +160,8 @@ export function updateProject(
       row.cloneUrl !== input.repository.cloneUrl
     ) {
       if (row.connectionId || input.repository.connectionId) {
-        requireCan(await refresh(w.tx, principal), "manageConnections");
+        if (!principal.token?.scopes.includes("config:write"))
+          requireCan(await refresh(w.tx, principal), "manageConnections");
         const [used] = await w.tx
           .select({ id: job.id })
           .from(job)

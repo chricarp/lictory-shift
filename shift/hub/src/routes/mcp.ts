@@ -1,3 +1,4 @@
+import { fieldProblem } from "@lictory/shift-contracts/automation";
 import { startJobInput } from "@lictory/shift-contracts/api";
 import { z } from "zod";
 import { auditOnce } from "../auth/audit.ts";
@@ -6,7 +7,9 @@ import type { Principal } from "../domain/access.ts";
 import { ShiftError, type Hub } from "../domain/core.ts";
 import { cancelJob, followUpJob, messageJob, startJob } from "../domain/jobs.ts";
 import { listProjects } from "../domain/projects.ts";
-import { listJobs, readJob, readJobEvents, runningStates } from "../domain/views.ts";
+import { listProfiles } from "../domain/models.ts";
+import { readDiff } from "../domain/work.ts";
+import { listRequests, listJobs, readJob, readJobEvents, runningStates } from "../domain/views.ts";
 import { router } from "./kit.ts";
 
 // Lets any agent hand work to the factory: the Model Context Protocol over plain HTTP requests,
@@ -24,8 +27,16 @@ const tool = <S extends z.ZodObject>(
   input: S,
   readOnly: boolean,
   run: (hub: Hub, by: Principal, input: z.output<S>) => Promise<unknown>,
-): Tool => ({ description, input, readOnly, run });
-const jobId = z.object({ jobId: z.string() });
+): Tool => ({ description, input: input.strict(), readOnly, run });
+const jobId = z.object({ jobId: z.string().describe("Job name (PAY-12) or id") });
+const once = z.string().min(1).max(200).optional();
+async function projectId(hub: Hub, by: Principal, key: string) {
+  const found = (await listProjects(hub, by)).find(
+    (p) => p.id === key || p.key === key.toUpperCase(),
+  );
+  if (!found) throw new ShiftError("not_found", "Choose a project from list_projects.");
+  return found.id;
+}
 
 const tools: Record<string, Tool> = {
   list_projects: tool("The projects you can start jobs in.", z.object({}), true, async (hub, by) =>
@@ -37,8 +48,30 @@ const tools: Record<string, Tool> = {
       canStart: capabilities.includes("startJob"),
     })),
   ),
+  list_agents: tool(
+    "Agents and availability for a project key or id.",
+    z.object({ projectId: z.string() }),
+    true,
+    async (hub, by, input) =>
+      (await listProfiles(hub, by, false, await projectId(hub, by, input.projectId))).map(
+        ({ id, name, harness, model, problem, wait }) => ({
+          id,
+          name,
+          harness,
+          model,
+          problem,
+          wait,
+        }),
+      ),
+  ),
+  diff_job: tool(
+    "The job's diff, including its latest checkpoint.",
+    jobId,
+    true,
+    async (hub, by, input) => readDiff(hub, by, (await readJob(hub, by, input.jobId)).id),
+  ),
   start_job: tool(
-    "Start a coding agent on a repository. It works in its own checkout and delivers one pull request. Returns at once; follow it with read_job. Repeat a call that failed with the same idempotencyKey.",
+    "Start a job by project key or id and optional agent name or id (profileId). Follow with read_job. Reuse idempotencyKey after a lost response.",
     startJobInput
       .pick({
         projectId: true,
@@ -48,36 +81,60 @@ const tools: Record<string, Tool> = {
         baseBranch: true,
         priority: true,
       })
-      .extend({ idempotencyKey: z.string().min(1).max(200).optional() }),
+      .extend({ idempotencyKey: once }),
     false,
-    async (hub, by, { idempotencyKey, ...input }) =>
-      brief(await readJob(hub, by, (await startJob(hub, by, input, idempotencyKey)).job.id)),
+    async (hub, by, { idempotencyKey, ...input }) => {
+      input.projectId = await projectId(hub, by, input.projectId);
+      if (input.profileId) {
+        const agents = await listProfiles(hub, by, false, input.projectId);
+        const agent = agents.find((a) => a.id === input.profileId || a.name === input.profileId);
+        if (!agent) throw new ShiftError("not_found", "Choose an agent from list_agents.");
+        input.profileId = agent.id;
+      }
+      return brief(await readJob(hub, by, (await startJob(hub, by, input, idempotencyKey)).job.id));
+    },
   ),
   list_jobs: tool(
     "Jobs, newest first.",
-    z.object({ projectId: z.string().optional(), running: z.boolean().default(true) }),
+    z.object({
+      projectId: z.string().optional(),
+      running: z.boolean().default(true),
+      cursor: z.string().optional(),
+      search: z.string().max(200).optional(),
+    }),
     true,
-    async (hub, by, { projectId, running }) =>
-      (
-        await listJobs(hub, by, {
-          ...(projectId && { projectId }),
-          ...(running && { states: runningStates }),
-          limit: 50,
-        })
-      ).jobs.map(({ id, name, title, state, reason }) => ({ id, name, title, state, reason })),
+    async (hub, by, { projectId: key, running, cursor, search }) => {
+      const { jobs, next } = await listJobs(hub, by, {
+        ...(key && { projectId: await projectId(hub, by, key) }),
+        ...(running && { states: runningStates }),
+        ...(cursor && { before: cursor }),
+        ...(search && { search }),
+        limit: 50,
+      });
+      return {
+        jobs: jobs.map(({ id, name, title, state, reason }) => ({
+          id,
+          name,
+          title,
+          state,
+          reason,
+        })),
+        next,
+      };
+    },
   ),
   read_job: tool(
     "A job's state, result and pull request, with its latest messages.",
     jobId,
     true,
     async (hub, by, { jobId: id }) => {
-      const [job, events] = [
-        await readJob(hub, by, id),
-        await readJobEvents(hub, by, id, { limit: 100 }),
-      ];
+      const job = await readJob(hub, by, id);
+      const events = await readJobEvents(hub, by, job.id, { limit: 100 });
       return {
         ...brief(job),
+        requests: await listRequests(hub, by, { jobId: job.id, open: true }),
         latest: events
+          .filter((e) => !e.data.partial)
           .filter((e) => ["message", "error", "request"].includes(e.type))
           .slice(-5)
           .map((e) => ({ type: e.type, text: e.data.text ?? e.data.message ?? e.data.title })),
@@ -86,16 +143,22 @@ const tools: Record<string, Tool> = {
   ),
   message_job: tool(
     "Steer a running job, or send a finished one back to its branch.",
-    jobId.extend({ text: z.string().trim().min(1).max(50_000) }),
+    jobId.extend({ idempotencyKey: once, text: z.string().trim().min(1).max(50_000) }),
     false,
-    async (hub, by, { jobId: id, text }) => {
+    async (hub, by, { jobId: id, text, idempotencyKey }) => {
       const job = await readJob(hub, by, id);
-      await (job.steps.includes("followUp") ? followUpJob : messageJob)(hub, by, id, text);
+      await (job.steps.includes("followUp") ? followUpJob : messageJob)(
+        hub,
+        by,
+        job.id,
+        text,
+        idempotencyKey,
+      );
       return { sent: true };
     },
   ),
   cancel_job: tool("Stop a job.", jobId, false, async (hub, by, { jobId: id }) => {
-    await cancelJob(hub, by, id);
+    await cancelJob(hub, by, (await readJob(hub, by, id)).id);
     return { canceled: true };
   }),
 };
@@ -116,6 +179,8 @@ const brief = ({
   summary,
   error,
   openRequests,
+  branch: change.branch,
+  head: change.headSha,
   pullRequest: change.url,
   checks: change.checks,
   blockers: change.blockers,
@@ -173,6 +238,8 @@ async function answer(
         ...(isError && { isError }),
       });
       if (!input.success) return text(z.prettifyError(input.error), true);
+      const problem = fieldProblem(given, input.data);
+      if (problem) return text(problem, true);
       try {
         return text(JSON.stringify(await chosen.run(hub, by, input.data as never)));
       } catch (error) {

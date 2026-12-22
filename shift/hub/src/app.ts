@@ -11,9 +11,11 @@ import { principalOf } from "./auth/principal.ts";
 import { scim } from "./auth/scim.ts";
 import { ShiftError, type Hub } from "./domain/core.ts";
 import { gatewayRoutes } from "./gateway/routes.ts";
+import { band } from "./routes/band.ts";
 import { connections } from "./routes/connections.ts";
 import { consoleRoutes } from "./routes/console.ts";
 import { fleet } from "./routes/fleet.ts";
+import { reference } from "./routes/reference.ts";
 import { install } from "./routes/install.ts";
 import { jobs } from "./routes/jobs.ts";
 import { failed, router } from "./routes/kit.ts";
@@ -26,11 +28,13 @@ import { organization } from "./routes/organization.ts";
 import { environment } from "./routes/environment.ts";
 import { projects } from "./routes/projects.ts";
 import { publicRoutes } from "./routes/public.ts";
+import { receive, triggers } from "./routes/triggers.ts";
 import { usage } from "./routes/usage.ts";
 import { workspaces } from "./routes/workspaces.ts";
 
 const api = router()
   .basePath(API)
+  .route("/", receive)
   .route("/", publicRoutes)
   .route("/", lictoryGit)
   .use(limited("token", 120))
@@ -61,8 +65,10 @@ const api = router()
         { minutes: 60 },
       );
   })
+  .route("/", triggers)
   .route("/", deliveries)
   .route("/", jobs)
+  .route("/", band)
   .route("/", projects)
   .route("/", environment)
   .route("/", fleet)
@@ -117,12 +123,15 @@ export function createApp(hub: Hub, auth: Auth) {
   if (hub.config.SHIFT_ROLE === "gateway") return app.route("/", gatewayRoutes);
   // Before anyone is known: a body is held in memory whole.
   app.use("/api/*", (c, next) => (large.test(c.req.path) ? next() : small(c, next)));
+  app.use("/cli/login", small);
+  app.use("/cli/login", limited("cli"));
   app.use("/mcp", small);
   app.use("/scim/*", small);
   app.use(`${NODE_API}/enroll`, small);
   app.use("/mcp", limited("token", 120));
   app.route("/", authRoutes);
   return app
+    .route("/", reference(api.routes))
     .route("/", install)
     .route("/", nodeRoutes)
     .route("/", gatewayRoutes)

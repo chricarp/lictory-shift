@@ -27,6 +27,7 @@ export const jobRow = (job: JobView) => [
 const dim = (text: string) => styleText("dim", text);
 /** One log entry as text, or null for what only the console shows. */
 export function eventText({ type, data }: JobEventView): string | null {
+  if (data.partial) return null;
   const d = data as Record<string, string | undefined>;
   const at = (value: string | undefined) => plain(value ?? "");
   switch (type) {

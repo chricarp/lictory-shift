@@ -1,3 +1,4 @@
+import { fieldProblem } from "@lictory/shift-contracts/automation";
 import type { ApiErrorKind, ProtocolErrorKind } from "@lictory/shift-contracts";
 import { zValidator } from "@hono/zod-validator";
 import { Hono, type Context } from "hono";
@@ -59,6 +60,22 @@ const issueText = (error: Pick<z.core.$ZodError, "issues">) =>
 const refuse = (result: { success: true } | { success: false; error: z.core.$ZodError }) => {
   if (!result.success) throw new ShiftError("invalid", issueText(result.error));
 };
-export const body = <S extends z.ZodType>(schema: S) => zValidator("json", schema, refuse);
-export const query = <S extends z.ZodType>(schema: S) => zValidator("query", schema, refuse);
+export const inputs = new WeakMap<object, { target: "json" | "query"; schema: z.ZodType }>();
+
+function validate<T extends "json" | "query", S extends z.ZodType>(target: T, schema: S) {
+  const validator = zValidator(target, schema, async (result, c) => {
+    refuse(result);
+    if (result.success && c.req.path.startsWith("/api/v1/")) {
+      const problem = fieldProblem(
+        target === "json" ? await c.req.json() : c.req.query(),
+        result.data,
+      );
+      if (problem) throw new ShiftError("invalid", problem);
+    }
+  });
+  inputs.set(validator, { target, schema });
+  return validator;
+}
+export const body = <S extends z.ZodType>(schema: S) => validate("json", schema);
+export const query = <S extends z.ZodType>(schema: S) => validate("query", schema);
 export const done = { ok: true as const };

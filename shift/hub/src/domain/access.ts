@@ -35,13 +35,15 @@ export type Service = { kind: "service"; organizationId: string; name: string; t
 export type Principal = Person | Service;
 
 const scopeOrganization: Record<TokenScope, readonly OrganizationCapability[]> = {
+  "config:write": ["createProject", "manageProfiles"],
   "jobs:read": [],
   "jobs:write": [],
   "fleet:read": ["readFleet"],
   "audit:read": ["readAudit"],
 };
-// Merging, project settings and a job's shell need a signed-in person, never a token.
+// Merging and a job's shell need a signed-in person, never a token.
 const scopeProject: Record<TokenScope, readonly ProjectCapability[]> = {
+  "config:write": ["readProject", "manageProject"],
   "jobs:read": ["readProject"],
   "jobs:write": ["readProject", "startJob", "steerJob", "answerRequest"],
   "fleet:read": [],
@@ -64,7 +66,24 @@ export function can(p: Principal, capability: OrganizationCapability): boolean {
   const byToken = !p.token || p.token.scopes.some((s) => scopeOrganization[s].includes(capability));
   return byToken && (p.kind === "service" || organizationGrants[p.role].includes(capability));
 }
+function requireScope<C extends string>(
+  p: Principal,
+  cap: C,
+  grants: Record<TokenScope, readonly C[]>,
+) {
+  if (!p.token || p.token.scopes.some((s) => grants[s].includes(cap))) return;
+  const scopes = Object.entries(grants)
+    .filter(([, caps]) => caps.includes(cap))
+    .map(([s]) => s);
+  throw new ShiftError(
+    "forbidden",
+    scopes.length
+      ? `Use a token with scope ${scopes.join(" or ")}.`
+      : "Sign in through the browser. No token scope permits this action.",
+  );
+}
 export function requireCan(p: Principal, capability: OrganizationCapability): void {
+  requireScope(p, capability, scopeOrganization);
   if (!can(p, capability))
     throw new ShiftError(
       "forbidden",
@@ -136,6 +155,7 @@ export async function requireProject(
       })
     : [];
   if (!row || !capabilities.includes("readProject")) throw notFound("project");
+  requireScope(p, capability, scopeProject);
   if (!capabilities.includes(capability))
     throw new ShiftError(
       "forbidden",
@@ -175,6 +195,7 @@ export async function refresh(tx: Executor, p: Principal): Promise<Principal> {
   if (p.kind === "person") {
     const now = await loadPerson(tx, p.organizationId, p.userId, true);
     if (!now) throw new ShiftError("forbidden", "You are no longer a member of this organization.");
+    if (p.token?.scopes.includes("config:write")) requireCan(now, "manageOwners");
     p = { ...p, ...now, token: p.token };
   }
   if (p.token) {

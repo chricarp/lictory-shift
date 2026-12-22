@@ -17,6 +17,7 @@ import {
   job,
   jobEvent,
   jobInput,
+  messageReceipt,
   jobRequest,
   modelConnection,
   profile,
@@ -34,6 +35,7 @@ import {
 } from "./access.ts";
 import { endProbe } from "./breaker.ts";
 import {
+  hash,
   newId,
   notFound,
   requireStep,
@@ -44,6 +46,7 @@ import {
   type Write,
   own,
 } from "./core.ts";
+import { priceProblem } from "./budgets.ts";
 import { availability } from "./eligibility.ts";
 import { requireOwnCredential } from "./model-access.ts";
 
@@ -165,7 +168,7 @@ async function requireProfile(
   target: ProjectRow,
   profileId: string,
   by: Pick<JobRow, "sourceKind" | "requestedBy" | "runBy" | "requestedByToken">,
-): Promise<void> {
+) {
   const [chosen] = await w.tx
     .select({ profile, connection: modelConnection })
     .from(profile)
@@ -174,6 +177,7 @@ async function requireProfile(
   if (!chosen) throw notFound("profile");
   const { problem } = (await availability(w.tx, w.organizationId, [target.id]))(target, chosen, by);
   if (problem) throw new ShiftError("invalid", problem);
+  return chosen;
 }
 
 /** Why the person who started a job may no longer have it run, or null. */
@@ -217,6 +221,10 @@ export type NewJob = {
   /** An existing branch to work on, for work another system names itself. */
   branch?: string;
   groupId?: string;
+  sourceHash?: string;
+  batchId?: string;
+  priced?: boolean;
+  afterJobId?: string;
 };
 
 /** Creates a job, or returns the one this source already started. Authorization is the caller's. */
@@ -245,7 +253,10 @@ export async function createJob(
           eq(job.sourceKey, input.source.key),
         ),
       );
-    if (existing) return { job: existing, created: false };
+    if (existing) {
+      if (input.sourceHash && existing.sourceHash !== input.sourceHash) throw keyConflict();
+      return { job: existing, created: false };
+    }
   }
   if (target.archivedAt)
     throw new ShiftError("conflict", "This project is archived. Restore it to start work.");
@@ -256,13 +267,15 @@ export async function createJob(
   const profileId = input.profileId ?? target.defaultProfileId;
   if (!profileId)
     throw new ShiftError("invalid", "Choose an agent profile, or set the project's default one.");
-  await requireProfile(w, target, profileId, {
+  const chosen = await requireProfile(w, target, profileId, {
     sourceKind: input.source.kind,
     requestedBy: input.requestedBy,
     runBy: input.requestedBy,
     requestedByToken: input.requestedByToken ?? null,
   });
 
+  const unknown = input.priced && priceProblem(chosen);
+  if (unknown) throw new ShiftError("invalid", unknown);
   const baseBranch = input.baseBranch ?? target.defaultBranch;
   const number = target.nextJobNumber;
   const branch =
@@ -289,6 +302,9 @@ export async function createJob(
       authority,
       sourceKind: input.source.kind,
       sourceKey: input.source.key,
+      sourceHash: input.sourceHash,
+      batchId: input.batchId,
+      afterJobId: input.afterJobId,
       sourceUrl: input.source.url ?? null,
       sourceLabel: input.source.label ?? null,
       requestedBy: input.requestedBy,
@@ -317,12 +333,21 @@ export async function createJob(
   return { job: row!, created: true };
 }
 
+const keyConflict = () =>
+  new ShiftError("conflict", "This idempotency key was used with different input. Use a new key.");
+export function checkKey(key?: string) {
+  if (key !== undefined && (!key.trim() || key.length > 200))
+    throw new ShiftError("invalid", "Use an idempotency key of 1 to 200 characters.");
+  return key;
+}
+
 export function startJob(
   hub: Hub,
   principal: Principal,
   raw: z.input<typeof startJobInput>,
   idempotencyKey?: string,
 ): Promise<{ job: JobRow; created: boolean }> {
+  checkKey(idempotencyKey);
   const { alsoProfileIds, ...input } = startJobInput.parse(raw);
   return write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
@@ -331,6 +356,7 @@ export function startJob(
     const kind = now.kind === "person" && !now.token ? "person" : "api";
     const shared: NewJob = {
       ...input,
+      ...(idempotencyKey && { sourceHash: hash(JSON.stringify({ ...input, alsoProfileIds })) }),
       source: { kind, key: idempotencyKey ? `${by.id}:${idempotencyKey}` : null },
       requestedBy: now.kind === "person" ? now.userId : null,
       requestedByToken: now.token?.id ?? null,
@@ -407,9 +433,43 @@ const openRequests = (w: Write, row: JobRow) =>
 export const wakeParked = (w: Write, row: JobRow, nextReason: "answer" | "publish", by?: Actor) =>
   moveJob(w, row, "requeue", "queued", { nextReason, notBefore: null }, by);
 
+// Both endpoints share the receipt. After a lost follow-up response the job may already be running.
+async function repeated(w: Write, row: JobRow, by: Actor, text: string, key?: string) {
+  if (!checkKey(key)) return false;
+  const receipt = {
+    organizationId: w.organizationId,
+    jobId: row.id,
+    key: hash(JSON.stringify([by.id, key])),
+    digest: hash(text),
+  };
+  const [found] = await w.tx
+    .select()
+    .from(messageReceipt)
+    .where(
+      and(
+        eq(messageReceipt.organizationId, w.organizationId),
+        eq(messageReceipt.jobId, row.id),
+        eq(messageReceipt.key, receipt.key),
+      ),
+    );
+  if (found) {
+    if (found.digest !== receipt.digest) throw keyConflict();
+    return true;
+  }
+  await w.tx.insert(messageReceipt).values(receipt);
+  return false;
+}
+
 /** A message to a job that asked something is the answer: a permission is denied, and the message says what to do instead. */
-export const messageJob = (hub: Hub, principal: Principal, jobId: string, text: string) =>
+export const messageJob = (
+  hub: Hub,
+  principal: Principal,
+  jobId: string,
+  text: string,
+  key?: string,
+) =>
   steer(hub, principal, jobId, async (w, row, by, _, now) => {
+    if (await repeated(w, row, by, text, key)) return;
     requireStep(jobMachine, row.state, "message");
     await requireOwnCredential(w.tx, row, by);
     const open = await openRequests(w, row);
@@ -514,6 +574,7 @@ async function takeOver(
 export const resumeJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
     requireStartable(target);
+    if (row.afterJobId) throw new ShiftError("conflict", "Finish the earlier batch job first.");
     const taken = await takeOver(w, row, target, by);
     await moveJob(
       w,
@@ -648,8 +709,15 @@ export async function followUpLocked(
   );
   await w.audit(by, "job.follow_up", { kind: "job", id: row.id }, { automatic });
 }
-export const followUpJob = (hub: Hub, principal: Principal, jobId: string, text: string) =>
+export const followUpJob = (
+  hub: Hub,
+  principal: Principal,
+  jobId: string,
+  text: string,
+  key?: string,
+) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
+    if (await repeated(w, row, by, text, key)) return;
     requireStartable(target);
     requireStep(jobMachine, row.state, "followUp");
     const taken = await takeOver(w, row, target, by);
@@ -669,6 +737,11 @@ export const retryJob = (
     requireShift(row);
     requireStartable(target);
     requireStep(jobMachine, row.state, "retry");
+    if (row.afterJobId)
+      throw new ShiftError(
+        "conflict",
+        "This task was canceled before its dependency completed. Start a new batch.",
+      );
     const taken = await takeOver(w, row, target, by);
     const profileId = input.profileId ?? row.profileId;
     if (input.profileId)

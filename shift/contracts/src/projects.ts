@@ -51,6 +51,7 @@ export const projectPolicy = z.object({
   intake: z
     .object({
       /** Issues carrying one of these labels, applied by someone on the host with write access. */
+      agents: z.record(z.string().max(100), z.string().max(128)).optional(),
       labels: z.array(z.string().min(1).max(100)).max(20).default([]),
     })
     .default({ labels: [] }),

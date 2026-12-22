@@ -11,6 +11,7 @@ COPY contracts/package.json contracts/
 COPY hub/package.json hub/
 COPY console/package.json console/
 COPY node/package.json node/
+COPY cli/package.json cli/
 
 FROM manifests AS console
 RUN pnpm install --frozen-lockfile --filter "@lictory/shift-console..."
@@ -20,6 +21,12 @@ COPY hub hub
 COPY console console
 COPY docs/brand docs/brand
 RUN pnpm --filter @lictory/shift-console build
+
+FROM manifests AS cli
+RUN pnpm install --frozen-lockfile --filter "@lictory/shift..."
+COPY contracts contracts
+COPY cli cli
+RUN pnpm --filter @lictory/shift build
 
 FROM manifests AS packages
 RUN pnpm install --frozen-lockfile --prod --filter "@lictory/shift-hub..."
@@ -42,6 +49,7 @@ COPY --from=packages /app ./
 COPY contracts/src contracts/src
 COPY hub/src hub/src
 COPY hub/drizzle hub/drizzle
+COPY --from=cli /app/cli/dist cli/dist
 COPY --from=console /app/console/dist console/dist
 COPY --from=node /install install
 COPY LICENSE ./

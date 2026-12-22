@@ -59,9 +59,19 @@ export async function listTokens(hub: Hub, p: Principal) {
   };
 }
 
-export function createToken(hub: Hub, p: Principal, input: z.infer<typeof apiTokenInput>) {
+export function createToken(
+  hub: Hub,
+  p: Principal,
+  input: z.infer<typeof apiTokenInput>,
+  deviceHash?: string,
+) {
   return write(hub, p.organizationId, async (w) => {
     const person = requireSession(await refresh(w.tx, p));
+    if (input.scopes.includes("config:write")) {
+      requireCan(person, "manageOwners");
+      if (input.service || input.projectIds)
+        throw new ShiftError("invalid", "Configuration needs a personal token for all projects.");
+    }
     if (input.service) {
       requireCan(person, "manageApiTokens");
       if (!input.projectIds?.length)
@@ -99,13 +109,15 @@ export function createToken(hub: Hub, p: Principal, input: z.infer<typeof apiTok
         organizationId: w.organizationId,
         userId: input.service ? null : person.userId,
         createdBy: person.userId,
-        hash: hash(token),
+        hash: deviceHash ?? hash(token),
         name: input.name,
         scopes,
         projectIds,
         expiresAt,
       })
+      .onConflictDoNothing()
       .returning(fields);
+    if (!item) throw new ShiftError("conflict", "This code was already used. Start login again.");
     await w.audit(
       actor(person),
       "token.create",

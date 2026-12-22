@@ -65,3 +65,23 @@ test("a refusal is an answer the agent can read", async () => {
   });
   expect((await app.request("/mcp", { method: "POST", body: "{}" })).status).toBe(401);
 });
+
+test("the orchestrator can use names, resume a listing and inspect the change", async () => {
+  const { use } = await client(["jobs:write"]);
+  const call = async (name: string, args: object) =>
+    JSON.parse((await use(name, args)).content[0].text);
+  const agents = await call("list_agents", { projectId: "PAY" });
+  expect(agents).toContainEqual(expect.objectContaining({ id: org.profileId }));
+  const job = await call("start_job", {
+    projectId: "PAY",
+    profileId: "Default",
+    title: "Ledger",
+    task: "Check totals",
+  });
+  expect(job.branch).toBeTruthy();
+  expect(await call("read_job", { jobId: job.name })).toMatchObject({ id: job.id, requests: [] });
+  expect(await call("diff_job", { jobId: job.name })).toMatchObject({ files: [] });
+  const listing = await call("list_jobs", { running: false, projectId: "PAY", cursor: job.id });
+  expect(listing.jobs.map((j: { id: string }) => j.id)).not.toContain(job.id);
+  expect(listing).toHaveProperty("next");
+});
