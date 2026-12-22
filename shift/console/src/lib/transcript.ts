@@ -13,7 +13,7 @@ export type Step = Base & {
   input?: unknown;
   output?: string;
   exitCode?: number | null;
-  files?: { path: string; kind: string; additions: number; deletions: number }[];
+  files?: { path: string; kind: string; additions?: number; deletions?: number }[];
 };
 export type Entry =
   | Step
@@ -247,6 +247,14 @@ function read(event: JobEventView, task: string): Entry | null {
   }
 }
 
+/** What became of the steps nobody reported on when their attempt or the job was over. */
+function ends({ type, data }: JobEventView): Step["status"] | null {
+  if (type === "lost" || type === "assigned") return "failed";
+  if (type !== "state") return null;
+  if (data.to === "completed") return "completed";
+  return data.to === "failed" || data.to === "canceled" ? "failed" : null;
+}
+
 const same = (a: Entry, b: Entry) => a.kind === b.kind && a.key === b.key;
 
 /** Reuses the entry of an event it has read before, so rows that did not change do not render again. */
@@ -257,6 +265,11 @@ export function createReader(task: string) {
     const place = new Map<string, number>();
     const unanswered = new Map<string, number[]>();
     for (const event of events) {
+      const over = ends(event);
+      if (over)
+        entries.forEach((entry, i) => {
+          if (isStep(entry) && entry.status === "running") entries[i] = { ...entry, status: over };
+        });
       if (event.type === "request_answered") {
         const index = unanswered.get(text(event.data.title))?.shift();
         const asked = index === undefined ? undefined : entries[index];

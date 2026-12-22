@@ -24,6 +24,7 @@ const dispatcher = new Agent({
 export const registered = z.object({
   runnerId: z.string().min(1),
   organizationId: z.string().min(1),
+  organizationName: z.string().max(200).optional(),
   name: z.string(),
   personal: z.boolean(),
   credential: z.string().regex(/^lcr_\S+$/),

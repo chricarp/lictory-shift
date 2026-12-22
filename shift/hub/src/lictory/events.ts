@@ -18,6 +18,17 @@ const status = (phase: string, message?: string) => ({
   data: { phase, message: clip(message) },
 });
 
+/** Lictory shows a command as one. Everything else it shows as the text it gets. */
+const tools: Record<string, string> = { "file-read": "Read", "file-change": "Edit" };
+function asked(r: Request, action: string | null) {
+  const { kind, request } = (r.action ?? {}) as { kind?: unknown; request?: unknown };
+  if (typeof kind !== "string" || typeof request !== "string" || Object.keys(r.action!).length > 2)
+    return { tool: r.title, input: action };
+  return kind === "command"
+    ? { tool: "Command", input: { command: request } }
+    : { tool: tools[kind] ?? r.title, input: request };
+}
+
 // Lictory bounds arbitrary JSON at depth six. Send the action as an exact string,
 // never a silently shortened command that could authorize a different operation.
 function approval(r: Request) {
@@ -34,18 +45,21 @@ function approval(r: Request) {
     requestId: r.id,
     title: r.title.slice(0, 300),
     reason: clip(r.detail, 2000),
-    ...(r.kind === "permission" ? { tool: r.title, input: action } : { input: r.options }),
+    ...(r.kind === "permission" ? asked(r, action) : { input: r.options }),
   };
   return Buffer.byteLength(JSON.stringify(data)) <= 16384
     ? { type: "approval_request", data }
     : null;
 }
 
-function convert(e: Entry, request: Request | undefined, closeFor?: string) {
+function convert(e: Entry, request: Request | undefined, s: Session, requestClosed: boolean) {
   const d = e.data;
+  const closeFor = requestClosed ? s.connectionId : undefined;
   switch (e.type) {
     case "message":
     case "reasoning":
+      // Lictory keeps every message it gets, so it gets each one when it is whole.
+      if (d.partial) return status("writing");
       return { type: e.type, data: { text: d.text } };
     case "error":
       return { type: e.type, data: d };
@@ -61,6 +75,8 @@ function convert(e: Entry, request: Request | undefined, closeFor?: string) {
             },
           };
     case "command":
+      // There a command is one that ran.
+      if (d.status === "running") return status("command");
       return {
         type: "command",
         data: {
@@ -71,7 +87,13 @@ function convert(e: Entry, request: Request | undefined, closeFor?: string) {
         },
       };
     case "file_change":
-      return { type: "file_change", data: { changes: (d.files as unknown[]).slice(0, 200) } };
+      return {
+        type: "file_change",
+        data: {
+          changes: (d.files as unknown[]).slice(0, 200),
+          ...(typeof d.diff === "string" && { diff: d.diff }),
+        },
+      };
     case "request":
       return (
         (request && requestMachine.allows(request.state, "answer") && approval(request)) ||
@@ -89,8 +111,11 @@ function convert(e: Entry, request: Request | undefined, closeFor?: string) {
           }
         : status("request", "The agent no longer waits for an answer.");
     case "request_answered": {
-      const message = `${d.title} — ${d.decision} ${d.text ?? d.optionId ?? ""}`;
-      if (closeFor && (d.by as { id?: string })?.id !== closeFor)
+      // Lictory wrote down its own people's answers.
+      if ((d.by as { id?: string })?.id === s.connectionId) return status("answered");
+      const answer = { approve: "approved", deny: "denied" }[String(d.decision)] ?? "answered";
+      const message = `${d.title}: ${answer}${d.text ? `. ${String(d.text)}` : ""}`;
+      if (closeFor)
         return {
           type: "status",
           data: {
@@ -106,10 +131,13 @@ function convert(e: Entry, request: Request | undefined, closeFor?: string) {
     case "person_message":
       return status("steering", clip(d.text));
     case "state":
+      // The request it waits for says so itself.
+      if (d.to === "waiting") return status("waiting");
       return status(d.to === "running" ? "working" : clip(d.to, 80), clip(d.reason));
     case "lost":
       return status("recovery", "Node lost. Shift will try another available node.");
     case "plan":
+      if (d.partial) return status("writing");
       return status("plan", clip(d.text));
     case "subagent":
       return status("subagent", clip(d.title));
@@ -151,7 +179,7 @@ export async function batch(tx: Executor, s: Session, row: JobRow, requestClosed
           ),
         );
     }
-    let payload = convert(entry, request, requestClosed ? s.connectionId : undefined);
+    let payload = convert(entry, request, s, requestClosed);
     if (Buffer.byteLength(JSON.stringify(payload.data)) > 16384)
       payload = status("truncated", `Large ${entry.type} event. See Shift for details.`);
     const event = { seq: entry.seq - s.eventBase, at: entry.at.toISOString(), ...payload };

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { attempt, connection, job, lictorySession, outbox, profile } from "../db/schema.ts";
+import { write } from "../domain/core.ts";
 import { answerRequest, startJob } from "../domain/jobs.ts";
 import {
   appendEvents,
@@ -352,6 +353,97 @@ test("questions never approve actions and out-of-order gaps commit nothing", asy
   expect((await readInputs(hub, machine.node, a.attemptId, a.leaseToken, 0)).inputs).toMatchObject([
     { decision: "answer", text: "Main" },
   ]);
+});
+
+test("Lictory hears each thing once, whole, and in its own words", async () => {
+  const a = await start();
+  const at = new Date().toISOString();
+  const tool = { itemId: "t", name: "Read", input: { path: "a.ts" } };
+  const ask = (requestId: string, kind: string, request: string) => ({
+    kind: "permission",
+    requestId,
+    title: request,
+    action: { kind, request },
+  });
+  const said = [
+    ["message", { itemId: "m", text: "I will", partial: true }],
+    ["message", { itemId: "m", text: "I will read it." }],
+    ["tool", { ...tool, status: "running" }],
+    ["tool", { ...tool, status: "completed", output: "x" }],
+    ["command", { itemId: "c", command: "npm test", status: "running" }],
+    [
+      "file_change",
+      { files: [{ path: "a.ts", kind: "modify" }], diff: "diff --git a/a.ts b/a.ts\n" },
+    ],
+    ["request", ask("r1", "command", "npm test")],
+    ["request", ask("r2", "file-change", "update a.ts")],
+  ] as const;
+  await appendEvents(hub, machine.node, a.attemptId, {
+    leaseToken: a.leaseToken,
+    events: said.map(([type, data], i) => ({ seq: i + 1, type, at, data })),
+  });
+  await tick();
+  const loud = () =>
+    remote.events.filter((e) => e.type !== "status" || ("message" in e.data && e.data.message));
+  const from = loud().findIndex((e) => e.type === "message");
+  expect(loud().slice(from)).toMatchObject([
+    { type: "message", data: { text: "I will read it." } },
+    { type: "tool_call", data: { callId: "t" } },
+    { type: "tool_result", data: { callId: "t" } },
+    {
+      type: "file_change",
+      data: { changes: [{ path: "a.ts" }], diff: "diff --git a/a.ts b/a.ts\n" },
+    },
+    { type: "approval_request", data: { input: { command: "npm test" } } },
+    { type: "approval_request", data: { tool: "Edit", input: "update a.ts" } },
+  ]);
+  const before = loud().length;
+  remote.inputs = remote.events
+    .filter((e) => e.type === "approval_request")
+    .map((e, i) => ({
+      seq: i + 1,
+      kind: "approval_answer",
+      data: { requestId: e.data.requestId, decision: "approve", byName: "Ada" },
+    }));
+  await tick();
+  await tick();
+  expect((await readInputs(hub, machine.node, a.attemptId, a.leaseToken, 0)).inputs).toHaveLength(
+    2,
+  );
+  expect(loud()).toHaveLength(before);
+});
+
+test("the console hears when Lictory is reached, lost and reached again", async () => {
+  let heard = 0;
+  // Notices arrive in the order of their commits, so this one ends what a step made.
+  const since = async () => {
+    const mark = randomUUID();
+    const arrived = hub.bus.wait((e) => e.id === mark, 5000);
+    await write(hub, org.organizationId, (w) => w.notify("settings", mark));
+    expect(await arrived).toBe(true);
+    const count = heard;
+    heard = 0;
+    return count;
+  };
+  const stop = hub.bus.subscribe((e) => {
+    if (e.topic === "settings" && e.id === id) heard++;
+  });
+  await since();
+  const after = async () => (await tick(), await since());
+  expect([await after(), await after()]).toEqual([1, 0]);
+  remote.offline = true;
+  expect([await after(), await after()]).toEqual([1, 0]);
+  remote.offline = false;
+  expect([await after(), await after()]).toEqual([1, 0]);
+  stop();
+});
+
+test("a connection says which organization it serves, when that server tells", async () => {
+  expect((await listConnections(hub, org.owner))[0]?.organizationName).toBeNull();
+  const other = await addOrganization(hub);
+  remote.organizationName = "Northwind";
+  await enroll(hub, other.owner, { url: remote.url, token: remote.token });
+  expect((await listConnections(hub, other.owner))[0]?.organizationName).toBe("Northwind");
 });
 
 test("ordered batches keep event and byte limits across worker cycles", async () => {

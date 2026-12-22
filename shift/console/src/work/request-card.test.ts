@@ -1,6 +1,24 @@
 import { expect, test } from "vitest";
 import { visibleText, webLink } from "../lib/format.ts";
-import { once } from "./request-card.tsx";
+import type { RequestView } from "@lictory/shift-contracts/api";
+import { details, once } from "./request-card.tsx";
+test("what is asked is said once, and the whole of it", () => {
+  const ask = (fields: Partial<RequestView>) =>
+    details({
+      kind: "permission",
+      title: "npm test",
+      detail: null,
+      action: null,
+      ...fields,
+    } as never);
+  const action = (request: string) => ({ kind: "command", request });
+  expect(ask({ action: action("npm test") })).toEqual({ reason: null, code: null });
+  const both = { action: action("npm test\nrm -rf x"), detail: "Not in the allowlist" };
+  expect(ask(both)).toEqual({ reason: "Not in the allowlist", code: "npm test\nrm -rf x" });
+  // An older node repeats the action as its reason.
+  const old = { action: { command: "npm test", cwd: "/x" }, detail: "npm test" };
+  expect(ask(old)).toMatchObject({ reason: null, code: expect.stringContaining("/x") });
+});
 test("permission labels never authorize a persistent or unrecognized decision", () => {
   const options = ["acceptAlways", "acceptForSession", "decline", "other"].map((id) => ({
     id,

@@ -22,6 +22,15 @@ test("another attempt that reuses an item's name is another entry", () => {
   const entries = createReader("")([command("1", "failed"), command("1", "running", "", 2)]);
   expect(entries.map((e) => "status" in e && e.status)).toEqual(["failed", "running"]);
 });
+test("a step nobody finished is over with its attempt or its job", () => {
+  const after = (end: JobEventView) =>
+    createReader("")([command("1", "running"), end]).map((e) => "status" in e && e.status)[0];
+  expect(after(event("lost", { node: "a" }))).toBe("failed");
+  expect(after(event("assigned", { node: "b" }, 2))).toBe("failed");
+  expect(after(event("state", { step: "cancel", to: "canceled" }))).toBe("failed");
+  expect(after(event("state", { step: "finish", to: "completed" }))).toBe("completed");
+  expect(after(event("state", { step: "wait", to: "waiting" }))).toBe("running");
+});
 test("what did not change is the same object, so its row does not render again", () => {
   const reader = createReader("");
   const events = [say("a"), command("x", "running")];

@@ -72,6 +72,13 @@ test("a permission request waits for a person, and the answer reaches the agent"
   expect(job.state).toBe("completed");
   expect(factory.file(job.change.branch, "allowed.txt")).toBe("allowed");
   expect(() => factory.file(job.change.branch, "denied.txt")).toThrow();
+  // The engine sends a step's output only when asked, and its end must not depend on that.
+  const steps = (await factory.events(id)).filter((e) => e.type === "command" || e.type === "tool");
+  const last = new Map(steps.map((e) => [e.data.itemId, e.data]));
+  expect([...last.values()].map((d) => [d.status, String(d.output).trim()])).toEqual([
+    ["completed", "Nothing ran."],
+    ["failed", "Nothing ran."],
+  ]);
 });
 
 test("a message sent while the agent works reaches it before the job ends", async () => {

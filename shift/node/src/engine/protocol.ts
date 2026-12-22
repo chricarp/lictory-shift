@@ -76,6 +76,8 @@ export type TurnItem =
         deletions?: number;
         operation?: "create" | "edit" | "delete" | "move";
         changes?: { operation: string; path: string; oldPath?: string }[];
+        /** Only in a fetched item: the stream leaves it out. */
+        diffStr?: string;
       }
     >
   | Item<"file_search", { pattern?: string; results?: unknown[] }>

@@ -287,6 +287,8 @@ function Details({ job }: { job: JobDetail }) {
                 <Avatar name={job.requestedBy.name} />
                 <span className="truncate">{job.requestedBy.name}</span>
               </>
+            ) : job.source.kind === "lictory" ? (
+              "Lictory"
             ) : (
               "Service account"
             )}

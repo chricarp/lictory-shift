@@ -42,8 +42,11 @@ export function eventText({ type, data }: JobEventView): string | null {
       return data.status === "running" ? null : dim(`· ${at(d.name)}`);
     case "file_change":
       return dim(
-        (data.files as { path: string; additions: number; deletions: number }[])
-          .map((f) => `± ${plain(f.path)} +${f.additions} −${f.deletions}`)
+        (data.files as { path: string; additions?: number; deletions?: number }[])
+          .map(
+            (f) =>
+              `± ${plain(f.path)}${f.additions === undefined ? "" : ` +${f.additions} −${f.deletions ?? 0}`}`,
+          )
           .join("\n"),
       );
     case "request":

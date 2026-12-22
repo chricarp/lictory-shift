@@ -23,7 +23,7 @@ import {
   type Write,
 } from "../domain/core.ts";
 import { deleteSecret, storeSecret } from "../domain/secrets.ts";
-import { fleet, version } from "./fleet.ts";
+import { fleet, shiftId, version } from "./fleet.ts";
 import { post, registered } from "./protocol.ts";
 import { closeSessions } from "./sessions.ts";
 
@@ -32,6 +32,7 @@ export type Config = {
   runnerId: string;
   runnerName: string;
   organizationId: string;
+  organizationName?: string;
   autoMap: boolean;
   permitted: Record<string, string>;
   freeSlots: number;
@@ -95,9 +96,10 @@ export async function listConnections(hub: Hub, p: Principal): Promise<LictoryCo
       runnerId: c.runnerId,
       runnerName: c.runnerName,
       organizationId: c.organizationId,
+      organizationName: c.organizationName ?? null,
       personal: false,
       protocol: 1,
-      version,
+      version: version(hub.config),
       health: !row.secretId
         ? "disconnected"
         : row.problem
@@ -108,7 +110,7 @@ export async function listConnections(hub: Hub, p: Principal): Promise<LictoryCo
               ? "offline"
               : "online",
       freeSlots: c.freeSlots,
-      harnesses: c.harnesses,
+      harnesses: c.harnesses.map(shiftId),
       lastSeenAt: c.lastSeenAt,
       problem: row.problem,
       autoMap: c.autoMap,
@@ -163,7 +165,7 @@ export async function enroll(
   const base = origin(url);
   if (base.startsWith("http://") && !hub.config.SHIFT_LOCAL_REPOSITORIES)
     throw new ShiftError("invalid", "Use HTTPS for the Lictory server.");
-  const report = (await fleet(hub.db, org)).report(0);
+  const report = (await fleet(hub, hub.db, org)).report(0);
   const grant = await post(base, null, "/register", { ...report, token, name }, registered).catch(
     () => {
       throw new ShiftError(
@@ -203,6 +205,7 @@ export async function enroll(
       runnerId: grant.runnerId,
       runnerName: grant.name,
       organizationId: grant.organizationId,
+      ...(grant.organizationName && { organizationName: grant.organizationName }),
       autoMap,
       permitted,
       lastSeenAt: null,

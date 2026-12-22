@@ -84,7 +84,7 @@ async function cycle(b: Bridge) {
     }
     held.push({ s, a: await readAssignment(hub, s) });
   }
-  let slots = await fleet(hub.db, org, configOf(link).acceptedHarnesses);
+  let slots = await fleet(hub, hub.db, org, configOf(link).acceptedHarnesses);
   const beat = () =>
     send(
       "/heartbeat",
@@ -102,7 +102,7 @@ async function cycle(b: Bridge) {
       slots.report(held.length).harnesses.some((h) => !legacyHarnesses.includes(h.id))
     ))
       throw error;
-    slots = await fleet(hub.db, org);
+    slots = await fleet(hub, hub.db, org);
     return beat();
   });
   const features = heartbeat.capabilities ?? {};
@@ -132,6 +132,7 @@ async function cycle(b: Bridge) {
       harnesses: report.harnesses.map((h) => h.id),
     };
     await w.tx.update(connection).set({ config, problem: null }).where(scope(org, id));
+    if (latest.problem || !configOf(latest).lastSeenAt) await w.notify("settings", id);
     return remaining;
   });
   // Bound requests per cycle and isolate a bad session from other leases.
@@ -156,6 +157,7 @@ function usage(row: JobRow, model: string | null) {
   return {
     inputTokens: row.inputTokens,
     outputTokens: row.outputTokens,
+    // Lictory shows no turns for 0. The gateway counts calls, which are not turns.
     turns: 0,
     ...(model && { model }),
     ...(row.costMicroUsd !== null &&
@@ -355,6 +357,7 @@ export async function runConnection(hub: Hub, org: string, id: string, scheduled
       if (e instanceof wire.RunnerError && e.kind === "revoked")
         return disable(w, latest, runnerActor(id), revoked);
       await w.tx.update(connection).set({ problem: unavailable }).where(mine);
+      if (!latest.problem) await w.notify("settings", id);
     });
   } finally {
     await write(hub, org, async (w) => {

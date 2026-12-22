@@ -1,4 +1,5 @@
 import type { RequestView } from "@lictory/shift-contracts/api";
+import { requestedAction } from "@lictory/shift-contracts/requests";
 import { useId, useState } from "react";
 import { api } from "../lib/api.ts";
 import { visibleText } from "../lib/format.ts";
@@ -11,6 +12,15 @@ import { act } from "../ui/toast.tsx";
 // verifiable scope in RequestView, so offer only a one-time decision.
 export function once(options: RequestView["options"]) {
   return options.length ? options.find((o) => o.id === "accept" || o.id === "allow")?.id : null;
+}
+
+/** What the title above does not say yet: why, and the whole action when the title is only its start. */
+export function details({ title, detail, action }: RequestView) {
+  const asked = requestedAction(action);
+  return {
+    reason: detail && detail !== title && !asked?.startsWith(detail) ? detail : null,
+    code: asked === title ? null : asked,
+  };
 }
 
 /** What the agent asks, and the answer a person gives it. */
@@ -28,24 +38,7 @@ export function RequestAnswer({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const allow = once(request.options);
-  const action =
-    typeof request.action === "string"
-      ? request.action
-      : request.action == null
-        ? null
-        : JSON.stringify(request.action, null, 2);
-  const command = request.action as { command?: unknown; cwd?: unknown } | null;
-  const simple =
-    command &&
-    typeof command.command === "string" &&
-    typeof command.cwd === "string" &&
-    Object.keys(command).length === 2;
-  const code = [
-    question || request.detail === command?.command ? null : request.detail,
-    simple ? `${command.command}\n\nDirectory: ${command.cwd}` : action,
-  ]
-    .filter((part, i, all): part is string => Boolean(part) && all.indexOf(part) === i)
-    .join("\n\n");
+  const { reason, code } = details(request);
   const answer = (decision: "approve" | "deny" | "answer", optionId: string | null) => async () => {
     if (busy) return;
     setBusy(true);
@@ -74,12 +67,12 @@ export function RequestAnswer({
   const choices = question ? request.options : [];
   return (
     <div className={cn("space-y-3", className)}>
-      {question && request.detail && (
+      {reason && (
         <p className="whitespace-pre-wrap break-words text-muted-foreground">
-          {visibleText(request.detail)}
+          {visibleText(reason)}
         </p>
       )}
-      {code && (
+      {code && !question && (
         <pre
           tabIndex={0}
           aria-label="Details"

@@ -27,7 +27,7 @@ const snapshot = (turnItems: TurnItem[], runs: Run[] = []): StreamItem => ({
 });
 
 function open(
-  whole: (id: string) => Promise<TurnItem> = async () => Promise.reject(new Error("away")),
+  whole: (id: string) => Promise<TurnItem | null> = async () => Promise.reject(new Error("away")),
 ) {
   const log: { type: NodeEventType; data: Record<string, unknown> }[] = [];
   const transcript = new Transcript({
@@ -79,6 +79,69 @@ test("output the stream left out is fetched, and its absence loses only the outp
   await missing.transcript.written();
   expect(missing.log).toMatchObject([
     { type: "command", data: { command: "make", status: "completed" } },
+  ]);
+});
+
+test("a step that ended is over, whatever the engine answers about it", async () => {
+  const step = item("command_execution", { input: "make", outputOmitted: true });
+  const answers = [null, { item: step }, { ...step, status: "running" }] as (TurnItem | null)[];
+  for (const answer of answers) {
+    const { transcript, log } = open(async () => answer);
+    transcript.read(update({ ...step, status: "running" } as TurnItem));
+    transcript.read(update(step));
+    await transcript.written();
+    expect(log.map((e) => e.data.status)).toEqual(["running", "completed"]);
+  }
+});
+
+test("a tool the stream shows only at its end was called first", () => {
+  const { transcript, log } = open();
+  const search = item("file_search", { pattern: "refund", results: [1, 2] });
+  transcript.read(update(search));
+  transcript.read(update(search));
+  expect(log.map((e) => [e.data.status, e.data.output])).toEqual([
+    ["running", undefined],
+    ["completed", "2 results"],
+  ]);
+});
+
+test("text is partial until its message is whole", () => {
+  const { transcript, log } = open();
+  const message = { id: "a", text: "One", streaming: true };
+  transcript.read(update(item("assistant_message", { ...message, status: "running" })));
+  transcript.read(update(item("assistant_message", { ...message, streaming: false })));
+  expect(log.map((e) => e.data.partial)).toEqual([true, undefined]);
+});
+
+test("changed files carry the lines the engine knows, and no number it does not", async () => {
+  const change = item("file_change", { fileName: "/shift/workspace/a.ts", operation: "edit" });
+  const patch = "--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,3 @@\n x\n-old\n+new\n+more\n";
+  const written = async (whole: Partial<TurnItem> & Record<string, unknown>) => {
+    const { transcript, log } = open(async () => ({ ...change, ...whole }) as TurnItem);
+    transcript.read(update(change));
+    await transcript.written();
+    return log[0]!.data;
+  };
+  const files = async (whole: Parameters<typeof written>[0]) => (await written(whole)).files;
+  expect(await files({ diffStr: patch })).toEqual([
+    { path: "a.ts", kind: "modify", additions: 2, deletions: 1 },
+  ]);
+  expect(await files({ diffStr: "The file was updated." })).toEqual([
+    { path: "a.ts", kind: "modify" },
+  ]);
+  // The diff names the files as the list does, and leaves out what does not fit.
+  expect((await written({ diffStr: patch })).diff).toMatch(/^diff --git a\/a.ts b\/a.ts\n@@ -1,2 /);
+  const long = `@@ -0,0 +1 @@\n+${'"'.repeat(6000)}\n`;
+  const large = await written({ diffStr: long });
+  expect(large.diff).toBeUndefined();
+  expect(large.files).toMatchObject([{ additions: 1, deletions: 0 }]);
+  const changes = [
+    { operation: "update", path: "b.ts", oldPath: "a.ts" },
+    { operation: "add", path: "c.ts" },
+  ];
+  expect(await files({ changes, diffStr: patch.replace("+++ b/a.ts", "+++ b/b.ts") })).toEqual([
+    { path: "b.ts", kind: "rename", additions: 2, deletions: 1 },
+    { path: "c.ts", kind: "add" },
   ]);
 });
 

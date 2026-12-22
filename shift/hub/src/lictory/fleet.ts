@@ -7,13 +7,23 @@ import {
 import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
 import { attempt, job, modelConnection, node, pool, profile } from "../db/schema.ts";
+import type { Hub } from "../domain/core.ts";
 import { credentialProblem } from "../domain/model-access.ts";
+import { bundleIn } from "../domain/releases.ts";
 
 const wireId = (id: Harness) => (id === "claude" ? "claude-code" : id);
+export const shiftId = (id: string) => (id === "claude-code" ? "claude" : id);
 export const legacyHarnesses = ["claude-code", "codex", "opencode"];
-export const version = "shift/0.0.0";
+/** The prefix keeps Lictory from comparing it with the versions of its own runners. */
+export const version = (config: Hub["config"]) =>
+  `shift/${bundleIn(config.SHIFT_NODE_BUNDLE)?.version ?? "0.0.0"}`.slice(0, 40);
 
-export async function fleet(tx: Executor, org: string, accepted = legacyHarnesses) {
+export async function fleet(
+  { config }: Pick<Hub, "config">,
+  tx: Executor,
+  org: string,
+  accepted = legacyHarnesses,
+) {
   const machines = await tx
     .select({ node, pool })
     .from(node)
@@ -94,7 +104,7 @@ export async function fleet(tx: Executor, org: string, accepted = legacyHarnesse
       return {
         os: process.platform,
         arch: process.arch,
-        version,
+        version: version(config),
         isolation:
           available.length && available.every((s) => s.machine.isolation === "container")
             ? "container"

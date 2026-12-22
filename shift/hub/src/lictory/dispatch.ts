@@ -58,7 +58,7 @@ export async function dispatch(
       throw unmapped();
     await bind(w, target, link.id, true, by);
   }
-  const picked = (await fleet(w.tx, org, c.acceptedHarnesses)).choose(
+  const picked = (await fleet(hub, w.tx, org, c.acceptedHarnesses)).choose(
     target.id,
     target.defaultProfileId,
     a.agent.harness,

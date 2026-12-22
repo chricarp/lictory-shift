@@ -302,7 +302,7 @@ function StepRow({
     step.kind === "files",
   );
   const totals = step.files?.reduce<readonly [number, number]>(
-    ([added, removed], f) => [added + f.additions, removed + f.deletions],
+    ([added, removed], f) => [added + (f.additions ?? 0), removed + (f.deletions ?? 0)],
     [0, 0],
   );
   const side = step.kind === "tool" ? about(step.input) : null;
@@ -393,10 +393,12 @@ function StepDetail({ step }: { step: Step }) {
                     ? "deleted"
                     : "renamed"}
             </span>
-            <span className="ml-auto shrink-0 tabular-nums">
-              <span className="text-success">+{f.additions}</span>{" "}
-              <span className="text-destructive">−{f.deletions}</span>
-            </span>
+            {f.additions !== undefined && (
+              <span className="ml-auto shrink-0 tabular-nums">
+                <span className="text-success">+{f.additions}</span>{" "}
+                <span className="text-destructive">−{f.deletions ?? 0}</span>
+              </span>
+            )}
           </li>
         ))}
       </ul>

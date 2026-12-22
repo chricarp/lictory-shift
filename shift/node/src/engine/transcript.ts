@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { eventLimits, type NodeEventType, type Usage } from "@lictory/shift-contracts/events";
+import { readPatch } from "./patch.ts";
 import type {
   Projection,
   ProviderThread,
@@ -22,6 +23,9 @@ const settled = (status: TurnItem["status"]) =>
 const words = (value: unknown): string =>
   typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value, null, 2);
 
+/** Room for a diff beside the list of files in one event. A file whose diff does not fit has only its counts. */
+const MAX_DIFF = 10_000;
+
 export type OpenRequest =
   | { kind: "permission"; engineId: string; options: Set<string> }
   | { kind: "question"; engineId: string; question: Question; all: Question[] };
@@ -30,8 +34,8 @@ export type TranscriptPort = {
   emit(type: NodeEventType, data: Record<string, unknown>): void;
   /** Text that still grows: hides a secret that has only arrived in part. */
   partial(text: string): string;
-  /** An item with everything the stream left out. */
-  item(id: string): Promise<TurnItem>;
+  /** An item with everything the stream left out. Null: the engine no longer has it. */
+  item(id: string): Promise<TurnItem | null>;
   /** Something changed that may start or end the agent's turn. */
   changed(): void;
   workspace: string;
@@ -45,6 +49,7 @@ export class Transcript {
   readonly #usage = new Map<string, ProviderTurn>();
   readonly #background = new Map<string, number>();
   readonly #written = new Map<string, string>();
+  readonly #changed = new Set<string>();
   /** When a growing text was last written, and how long to wait before the next time. */
   readonly #growing = new Map<string, { at: number; wait: number }>();
   readonly #open = new Map<string, OpenRequest>();
@@ -168,7 +173,8 @@ export class Transcript {
     for (let i = 0; i < parts; i++) {
       const itemId = i ? `${id}.${i + 1}` : id;
       const part = shown.slice(i * eventLimits.text, (i + 1) * eventLimits.text);
-      if (part.trim()) this.#write(itemId, type, { itemId, text: part });
+      if (part.trim())
+        this.#write(itemId, type, { itemId, text: part, ...(!done && { partial: true }) });
     }
   }
 
@@ -204,17 +210,9 @@ export class Transcript {
         // The engine's own preparation of the folder, shown as a command.
         if (item.id.includes("workspace-preparation")) return;
         if (!done || !item.outputOmitted) return this.#step(id, item);
-        // The stream leaves long output out. Later items may overtake it; the log keeps items apart by id.
-        this.#fetching = Promise.all([
-          this.#fetching,
-          this.#port.item(item.id).then(
-            (whole) => this.#step(id, whole),
-            () => this.#step(id, item),
-          ),
-        ]);
-        return;
+        return this.#whole(item, (whole) => this.#step(id, whole));
       case "file_search":
-        return this.#write(id, "tool", {
+        return this.#tool(id, {
           itemId: id,
           name: "Search files",
           input: { pattern: item.pattern ?? "" },
@@ -222,31 +220,17 @@ export class Transcript {
           status: settled(item.status),
         });
       case "web_search":
-        return this.#write(id, "tool", {
+        return this.#tool(id, {
           itemId: id,
           name: "Search the web",
           input: { queries: item.patterns ?? [] },
           ...(item.results && { output: words(item.results) }),
           status: settled(item.status),
         });
-      case "file_change": {
-        if (item.status !== "completed") return;
-        const kinds = { create: "add", edit: "modify", delete: "delete", move: "rename" } as const;
-        const kind = (operation: string | undefined) =>
-          kinds[operation as keyof typeof kinds] ?? "modify";
-        const single = item.changes?.length !== undefined && item.changes.length > 1 ? null : item;
-        const files = item.changes?.length
-          ? item.changes.map((c) => ({ path: c.path, kind: kind(c.operation) }))
-          : [{ path: item.fileName, kind: kind(item.operation) }];
-        return this.#write(id, "file_change", {
-          files: files.slice(0, 500).map((f) => ({
-            path: this.#path(f.path),
-            kind: f.kind,
-            additions: single?.additions ?? 0,
-            deletions: single?.deletions ?? 0,
-          })),
-        });
-      }
+      case "file_change":
+        if (item.status !== "completed" || this.#changed.has(id)) return;
+        this.#changed.add(id);
+        return this.#whole(item, (whole) => this.#files(id, whole));
       case "subagent":
         return this.#write(id, "subagent", {
           itemId: id,
@@ -271,6 +255,62 @@ export class Transcript {
     }
   }
 
+  /** Reads what the stream left out. Later items may overtake it; the log keeps items apart by id. */
+  #whole<Item extends TurnItem>(item: Item, write: (item: Item) => void) {
+    this.#fetching = Promise.all([
+      this.#fetching,
+      this.#port.item(item.id).then(
+        // An answer that is not this item, ended, must not leave its step running for ever.
+        (whole) =>
+          write(whole?.type === item.type && ended.has(whole.status) ? (whole as Item) : item),
+        () => write(item),
+      ),
+    ]);
+  }
+
+  #files(id: string, item: Extract<TurnItem, { type: "file_change" }>) {
+    const kinds: Record<string, string> = {
+      create: "add",
+      add: "add",
+      delete: "delete",
+      move: "rename",
+    };
+    const changes: { path: string; oldPath?: string; operation?: string }[] = item.changes?.length
+      ? item.changes
+      : [{ path: item.fileName, ...(item.operation && { operation: item.operation }) }];
+    const patches = readPatch(item.diffStr ?? "");
+    const files: Record<string, unknown>[] = [];
+    let diff = "";
+    for (const c of changes.slice(0, 500)) {
+      const patch =
+        changes.length === 1
+          ? patches?.length === 1
+            ? patches[0]
+            : undefined
+          : patches?.find((f) => f.path !== null && [c.path, c.oldPath].includes(f.path));
+      const { additions = patch?.additions, deletions = patch?.deletions } =
+        changes.length === 1 ? item : {};
+      const path = this.#path(c.path);
+      files.push({
+        path,
+        kind: c.oldPath ? "rename" : (kinds[c.operation ?? ""] ?? "modify"),
+        ...(additions !== undefined && deletions !== undefined && { additions, deletions }),
+      });
+      if (!patch || path.includes("\n")) continue;
+      const more = `${diff}diff --git a/${path} b/${path}\n${patch.hunks}`;
+      if (Buffer.byteLength(JSON.stringify(more)) <= MAX_DIFF) diff = more;
+    }
+    this.#write(id, "file_change", { files, ...(diff && { diff }) });
+  }
+
+  /** What ends was running first, also when the stream shows only its end: Lictory pairs the two. */
+  #tool(id: string, data: Record<string, unknown> & { status: string }) {
+    const { output: _, ...call } = data;
+    if (data.status !== "running" && !this.#written.has(id))
+      this.#write(id, "tool", { ...call, status: "running" });
+    this.#write(id, "tool", data);
+  }
+
   #step(id: string, item: TurnItem) {
     const status = settled(item.status);
     if (item.type === "command_execution")
@@ -282,7 +322,7 @@ export class Transcript {
         status,
       });
     else if (item.type === "dynamic_tool")
-      this.#write(id, "tool", {
+      this.#tool(id, {
         itemId: id,
         name: (item.toolName ?? item.title ?? "Tool").slice(0, 400),
         input: item.input,
@@ -306,9 +346,7 @@ export class Transcript {
       requestId: id,
       kind: "permission",
       title: first.slice(0, 400),
-      ...((item.reason || first.length < what.length) && {
-        detail: [item.reason, first.length < what.length && what].filter(Boolean).join("\n\n"),
-      }),
+      ...(item.reason && { detail: item.reason }),
       action: { kind: item.requestKind, request: what },
       options: options.map((o) => ({ id: o.decision, label: o.label.slice(0, 400) })),
     });

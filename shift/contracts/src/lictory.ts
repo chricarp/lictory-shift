@@ -25,6 +25,8 @@ export const lictoryConnection = z.object({
   runnerId: z.string(),
   runnerName: z.string(),
   organizationId: z.string(),
+  /** Null: that server does not say it. */
+  organizationName: z.string().nullable(),
   personal: z.literal(false),
   health: z.enum(["connecting", "online", "offline", "disconnected"]),
   lastSeenAt: z.iso.datetime().nullable(),

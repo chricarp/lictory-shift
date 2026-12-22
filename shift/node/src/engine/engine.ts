@@ -69,10 +69,12 @@ export class Engine {
       emit: input.emit,
       partial: (text) => input.redact.partial(text),
       item: async (itemId) =>
-        (await this.#client!.call("orchestration.getTurnItem", {
-          threadId: this.#threadId,
-          itemId,
-        })) as TurnItem,
+        (
+          (await this.#client!.call("orchestration.getTurnItem", {
+            threadId: this.#threadId,
+            itemId,
+          })) as { item: TurnItem | null }
+        ).item,
       changed: () => this.#look(),
       workspace: input.sandbox.paths.workspace,
     });

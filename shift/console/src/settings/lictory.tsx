@@ -59,6 +59,7 @@ function Connection({ connection: c }: { connection: LictoryConnection }) {
   const projects = useProjects();
   const [asking, setAsking] = useState<"disconnect" | "reconnect" | null>(null);
   const off = c.health === "disconnected";
+  const name = c.organizationName ?? c.name;
   const map = (projectId: string, mapped: boolean, done: string) =>
     act(async () => {
       await read(
@@ -74,7 +75,7 @@ function Connection({ connection: c }: { connection: LictoryConnection }) {
   );
   return (
     <Panel
-      title={c.name}
+      title={name}
       action={
         <>
           <Chip tone={health[c.health].tone}>{health[c.health].label}</Chip>
@@ -106,9 +107,6 @@ function Connection({ connection: c }: { connection: LictoryConnection }) {
               : `${ago(c.lastSeenAt)} ago`
             : "Never"}
         </Fact>
-        <Fact label="Organization">
-          <span title={c.organizationId}>{c.organizationId}</span>
-        </Fact>
         <Fact label="Offers">{off ? "Nothing" : `${plural(c.freeSlots, "free slot")}`}</Fact>
         <Fact label="Agents">
           {c.harnesses.map((h) => harnessLabel[h as Harness] ?? h).join(", ") || "None"}
@@ -119,12 +117,12 @@ function Connection({ connection: c }: { connection: LictoryConnection }) {
       </h3>
       <ul>
         {c.mappings.map((m) => {
-          const name = projects.byId(m.projectId)?.name ?? "Project";
+          const project = projects.byId(m.projectId)?.name ?? "Project";
           return (
-            <Row key={m.projectId} title={name} meta={m.repository}>
+            <Row key={m.projectId} title={project} meta={m.repository}>
               <IconButton
-                label={`Give ${name} back to Shift`}
-                onClick={() => map(m.projectId, false, `${name} is run by Shift again`)}
+                label={`Give ${project} back to Shift`}
+                onClick={() => map(m.projectId, false, `${project} is run by Shift again`)}
               >
                 <X aria-hidden />
               </IconButton>
@@ -155,7 +153,7 @@ function Connection({ connection: c }: { connection: LictoryConnection }) {
       <Confirm
         open={asking === "disconnect"}
         onClose={() => setAsking(null)}
-        title={`Disconnect ${c.name}?`}
+        title={`Disconnect ${name}?`}
         action="Disconnect"
         run={async () => {
           await read(api.lictory.connections[":id"].disconnect.$post({ param: { id: c.id } }));
@@ -166,7 +164,7 @@ function Connection({ connection: c }: { connection: LictoryConnection }) {
         back. Revoke the runner in Lictory too.
       </Confirm>
       {asking === "reconnect" && (
-        <Reconnect id={c.id} name={c.name} onClose={() => setAsking(null)} />
+        <Reconnect id={c.id} name={name} onClose={() => setAsking(null)} />
       )}
     </Panel>
   );
@@ -211,7 +209,7 @@ function Reconnect({ id, name, onClose }: { id: string; name: string; onClose: (
 }
 function Connect({ onClose }: { onClose: () => void }) {
   const [url, setUrl] = useState("");
-  const [name, setName] = useState("Lictory");
+  const [name, setName] = useState("Lictory Shift");
   const [token, setToken] = useState("");
   const [autoMap, setAutoMap] = useState(true);
   return (
@@ -242,7 +240,7 @@ function Connect({ onClose }: { onClose: () => void }) {
         )}
       </Field>
       <TokenField value={token} onChange={setToken} />
-      <Field label="Name">
+      <Field label="Name in Lictory">
         {(wiring) => (
           <TextInput
             wiring={wiring}

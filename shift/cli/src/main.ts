@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import type { JobDetail, LiveEvent } from "@lictory/shift-contracts/api";
+import { requestedAction } from "@lictory/shift-contracts/requests";
 import { eventText, jobRow, plain, table } from "./print.ts";
 import { connect, forget, read, save, UserError, type Client } from "./session.ts";
 
@@ -199,9 +200,13 @@ async function main(): Promise<number> {
       if (!request) throw new UserError(`${job.name} asks nothing.`);
       const text = args.slice(1).join(" ");
       if (!text) {
+        const parts = [request.title, request.detail, requestedAction(request.action)];
         console.log(
           plain(
-            `${request.title}${request.detail ? `\n${request.detail}` : ""}${request.options.map((o) => `\n  ${o.label}`).join("")}`,
+            [
+              ...parts.filter((part, i) => part && parts.indexOf(part) === i),
+              ...request.options.map((o) => `  ${o.label}`),
+            ].join("\n"),
           ),
         );
         return 0;

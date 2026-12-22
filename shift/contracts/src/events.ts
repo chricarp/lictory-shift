@@ -36,9 +36,16 @@ export const eventLimits = {
 } as const;
 const text = z.string().max(eventLimits.text * 2);
 
+/** `partial`: the agent still writes it, and the same item follows again with more. */
+const growing = z.object({
+  itemId: z.string().max(300),
+  text,
+  partial: z.literal(true).optional(),
+});
+
 export const nodeEventData = {
-  message: z.object({ itemId: z.string().max(300), text }),
-  reasoning: z.object({ itemId: z.string().max(300), text }),
+  message: growing,
+  reasoning: growing,
   tool: z.object({
     itemId: z.string().max(300),
     name: z.string().max(400),
@@ -59,13 +66,16 @@ export const nodeEventData = {
         z.object({
           path: z.string().max(1000),
           kind: z.enum(["add", "modify", "delete", "rename"]),
-          additions: z.number().int().nonnegative(),
-          deletions: z.number().int().nonnegative(),
+          /** Absent when the harness did not say what it changed. */
+          additions: z.number().int().nonnegative().optional(),
+          deletions: z.number().int().nonnegative().optional(),
         }),
       )
       .max(500),
+    /** `git diff` of the files that fit. */
+    diff: text.optional(),
   }),
-  plan: z.object({ itemId: z.string().max(300), text }),
+  plan: growing,
   subagent: z.object({
     itemId: z.string().max(300),
     title: z.string().max(400),

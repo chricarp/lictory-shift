@@ -152,6 +152,7 @@ export async function server() {
     replays: 0,
     registered: false,
     personal: false,
+    organizationName: undefined as string | undefined,
     held: true,
     queued: true,
     offline: false,
@@ -198,6 +199,7 @@ export async function server() {
           credential,
           personal: state.personal,
           organizationId: task.organizationId,
+          organizationName: state.organizationName,
           name: "Shift",
           runnerId: randomUUID(),
         });
