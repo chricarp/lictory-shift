@@ -1,7 +1,10 @@
+import { createServer, type AddressInfo } from "node:net";
+import { pipeline } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Config } from "../config.ts";
+import { PROXY_PORT, type Egress } from "../egress.ts";
 import { networkEnvironment } from "../environment.ts";
-import { freePort, must, run } from "../proc.ts";
+import { must, run } from "../proc.ts";
 import { Leash, leashCommand } from "./leash.ts";
 import { pathsIn, type Sandbox, type SandboxHost } from "./sandbox.ts";
 
@@ -22,6 +25,22 @@ const CLIENT = [
   "CONTAINER_CONNECTION",
   "CONTAINER_SSHKEY",
 ];
+
+const proxy = `http://127.0.0.1:${PROXY_PORT}`;
+/** Tells the usual tools about the way out. Those that do not look here reach nothing. */
+const throughProxy: Record<string, string> = {
+  HTTP_PROXY: proxy,
+  HTTPS_PROXY: proxy,
+  http_proxy: proxy,
+  https_proxy: proxy,
+  NO_PROXY: "localhost,127.0.0.1,::1",
+  no_proxy: "localhost,127.0.0.1,::1",
+  // Node and Java have a proxy setting of their own.
+  NODE_USE_ENV_PROXY: "1",
+  JAVA_TOOL_OPTIONS: ["http", "https"]
+    .map((s) => `-D${s}.proxyHost=127.0.0.1 -D${s}.proxyPort=${PROXY_PORT}`)
+    .join(" "),
+};
 
 /**
  * One container per attempt, made only from what this file writes. The one mount is a volume of its
@@ -61,11 +80,11 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
   ];
 
   /**
-   * A network for one container, so jobs of the same machine cannot reach each other's engines.
-   * Containers on one shared network can only be kept apart where the kernel filters bridges.
+   * Without a network of its own a container has loopback only, and its leash is the way out. An
+   * unfiltered one gets a network for itself, so jobs of one machine cannot reach each other.
    */
-  const connect = async (attemptId: string): Promise<string> => {
-    if (config.SHIFT_NODE_NETWORK) return config.SHIFT_NODE_NETWORK;
+  const connect = async (attemptId: string, filtered: boolean): Promise<string> => {
+    if (filtered) return "none";
     const name = `lictory-shift-${attemptId}`;
     const apart = runtime === "podman" ? ["--opt=isolate=strict"] : [];
     await call(["network", "create", ...labels(attemptId), ...apart, name]);
@@ -96,24 +115,21 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
     }
   }
 
-  async function make(attemptId: string): Promise<Sandbox> {
+  async function make(attemptId: string, egress: Egress | null): Promise<Sandbox> {
     const name = `lictory-shift-${attemptId}`;
     const paths = pathsIn("/shift");
-    const network = await connect(attemptId);
+    const network = await connect(attemptId, egress !== null);
     await call(["volume", "create", ...labels(attemptId), name]);
+    const way = egress
+      ? { SHIFT_PROXY_PORT: String(PROXY_PORT), ...throughProxy }
+      : networkEnvironment();
     const inside: Record<string, string> = {
       HOME: paths.home,
       TMPDIR: paths.tmp,
       SHIFT_ATTEMPT: attemptId,
       SHIFT_CONTAINER: "1",
     };
-    // Rootless Docker chooses ports without seeing which ones the machine uses, so we do.
-    const hang = async (port: number) => {
-      const leash = new Leash(command(port), env);
-      await leash.ready;
-      return leash;
-    };
-    const command = (port: number) => [
+    const command = [
       runtime,
       "run",
       "--interactive",
@@ -122,26 +138,22 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       ...confined,
       ...labels(attemptId),
       `--network=${network}`,
-      `--publish=127.0.0.1:${port}:${ENGINE_PORT}`,
       `--mount=type=volume,src=${name},dst=/shift`,
       ...Object.entries(inside).map(([k, v]) => `--env=${k}=${v}`),
       // By name only: a proxy address may hold a password.
-      ...Object.keys(networkEnvironment()).map((k) => `--env=${k}`),
+      ...Object.keys(way).map((k) => `--env=${k}`),
       config.SHIFT_NODE_IMAGE,
       ...leashCommand("node"),
     ];
-    let leash: Leash;
-    let port: number;
-    for (let tries = 1; ; tries++)
-      try {
-        port = await freePort();
-        leash = await hang(port);
-        break;
-      } catch (error) {
-        if (tries === 5 || !/address already in use|port is already allocated/.test(String(error)))
-          throw error;
-        await run([runtime, "rm", "--force", name], { env, timeoutMs: 60_000 });
-      }
+    const leash = new Leash(command, { ...env, ...way }, (stream) =>
+      egress ? egress.accept(stream) : stream.destroy(),
+    );
+    await leash.ready;
+    // For the supervisor only the leash leads in, too: no port is published, so none can clash.
+    const door = createServer({ allowHalfOpen: true }, (socket) => {
+      socket.setNoDelay(true);
+      pipeline(socket, leash.connect(ENGINE_PORT), socket, () => {});
+    });
     await call(["exec", name, "mkdir", "-p", "-m", "0700", ...Object.values(paths).slice(1)]);
     const exec = (argv: string[], cwd?: string, extra: Record<string, string> = {}) => [
       runtime,
@@ -176,22 +188,49 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       async start(args, extra) {
         const path = (await call(["exec", name, "printenv", "PATH"])).trim();
         leash.start(
-          ["node", ENGINE_IN_IMAGE, ...args(ENGINE_PORT, "0.0.0.0")],
-          { PATH: path, ...networkEnvironment(), ...inside, ...extra },
+          ["node", ENGINE_IN_IMAGE, ...args(ENGINE_PORT, "127.0.0.1")],
+          { PATH: path, ...way, ...inside, ...extra },
           paths.workspace,
         );
-        return `http://127.0.0.1:${port}`;
+        await new Promise<void>((resolve, reject) =>
+          door.once("error", reject).listen(0, "127.0.0.1", resolve),
+        );
+        return `http://127.0.0.1:${(door.address() as AddressInfo).port}`;
       },
+      hubUrl: (url) => egress?.hubUrl(url) ?? url,
       stop: () => leash.stop(),
       async destroy() {
+        door.close();
         await leash.drop();
         await clear(ofAttempt(attemptId));
       },
     };
   }
 
+  const pull = async (image: string) => {
+    const known = await run([runtime, "image", "inspect", image], {
+      env,
+      timeoutMs: 20_000,
+      keepBytes: 1024,
+    });
+    if (known.code !== 0) await must([runtime, "pull", image], { env, timeoutMs: 30 * 60_000 });
+  };
+
   return {
     isolation: "container",
+    async fetch(image, folder) {
+      await pull(image);
+      const id = (await call(["create", `--label=${mine}`, image, "true"])).trim();
+      try {
+        const copy = (path: string) => call(["cp", "--follow-link", `${id}:${path}`, folder]);
+        await copy("/usr/local/bin/node");
+        // Node needs it and not every system has it.
+        const cpu = process.arch === "arm64" ? "aarch64" : "x86_64";
+        await copy(`/usr/lib/${cpu}-linux-gnu/libatomic.so.1`).catch(() => {});
+      } finally {
+        await call(["rm", "--force", id]);
+      }
+    },
     async check() {
       const version = await run([runtime, "version", "--format={{.Server.Version}}"], {
         env,
@@ -201,16 +240,10 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
         throw new Error(
           `${runtime} does not answer: ${version.stderr.trim().slice(0, 300)}\nStart it, or set SHIFT_NODE_ISOLATION=process on a machine one team trusts.`,
         );
-      const image = await run([runtime, "image", "inspect", config.SHIFT_NODE_IMAGE], {
-        env,
-        timeoutMs: 20_000,
-        keepBytes: 1024,
-      });
-      if (image.code !== 0)
-        await must([runtime, "pull", config.SHIFT_NODE_IMAGE], { env, timeoutMs: 30 * 60_000 });
+      await pull(config.SHIFT_NODE_IMAGE);
       // Finds out now, not in the first job, whether this machine can hold a job to its limits.
       const id = `check-${nodeId}-${process.pid}`;
-      const network = await connect(id);
+      const network = await connect(id, config.SHIFT_NODE_EGRESS !== "open");
       const held = await run(
         [
           runtime,
@@ -229,8 +262,8 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
           `A job's container does not start here: ${held.stderr.trim().slice(0, 600)}`,
         );
     },
-    open: (attemptId) =>
-      make(attemptId).catch(async (error) => {
+    open: (attemptId, egress = null) =>
+      make(attemptId, egress).catch(async (error) => {
         await clear(ofAttempt(attemptId)).catch(() => {});
         throw error;
       }),

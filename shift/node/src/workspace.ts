@@ -1,5 +1,8 @@
+import { join } from "node:path";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { UNCOMMITTED, type GitCredential, type Mirror } from "./git.ts";
+import { fetchObjects, LfsHost, NoLfs, objectPath, output, pack, sendObjects } from "./lfs.ts";
+import type { Pointer } from "./pointer.ts";
 import type { RunOptions } from "./proc.ts";
 import type { Sandbox } from "./sandbox/sandbox.ts";
 
@@ -26,17 +29,45 @@ async function inside(
 }
 
 const PREPARE = `
-bundle=$1 format=$2 base=$3 branch=$4 ours=$5 start=$6 earlier=$7 undo=$8
+bundle=$1 format=$2 base=$3 branch=$4 ours=$5
 git init --quiet --object-format="$format" --initial-branch="$branch" .
 git config user.name "Lictory Shift"
 git config user.email "shift@users.noreply.invalid"
 git fetch --quiet --tags "$bundle" "+$ours/*:refs/shift/in/*"
 rm -f "$bundle"
 git update-ref "refs/remotes/origin/$base" refs/shift/in/base
+`;
+/**
+ * Git LFS turns pointers into files during the checkout, from what is here already. The address makes
+ * every download fail at once, and a pointer without its object stays one.
+ */
+const LARGE_FILES = `
+git lfs install --local --skip-repo >/dev/null
+git config lfs.url http://127.0.0.1:9
+git config lfs.skipDownloadErrors true
+git config lfs.transfer.maxRetries 1
+mkdir -p .git/lfs/objects
+tar -xf - -C .git/lfs/objects
+`;
+const CHECKOUT = `
+branch=$1 start=$2 earlier=$3 undo=$4
 git checkout --quiet -B "$branch" "$start" --
 if [ -n "$undo" ]; then git reset --quiet --mixed HEAD~1; fi
 if [ -n "$earlier" ]; then git branch --force shift-earlier-work "$earlier"; fi
 git for-each-ref --format="delete %(refname)" refs/shift/in | git update-ref --stdin
+`;
+/** One line for each submodule: its path and address, and `-` when nothing says where it is. */
+const SUBMODULES = `
+[ -f .gitmodules ] || exit 0
+git config --file .gitmodules --name-only --get-regexp '^submodule[.].*[.]path$' | while IFS= read -r key; do
+  name=\${key%.path}
+  printf '%s\\t%s\\n' "$(git config --file .gitmodules "$key")" "$(git config --file .gitmodules "$name.url" || echo -)"
+done
+`;
+/** As the agent would, over its own way out and without any credential of ours. */
+const SUBMODULE = `
+export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https:http
+git submodule --quiet update --init --recursive --depth 1 -- "$1" || git submodule --quiet update --init --recursive -- "$1"
 `;
 /** What setup made is not the agent's work: untracked files of it never enter a commit. */
 const IGNORE_SETUP = `
@@ -114,6 +145,9 @@ export class Workspace {
   readonly #signal: AbortSignal;
   readonly #ours: string;
   #start: Start | null = null;
+  readonly #say: (message: string) => void;
+  /** Commits whose large files the host has. */
+  readonly #sent: string[] = [];
   #checkpoints = 0;
   #last = "";
 
@@ -124,7 +158,10 @@ export class Workspace {
     credential: (purpose: "read" | "publish") => Promise<GitCredential>;
     /** Aborts when the lease is gone. Nothing reaches the host after that. */
     signal: AbortSignal;
+    /** Tells people what they should know about this checkout. */
+    say?: (message: string) => void;
   }) {
+    this.#say = input.say ?? (() => {});
     this.#mirror = input.mirror;
     this.#sandbox = input.sandbox;
     this.#work = input.assignment;
@@ -185,19 +222,98 @@ export class Workspace {
     await inside(
       this.#sandbox,
       PREPARE,
-      [
-        bundle,
-        sample.length === 64 ? "sha256" : "sha1",
-        baseBranch,
-        branch,
-        this.#ours,
-        start.start,
-        start.earlier ?? "",
-        start.undo ? "1" : "",
-      ],
+      [bundle, sample.length === 64 ? "sha256" : "sha1", baseBranch, branch, this.#ours],
       { signal, timeoutMs: 30 * 60_000 },
     );
+    this.#sent.push(
+      ...[start.base, start.branch, start.start, start.earlier].filter((s) => s !== null),
+    );
+    await this.#largeFiles(start.start, signal).catch((error: Error) => {
+      signal.throwIfAborted();
+      this.#say(`Some Git LFS files are only pointers here: ${error.message}`);
+    });
+    await inside(
+      this.#sandbox,
+      CHECKOUT,
+      [branch, start.start, start.earlier ?? "", start.undo ? "1" : ""],
+      { signal, timeoutMs: 30 * 60_000 },
+    );
+    await this.#submodules(signal);
     return start;
+  }
+
+  #lfs(purpose: "read" | "publish"): LfsHost {
+    const url = this.#work.repository.cloneUrl;
+    if (!/^https?:/.test(url))
+      throw new NoLfs("Git LFS needs a repository at an https:// address.");
+    return new LfsHost(url, () => this.#credential(purpose), this.#signal);
+  }
+  async #largeFiles(commit: string, signal: AbortSignal) {
+    const wanted = await this.#mirror.pointers(commit);
+    if (!wanted.length) return;
+    const { code } = await this.#sandbox.run(["git", "lfs", "version"], { timeoutMs: 30_000 });
+    if (code !== 0) throw new Error("git-lfs is not installed where jobs run.");
+    const folder = join(this.#mirror.dir, "lfs/objects");
+    let problem: string | null = null;
+    let there: Pointer[] = [];
+    try {
+      ({ there, problem } = await fetchObjects(this.#lfs("read"), wanted, folder));
+    } catch (error) {
+      signal.throwIfAborted();
+      problem = (error as Error).message;
+    }
+    // Also without any: what the agent adds has to become a pointer.
+    await inside(this.#sandbox, LARGE_FILES, [], {
+      stdin: pack(folder, there, signal),
+      signal,
+      timeoutMs: 60 * 60_000,
+    });
+    if (problem) throw new Error(problem);
+  }
+  /** Pushing a pointer whose file the host lacks would leave a repository nobody can check out. */
+  async #sendLargeFiles(commit: string) {
+    const fresh = await this.#mirror.pointers(commit, this.#sent);
+    if (fresh.length) {
+      const { paths } = this.#sandbox;
+      const open = async ({ oid, size }: Pointer) => {
+        const path = `${paths.workspace}/.git/lfs/objects/${objectPath(oid)}`;
+        const { code, stdout } = await this.#sandbox.run(["stat", "-c", "%s", path], {
+          timeoutMs: 30_000,
+        });
+        if (code !== 0 || Number(stdout) !== size) return null;
+        return output(this.#sandbox.command(["cat", path]), this.#signal);
+      };
+      try {
+        const { missing } = await sendObjects(this.#lfs("publish"), fresh, open);
+        if (missing.length)
+          this.#say(
+            `${missing.length} Git LFS files are missing in the workspace and on the host, such as ${missing[0]!.oid.slice(0, 12)}. Only their pointers are pushed.`,
+          );
+      } catch (error) {
+        if (!(error instanceof NoLfs)) throw error;
+        this.#say(`${fresh.length} Git LFS files are pushed as pointers only. ${error.message}`);
+      }
+    }
+    this.#sent.push(commit);
+  }
+
+  async #submodules(signal: AbortSignal) {
+    const found = await inside(this.#sandbox, SUBMODULES, [], { signal }).catch(() => "");
+    for (const line of found.split("\n").filter(Boolean)) {
+      const [path = "", url = "-"] = line.split("\t");
+      let why = "Its address is not a full https:// one, so Shift cannot tell where it is.";
+      if (/^https?:\/\//.test(url)) {
+        const { code, stderr } = await this.#sandbox
+          .run(["sh", "-eu", "-c", SUBMODULE, "sh", path], { signal, timeoutMs: 10 * 60_000 })
+          .catch((error: Error) => {
+            signal.throwIfAborted();
+            return { code: 1, stderr: error.message };
+          });
+        if (code === 0) continue;
+        why = `Shift fetches public submodules only. ${stderr.trim().split("\n").at(-1)!.slice(0, 300)}`;
+      }
+      this.#say(`The submodule ${path} is empty here. ${why}`);
+    }
   }
 
   ignoreSetup(): Promise<string> {
@@ -225,6 +341,7 @@ export class Workspace {
       this.#last = state;
       return null;
     }
+    await this.#sendLargeFiles(sha);
     const ref = `refs/lictory-shift/${this.#work.job.id}/${this.#work.generation}/${this.#checkpoints + 1}`;
     await this.#mirror.push(await this.#host("publish"), sha, ref, null, this.#signal);
     this.#checkpoints++;
@@ -258,6 +375,11 @@ export class Workspace {
     const long = files.find((f) => f.length > 1000);
     if (long) throw new JobError(`A path is longer than 1000 characters: ${long.slice(0, 120)}…`);
     if (!files.length) return null;
+    await this.#sendLargeFiles(head);
+    for (const path of await this.#mirror.movedSubmodules(fork, head))
+      this.#say(
+        `This change moves the submodule ${path} to another commit. Shift does not push submodules: make sure its host has that commit.`,
+      );
     // Asking for the credential is also the last look at the lease.
     const host = await this.#host("publish");
     if (head !== branch)

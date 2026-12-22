@@ -30,6 +30,12 @@ export const machineReport = z.object({
   slots: z.number().int().min(1).max(128),
   isolation: z.enum(isolations),
   harnesses: z.array(z.object({ id: harness, version: z.string().max(80).nullable() })).max(20),
+  /** The node may be told to take the hub's version. */
+  updates: z.boolean().optional(),
+  /** The version it is on its way to. The hub writes it too, when it gives the node its turn. */
+  updating: z.string().max(80).nullish(),
+  /** A version that did not come up here. The node went back to the one before. */
+  updateFailed: z.string().max(80).nullish(),
 });
 export type MachineReport = z.infer<typeof machineReport>;
 
@@ -59,6 +65,8 @@ export const heartbeatResponse = z.object({
   /** How long this heartbeat keeps its attempts. Absent: `LEASE_SECONDS`. */
   leaseSeconds: z.number().int().positive().optional(),
   attempts: z.array(z.object({ attemptId: z.string(), held: z.boolean() })),
+  /** It is this node's turn to take the hub's version. */
+  update: z.object({ version: z.string(), sha256: z.string() }).optional(),
 });
 
 export const claimRequest = z.object({
@@ -104,6 +112,8 @@ export const assignment = z.object({
     /** What the harness itself needs to sign in without the gateway. Reaches the engine, so never anything else. */
     environment: z.record(z.string(), z.string()),
   }),
+  /** The project's own list of reachable hosts, inside what the node allows. Null: no list of its own. */
+  allowedHosts: z.array(z.string()).nullable().default(null),
   /** Steering after this sequence belongs to this attempt. */
   inputCursor: z.number().int().nonnegative(),
   deadline: z.iso.datetime(),
@@ -167,6 +177,8 @@ export const finishRequest = leased.extend({
 });
 export const releaseRequest = leased.extend({
   reason: z.string().max(400),
+  /** An operator or an update took the node away. That says nothing against the job. */
+  planned: z.boolean().optional(),
   lastSeq: z.number().int().nonnegative(),
 });
 

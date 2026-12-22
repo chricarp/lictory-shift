@@ -25,6 +25,6 @@ export const lictory = router()
   });
 
 // Git authenticates with a ticket minted under the node lease, never cookies.
-export const lictoryGit = router().on(["GET", "POST"], "/lictory/git/:org/:attempt/*", (c) =>
+export const lictoryGit = router().on(["GET", "POST", "PUT"], "/lictory/git/:org/:attempt/*", (c) =>
   serveRepository(c.var.hub, c.req.param("org"), c.req.param("attempt"), c.req.raw),
 );

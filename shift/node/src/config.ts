@@ -1,8 +1,11 @@
 import { cpus, homedir, hostname, totalmem } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { hostRule } from "@lictory/shift-contracts/network";
 import { isolations } from "@lictory/shift-contracts/node-protocol";
 import { z } from "zod";
+import { egressModes } from "./egress.ts";
+import { release } from "./release.ts";
 
 const list = z
   .string()
@@ -25,6 +28,10 @@ export const configSchema = z.object({
     .string()
     .optional()
     .describe("One-time enrollment token. Needed once; the node keeps its own credential after."),
+  SHIFT_NODE_TOKEN_FILE: z
+    .string()
+    .optional()
+    .describe("File with the token instead. The node removes it once it has joined."),
   SHIFT_NODE_NAME: z.string().trim().min(1).max(80).default(hostname().slice(0, 80)),
   SHIFT_NODE_DIR: z
     .string()
@@ -44,12 +51,21 @@ export const configSchema = z.object({
     .default("container")
     .describe("`container`, or `process` for development and machines one team trusts."),
   SHIFT_NODE_RUNTIME: z.enum(["docker", "podman"]).default("docker"),
-  SHIFT_NODE_IMAGE: z.string().default("ghcr.io/chricarp/lictory-shift-engine:latest"),
-  SHIFT_NODE_NETWORK: z
+  SHIFT_NODE_IMAGE: z
     .string()
-    .optional()
+    .default(release.image)
+    .describe("The engine's image. Default: the one this version was made with."),
+  SHIFT_NODE_EGRESS: z
+    .enum(egressModes)
+    .default("public")
     .describe(
-      "Existing container network for all jobs, such as one with a filtering proxy. Default: a network for each job.",
+      "What jobs in containers reach. `public`: the internet, no private network. `allowlist`: only SHIFT_NODE_EGRESS_ALLOW. `open`: everything this machine reaches, unfiltered.",
+    ),
+  SHIFT_NODE_EGRESS_ALLOW: list
+    .transform((rules) => rules.map((rule) => rule.toLowerCase()))
+    .pipe(z.array(hostRule))
+    .describe(
+      "Hosts, separated by commas: example.com, *.example.com, example.com:8443, or `registries` for the common package registries. A host on a private network must be here by its whole name. The hub is always reachable. Default with `allowlist`: `registries`.",
     ),
   SHIFT_NODE_MEMORY_MB: positive.default(8192).describe("Memory limit of one job's container."),
   SHIFT_NODE_CPUS: positive.default(4).describe("CPU limit of one job's container."),
@@ -65,6 +81,20 @@ export const configSchema = z.object({
     .default(5000)
     .describe("Takes no work below this much free disk."),
   SHIFT_NODE_CHECKPOINT_SECONDS: positive.default(180),
+  SHIFT_NODE_UPDATES: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true")
+    .describe("Takes the hub's version of the node when it changes. Needs the installed service."),
+  SHIFT_NODE_UPDATE_WAIT_MINUTES: z.coerce
+    .number()
+    .nonnegative()
+    .default(30)
+    .describe("How long an update waits for running jobs. Then it saves them and gives them back."),
+  SHIFT_NODE_INSTALL: z
+    .string()
+    .optional()
+    .describe("Set by the installed service: the folder with the node's versions."),
   SHIFT_NODE_SETUP_MINUTES: positive
     .default(30)
     .describe("Time limit of a project's setup command."),

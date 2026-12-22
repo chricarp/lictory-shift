@@ -589,7 +589,7 @@ export async function messagesAfter(
   tx: Executor,
   jobId: string,
   after: number,
-): Promise<{ seq: number; text: string; from: string }[]> {
+): Promise<{ seq: number; text: string; from: string; workspaceAttempt?: string }[]> {
   const rows = await tx
     .select({ seq: jobInput.seq, data: jobInput.data })
     .from(jobInput)

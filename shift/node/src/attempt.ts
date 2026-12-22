@@ -1,6 +1,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Assignment, JobInput } from "@lictory/shift-contracts/node-protocol";
+import { REGISTRIES } from "@lictory/shift-contracts/network";
 import type { Config } from "./config.ts";
+import { Egress } from "./egress.ts";
 import { Engine, type Result } from "./engine/engine.ts";
 import type { GitCredential, Mirrors } from "./git.ts";
 import { authorization } from "./git.ts";
@@ -17,7 +19,7 @@ import { JobError, Workspace } from "./workspace.ts";
 type Verdict =
   | { kind: "completed" }
   | { kind: "failed"; error: string }
-  | { kind: "release"; reason: string };
+  | { kind: "release"; reason: string; planned?: boolean };
 
 export type AttemptInput = {
   assignment: Assignment;
@@ -45,6 +47,7 @@ export class Attempt {
   #sandbox: Promise<Sandbox> | null = null;
   #workspace: Workspace | null = null;
   #engine: Engine | null = null;
+  #egress: Egress | null = null;
   #saving: Promise<boolean> = Promise.resolve(false);
   /** The agent finished a job that ends by itself: one more look for messages, then publish. */
   #closing = false;
@@ -77,8 +80,8 @@ export class Attempt {
   }
 
   /** Gives the job back after saving its work. */
-  release(why: string): void {
-    this.#end({ kind: "release", reason: why });
+  release(why: string, planned = false): void {
+    this.#end({ kind: "release", reason: why, planned });
   }
   #end(verdict: Verdict) {
     this.#verdict.resolve(verdict);
@@ -134,6 +137,7 @@ export class Attempt {
             }
           info(lease.signal.aborted ? "Stopped, lease lost" : "Ended", { ...at, ...verdict });
           const sandbox = await this.#sandbox?.catch(() => null);
+          this.#egress?.close();
           await sandbox?.destroy().catch((error) => {
             this.#problem = reason(error);
             warn("Could not remove the sandbox", { ...at, error: reason(error) });
@@ -166,7 +170,7 @@ export class Attempt {
     const { job, repository } = assignment;
     const signal = AbortSignal.any([lease.signal, this.#over.signal]);
     this.#outbox.add("status", { phase: "preparing" });
-    this.#sandbox = host.open(this.id);
+    this.#sandbox = host.open(this.id, this.#wayOut());
     const sandbox = await this.#sandbox;
     signal.throwIfAborted();
     const workspace = new Workspace({
@@ -175,6 +179,7 @@ export class Attempt {
       assignment,
       credential: this.#credential,
       signal: lease.signal,
+      say: (message) => this.#outbox.add("error", { message }),
     });
     this.#workspace = workspace;
     const start = await workspace.prepare(signal);
@@ -205,6 +210,31 @@ export class Attempt {
     this.#redact.add(...Object.values(shared).filter((v) => v.length >= 16));
     await engine.start(assignment, prompt, shared, signal);
     await this.#listen(engine);
+  }
+
+  /** Null: this machine lets jobs reach everything, and the project does not say otherwise. */
+  #wayOut(): Egress | null {
+    const { config, host, assignment } = this.#in;
+    const { allowedHosts: project, profile } = assignment;
+    const { SHIFT_NODE_EGRESS: mode, SHIFT_NODE_EGRESS_ALLOW: allow } = config;
+    if (host.isolation === "process") {
+      if (!project) return null;
+      throw new JobError(
+        "This project limits which hosts a job reaches. This node runs jobs without a container and cannot hold them to it: use a node with containers.",
+      );
+    }
+    if (mode === "open" && !project) return null;
+    this.#egress = new Egress(
+      {
+        mode,
+        allow: allow.length || mode !== "allowlist" ? allow : [REGISTRIES],
+        project,
+        hub: profile.gateway?.baseUrl ?? config.SHIFT_URL,
+      },
+      (host, why) =>
+        this.#outbox.add("error", { message: `Refused a connection to ${host}. ${why}` }),
+    );
+    return this.#egress;
   }
 
   async #setup(sandbox: Sandbox, command: string, signal: AbortSignal) {
@@ -356,7 +386,11 @@ export class Attempt {
         sleep(15_000, undefined, { ref: false }),
       ]);
       await hub.release(
-        { reason: this.#redact.text(ending.reason).slice(0, 400), lastSeq: this.#outbox.lastSeq },
+        {
+          reason: this.#redact.text(ending.reason).slice(0, 400),
+          lastSeq: this.#outbox.lastSeq,
+          planned: ending.planned ?? false,
+        },
         { retry: false },
       );
       return ending;

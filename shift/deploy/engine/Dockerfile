@@ -11,8 +11,9 @@ RUN pnpm install --prod --no-frozen-lockfile && rm -rf patches pnpm-lock.yaml
 FROM node:26.14-trixie-slim
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-    build-essential ca-certificates curl git git-lfs jq less libsecret-1-0 patch procps python3 ripgrep unzip xz-utils \
-  && rm -rf /var/lib/apt/lists/*
+    build-essential ca-certificates curl git git-lfs jq less libsecret-1-0 patch procps python3 python3-pip python3-venv ripgrep unzip xz-utils \
+  && rm -rf /var/lib/apt/lists/* \
+  && npm install --global --no-audit --no-fund pnpm@12.26.0 && npm cache clean --force
 # One layer each, so a new version of one agent moves only that. Empty leaves an agent out.
 ARG CLAUDE=2.1.354
 RUN [ -z "$CLAUDE" ] || npm install --global --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE" && npm cache clean --force

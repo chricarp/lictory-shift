@@ -1,5 +1,6 @@
 import { mkdir, open, readdir, readFile, rename, rm, statfs } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
@@ -10,6 +11,13 @@ export type LeaseRecord = z.infer<typeof lease>;
 
 /** Tells a process from a later one that got the same number. */
 function startOf(pid: number): string | null {
+  if (process.platform === "linux")
+    try {
+      // The 20th value after the name, which may itself hold spaces and brackets.
+      return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").at(-1)!.split(" ")[19]!;
+    } catch {
+      return null;
+    }
   try {
     return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",
@@ -65,7 +73,8 @@ export class State {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
       const other = await readFile(this.#lock, "utf8").then(JSON.parse, () => null);
-      if (other?.pid && other.pid !== process.pid && startOf(other.pid) === other.start)
+      const alive = other?.pid && other.pid !== process.pid && startOf(other.pid);
+      if (alive && alive === other.start)
         throw new Error(
           `A node already runs on ${this.dir} (process ${other.pid}). Stop it, or set SHIFT_NODE_DIR.`,
         );

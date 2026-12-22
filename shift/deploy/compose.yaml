@@ -44,8 +44,14 @@ services:
     image: caddy:2-alpine
     restart: unless-stopped
     ports: ["80:80", "443:443", "443:443/udp"]
-    environment: { SHIFT_DOMAIN: "${SHIFT_DOMAIN:-}" }
-    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+    environment:
+      SHIFT_DOMAIN: ${SHIFT_DOMAIN:-}
+      SHIFT_WORKSPACE_DOMAIN: ${SHIFT_WORKSPACE_DOMAIN:-}
+      SHIFT_WORKSPACES: "${SHIFT_WORKSPACE_DOMAIN:+on}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+      - ${SHIFT_WORKSPACE_TLS:-./workspace-tls}:/workspace-tls:ro
     logging: *logging
 
 volumes:

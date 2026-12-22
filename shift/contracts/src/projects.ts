@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { hostRule } from "./network.ts";
 
 /** The same three words Lictory uses, with the same meaning. */
 export const autonomyLevels = ["assist", "build", "autopilot"] as const;
@@ -39,6 +40,8 @@ export const projectPolicy = z.object({
       ".mcp.json",
       "opencode.json",
     ]),
+  /** Hosts jobs may reach besides the hub, within what their node allows. Null: all the node allows. */
+  allowedHosts: z.array(hostRule).max(200).nullable().default(null),
   intake: z
     .object({
       /** Issues carrying one of these labels, applied by someone on the host with write access. */

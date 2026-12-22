@@ -1,4 +1,5 @@
 import type { Isolation } from "@lictory/shift-contracts/node-protocol";
+import type { Egress } from "../egress.ts";
 import type { RunOptions, RunResult } from "../proc.ts";
 import type { Exit } from "./leash.ts";
 
@@ -37,6 +38,8 @@ export type Sandbox = {
     args: (port: number, host: string) => string[],
     env: Record<string, string>,
   ): Promise<string>;
+  /** An address of the hub, as this sandbox reaches it. */
+  hubUrl(url: string): string;
   /** Ends the engine and everything it started. Files stay and `run` works. */
   stop(): Promise<void>;
   /** Ends everything and removes the files. */
@@ -47,7 +50,10 @@ export type SandboxHost = {
   readonly isolation: Isolation;
   /** Fails with what to do when sandboxes cannot be made here. */
   check(): Promise<void>;
-  open(attemptId: string): Promise<Sandbox>;
+  /** `egress`: the only way out, where the sandbox can hold its agent to it. */
+  open(attemptId: string, egress?: Egress | null): Promise<Sandbox>;
+  /** Gets an image ready for later jobs and copies the Node it contains into `folder`. */
+  fetch?(image: string, folder: string): Promise<void>;
   /** Runs a command in a throwaway sandbox like the ones jobs get. */
   probe(argv: string[]): Promise<RunResult>;
   /** Ends and removes everything an earlier run of this node left, by the node's own marks. */

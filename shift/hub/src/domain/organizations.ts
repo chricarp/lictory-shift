@@ -38,6 +38,7 @@ import {
   type Hub,
   type Write,
 } from "./core.ts";
+import { bundleIn } from "./releases.ts";
 import packageInfo from "../../package.json" with { type: "json" };
 
 /** Creates an organization with its owner and the pool that work runs in by default. */
@@ -173,6 +174,8 @@ export async function me(hub: Hub, p: Principal) {
     organization: current,
     capabilities: organizationCapabilities.filter((c) => can(p, c)),
     memberships,
+    /** Null in a checkout. */
+    version: bundleIn(hub.config.SHIFT_NODE_BUNDLE)?.version ?? null,
   };
 }
 

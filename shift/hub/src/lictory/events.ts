@@ -77,6 +77,17 @@ function convert(e: Entry, request: Request | undefined, closeFor?: string) {
         (request && requestMachine.allows(request.state, "answer") && approval(request)) ||
         status("request", "Request closed or too large to approve here. Check Shift.")
       );
+    case "request_withdrawn":
+      return closeFor && request?.state === "expired"
+        ? {
+            type: "status",
+            data: {
+              phase: "request_closed",
+              requestId: request.id,
+              message: "The agent no longer waits for this answer.",
+            },
+          }
+        : status("request", "The agent no longer waits for an answer.");
     case "request_answered": {
       const message = `${d.title} — ${d.decision} ${d.text ?? d.optionId ?? ""}`;
       if (closeFor && (d.by as { id?: string })?.id !== closeFor)
@@ -127,7 +138,7 @@ export async function batch(tx: Executor, s: Session, row: JobRow, requestClosed
   let bytes = 2;
   for (const entry of entries) {
     let request: Request | undefined;
-    if (entry.type === "request") {
+    if (entry.type === "request" || entry.type === "request_withdrawn") {
       [request] = await tx
         .select()
         .from(jobRequest)

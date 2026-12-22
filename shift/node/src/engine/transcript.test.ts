@@ -103,6 +103,28 @@ test("a request is asked once and is over when the engine settles it", () => {
     event("runtime-request.updated", { id: "req-1", kind: "command", status: "cancelled" }),
   );
   expect(transcript.request(id)).toBeNull();
+  // The hub hears once that nobody has to answer any more.
+  expect(log.slice(1)).toEqual([{ type: "request_withdrawn", data: { requestId: id } }]);
+});
+
+test("an answer from the console is not reported as withdrawn", () => {
+  const { transcript, log } = open();
+  transcript.read(
+    snapshot([
+      item("approval_request", {
+        status: "waiting",
+        requestId: "req-3",
+        requestKind: "command",
+        prompt: "make",
+      }),
+    ]),
+  );
+  transcript.answered("req-3");
+  transcript.read(
+    event("runtime-request.updated", { id: "req-3", kind: "command", status: "resolved" }),
+  );
+  expect(log).toHaveLength(1);
+  expect(transcript.request(String(log[0]!.data.requestId))).toBeNull();
 });
 
 test("questions asked together are answered one by one", () => {

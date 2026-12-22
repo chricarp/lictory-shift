@@ -1,7 +1,13 @@
 import { readConfig } from "./config.ts";
 import { info, reason, secrets, warn } from "./log.ts";
+import { release } from "./release.ts";
 import { Supervisor } from "./supervisor.ts";
 
+if (process.argv.includes("--version")) {
+  // Everything is loaded by now, so this also says that the node starts here.
+  console.log(release.version);
+  process.exit(0);
+}
 try {
   const config = readConfig();
   secrets.add(config.SHIFT_NODE_TOKEN);
@@ -16,6 +22,7 @@ try {
       supervisor.drain();
     });
   info("Ready", {
+    version: release.version,
     url: config.SHIFT_URL,
     slots: config.SHIFT_NODE_SLOTS,
     isolation: config.SHIFT_NODE_ISOLATION,

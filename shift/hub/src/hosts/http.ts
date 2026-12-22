@@ -103,6 +103,30 @@ export async function send(url: string, options: RequestInit = {}) {
     throw error instanceof HostError ? error : new HostError();
   }
 }
+/** Like `send` for a file: storage may answer with the address of another server, which gets no headers. */
+export async function download(url: string, options: RequestInit): Promise<Response> {
+  let [address, headers] = [url, options.headers];
+  for (let hops = 0; ; hops++) {
+    webBase(new URL(address).origin);
+    const { signal } = options;
+    const response = await fetch(address, {
+      ...(signal && { signal }),
+      ...(headers && { headers }),
+      dispatcher,
+      redirect: "manual",
+    }).catch(() => {
+      throw new HostError();
+    });
+    if (response.ok) return response;
+    const next =
+      response.status >= 300 && response.status < 400 && response.headers.get("location");
+    if (!next || hops === 3) throw await refusal(response);
+    await response.body?.cancel();
+    const to = new URL(next, address);
+    if (to.origin !== new URL(address).origin) headers = undefined;
+    address = to.href;
+  }
+}
 export const invalidResponse = () =>
   new ShiftError(
     "unavailable",

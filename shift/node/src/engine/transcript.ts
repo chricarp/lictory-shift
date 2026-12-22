@@ -48,6 +48,8 @@ export class Transcript {
   /** When a growing text was last written, and how long to wait before the next time. */
   readonly #growing = new Map<string, { at: number; wait: number }>();
   readonly #open = new Map<string, OpenRequest>();
+  /** Requests answered from the console, which knows it. */
+  readonly #answered = new Set<string>();
   #fetching: Promise<unknown> = Promise.resolve();
   /** The agent's last message: a job's summary. */
   summary: string | null = null;
@@ -67,7 +69,7 @@ export class Transcript {
 
   #snapshot(p: Projection) {
     for (const run of p.runs) this.#runs.set(run.id, run);
-    for (const request of p.runtimeRequests) this.#requests.set(request.id, request.status);
+    for (const request of p.runtimeRequests) this.#runtimeRequest(request);
     for (const turn of p.providerTurns) this.#usage.set(turn.id, turn);
     for (const thread of p.providerThreads) this.#thread(thread);
     for (const item of p.turnItems) this.#item(item);
@@ -79,12 +81,26 @@ export class Transcript {
     } else if (type === "turn-item.updated") this.#item(payload as TurnItem);
     else if (type === "runtime-request.updated") {
       const request = payload as RuntimeRequest;
-      this.#requests.set(request.id, request.status);
+      this.#runtimeRequest(request);
     } else if (type === "provider-turn.updated") {
       const turn = payload as ProviderTurn;
       this.#usage.set(turn.id, turn);
     } else if (type === "provider-thread.updated") this.#thread(payload as ProviderThread);
   }
+  #runtimeRequest(request: RuntimeRequest) {
+    this.#requests.set(request.id, request.status);
+    if (request.status === "pending") return;
+    // A person in the workspace can answer without using the console inbox.
+    for (const [id, open] of this.#open) {
+      if (open.engineId !== request.id) continue;
+      this.#open.delete(id);
+      if (this.#answered.has(request.id)) continue;
+      this.#port.emit("request_withdrawn", { requestId: id });
+      // A quiet agent stays one that waits for a message.
+      if (this.activeRun) this.#port.emit("status", { phase: "working" });
+    }
+  }
+
   #thread(thread: ProviderThread) {
     this.#background.set(thread.id, thread.pendingBackgroundTasks?.length ?? 0);
   }
@@ -119,6 +135,9 @@ export class Transcript {
   request(id: string): OpenRequest | null {
     const open = this.#open.get(id);
     return open && this.#pending(open.engineId) ? open : null;
+  }
+  answered(engineId: string): void {
+    this.#answered.add(engineId);
   }
   #pending(engineId: string) {
     return (this.#requests.get(engineId) ?? "pending") === "pending";

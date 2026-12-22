@@ -1,11 +1,18 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { createInterface } from "node:readline";
+import type { Duplex } from "node:stream";
 import { killGroup } from "../proc.ts";
+import { Mux } from "./mux.ts";
 
-const source = readFileSync(new URL("./leash.mjs", import.meta.url), "utf8");
+const read = (name: string) => readFileSync(new URL(name, import.meta.url), "utf8");
+const source = `${read("./mux.ts")}\n${read("./inside.ts").replace(/^import .* from "\.\/mux\.ts";$/m, "")}`;
 /** Passed as an argument, so the image and the node never disagree about its version. */
-export const leashCommand = (node: string) => [node, "--input-type=module", "-e", source];
+export const leashCommand = (node: string) => [
+  node,
+  "--input-type=module-typescript",
+  "-e",
+  source,
+];
 
 export type Exit = { code: number | null; signal: string | null; error?: string };
 
@@ -16,10 +23,16 @@ export class Leash {
   #output = "";
   #stopped: (() => void) | null = null;
   readonly #ready = Promise.withResolvers<void>();
+  readonly #mux: Mux;
   /** Settles once: the engine ended by itself, or the sandbox did. */
   readonly #ended = Promise.withResolvers<Exit>();
 
-  constructor(argv: string[], env: Record<string, string>) {
+  constructor(
+    argv: string[],
+    env: Record<string, string>,
+    /** Someone in the sandbox wants out. */
+    onConnection?: (stream: Duplex) => void,
+  ) {
     const child = spawn(argv[0]!, argv.slice(1), {
       env,
       detached: true,
@@ -31,17 +44,15 @@ export class Leash {
     child.stderr!.on("data", (chunk: Buffer) => {
       this.#output = (this.#output + chunk.toString("utf8")).slice(-8000);
     });
-    createInterface({ input: child.stdout! }).on("line", (line) => {
-      let said: { ready?: true; stopped?: true; exit?: Exit };
-      try {
-        said = JSON.parse(line);
-      } catch {
-        return;
-      }
+    this.#mux = new Mux(child.stdout!, child.stdin!, "supervisor");
+    this.#mux.onControl = (said: { ready?: true; stopped?: true; exit?: Exit }) => {
       if (said.ready) this.#ready.resolve();
       if (said.stopped) this.#stopped?.();
       if (said.exit) this.#ended.resolve(said.exit);
-    });
+    };
+    // Whoever speaks for the sandbox now is not our program any more.
+    this.#mux.onBroken = () => killGroup(child);
+    this.#mux.onStream = (_, stream) => (onConnection ? onConnection(stream) : stream.destroy());
     const gone = (exit: Exit) => {
       this.#ready.reject(
         new Error(exit.error ?? (this.output.trim() || "The sandbox did not start.")),
@@ -63,8 +74,13 @@ export class Leash {
     return this.#ended.promise;
   }
 
+  /** A connection to a port in the sandbox. */
+  connect(port: number): Duplex {
+    return this.#mux.open(String(port));
+  }
+
   start(argv: string[], env: Record<string, string>, cwd: string): void {
-    this.child.stdin!.write(`${JSON.stringify({ start: { argv, env, cwd } })}\n`);
+    this.#mux.control({ start: { argv, env, cwd } });
   }
 
   /** Ends the engine and all it started. The sandbox stays, to take the work out of it. */
@@ -76,7 +92,7 @@ export class Leash {
         clearTimeout(timer);
         resolve();
       };
-      this.child.stdin!.write(`${JSON.stringify({ stop: true })}\n`);
+      this.#mux.control({ stop: true });
     });
   }
 

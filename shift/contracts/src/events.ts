@@ -10,6 +10,7 @@ export const nodeEventTypes = [
   "plan",
   "subagent",
   "request",
+  "request_withdrawn",
   "error",
   "status",
   "checkpoint",
@@ -82,6 +83,8 @@ export const nodeEventData = {
       .max(20)
       .default([]),
   }),
+  /** The agent no longer waits for this answer: someone gave it elsewhere, or its turn is over. */
+  request_withdrawn: z.object({ requestId: z.string().min(1).max(300) }),
   error: z.object({ message: z.string().max(4000), retryable: z.boolean().default(false) }),
   status: z.object({
     phase: z.enum(["preparing", "setup", "working", "idle", "publishing"]),

@@ -279,8 +279,16 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     })),
     steps: [
       ...(may.includes("steerJob") ? steerable : []),
-      ...(may.includes("openWorkspace") && j.interactive && ["running", "waiting"].includes(j.state)
-        ? ["openWorkspace", "finish"]
+      ...(may.includes("openWorkspace") && jobMachine.allows(j.state, "finish")
+        ? [
+            ...(hub.config.SHIFT_WORKSPACE_DOMAIN &&
+            j.sourceKind !== "review" &&
+            principal.kind === "person" &&
+            !principal.token
+              ? ["openWorkspace"]
+              : []),
+            ...(j.interactive ? ["finish"] : []),
+          ]
         : []),
       ...(may.includes("mergeChange") &&
       j.authority === "shift" &&

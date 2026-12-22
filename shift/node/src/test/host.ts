@@ -62,12 +62,15 @@ export async function serve(
   credential: NonNullable<GitCredential>,
   /** True: this answer gets lost after the request was carried out. */
   lose: (req: IncomingMessage) => boolean = () => false,
+  /** Answers some requests in git's place. */
+  before: (req: IncomingMessage, res: ServerResponse) => boolean = () => false,
 ): Promise<Host & { onRequest(look: () => void): void }> {
   let look = () => {};
   const backend = (req: IncomingMessage, res: ServerResponse) => {
     if (req.headers.authorization !== authorization(credential))
       return res.writeHead(401, { "www-authenticate": "Basic" }).end();
     look();
+    if (before(req, res)) return;
     const [path, query = ""] = req.url!.split("?");
     const child = spawn("git", ["http-backend"], {
       env: {

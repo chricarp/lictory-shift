@@ -4,5 +4,5 @@
 **/.env*
 hub/src/test
 e2e
-node
-docs
+docs/*
+!docs/brand

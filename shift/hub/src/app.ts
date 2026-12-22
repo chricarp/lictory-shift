@@ -11,6 +11,7 @@ import { gatewayRoutes } from "./gateway/routes.ts";
 import { connections } from "./routes/connections.ts";
 import { consoleRoutes } from "./routes/console.ts";
 import { fleet } from "./routes/fleet.ts";
+import { install } from "./routes/install.ts";
 import { jobs } from "./routes/jobs.ts";
 import { failed, router } from "./routes/kit.ts";
 import { lictory, lictoryGit } from "./routes/lictory.ts";
@@ -94,6 +95,7 @@ export function createApp(hub: Hub, auth: Auth) {
   app.use("/mcp", limited("token", 120));
   app.route("/", authRoutes);
   return app
+    .route("/", install)
     .route("/", nodeRoutes)
     .route("/", gatewayRoutes)
     .route("/", mcp)

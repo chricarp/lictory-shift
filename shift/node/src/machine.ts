@@ -3,9 +3,8 @@ import { NODE_PROTOCOL, type MachineReport } from "@lictory/shift-contracts/node
 import type { Harness } from "@lictory/shift-contracts/profiles";
 import type { Config } from "./config.ts";
 import { programs } from "./engine/harness.ts";
+import { release } from "./release.ts";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
-
-export const NODE_VERSION = "0.0.0";
 
 /** What jobs can use here: looked up where they will run, so the hub never sends one that cannot start. */
 export async function inspect(
@@ -38,7 +37,7 @@ export function report(
   const mb = (bytes: number) => Math.floor(bytes / 2 ** 20);
   return {
     protocol: NODE_PROTOCOL,
-    version: NODE_VERSION,
+    version: release.version,
     hostname: hostname().slice(0, 200),
     os: platform(),
     arch: arch(),

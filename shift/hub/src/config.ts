@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 const flag = z
@@ -32,6 +33,10 @@ export const configSchema = z.object({
     .min(3)
     .default(90)
     .describe("How long a job stays with a node that went silent."),
+  SHIFT_NODE_BUNDLE: z
+    .string()
+    .default(fileURLToPath(new URL("../../install", import.meta.url)))
+    .describe("Folder with the node that `/install.sh` puts on machines. The hub's image has it."),
   SHIFT_LOCAL_REPOSITORIES: flag.describe(
     "Accepts `file://` repositories. For development and tests.",
   ),

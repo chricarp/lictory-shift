@@ -12,6 +12,7 @@ import {
   outbox,
   profile,
   project,
+  jobRequest,
 } from "../db/schema.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
 import { newId } from "./core.ts";
@@ -66,7 +67,7 @@ const start = async (over: Partial<Parameters<typeof startJob>[2]> = {}, key?: s
 const status = (jobId: string) => readJob(hub, org.owner, jobId);
 const event = (
   seq: number,
-  type: "message" | "status" | "request" | "checkpoint",
+  type: "message" | "status" | "request" | "request_withdrawn" | "checkpoint",
   data: Record<string, unknown>,
 ) => ({ seq, type, at: new Date().toISOString(), data });
 async function run(jobId?: string, by = runner) {
@@ -287,6 +288,65 @@ describe("running", () => {
     expect(await status(row.id)).toMatchObject({ state: "running", openRequests: 0 });
     const { inputs } = await readInputs(hub, runner, given.attemptId, given.leaseToken, 0);
     expect(inputs).toMatchObject([{ kind: "answer", requestId: "r1" }]);
+  });
+  test("a request the agent takes back expires, and the job goes on", async () => {
+    const row = await start();
+    const given = await run(row.id);
+    const send = (...events: ReturnType<typeof event>[]) =>
+      appendEvents(hub, runner, given.attemptId, { leaseToken: given.leaseToken, events });
+    await send(
+      event(1, "request", { requestId: "r1", kind: "permission", title: "One" }),
+      event(2, "request", { requestId: "r2", kind: "permission", title: "Two" }),
+    );
+    // Another one is still open, so the job still waits.
+    await send(
+      event(3, "request_withdrawn", { requestId: "r1" }),
+      event(4, "status", { phase: "working" }),
+    );
+    expect(await status(row.id)).toMatchObject({ state: "waiting", openRequests: 1 });
+    await send(
+      event(5, "request_withdrawn", { requestId: "r2" }),
+      event(6, "request_withdrawn", { requestId: "never asked" }),
+      event(7, "status", { phase: "working" }),
+    );
+    expect(await status(row.id)).toMatchObject({ state: "running", openRequests: 0 });
+    for (const { id } of await listRequests(hub, org.owner, { open: false }))
+      await expect(
+        answerRequest(hub, org.owner, id, { decision: "approve" }),
+      ).rejects.toMatchObject({ kind: "conflict" });
+  });
+  test("taking back a request changes nothing after someone answered", async () => {
+    const row = await start();
+    const given = await run(row.id);
+    const send = (e: ReturnType<typeof event>) =>
+      appendEvents(hub, runner, given.attemptId, { leaseToken: given.leaseToken, events: [e] });
+    await send(event(1, "request", { requestId: "r1", kind: "permission", title: "One" }));
+    const [request] = await listRequests(hub, org.owner, { open: true });
+    await answerRequest(hub, org.owner, request!.id, { decision: "approve" });
+    await send(event(2, "request_withdrawn", { requestId: "r1" }));
+    const [after] = await hub.db.select().from(jobRequest).where(eq(jobRequest.id, request!.id));
+    expect(after).toMatchObject({ state: "answered", answer: { decision: "approve" } });
+    expect(await status(row.id)).toMatchObject({ state: "running" });
+  });
+  test("a request belongs to its attempt: another job or a lost lease cannot take it back", async () => {
+    const [one, two] = [await start(), await start()];
+    const mine = await run(one.id);
+    await appendEvents(hub, runner, mine.attemptId, {
+      leaseToken: mine.leaseToken,
+      events: [event(1, "request", { requestId: "r1", kind: "permission", title: "One" })],
+    });
+    const other = await run(two.id);
+    await appendEvents(hub, runner, other.attemptId, {
+      leaseToken: other.leaseToken,
+      events: [event(1, "request_withdrawn", { requestId: "r1" })],
+    });
+    await expect(
+      appendEvents(hub, runner, mine.attemptId, {
+        leaseToken: other.leaseToken,
+        events: [event(2, "request_withdrawn", { requestId: "r1" })],
+      }),
+    ).rejects.toMatchObject({ kind: "lease_lost" });
+    expect(await status(one.id)).toMatchObject({ state: "waiting", openRequests: 1 });
   });
   test("a message sent while the agent finishes sends it back", async () => {
     const row = await start();

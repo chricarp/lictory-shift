@@ -11,6 +11,6 @@ export const publicRoutes = router()
     await webhook(c.var.hub, c.req.param("org"), c.req.param("id"), c.req.raw);
     return c.json({ ok: true }, 202);
   })
-  .on(["GET", "POST"], "/git/:org/:id/*", (c) =>
+  .on(["GET", "POST", "PUT"], "/git/:org/:id/*", (c) =>
     serveGit(c.var.hub, c.req.param("org"), c.req.param("id"), c.req.raw),
   );

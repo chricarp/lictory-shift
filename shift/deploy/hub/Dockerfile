@@ -9,6 +9,7 @@ COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY contracts/package.json contracts/
 COPY hub/package.json hub/
 COPY console/package.json console/
+COPY node/package.json node/
 
 FROM manifests AS console
 RUN pnpm install --frozen-lockfile --filter "@lictory/shift-console..."
@@ -16,10 +17,22 @@ COPY tsconfig.base.json ./
 COPY contracts contracts
 COPY hub hub
 COPY console console
+COPY docs/brand docs/brand
 RUN pnpm --filter @lictory/shift-console build
 
 FROM manifests AS packages
 RUN pnpm install --frozen-lockfile --prod --filter "@lictory/shift-hub..."
+
+# The node machines get from this hub: exactly the one of this version.
+FROM manifests AS node
+RUN pnpm install --frozen-lockfile --prod --filter "@lictory/shift-node..."
+COPY LICENSE ./
+COPY contracts contracts
+COPY node node
+COPY deploy/node deploy/node
+# The engine image that was built with this version, best with its digest.
+ARG ENGINE_IMAGE=ghcr.io/chricarp/lictory-shift-engine:latest
+RUN node deploy/node/bundle.ts /install "$ENGINE_IMAGE"
 
 FROM node:26.14-trixie-slim
 WORKDIR /app
@@ -29,6 +42,7 @@ COPY contracts/src contracts/src
 COPY hub/src hub/src
 COPY hub/drizzle hub/drizzle
 COPY --from=console /app/console/dist console/dist
+COPY --from=node /install install
 COPY LICENSE ./
 USER node
 EXPOSE 4800

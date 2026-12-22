@@ -19,6 +19,7 @@ import {
 } from "./core.ts";
 import { cancelLocked, endAttempt, lockJob } from "./jobs.ts";
 import { ProtocolError, type NodeRow } from "./leases.ts";
+import { bundleIn } from "./releases.ts";
 
 const manage = <T>(
   hub: Hub,
@@ -293,6 +294,8 @@ export async function readFleet(hub: Hub, principal: Principal) {
     .where(and(eq(node.organizationId, principal.organizationId), ne(node.state, "removed")))
     .orderBy(asc(node.name));
   return {
+    /** The version this hub gives to nodes. Null: it was started without one. */
+    release: bundleIn(hub.config.SHIFT_NODE_BUNDLE)?.version ?? null,
     pools: pools.map(({ id, name, isDefault, projectIds }) => ({
       id,
       name,

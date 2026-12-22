@@ -1,5 +1,5 @@
-// A model provider that always says the same, in the three protocols the gateway speaks. Runs beside
-// the agent in its sandbox, and prints what it was asked.
+// A model provider that always says the same, in the three protocols the gateway speaks. Prints its
+// port, and then what it was asked.
 import { createServer } from "node:http";
 
 const TEXT = "Hello from the gateway.";
@@ -103,4 +103,8 @@ createServer(async (req, res) => {
   for (const part of parts)
     res.write(`${part.type ? `event: ${part.type}\n` : ""}data: ${JSON.stringify(part)}\n\n`);
   res.end(route === chat ? "data: [DONE]\n\n" : undefined);
-}).listen(9999, "127.0.0.1");
+})
+  .listen(0, "127.0.0.1")
+  .once("listening", function () {
+    console.log(this.address().port);
+  });

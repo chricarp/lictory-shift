@@ -4,6 +4,7 @@ import {
   liveAttemptStates,
   nodeEventData,
   nodeMachine,
+  requestMachine,
   type Assignment,
   type NodeEvent,
   type ProtocolErrorKind,
@@ -59,6 +60,7 @@ import {
 } from "./jobs.ts";
 import { credentialProblem, grantModelAccess } from "./model-access.ts";
 import { firstPrompt } from "./prompt.ts";
+import { bundleIn, offerUpdate } from "./releases.ts";
 import { addUsage } from "./usage.ts";
 
 export type NodeRow = typeof node.$inferSelect;
@@ -138,6 +140,7 @@ export async function heartbeat(
         .returning({ id: attempt.id });
       for (const { id } of rows) held.add(id);
     }
+    const update = await offerUpdate(w, bundleIn(hub.config.SHIFT_NODE_BUNDLE), row!);
     // Clients hear about a node when what they show of it changed, not at every beat.
     if (
       Date.now() - by.lastSeenAt.getTime() > 40_000 ||
@@ -151,6 +154,7 @@ export async function heartbeat(
         attemptId: a.attemptId,
         held: held.has(a.attemptId),
       })),
+      ...(update && { update }),
     };
   });
 }
@@ -387,6 +391,7 @@ async function assign(
       setupCommand: row.sourceKind === "review" ? null : target.setupCommand,
     },
     profile: { harness, model, options, runtimeMode, command, ...access },
+    allowedHosts: target.policy.allowedHosts ?? null,
     inputCursor,
     deadline: deadline.toISOString(),
   };
@@ -524,6 +529,23 @@ async function followEvents(
     if (event.type === "status") {
       const { phase } = event.data as { phase: string };
       idle = phase === "idle" ? true : phase === "working" ? false : idle;
+    }
+    // The engine no longer wants an answer. Never infer approval from a node event.
+    if (event.type === "request_withdrawn") {
+      const [expired] = await w.tx
+        .update(jobRequest)
+        .set({ state: "expired" })
+        .where(
+          and(
+            eq(jobRequest.organizationId, w.organizationId),
+            eq(jobRequest.jobId, row.id),
+            eq(jobRequest.generation, held.generation),
+            eq(jobRequest.externalId, String(event.data.requestId)),
+            inArray(jobRequest.state, [...requestMachine.steps.expire.from]),
+          ),
+        )
+        .returning({ id: jobRequest.id });
+      if (expired) await w.notify("request", expired.id, row.projectId);
     }
     if (event.type === "request") {
       const data = event.data as {
@@ -713,7 +735,7 @@ export const finished = (
         error: input.error,
         recoveries: 0,
       });
-      if (unread.length && row.authority === "shift")
+      if (unread.some((m) => m.workspaceAttempt !== held.id) && row.authority === "shift")
         await moveJob(w, done, "followUp", "queued", {
           nextReason: "follow_up",
           handoff: null,
@@ -760,7 +782,12 @@ export const released = (
     { attemptId, leaseToken: input.leaseToken },
     async (w, row) => {
       await endAttempt(w, row, "released", input.reason);
-      await requeue(w, row, input.reason);
+      if (input.planned)
+        await moveJob(w, row, "requeue", "queued", {
+          nextReason: "recovery",
+          reason: input.reason,
+        });
+      else await requeue(w, row, input.reason);
     },
     (held) => (held.state === "released" ? (null as unknown as void) : undefined),
   );

@@ -130,7 +130,11 @@ export class Engine {
     signal: AbortSignal,
   ) {
     const { paths, engine } = this.#sandbox;
-    const setup = harnessSetup(work.profile);
+    const { gateway } = work.profile;
+    const setup = harnessSetup({
+      ...work.profile,
+      gateway: gateway && { ...gateway, baseUrl: this.#sandbox.hubUrl(gateway.baseUrl) },
+    });
     this.#redact.add(work.profile.gateway?.key, ...Object.values(work.profile.environment));
     await this.#write(`${paths.data}/userdata/settings.json`, JSON.stringify(setup.settings));
     for (const file of setup.files) await this.#write(`${paths.home}/${file.path}`, file.text);
@@ -336,13 +340,15 @@ export class Engine {
     const open = this.#transcript.request(input.requestId);
     // Answered elsewhere, or the turn it belonged to is over.
     if (!open) return;
-    const respond = (body: Record<string, unknown>) =>
-      this.#command({
+    const respond = (body: Record<string, unknown>) => {
+      this.#transcript.answered(open.engineId);
+      return this.#command({
         type: "runtime-request.respond",
         commandId: randomUUID(),
         requestId: open.engineId,
         ...body,
       });
+    };
     if (open.kind === "permission") {
       const decision =
         input.optionId && open.options.has(input.optionId)

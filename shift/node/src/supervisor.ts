@@ -17,7 +17,9 @@ import { inspect, report } from "./machine.ts";
 import { containerHost, ENGINE_IN_IMAGE } from "./sandbox/container.ts";
 import { processHost } from "./sandbox/process.ts";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
+import { readFile, rm } from "node:fs/promises";
 import { State, type Identity } from "./state.ts";
+import { Installation } from "./update.ts";
 
 /** Keeps one machine working: takes jobs while there is room and holds their leases. */
 export class Supervisor {
@@ -39,6 +41,15 @@ export class Supervisor {
   /** The hub answered once, so its lease time is known. */
   readonly #met = Promise.withResolvers<void>();
   #stopped = false;
+  readonly #installation: Installation | null;
+  /** The version this node is on its way to. */
+  #updating: string | null = null;
+  /** Running jobs may end, new ones do not start. */
+  #waiting = false;
+  #worked = false;
+  /** A claim is on its way and may bring a job. */
+  #starting = false;
+  #switchTo: string | null = null;
 
   private constructor(input: {
     config: Config;
@@ -46,7 +57,13 @@ export class Supervisor {
     identity: Identity;
     host: SandboxHost;
     found: Pick<MachineReport, "engineVersion" | "harnesses">;
+    installation: Installation | null;
   }) {
+    this.#installation = input.installation;
+    if (this.#installation?.failed)
+      this.#failed(
+        `Node ${this.#installation.failed} did not start here, so the one before runs again. The log says why. Run the installer again to retry.`,
+      );
     this.#config = input.config;
     this.#state = input.state;
     this.#credential = input.identity.credential;
@@ -61,6 +78,9 @@ export class Supervisor {
     const state = new State(config.SHIFT_NODE_DIR);
     await state.open();
     try {
+      const { SHIFT_NODE_INSTALL, SHIFT_NODE_TOKEN_FILE } = config;
+      const installation = SHIFT_NODE_INSTALL ? new Installation(SHIFT_NODE_INSTALL, config) : null;
+      await installation?.open();
       let identity = await state.identity();
       const hostFor = (nodeId: string) =>
         config.SHIFT_NODE_ISOLATION === "container"
@@ -80,12 +100,17 @@ export class Supervisor {
       await host.check();
       const found = await inspect(host, engine);
       if (!identity) {
-        if (!config.SHIFT_NODE_TOKEN)
+        const token =
+          config.SHIFT_NODE_TOKEN ??
+          (SHIFT_NODE_TOKEN_FILE &&
+            (await readFile(SHIFT_NODE_TOKEN_FILE, "utf8").catch(() => "")).trim());
+        secrets.add(token);
+        if (!token)
           throw new Error(
             "This machine has not joined. Create a node in Shift and set SHIFT_NODE_TOKEN.",
           );
         const joined = await new HubClient(config.SHIFT_URL, null).enroll({
-          token: config.SHIFT_NODE_TOKEN,
+          token,
           name: config.SHIFT_NODE_NAME,
           machine: report(config, found, await state.freeDiskMb()),
         });
@@ -93,6 +118,7 @@ export class Supervisor {
         await state.saveIdentity(identity);
         info("Joined", { organization: joined.organization, pool: joined.pool });
       }
+      if (SHIFT_NODE_TOKEN_FILE) await rm(SHIFT_NODE_TOKEN_FILE, { force: true });
       secrets.add(identity.credential);
       if (host.isolation === "process")
         warn(
@@ -104,6 +130,7 @@ export class Supervisor {
         identity,
         host: hostFor(identity.nodeId),
         found,
+        installation,
       });
       await supervisor.#mirrors.sweep();
       return supervisor;
@@ -135,8 +162,32 @@ export class Supervisor {
       this.#sleeper?.abort();
       this.#stopped = true;
       disconnect();
+      if (this.#switchTo) await this.#installation!.switch(this.#switchTo);
       await this.#state.close();
     }
+  }
+
+  /** Takes the version the hub offers. Nothing here changes until the new one is ready. */
+  async #update(offer: { version: string; sha256: string }) {
+    const installation = this.#installation!;
+    this.#updating = offer.version;
+    try {
+      info("Getting a new version", { version: offer.version });
+      await installation.fetch(offer, this.#host);
+    } catch (error) {
+      this.#updating = null;
+      this.#failed(`Could not get node ${offer.version}: ${reason(error)}`);
+      return warn("Could not update", { version: offer.version, error: reason(error) });
+    }
+    this.#waiting = true;
+    info("Waiting for running jobs", { running: this.#attempts.size });
+    const { signal } = this.#drain;
+    const until = Date.now() + this.#config.SHIFT_NODE_UPDATE_WAIT_MINUTES * 60_000;
+    while ((this.#attempts.size || this.#starting) && Date.now() < until && !signal.aborted)
+      await sleep(250, undefined, { signal }).catch(() => {});
+    if (signal.aborted) return;
+    this.#switchTo = offer.version;
+    this.drain("The node takes a new version.");
   }
 
   /** Takes nothing new, saves what runs and gives it back. */
@@ -145,7 +196,7 @@ export class Supervisor {
     info("Draining", { running: this.#attempts.size });
     this.#drain.abort();
     this.#met.resolve();
-    for (const { attempt } of this.#attempts.values()) attempt.release(why);
+    for (const { attempt } of this.#attempts.values()) attempt.release(why, true);
   }
 
   attempt(id: string): Attempt | null {
@@ -182,7 +233,14 @@ export class Supervisor {
         for (const { problem } of running) if (problem) this.#failed(problem);
         const answer = await this.#hub.heartbeat(
           {
-            machine: report(this.#config, this.#found, this.#freeDisk),
+            machine: {
+              ...report(this.#config, this.#found, this.#freeDisk),
+              ...(this.#installation && {
+                updates: this.#installation.takesUpdates,
+                updating: this.#updating,
+                updateFailed: this.#installation.failed,
+              }),
+            },
             attempts: running.map((a) => ({ attemptId: a.id, leaseToken: a.leaseToken })),
             lastError: this.#lastError,
           },
@@ -195,6 +253,10 @@ export class Supervisor {
         this.#accepts = answer.acceptsWork;
         this.#leaseMs = (answer.leaseSeconds ?? LEASE_SECONDS) * 1000;
         this.#met.resolve();
+        if (!this.#worked) await this.#installation?.works();
+        this.#worked = true;
+        if (answer.update && !this.#updating && this.#installation)
+          void this.#update(answer.update);
         for (const { attemptId, held } of answer.attempts) {
           const lease = this.#attempts.get(attemptId)?.attempt.lease;
           if (held) lease?.renew(sent, this.#leaseMs);
@@ -243,7 +305,12 @@ export class Supervisor {
       const disk = await this.#state.freeDiskMb();
       if (free > 0 && disk < minDisk)
         await this.#mirrors.evict(async () => (await this.#state.freeDiskMb()) >= minDisk);
-      if (free <= 0 || !this.#accepts || (await this.#state.freeDiskMb()) < minDisk) {
+      if (
+        free <= 0 ||
+        !this.#accepts ||
+        this.#waiting ||
+        (await this.#state.freeDiskMb()) < minDisk
+      ) {
         await Promise.race([
           sleep(1000, undefined, { signal }).catch(() => {}),
           ...[...this.#attempts.values()].map((a) => a.done),
@@ -254,9 +321,12 @@ export class Supervisor {
       try {
         // Short against the lease, which counts from before the poll.
         const wait = Math.min(MAX_POLL_SECONDS, Math.floor(this.#leaseMs / 3000));
+        this.#starting = true;
         const { assignment } = await this.#hub.claim({ freeSlots: free, wait }, signal);
         if (assignment) await this.#start(assignment, sent);
+        this.#starting = false;
       } catch (error) {
+        this.#starting = false;
         if (signal.aborted) return;
         if (!isHubError(error, "unavailable", "rate_limited")) {
           this.#failed(reason(error));
@@ -288,6 +358,6 @@ export class Supervisor {
     });
     this.#attempts.set(attemptId, { attempt, done });
     this.#sleeper?.abort();
-    if (this.#drain.signal.aborted) attempt.release("The node is shutting down.");
+    if (this.#drain.signal.aborted) attempt.release("The node is shutting down.", true);
   }
 }

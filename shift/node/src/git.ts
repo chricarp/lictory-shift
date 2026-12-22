@@ -4,6 +4,7 @@ import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { plainEnvironment } from "./environment.ts";
+import { MAX_POINTER, readPointer, type Pointer } from "./pointer.ts";
 import { killGroup, must, run, type RunOptions, type RunResult } from "./proc.ts";
 
 export type GitCredential = { username: string; password: string } | null;
@@ -224,6 +225,75 @@ export class Mirror {
       { keepBytes: 64 * 1024 * 1024 },
     );
     return names.split("\0").filter(Boolean);
+  }
+
+  /** Git LFS pointers: all of a commit's files, or with `known` those in history that is new since then. */
+  async pointers(sha: string, known?: string[]): Promise<Pointer[]> {
+    const big = { keepBytes: 256 * 1024 * 1024 };
+    let blobs: string[];
+    if (known) {
+      const names = await this.#git(
+        ["rev-list", "--objects", "--no-object-names", sha, "--not", ...known],
+        big,
+      );
+      const sizes = await this.#git(
+        ["cat-file", "--batch-check=%(objecttype) %(objectsize) %(objectname)"],
+        { ...big, stdin: names },
+      );
+      blobs = sizes
+        .split("\n")
+        .map((line) => line.split(" "))
+        .filter(([type, size]) => type === "blob" && Number(size) <= MAX_POINTER)
+        .map(([, , name]) => name!);
+    } else {
+      const used = await run(
+        ["git", "grep", "--quiet", "filter=lfs", sha, "--", ":(glob)**/.gitattributes"],
+        this.#options(null, "", {}),
+      );
+      if (used.code !== 0) return [];
+      const files = await this.#git(
+        ["ls-tree", "-r", "-z", "--format=%(objectsize) %(objectname)", sha],
+        big,
+      );
+      blobs = files
+        .split("\0")
+        .map((line) => line.trim().split(" "))
+        .filter(([size]) => size && Number(size) <= MAX_POINTER)
+        .map(([, name]) => name!);
+    }
+    const found = new Map<string, Pointer>();
+    const unique = [...new Set(blobs)];
+    for (let i = 0; i < unique.length; i += 5000) {
+      const texts = await this.#git(["cat-file", "--batch=%(objectsize)"], {
+        ...big,
+        stdin: unique.slice(i, i + 5000).join("\n"),
+      });
+      for (const [, size, text] of texts.matchAll(
+        /^(\d+)\n(version https:[^]*?\nsize \d+\n)\n/gm,
+      )) {
+        const pointer = text!.length === Number(size) ? readPointer(text!) : null;
+        if (pointer) found.set(pointer.oid, pointer);
+      }
+    }
+    return [...found.values()];
+  }
+  /** Submodules a change points to another commit. */
+  async movedSubmodules(from: string, to: string): Promise<string[]> {
+    const raw = await this.#git(
+      [
+        "diff",
+        "--raw",
+        "--no-renames",
+        "--no-ext-diff",
+        "--ignore-submodules=none",
+        "-z",
+        from,
+        to,
+        "--",
+      ],
+      { keepBytes: 64 * 1024 * 1024 },
+    );
+    return [...raw.matchAll(/:\d+ 160000 \S+ \S+ [AMT]\0([^\0]+)\0/g)].map((m) => m[1]!);
   }
 
   /** The history behind `refs` as one stream. */

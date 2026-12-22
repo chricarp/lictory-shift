@@ -6,6 +6,7 @@ import type { ProjectRow } from "../domain/access.ts";
 import { sameHash, ShiftError, type Hub } from "../domain/core.ts";
 import { gitCredential } from "./credentials.ts";
 import { boundedText, invalidResponse, send } from "./http.ts";
+import { readLfs, serveLfs } from "./lfs.ts";
 
 type Purpose = "read" | "publish";
 const signature = (hub: Hub, org: string, id: string, value: string) =>
@@ -48,12 +49,17 @@ export async function serveGit(hub: Hub, org: string, id: string, req: Request) 
   )
     return denied();
   const url = new URL(req.url);
+  const lfs = await readLfs(req);
   const info = req.method === "GET" && url.pathname.endsWith("/info/refs");
-  const service = info
-    ? url.searchParams.get("service")
-    : req.method === "POST"
-      ? url.pathname.split("/").at(-1)
-      : null;
+  const service = lfs
+    ? lfs.purpose === "read"
+      ? "git-upload-pack"
+      : "git-receive-pack"
+    : info
+      ? url.searchParams.get("service")
+      : req.method === "POST"
+        ? url.pathname.split("/").at(-1)
+        : null;
   if (service !== "git-upload-pack" && service !== "git-receive-pack") return denied();
   const purpose = service === "git-upload-pack" ? "read" : "publish";
   if (purpose === "publish" && match[3] !== "publish") return denied();
@@ -84,6 +90,7 @@ export async function serveGit(hub: Hub, org: string, id: string, req: Request) 
   if (!row || !row.project.connectionId || (row.source === "review" && purpose === "publish"))
     return denied();
   const remote = await upstream(hub, row.project, purpose);
+  if (lfs) return serveLfs(hub.config.SHIFT_URL, remote, lfs, req);
   const res = await send(remote.url + (info ? "/info/refs?service=" : "/") + service, {
     method: req.method,
     headers: {

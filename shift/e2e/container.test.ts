@@ -70,6 +70,7 @@ describe.skipIf(!image)("in containers", async () => {
         { run: "id -u; grep -E '^(CapEff|NoNewPrivs|Seccomp):' /proc/self/status" },
         { run: `touch /opt/x /etc/x /root/x; ls /var/run/docker.sock; ls ${factory.dir}` },
         { run: "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max" },
+        { run: "for i in 1 2; do curl -s http://169.254.169.254/latest/meta-data/; done" },
         { write: "inside.txt", text: "made in a container\n" },
         { commit: "From a container" },
         { write: "left.txt", text: "left\n" },
@@ -78,7 +79,11 @@ describe.skipIf(!image)("in containers", async () => {
     const job = await completed(factory, said);
     expect(factory.file(job.change.branch, "inside.txt")).toBe("made in a container");
     expect(factory.file(job.change.branch, "left.txt")).toBe("left");
-    const talk = (await factory.events(said))
+    const events = await factory.events(said);
+    const refused = events.filter((e) => e.type === "error").map((e) => String(e.data.message));
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toContain("169.254.169.254");
+    const talk = events
       .filter((e) => e.type === "message")
       .map((e) => String(e.data.text))
       .join("\n");

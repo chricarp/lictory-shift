@@ -89,6 +89,7 @@ export function processHost(input: { dir: string; nodeId: string; engine: string
         );
         return `http://127.0.0.1:${port}`;
       },
+      hubUrl: (url) => url,
       stop: () => leash.stop(),
       async destroy() {
         await leash.drop();

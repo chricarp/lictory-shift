@@ -5,3 +5,18 @@
 		flush_interval -1
 	}
 }
+
+# Compose enables this site only when the operator supplies a DNS-validated wildcard.
+(workspaces-on) {
+	*.{$SHIFT_WORKSPACE_DOMAIN} {
+		tls /workspace-tls/fullchain.pem /workspace-tls/privkey.pem
+		encode zstd gzip
+		reverse_proxy hub:4800 {
+			flush_interval -1
+		}
+	}
+}
+(workspaces-) {
+	# Disabled.
+}
+import workspaces-{$SHIFT_WORKSPACES}

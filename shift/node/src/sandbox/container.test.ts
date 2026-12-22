@@ -1,7 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { afterAll, expect, test } from "vitest";
+import { once } from "node:events";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { readConfig } from "../config.ts";
+import { Egress } from "../egress.ts";
 import { containerHost } from "./container.ts";
+import type { Sandbox } from "./sandbox.ts";
 
 /** The engine image, from `node deploy/engine/build.ts`. */
 const image = process.env.SHIFT_E2E_IMAGE;
@@ -18,12 +23,13 @@ const node = () =>
 const id = () => randomBytes(8).toString("hex");
 const host = node();
 const other = node();
+const filtered = node();
 afterAll(async () => {
-  if (image) await Promise.all([host.sweep(), other.sweep()]);
+  if (image) await Promise.all([host, other, filtered].map((h) => h.sweep()));
 }, 60_000);
 
 test.skipIf(!image)(
-  "two jobs of one machine cannot reach each other",
+  "two unfiltered jobs of one machine cannot reach each other",
   async () => {
     const [a, b] = await Promise.all([host.open(id()), host.open(id())]);
     const serve = `require("http").createServer((_, r) => r.end("hello")).listen(3773, "0.0.0.0")`;
@@ -46,6 +52,68 @@ test.skipIf(!image)(
   },
   60_000,
 );
+
+describe.skipIf(!image)("a filtered job", () => {
+  const refused: string[] = [];
+  let sandbox: Sandbox;
+  let hub: Server;
+  let address = "";
+  beforeAll(async () => {
+    if (!image) return;
+    hub = createServer((_, res) => res.end("the hub")).listen(0, "127.0.0.1");
+    await once(hub, "listening");
+    address = `http://127.0.0.1:${(hub.address() as AddressInfo).port}`;
+    const egress = new Egress(
+      { mode: "allowlist", allow: ["registries", "github.com"], project: null, hub: address },
+      (target) => refused.push(target),
+    );
+    // A node of its own: the tests beside this one sweep theirs.
+    sandbox = await filtered.open(id(), egress);
+  }, 60_000);
+  afterAll(async () => {
+    hub?.close();
+    await sandbox?.destroy();
+  }, 60_000);
+  const sh = (command: string) =>
+    sandbox.run(["sh", "-c", command], { cwd: sandbox.paths.tmp, timeoutMs: 90_000 });
+
+  test("has loopback only, no names, and the hub", async () => {
+    expect((await sh("ls /sys/class/net")).stdout.trim()).toBe("lo");
+    expect((await sh("getent hosts registry.npmjs.org")).code).not.toBe(0);
+    expect((await sh("curl -sS --noproxy '*' --max-time 5 https://1.1.1.1")).code).not.toBe(0);
+    expect((await sh(`curl -sS ${sandbox.hubUrl(address)}`)).stdout).toBe("the hub");
+    const other = await sh("curl -sS https://example.com");
+    expect(other.code).not.toBe(0);
+    expect((await sh("curl -s http://169.254.169.254/latest/meta-data/")).stdout).toContain(
+      "169.254.169.254",
+    );
+    expect(refused).toEqual(["example.com:443", "169.254.169.254:80"]);
+  });
+
+  test.concurrent.each([
+    [
+      "npm",
+      "mkdir npm && cd npm && npm init -y >/dev/null && npm install --no-audit --no-fund is-number && test -d node_modules/is-number",
+    ],
+    [
+      "pnpm",
+      "mkdir pnpm && cd pnpm && pnpm init >/dev/null && pnpm add is-odd && test -d node_modules/is-odd",
+    ],
+    [
+      "pip",
+      "python3 -m venv venv && venv/bin/pip install --quiet idna && venv/bin/python -c 'import idna'",
+    ],
+    ["git", "git ls-remote https://github.com/octocat/Hello-World.git HEAD"],
+    [
+      "node",
+      `node -e 'fetch("https://registry.npmjs.org/is-number").then((r) => process.exit(r.ok ? 0 : 1))'`,
+    ],
+  ])(
+    "%s finds the way out",
+    async (_, command) => expect(await sh(command)).toMatchObject({ code: 0 }),
+    120_000,
+  );
+});
 
 test.skipIf(!image)(
   "a command that takes too long is ended inside, and memory has a limit",

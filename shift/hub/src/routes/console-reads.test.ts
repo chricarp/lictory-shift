@@ -1,7 +1,12 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { beforeEach, expect, test } from "vitest";
 import { change } from "../db/schema.ts";
 import { startJob } from "../domain/jobs.ts";
+import { readFleet } from "../domain/fleet.ts";
+import { me } from "../domain/organizations.ts";
 import { listCandidates } from "../domain/projects.ts";
 import { listJobs } from "../domain/views.ts";
 import { addMember, addOrganization, openWorld } from "../test/world.ts";
@@ -42,4 +47,19 @@ test("jobs can be read by the state of their change, within what the caller may 
   expect(await ids(["open", "merged"])).toEqual([open, merged].toSorted());
   expect(await ids(["none"])).toEqual([none]);
   expect(await ids(["open"], (await addOrganization(hub)).owner)).toEqual([]);
+});
+
+test("the fleet and the session say which version this hub gives, and that it has none", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "shift-console-"));
+  const release = { version: "1.2.3", image: "engine", sha256: "a".repeat(64) };
+  writeFileSync(join(folder, "release.json"), JSON.stringify(release));
+  writeFileSync(join(folder, "node.tar.gz"), "");
+  writeFileSync(join(folder, "install.sh"), "");
+  const says = async (SHIFT_NODE_BUNDLE: string) => {
+    const at = { ...hub, config: { ...hub.config, SHIFT_NODE_BUNDLE } };
+    return [(await readFleet(at, org.owner)).release, (await me(at, org.owner)).version];
+  };
+  expect(await says(folder)).toEqual(["1.2.3", "1.2.3"]);
+  expect(await says(join(folder, "nothing"))).toEqual([null, null]);
+  rmSync(folder, { recursive: true });
 });

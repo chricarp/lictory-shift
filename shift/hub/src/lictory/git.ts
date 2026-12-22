@@ -6,6 +6,7 @@ import { job, attempt, project, lictorySession as session } from "../db/schema.t
 import { sameHash, type Hub } from "../domain/core.ts";
 import { gitCredential } from "../hosts/credentials.ts";
 import { invalidResponse, send } from "../hosts/http.ts";
+import { readLfs, serveLfs } from "../hosts/lfs.ts";
 import { sessionGit } from "./sessions.ts";
 
 // A Lictory git grant can outlive both leases. Keep it on the hub and give the
@@ -41,12 +42,17 @@ export async function serveRepository(hub: Hub, org: string, attemptId: string, 
   )
     return denied();
   const url = new URL(req.url);
+  const lfs = await readLfs(req);
   const info = req.method === "GET" && url.pathname.endsWith("/info/refs");
-  const service = info
-    ? url.searchParams.get("service")
-    : req.method === "POST"
-      ? url.pathname.split("/").at(-1)
-      : null;
+  const service = lfs
+    ? lfs.purpose === "read"
+      ? "git-upload-pack"
+      : "git-receive-pack"
+    : info
+      ? url.searchParams.get("service")
+      : req.method === "POST"
+        ? url.pathname.split("/").at(-1)
+        : null;
   if (service !== "git-upload-pack" && service !== "git-receive-pack") return denied();
   const purpose = service === "git-upload-pack" ? "read" : "publish";
   if (purpose === "publish" && match[2] !== "publish") return denied();
@@ -98,6 +104,13 @@ export async function serveRepository(hub: Hub, org: string, attemptId: string, 
   }
   const cloneUrl = binding.project.cloneUrl.replace(/\/$/, "");
   const base = cloneUrl.endsWith(".git") ? cloneUrl : cloneUrl + ".git";
+  if (lfs)
+    return serveLfs(
+      hub.config.SHIFT_URL,
+      { url: base, authorization: headers.authorization },
+      lfs,
+      req,
+    );
   const res = await send(base + (info ? "/info/refs?service=" : "/") + service, {
     method: req.method,
     headers,

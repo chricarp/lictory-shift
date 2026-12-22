@@ -545,10 +545,24 @@ test("Shift negotiates Copilot, withdraws a local answer and replays a lost comp
   expect(remote.events.find((e) => e.data.phase === "request_closed")?.data.requestId).toBe(
     requestId,
   );
+  await appendEvents(hub, machine.node, attemptId, {
+    leaseToken,
+    events: [
+      request(2),
+      {
+        seq: 3,
+        type: "request_withdrawn",
+        at: new Date().toISOString(),
+        data: { requestId: "req2" },
+      },
+    ],
+  });
+  await tick();
+  expect(remote.events.filter((e) => e.data.phase === "request_closed")).toHaveLength(2);
   remote.lose = "complete";
   await finished(hub, machine.node, attemptId, {
     leaseToken,
-    lastSeq: 1,
+    lastSeq: 3,
     outcome: "completed",
     error: null,
     summary: "Ready",

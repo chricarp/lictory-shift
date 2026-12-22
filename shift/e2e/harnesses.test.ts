@@ -1,8 +1,12 @@
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import type { ModelWire } from "@lictory/shift-contracts/profiles";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { readConfig } from "@lictory/shift-node/config";
+import { Egress } from "@lictory/shift-node/egress";
 import { Engine, type Result } from "@lictory/shift-node/engine/engine";
 import { redactor } from "@lictory/shift-node/redact";
 import { containerHost } from "@lictory/shift-node/sandbox/container";
@@ -36,21 +40,24 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
   test.each(cases)(
     "%s over %s",
     async (harness, wire, model) => {
-      const sandbox = await host.open(randomBytes(8).toString("hex"));
-      let log = "";
-      const provider = sandbox
-        .run(
-          [
-            "node",
-            "--input-type=module",
-            "-e",
-            readFileSync(new URL("provider.mjs", import.meta.url), "utf8"),
-          ],
-          {
-            onOutput: (text) => (log += text),
-          },
-        )
-        .catch(() => {});
+      // Where a hub on the same machine is: only the way out of the sandbox leads there.
+      const provider = spawn(
+        process.execPath,
+        [fileURLToPath(new URL("provider.mjs", import.meta.url))],
+        {
+          stdio: ["ignore", "pipe", "inherit"],
+        },
+      );
+      const lines = createInterface(provider.stdout);
+      const [port] = (await once(lines, "line")) as [string];
+      const asked: { path: string; model: string | null; key: string }[] = [];
+      lines.on("line", (line) => asked.push(JSON.parse(line)));
+      const hub = `http://127.0.0.1:${port}/gateway`;
+      const refused: string[] = [];
+      const egress = new Egress({ mode: "allowlist", allow: [], project: null, hub }, (target) =>
+        refused.push(target),
+      );
+      const sandbox = await host.open(randomBytes(8).toString("hex"), egress);
       await sandbox.run(["git", "init", "--quiet"]);
       const events: unknown[] = [];
       const engine = new Engine({
@@ -69,7 +76,7 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
           options: {},
           runtimeMode: "full-access",
           command: null,
-          gateway: { baseUrl: "http://127.0.0.1:9999/gateway", key: KEY, wires: [wire] },
+          gateway: { baseUrl: hub, key: KEY, wires: [wire] },
           environment: {},
         },
       } as unknown as Assignment;
@@ -79,10 +86,6 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
         const result = await over.promise;
         expect(result).toEqual({ outcome: "completed", error: null });
         expect(engine.summary).toContain("Hello from the gateway.");
-        const asked = log
-          .trim()
-          .split("\n")
-          .map((l) => JSON.parse(l) as { path: string; model: string | null; key: string });
         expect(asked.length).toBeGreaterThan(0);
         for (const { key } of asked) expect(key).toBe(KEY);
         for (const a of asked) if (a.model) expect(a.model).toBe(model);
@@ -92,8 +95,10 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
         console.log(
           harness,
           JSON.stringify(events).slice(-2500),
-          "\nprovider:",
-          log.slice(-1500),
+          "\nasked:",
+          JSON.stringify(asked).slice(-1500),
+          "\nrefused:",
+          refused.join(" "),
           "\nengine:",
           sandbox.output().slice(-2500),
         );
@@ -102,7 +107,8 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
         clearTimeout(timer);
         await engine.stop();
         await sandbox.destroy();
-        await provider;
+        egress.close();
+        provider.kill();
       }
     },
     120_000,

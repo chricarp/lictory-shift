@@ -1,4 +1,5 @@
-import { serve } from "@hono/node-server";
+import { workspaceServer } from "./workspaces/server.ts";
+import { getRequestListener } from "@hono/node-server";
 import { createApp } from "./app.ts";
 import { createAuth } from "./auth/auth.ts";
 import { readConfig } from "./config.ts";
@@ -18,20 +19,24 @@ if (config.SHIFT_ROLE !== "worker") {
   if (link) console.log(`Set up Lictory Shift at ${link}`);
 }
 const stopWorker = config.SHIFT_ROLE === "api" ? null : startWorker(hub);
-const app = createApp(hub, createAuth(config, connection.db));
+const auth = createAuth(config, connection.db);
+const app = createApp(hub, auth);
 const server =
   config.SHIFT_ROLE === "worker"
     ? null
-    : serve({ fetch: app.fetch, port: config.SHIFT_PORT, hostname: config.SHIFT_HOST }, (at) =>
-        console.log(
-          JSON.stringify({
-            level: "info",
-            message: "Lictory Shift is ready",
-            url: config.SHIFT_URL,
-            port: at.port,
-            role: config.SHIFT_ROLE,
-          }),
-        ),
+    : workspaceServer(hub, auth, getRequestListener(app.fetch)).listen(
+        config.SHIFT_PORT,
+        config.SHIFT_HOST,
+        () =>
+          console.log(
+            JSON.stringify({
+              level: "info",
+              message: "Lictory Shift is ready",
+              url: config.SHIFT_URL,
+              port: config.SHIFT_PORT,
+              role: config.SHIFT_ROLE,
+            }),
+          ),
       );
 
 let stopping = false;

@@ -97,23 +97,28 @@ export async function openFactory(leaseSeconds: number) {
       }
     });
 
-  const server = launch("hub", path("../hub/src/main.ts"), {
-    SHIFT_URL: url,
-    SHIFT_PORT: String(port),
-    SHIFT_DATABASE_URL: database,
-    SHIFT_SECRET: hub.config.SHIFT_SECRET,
-    SHIFT_ENCRYPTION_KEY: hub.config.SHIFT_ENCRYPTION_KEY,
-    SHIFT_LOCAL_REPOSITORIES: "true",
-    SHIFT_LEASE_SECONDS: String(leaseSeconds),
-  });
-  await until("the hub", () => {
-    if (server.child.exitCode !== null) {
-      // Before the tests are known no hook cleans up.
-      rmSync(dir, { recursive: true, force: true });
-      throw new Error(server.log);
-    }
-    return server.log.includes("is ready");
-  });
+  const serve = async (more: Record<string, string> = {}) => {
+    const server = launch("hub", path("../hub/src/main.ts"), {
+      SHIFT_URL: url,
+      SHIFT_PORT: String(port),
+      SHIFT_DATABASE_URL: database,
+      SHIFT_SECRET: hub.config.SHIFT_SECRET,
+      SHIFT_ENCRYPTION_KEY: hub.config.SHIFT_ENCRYPTION_KEY,
+      SHIFT_LOCAL_REPOSITORIES: "true",
+      SHIFT_LEASE_SECONDS: String(leaseSeconds),
+      ...more,
+    });
+    await until("the hub", () => {
+      if (server.child.exitCode !== null) {
+        // Before the tests are known no hook cleans up.
+        rmSync(dir, { recursive: true, force: true });
+        throw new Error(server.log);
+      }
+      return server.log.includes("is ready");
+    });
+    return server.child;
+  };
+  let server = await serve();
 
   const repository = join(dir, "payments.git");
   const git = (...args: string[]) =>
@@ -155,6 +160,13 @@ export async function openFactory(leaseSeconds: number) {
     url,
     dir,
     engines,
+    /** Another hub on the same address and database, as after an upgrade. */
+    async restartHub(more: Record<string, string>) {
+      const gone = new Promise((resolve) => server.once("exit", resolve));
+      server.kill("SIGTERM");
+      await gone;
+      server = await serve(more);
+    },
     /** Runs git on the host's copy of the repository. */
     git: (...args: (string | null)[]) => git("-C", repository, ...args.map(String)),
     file: (ref: string | null, name: string) => git("-C", repository, "show", `${ref}:${name}`),
