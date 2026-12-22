@@ -6,7 +6,7 @@ import { memo, type KeyboardEvent, type ReactNode } from "react";
 import { StateIcon } from "../job/state-icon.tsx";
 import { cn } from "../lib/cn.ts";
 import { cost, duration, visibleText } from "../lib/format.ts";
-import type { Tone } from "../lib/labels.ts";
+import { causeWords, type Tone } from "../lib/labels.ts";
 import { statusOf } from "../review/standing.ts";
 import { Avatar, Time, useNow } from "../ui/bits.tsx";
 
@@ -74,7 +74,9 @@ export const JobRow = memo(function JobRow({
   const ended = job.endedAt !== null;
   const { label, tone } = statusOf(job);
   const note = ended
-    ? null
+    ? job.state === "failed" && job.cause
+      ? causeWords(job.cause)
+      : null
     : job.openRequests > 0
       ? "Waits for a person’s answer"
       : (job.wait?.text ?? null);

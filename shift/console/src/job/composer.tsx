@@ -3,7 +3,7 @@ import { fileLink, MAX_FILE, type JobFile } from "@lictory/shift-contracts/files
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUp, Bot, MessageSquare, Paperclip, Square, X } from "lucide-react";
 import { useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { api, read, send } from "../lib/api.ts";
+import { send } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { plural, visibleText } from "../lib/format.ts";
 import { queries, refreshJob } from "../lib/queries.ts";
@@ -12,7 +12,7 @@ import { clearDraft, compose, isEmpty, settle, type Draft } from "../review/draf
 import { Button, IconButton } from "../ui/button.tsx";
 import { Select } from "../ui/select.tsx";
 import { act, toast } from "../ui/toast.tsx";
-import { takeStep } from "./steps.ts";
+import { say, takeStep } from "./steps.ts";
 
 const touch = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
 const MOST = 50_000;
@@ -63,16 +63,11 @@ export function Composer({
         true,
       );
     setBusy(true);
-    const param = { id: job.id };
     const worked = await act(async () => {
       const links: string[] = [];
       for (const file of draft.get().files) links.push(await upload(job.id, file));
       const message = compose(settle(draft.get()), job.change.headSha, links);
-      return mode === "back"
-        ? read(api.jobs[":id"]["follow-ups"].$post({ param, json: { text: message } }))
-        : mode === "retry"
-          ? read(api.jobs[":id"].retry.$post({ param, json: { message, profileId } }))
-          : read(api.jobs[":id"].messages.$post({ param, json: { text: message } }));
+      return say(job.id, mode, message, profileId);
     });
     if (worked) {
       clearDraft(draft);

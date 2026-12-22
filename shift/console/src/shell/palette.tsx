@@ -7,6 +7,8 @@ import {
   LayoutList,
   LogOut,
   Moon,
+  OctagonX,
+  Play,
   Plus,
   Search,
   Server,
@@ -24,7 +26,9 @@ import { signOut, useMe } from "../lib/session.ts";
 import { theme } from "../lib/theme.ts";
 import { act } from "../ui/toast.tsx";
 import { newJob, palette } from "./new-job-state.ts";
+import { useSettingsPages } from "../settings/sections.ts";
 import { KeyTile } from "./sidebar.tsx";
+import { resumeEverything, stopping } from "./stopped.tsx";
 
 type Command = {
   id: string;
@@ -60,9 +64,15 @@ export default function Palette() {
     select: (s) => /^\/jobs\/([^/]+)/.exec(s.location.pathname)?.[1],
   });
   const { data: job } = useQuery({ ...queries.job(jobId ?? ""), enabled: Boolean(jobId) });
-  const { data: found, isFetching } = useQuery(
-    queries.jobs({ limit: 8, ...(searched && { search: searched }) }),
-  );
+  const {
+    data: found,
+    isFetching,
+    isPlaceholderData,
+  } = useQuery(queries.jobs({ limit: 8, ...(searched && { search: searched }) }));
+  /** The jobs shown are the answer to what stands in the field now. */
+  const answered = searched === term.trim() && !isPlaceholderData && !isFetching;
+  const settings = useSettingsPages();
+  const { data: stopped } = useQuery(queries.stop());
 
   const close = () => palette.set(false);
   const commands = useMemo((): Command[] => {
@@ -106,6 +116,27 @@ export default function Palette() {
             },
           ]
         : []),
+      ...(!can("manageOrganization")
+        ? []
+        : stopped
+          ? [
+              {
+                id: "resume",
+                group: "Actions",
+                label: "Resume everything",
+                icon: <Play aria-hidden />,
+                run: resumeEverything,
+              },
+            ]
+          : [
+              {
+                id: "stop",
+                group: "Actions",
+                label: "Stop everything",
+                icon: <OctagonX aria-hidden />,
+                run: () => stopping.set(true),
+              },
+            ]),
       {
         id: "light",
         group: "Actions",
@@ -133,7 +164,6 @@ export default function Palette() {
         id: "work",
         group: "Go to",
         label: "Work",
-        hint: "1",
         icon: <LayoutList aria-hidden />,
         run: go("/"),
       },
@@ -141,17 +171,15 @@ export default function Palette() {
         id: "projects",
         group: "Go to",
         label: "Projects",
-        hint: "2",
         icon: <Boxes aria-hidden />,
         run: go("/projects"),
       },
       ...(can("readFleet")
         ? [
             {
-              id: "fleet",
+              id: "machines",
               group: "Go to",
-              label: "Fleet",
-              hint: "3",
+              label: "Machines",
               icon: <Server aria-hidden />,
               run: go("/machines"),
             },
@@ -161,11 +189,19 @@ export default function Palette() {
         id: "settings",
         group: "Go to",
         label: "Settings",
-        hint: "4",
         icon: <Settings aria-hidden />,
         run: go("/settings"),
       },
     ];
+    const sections = settings.flatMap(({ icon: Icon, ...page }) =>
+      page.sections.map((s) => ({
+        id: s.id,
+        group: "Settings",
+        label: s.title,
+        icon: <Icon aria-hidden />,
+        run: () => navigate({ to: "/settings/$section", params: { section: s.id } }),
+      })),
+    );
     const jobs = (found?.jobs ?? []).map((j) => ({
       id: j.id,
       group: "Jobs",
@@ -183,12 +219,21 @@ export default function Palette() {
         icon: <KeyTile name={p.key} />,
         run: () => navigate({ to: "/projects/$projectId", params: { projectId: p.id } }),
       }));
-    const known = [...here, ...actions, ...pages].filter((c) => matches(`${c.label} ${c.group}`));
-    // The server already matched the jobs; older results wait for the new term without lying about it.
+    const known = [
+      ...[...here, ...actions, ...pages].filter((c) => matches(`${c.label} ${c.group}`)),
+      // "settings" alone means the page, not everything in it.
+      ...sections.filter((c) => matches(words.length > 1 ? `${c.label} settings` : c.label)),
+    ];
+    // Jobs come last, so that nothing moves when they arrive. Until the server answered for this
+    // term, only those that match it by name are there: Enter must never open another job.
     return words.length
-      ? [...known, ...jobs.filter((j) => searched || matches(j.label)), ...projectCommands]
+      ? [
+          ...known,
+          ...projectCommands,
+          ...jobs.filter((j) => answered || matches(`${j.hint} ${j.label}`)),
+        ]
       : [...here, ...actions.slice(0, 1), ...jobs.slice(0, 5), ...pages, ...projectCommands];
-  }, [term, searched, job, projects.list, found, navigate, can]);
+  }, [term, answered, job, projects.list, found, navigate, can, settings, stopped]);
 
   const chosen = Math.min(index, commands.length - 1);
   useEffect(() => {
@@ -199,6 +244,13 @@ export default function Palette() {
     close();
     void command.run();
   };
+  // Enter before the answer means what the answer finds.
+  const [waiting, setWaiting] = useState(false);
+  useEffect(() => {
+    if (!waiting || !answered) return;
+    setWaiting(false);
+    run(commands[0]);
+  });
   return (
     <Dialog.Root open onOpenChange={(open) => !open && close()}>
       <Dialog.Portal>
@@ -217,6 +269,7 @@ export default function Palette() {
               onChange={(e) => {
                 setTerm(e.target.value);
                 setIndex(0);
+                setWaiting(false);
               }}
               onKeyDown={(e) => {
                 const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
@@ -226,7 +279,8 @@ export default function Palette() {
                 }
                 if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  run(commands[chosen]);
+                  if (commands[chosen] || answered) run(commands[chosen]);
+                  else setWaiting(true);
                 }
               }}
               placeholder="Search or run a command"
@@ -272,12 +326,12 @@ export default function Palette() {
             ))}
             {!commands.length && (
               <p className="px-3 py-8 text-center text-muted-foreground">
-                {isFetching ? "Searching…" : "Nothing found"}
+                {answered ? "Nothing found" : "Searching…"}
               </p>
             )}
           </div>
           <p role="status" className="sr-only">
-            {commands.length ? `${commands.length} results` : isFetching ? "" : "Nothing found"}
+            {commands.length ? `${commands.length} results` : answered ? "Nothing found" : ""}
           </p>
         </Dialog.Popup>
       </Dialog.Portal>

@@ -393,6 +393,7 @@ export function applyLive(event: LiveEvent): void {
       stale("settings", "profiles");
       stale("projects");
       stale("project", id);
+      stale("fleet", "stop");
       stale("requests");
       stale("job");
       stale("jobs");

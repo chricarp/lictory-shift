@@ -8,10 +8,13 @@ import {
   CircleSlash,
   CircleStop,
   Ellipsis,
+  Infinity as Forever,
   Info,
   Link2,
+  LockOpen,
   MessageCircleReply,
   RotateCw,
+  SlidersHorizontal,
   SquareArrowOutUpRight,
   Upload,
 } from "lucide-react";
@@ -46,7 +49,8 @@ import { Details } from "./details.tsx";
 import { doingNow } from "./now.ts";
 import { Pinned } from "./pinned.tsx";
 import { Progress } from "./progress.tsx";
-import { takeStep } from "./steps.ts";
+import { Retry } from "./retry.tsx";
+import { keepOpen, sayAgain, takeStep } from "./steps.ts";
 import { Transcript } from "./transcript.tsx";
 import { openWorkspace } from "./workspace.ts";
 
@@ -125,6 +129,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   const standing = standingOf(job, { hosted, mayMerge: may(job.projectId, "mergeChange") });
   const draft = draftOf(person, id);
   const mode = modeOf(job);
+  const resend = useMemo(() => mode && ((text: string) => sayAgain(id, mode, text)), [id, mode]);
   const field = useRef<HTMLTextAreaElement>(null);
   const [sent, setSent] = useState(0);
   const live = job.endedAt === null && job.startedAt !== null;
@@ -232,6 +237,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
                   seen={seen}
                   sent={sent}
                   asked={requests}
+                  resend={resend}
                 />
               </Panel>
             )}
@@ -325,7 +331,10 @@ function Header({ job }: { job: JobDetail }) {
         </h1>
         <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
           <Elapsed job={job} />
-          {job.usage.costMicroUsd !== null && <span>{cost(job.usage.costMicroUsd)}</span>}
+          {(job.usage.costMicroUsd ?? 0) > 0 && <span>{cost(job.usage.costMicroUsd)}</span>}
+          {job.interactive && job.steps.includes("keepOpen") && (
+            <span title="It ends when someone finishes it">Kept open</span>
+          )}
           <StatusChip job={job} />
           <JobMenu key={job.generation} job={job} />
         </div>
@@ -441,6 +450,7 @@ function KeepButton({ job }: { job: JobDetail }) {
 function JobMenu({ job }: { job: JobDetail }) {
   const [asking, setAsking] = useState(false);
   const [details, setDetails] = useState(false);
+  const [again, setAgain] = useState(false);
   const has = (step: string) => job.steps.includes(step);
   const active = has("cancel");
   const steps = [
@@ -474,6 +484,14 @@ function JobMenu({ job }: { job: JobDetail }) {
             Open workspace
           </MenuItem>
         )}
+        {has("keepOpen") && (
+          <MenuItem
+            icon={job.interactive ? <LockOpen aria-hidden /> : <Forever aria-hidden />}
+            onSelect={() => keepOpen(job.id, !job.interactive)}
+          >
+            {job.interactive ? "Let it end by itself" : "Keep open"}
+          </MenuItem>
+        )}
         {steps.map(
           ([step, label, icon]) =>
             has(step) && (
@@ -481,6 +499,11 @@ function JobMenu({ job }: { job: JobDetail }) {
                 {label}
               </MenuItem>
             ),
+        )}
+        {has("retry") && (
+          <MenuItem icon={<SlidersHorizontal aria-hidden />} onSelect={() => setAgain(true)}>
+            Try again with…
+          </MenuItem>
         )}
         {active && (
           <>
@@ -494,6 +517,7 @@ function JobMenu({ job }: { job: JobDetail }) {
       <Dialog open={details} onClose={() => setDetails(false)} title="Details">
         <Details job={job} />
       </Dialog>
+      {again && has("retry") && <Retry job={job} onClose={() => setAgain(false)} />}
       <Confirm
         open={asking && active && jobMachine.allows(job.state, "cancel")}
         onClose={() => setAsking(false)}

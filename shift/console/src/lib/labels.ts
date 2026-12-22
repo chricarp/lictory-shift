@@ -47,6 +47,11 @@ const causes: Partial<Record<string, string>> = {
   time_limit: "the time limit",
   checks: "checks",
 };
+/** The same, where nothing stands before it. */
+export const causeWords = (cause: string | null) => {
+  const words = causeLabel(cause).replace(/^(an?|the) /, "");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};
 export const causeLabel = (cause: string | null) => causes[cause ?? "agent"] ?? "other reasons";
 export const attemptStateLabel: Record<AttemptState, string> = {
   assigned: "Starting",

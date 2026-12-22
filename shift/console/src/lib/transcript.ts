@@ -21,7 +21,16 @@ export type Step = Base & {
 };
 export type Entry =
   | Step
-  | (Base & { kind: "person"; text: string; by: string; files?: readonly string[] })
+  | (Base & {
+      kind: "person";
+      text: string;
+      by: string;
+      files?: readonly string[];
+      /** Its place among what was sent to the agent. */
+      input?: number;
+      /** Why the agent never got it, and whether someone sent it again since. */
+      lost?: { why: string; again: boolean };
+    })
   /** What a person did in the job's workspace, between what the agent did. */
   | (Base & { kind: "deed"; by: string; did: string; about: string | null; failed: boolean })
   | (Base & { kind: "agent"; text: string })
@@ -157,6 +166,7 @@ function read(event: JobEventView, task: string): Entry | null {
         kind: "person",
         text: text(data.text),
         by: who(data),
+        ...(typeof data.input === "number" && { input: data.input }),
         ...(Array.isArray(data.attachments) && {
           files: data.attachments.map(text).filter(Boolean),
         }),
@@ -245,7 +255,7 @@ function read(event: JobEventView, task: string): Entry | null {
     case "assigned": {
       const reason = text(data.reason) as AttemptReason;
       return marker(
-        `${attemptText[reason] ?? "Started"} on ${text(data.node) || "a node"}${generation > 1 ? ` · attempt ${generation}` : ""}${without(data.missingHelpers)}`,
+        `${attemptText[reason] ?? "Started"} on ${text(data.node) || "a machine"}${generation > 1 ? ` · attempt ${generation}` : ""}${without(data.missingHelpers)}`,
       );
     }
     case "interrupted":
@@ -253,7 +263,7 @@ function read(event: JobEventView, task: string): Entry | null {
     case "undelivered":
       return marker(text(data.message), "warning");
     case "lost":
-      return marker(`${text(data.node) || "The node"} stopped responding`, "warning");
+      return marker(`${text(data.node) || "The machine"} stopped responding`, "warning");
     case "state":
       switch (text(data.step)) {
         case "hold":
@@ -326,12 +336,29 @@ export function createReader(task: string) {
         }
         continue;
       }
+      if (event.type === "undelivered") {
+        const index = entries.findLastIndex(
+          (e) => e.kind === "person" && e.input === event.data.input,
+        );
+        const sent = entries[index];
+        if (sent?.kind === "person") {
+          entries[index] = { ...sent, lost: { why: text(event.data.message), again: false } };
+          continue;
+        }
+      }
       let entry = known.get(event);
       if (entry === undefined) {
         entry = read(event, task);
         known.set(event, entry);
       }
       if (!entry) continue;
+      if (entry.kind === "person") {
+        const words = entry.text;
+        entries.forEach((e, i) => {
+          if (e.kind === "person" && e.lost && e.text === words)
+            entries[i] = { ...e, lost: { ...e.lost, again: true } };
+        });
+      }
       const index = place.get(entry.key);
       if (index !== undefined && same(entries[index]!, entry)) {
         entries[index] = { ...entry, at: entries[index]!.at, seq: entries[index]!.seq };

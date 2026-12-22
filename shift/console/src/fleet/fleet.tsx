@@ -1,13 +1,14 @@
 import type { Band, Bar } from "@lictory/shift-contracts/band";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Ellipsis, OctagonX, Pencil, Play, Plus, Search, Server, Trash2 } from "lucide-react";
+import { Ellipsis, OctagonX, Pencil, Plus, Search, Server, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, read } from "../lib/api.ts";
 import { plural } from "../lib/format.ts";
 import { useWide } from "../lib/media.ts";
 import { client, queries, useProjects, type Fleet } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
+import { stopping } from "../shell/stopped.tsx";
 import { useNewOnArrival } from "../shell/arrival.ts";
 import { Column, Page } from "../shell/page.tsx";
 import { Chip, Tooltip } from "../ui/bits.tsx";
@@ -16,7 +17,6 @@ import { Confirm } from "../ui/dialog.tsx";
 import { Panel, TextInput } from "../ui/form.tsx";
 import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
-import { act, toast } from "../ui/toast.tsx";
 import { Axis, Lanes } from "../work/band.tsx";
 import { AddNode, EditPool } from "./dialogs.tsx";
 import { Dot, MachineChips, MachineMenu, Slots, Troubles } from "./parts.tsx";
@@ -39,7 +39,6 @@ export function FleetPage() {
   const { data: band } = useQuery(queries.band({}));
   const [adding, setAdding] = useState<string | null>(null);
   const [pool, setPool] = useState<Pool | "new" | null>(null);
-  const [stopping, setStopping] = useState(false);
   const [term, setTerm] = useState("");
   const defaultPool = data?.pools.find((p) => p.isDefault);
   useNewOnArrival(() => setAdding(defaultPool!.id), manage && defaultPool !== undefined);
@@ -77,7 +76,7 @@ export function FleetPage() {
                   <MenuItem
                     danger
                     icon={<OctagonX aria-hidden />}
-                    onSelect={() => setStopping(true)}
+                    onSelect={() => stopping.set(true)}
                   >
                     Stop everything
                   </MenuItem>
@@ -102,7 +101,6 @@ export function FleetPage() {
         )
       ) : (
         <Column wide>
-          <Stopped />
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3 empty:hidden">
             {data.nodes.length > 0 && (
               <p className="flex-1 text-muted-foreground">
@@ -163,54 +161,7 @@ export function FleetPage() {
         />
       )}
       {pool && <EditPool pool={pool === "new" ? null : pool} onClose={() => setPool(null)} />}
-      <Confirm
-        open={stopping}
-        onClose={() => setStopping(false)}
-        title="Stop everything?"
-        action="Stop everything"
-        typed="stop"
-        run={async () => {
-          const { projects, jobs } = await read(api.stop.$post());
-          await client.invalidateQueries();
-          toast(`Stopped ${plural(jobs, "job")} and paused ${plural(projects, "project")}`);
-        }}
-      >
-        Every running job stops and keeps its work. Nothing new starts until you resume everything
-        here.
-      </Confirm>
     </Page>
-  );
-}
-
-/** After an emergency stop: what waits, and the one way back. */
-function Stopped() {
-  const { can } = useMe();
-  const { data } = useQuery({ ...queries.stop(), refetchInterval: 30_000 });
-  if (!data) return null;
-  return (
-    <div
-      role="status"
-      className="tone flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl px-4 py-3 [--tone:var(--warning)]"
-    >
-      <p className="min-w-48 flex-1">
-        <strong className="font-semibold">Everything is stopped.</strong>{" "}
-        {plural(data.projects, "project")} paused, {plural(data.jobs, "job")} on hold.
-      </p>
-      {can("manageOrganization") && (
-        <Button
-          variant="solid"
-          onClick={() =>
-            act(async () => {
-              await read(api.stop.$delete());
-              await client.invalidateQueries();
-            }, "Everything goes on")
-          }
-        >
-          <Play aria-hidden />
-          Resume everything
-        </Button>
-      )}
-    </div>
   );
 }
 

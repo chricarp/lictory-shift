@@ -15,10 +15,12 @@ import { migrateDatabase } from "../../hub/src/db/migrate.ts";
 import { connection as link, jobChange, pool, usageRecord } from "../../hub/src/db/schema.ts";
 import { createToken } from "../../hub/src/auth/tokens.ts";
 import { loadPerson, type Person } from "../../hub/src/domain/access.ts";
+import { reportFailure } from "../../hub/src/domain/breaker.ts";
 import { createBudget } from "../../hub/src/domain/budgets.ts";
 import { applyObservation, decideChange, locked } from "../../hub/src/domain/changes.ts";
 import { saveConnection } from "../../hub/src/domain/connections.ts";
 import { newId, write, type Hub } from "../../hub/src/domain/core.ts";
+import { putProjectSecret, saveEnvironment } from "../../hub/src/domain/environment.ts";
 import {
   createEnrollment,
   createPool,
@@ -1079,6 +1081,9 @@ await emit(
   1,
 );
 await messageJob(hub, olivia, busy.jobId, "Keep the hero image eager, please.");
+await emit(busy, [
+  ["undelivered", { input: 1, message: "Could not reach the agent: its session restarted." }],
+]);
 await age(busy, 5, 0);
 
 for (const [i, title] of [
@@ -1103,6 +1108,17 @@ for (const [i, title] of [
     ended_at = ${minutes(8).toISOString()} where job_id = ${r.jobId}`;
   await sql`update job set created_at = ${minutes(21 - i).toISOString()} where id = ${r.jobId}`;
 }
+
+await reportFailure(
+  hub.db,
+  config,
+  { organizationId, kind: "model", key: openai },
+  {
+    cause: "rate_limit",
+    text: "OpenAI: too many requests.",
+    until: new Date(Date.now() + 45 * 60_000),
+  },
+);
 
 const queued = async (
   who: Person,
@@ -1164,6 +1180,29 @@ for (const [title, cron, enabled] of [
     timeZone: "Europe/Berlin",
     enabled,
   });
+await sql`update schedule set last_run_at = ${minutes(60 * 21).toISOString()}, last_job_id = ${flaky.jobId} where title = 'Look for flaky tests'`;
+await sql`update schedule set skipped = 2, problem = 'Its last run has not finished.',
+  last_run_at = ${minutes(60 * 24 * 15).toISOString()} where title = 'Update dependencies'`;
+await putProjectSecret(hub, olivia, payments.id, "NPM_TOKEN", {
+  value: "synthetic",
+  scope: "setup",
+});
+await putProjectSecret(hub, olivia, payments.id, "DOCS_TOKEN", {
+  value: "synthetic",
+  scope: "agent",
+});
+await saveEnvironment(hub, olivia, payments.id, {
+  services: [{ kind: "postgres" }, { kind: "redis" }],
+  mcpServers: {
+    docs: {
+      url: "https://docs.example.test/mcp",
+      headers: { authorization: "Bearer ${DOCS_TOKEN}" },
+    },
+  },
+  skills: [
+    { name: "ledger", text: "Every booking has two sides. Check both before you write one." },
+  ],
+});
 await createBudget(hub, olivia, {
   projectId: null,
   period: "day",
@@ -1173,7 +1212,7 @@ await createBudget(hub, olivia, {
 await createBudget(hub, olivia, {
   projectId: payments.id,
   period: "month",
-  limitMicroUsd: 60_000_000,
+  limitMicroUsd: 600_000_000,
   limitTokens: null,
 });
 await createBudget(hub, olivia, {

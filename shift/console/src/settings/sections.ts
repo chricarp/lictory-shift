@@ -10,6 +10,8 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
+import { useProjects } from "../lib/queries.ts";
+import { useMe } from "../lib/session.ts";
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 
 export type SettingsSection = {
@@ -165,3 +167,21 @@ export const settingsPages: readonly SettingsPageEntry[] = [
     ],
   },
 ];
+
+/** The pages this person may open, each with the tabs they may. */
+export function useSettingsPages() {
+  const { can } = useMe();
+  const projects = useProjects();
+  const starter =
+    can("manageProfiles") ||
+    can("createProject") ||
+    projects.list.some((p) => p.capabilities.includes("startJob"));
+  return settingsPages
+    .map((page) => ({
+      ...page,
+      sections: page.sections.filter(
+        (s) => (!s.needs || can(s.needs)) && (s.id !== "agents" || starter),
+      ),
+    }))
+    .filter((page) => page.sections.length > 0);
+}

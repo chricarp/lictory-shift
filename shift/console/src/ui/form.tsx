@@ -61,12 +61,19 @@ export const TextInput = ({
 export const TextArea = ({
   wiring,
   className,
+  rows = 3,
   ...props
 }: Omit<ComponentProps<"textarea">, "id"> & { wiring?: Wiring }) => (
   <textarea
     {...props}
     {...(wiring && wired(wiring))}
-    className={cn("field block min-h-20 resize-y py-2 leading-5", className)}
+    rows={rows}
+    // Grows with its text, from the height it was given.
+    style={{ minHeight: `${rows * 1.25 + 1.125}rem` }}
+    className={cn(
+      "field block field-sizing-content max-h-[60dvh] resize-y py-2 leading-5",
+      className,
+    )}
   />
 );
 

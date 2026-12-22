@@ -12,6 +12,7 @@ import { act, Toasts } from "../ui/toast.tsx";
 import { useConnection } from "./connection.ts";
 import { newJob, palette } from "./new-job-state.ts";
 import { BottomBar, Sidebar } from "./sidebar.tsx";
+import { Stopped } from "./stopped.tsx";
 import { useGlobalShortcuts } from "./shortcuts.ts";
 
 const SignIn = lazy(() => import("../auth/sign-in.tsx"));
@@ -81,13 +82,16 @@ function Shell() {
         Skip to content
       </a>
       <Sidebar />
-      <main
-        id="main"
-        tabIndex={-1}
-        className="min-h-0 min-w-0 flex-1 overflow-hidden bg-background outline-none md:my-1.5 md:mr-1.5 md:rounded-xl"
-      >
-        <Outlet />
-      </main>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <Stopped />
+        <main
+          id="main"
+          tabIndex={-1}
+          className="min-h-0 min-w-0 flex-1 overflow-hidden bg-background outline-none md:my-1.5 md:mr-1.5 md:rounded-xl"
+        >
+          <Outlet />
+        </main>
+      </div>
       <BottomBar />
       <RouteFocus />
       <Suspense>

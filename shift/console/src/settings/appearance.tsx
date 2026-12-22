@@ -16,7 +16,7 @@ export default function Appearance() {
           <Segmented label="Theme" value={chosen} onChange={theme.set} options={themes} />
         </div>
       </Panel>
-      <Panel title="Keyboard">
+      <Panel title="Keyboard" className="touch:hidden">
         <div className="border-b p-4">
           <Toggle label="Single-key shortcuts" checked={on} onChange={letters.set} />
         </div>

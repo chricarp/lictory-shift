@@ -1,6 +1,7 @@
 import { api, read } from "../lib/api.ts";
 import { refreshJob } from "../lib/queries.ts";
 import { act } from "../ui/toast.tsx";
+import type { Mode } from "./composer.tsx";
 
 export type PlainStep = "hold" | "resume" | "cancel" | "retry" | "interrupt" | "finish" | "publish";
 const done: Record<PlainStep, string> = {
@@ -20,6 +21,26 @@ async function tell(id: string, run: () => Promise<unknown>, said: string) {
 }
 export const takeStep = (id: string, step: PlainStep) =>
   tell(id, () => read(api.jobs[":id"].steps.$post({ param: { id }, json: { step } })), done[step]);
+/** Kept open, a job waits for more messages after its turn. Otherwise it ends by itself. */
+export const keepOpen = (id: string, open: boolean) =>
+  tell(
+    id,
+    () => read(api.jobs[":id"]["keep-open"].$put({ param: { id }, json: { open } })),
+    open ? "Stays open until you finish it" : "Ends by itself again",
+  );
+type Retry = { message: string | null; profileId?: string | null; baseBranch?: string | null };
+/** Runs a failed or canceled job again, as it was or with something changed. */
+export const retry = (id: string, json: Retry) =>
+  read(api.jobs[":id"].retry.$post({ param: { id }, json }));
+/** Says something to the agent, whatever that does to the job now. */
+export const say = (id: string, mode: Mode, message: string, profileId: string | null = null) =>
+  mode === "back"
+    ? read(api.jobs[":id"]["follow-ups"].$post({ param: { id }, json: { text: message } }))
+    : mode === "retry"
+      ? retry(id, { message, profileId })
+      : read(api.jobs[":id"].messages.$post({ param: { id }, json: { text: message } }));
+export const sayAgain = (id: string, mode: Mode, message: string) =>
+  tell(id, () => say(id, mode, message), "Sent again");
 export const keep = (id: string) =>
   tell(id, () => read(api.jobs[":id"].keep.$post({ param: { id } })), "Kept");
 

@@ -4,36 +4,16 @@ import { createContext, Suspense, use, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../lib/cn.ts";
 import { usePhone } from "../lib/media.ts";
-import { useProjects } from "../lib/queries.ts";
-import { useMe } from "../lib/session.ts";
 import { BackLink, Column, NotFound, Page, useTitle } from "../shell/page.tsx";
 import { Empty, RowsLoading } from "../ui/states.tsx";
 import { tabClass } from "../ui/tabs.ts";
-import { settingsPages } from "./sections.ts";
+import { settingsPages, useSettingsPages } from "./sections.ts";
 
 const Slot = createContext<HTMLElement | null>(null);
 /** What a section offers to do, next to its title. */
 export function SettingsActions({ children }: { children: ReactNode }) {
   const slot = use(Slot);
   return slot && createPortal(children, slot);
-}
-
-/** The pages this person may open, each with the tabs they may. */
-export function useSettingsPages() {
-  const { can } = useMe();
-  const projects = useProjects();
-  const starter =
-    can("manageProfiles") ||
-    can("createProject") ||
-    projects.list.some((p) => p.capabilities.includes("startJob"));
-  return settingsPages
-    .map((page) => ({
-      ...page,
-      sections: page.sections.filter(
-        (s) => (!s.needs || can(s.needs)) && (s.id !== "agents" || starter),
-      ),
-    }))
-    .filter((page) => page.sections.length > 0);
 }
 
 export function SettingsPage() {

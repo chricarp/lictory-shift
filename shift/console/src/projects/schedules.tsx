@@ -1,6 +1,6 @@
 import type { scheduleInput } from "@lictory/shift-contracts";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { CalendarClock, Ellipsis, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { useDeferredValue, useId, useState } from "react";
 import { api, messageOf, read } from "../lib/api.ts";
@@ -73,6 +73,32 @@ export function ProjectSchedules() {
                 <>
                   {describeCron(s.cron)}, {s.timeZone}
                   {s.enabled && s.nextRunAt && ` · next ${inZone(s.nextRunAt, s.timeZone)}`}
+                  {s.lastRunAt && (
+                    <>
+                      {" · last "}
+                      {s.lastJobId ? (
+                        <Link
+                          to="/jobs/$jobId"
+                          params={{ jobId: s.lastJobId }}
+                          className="rounded-sm underline decoration-input underline-offset-3 hover:decoration-current"
+                        >
+                          {inZone(s.lastRunAt, s.timeZone)}
+                        </Link>
+                      ) : (
+                        inZone(s.lastRunAt, s.timeZone)
+                      )}
+                    </>
+                  )}
+                  {s.problem && (
+                    <span className="block text-destructive">
+                      {!s.enabled
+                        ? "Turned off: "
+                        : s.skipped > 1
+                          ? `Skipped ${s.skipped} times: `
+                          : "Did not run: "}
+                      {s.problem}
+                    </span>
+                  )}
                 </>
               }
             >
@@ -205,7 +231,8 @@ function EditSchedule({
         )}
       </Field>
       <ProfileField
-        scheduleProject={projectId}
+        projectId={projectId}
+        scheduled
         label="Agent"
         none="The project's agent"
         value={draft.profileId}

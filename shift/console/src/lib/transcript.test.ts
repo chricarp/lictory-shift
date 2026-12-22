@@ -178,3 +178,19 @@ test("one person saving one file again and again is one line, and a failure neve
   );
   expect(rows).toHaveLength(4);
 });
+
+test("a message the agent never got says so, until someone sent it again", () => {
+  const said = (seq: number, input: number) =>
+    ({
+      ...event("person_message", { text: "Keep it eager", input, by: { name: "Olivia" } }),
+      seq,
+    }) as JobEventView;
+  const lost = event("undelivered", { input: 1, message: "Its session restarted." });
+  const read = createReader("Task");
+  expect(read([said(1, 1), lost])).toMatchObject([
+    { kind: "person", lost: { why: "Its session restarted.", again: false } },
+  ]);
+  const all = read([said(1, 1), lost, said(3, 2)]);
+  expect(all[0]).toMatchObject({ lost: { again: true } });
+  expect(all[1]).not.toHaveProperty("lost");
+});

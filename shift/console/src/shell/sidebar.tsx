@@ -15,6 +15,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import logo from "../../../docs/brand/lictory-shift-dark.svg";
+import { cn } from "../lib/cn.ts";
 import { useProjects } from "../lib/queries.ts";
 import { signOut, useMe } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
@@ -29,7 +30,12 @@ import { newJob, palette } from "./new-job-state.ts";
 
 /** Stands on the frame, which is night in both themes. */
 export const Logo = ({ className }: { className?: string }) => (
-  <img src={logo} alt="Lictory Shift" className={className} />
+  <img
+    src={logo}
+    alt="Lictory Shift"
+    // White letters. Forced colors may turn the frame white too.
+    className={cn("forced-colors:bg-black", className)}
+  />
 );
 
 const pages = [

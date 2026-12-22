@@ -1,0 +1,30 @@
+import { expect, test } from "vitest";
+import { blank, draftFor, move, projectOf, write, type Drafts } from "./drafts.ts";
+
+const none: Drafts = { last: null, by: {} };
+const draft = { ...blank, task: "Refund rounding", branch: "release/2", also: ["codex"] };
+
+test("a draft follows to a project without one, and leaves behind what fits only its own", () => {
+  const all = move(write(none, "a", draft), "a", "b");
+  expect(draftFor(all, "b")).toEqual({ ...blank, task: "Refund rounding" });
+  expect(draftFor(all, "a")).toEqual(blank);
+});
+
+test("a draft that waits in the other project is shown, and nothing is lost", () => {
+  const all = move(write(write(none, "b", { ...blank, task: "Fees" }), "a", draft), "a", "b");
+  expect(draftFor(all, "b").task).toBe("Fees");
+  expect(draftFor(all, "a")).toEqual(draft);
+  expect(all.last).toBe("b");
+});
+
+test("an emptied draft is gone with its choices", () => {
+  const all = write(write(none, "a", draft), "a", { ...draft, task: "", priority: "urgent" });
+  expect(all).toEqual(none);
+});
+
+test("the project is the first known one, and is asked for rather than guessed", () => {
+  const two = [{ id: "a" }, { id: "b" }];
+  expect(projectOf([undefined, "gone", "b", "a"], two)).toBe("b");
+  expect(projectOf([null, undefined], two)).toBeNull();
+  expect(projectOf([], [{ id: "a" }])).toBe("a");
+});

@@ -285,6 +285,7 @@ function Overview({
     );
   return (
     <div className="pb-8">
+      <Arrivals key={`${filter.projectId} ${filter.mine}`} items={items} />
       <Away {...filter} />
       <WorkBand {...filter} />
       {/* Stays when it is empty, so that undoing a dismissal has a place. */}
@@ -323,6 +324,27 @@ function Overview({
         </Section>
       )}
     </div>
+  );
+}
+
+/** Says aloud what began to need a person while the page was open. */
+function Arrivals({ items }: { items: ReturnType<typeof useNeedsYou>["items"] }) {
+  const known = useRef(new Set(items.map((i) => `${i.kind} ${i.job.id}`)));
+  const [said, setSaid] = useState("");
+  useEffect(() => {
+    const fresh = items.filter((i) => !known.current.has(`${i.kind} ${i.job.id}`));
+    known.current = new Set(items.map((i) => `${i.kind} ${i.job.id}`));
+    if (fresh.length)
+      setSaid(
+        fresh.length === 1
+          ? `Needs you: ${fresh[0]!.job.name} ${fresh[0]!.job.title}`
+          : `${fresh.length} more need you`,
+      );
+  }, [items]);
+  return (
+    <p role="status" className="sr-only">
+      {said}
+    </p>
   );
 }
 

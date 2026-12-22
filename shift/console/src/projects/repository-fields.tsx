@@ -166,7 +166,8 @@ export function RepositoryFields({
   );
 }
 export function ProfileField({
-  scheduleProject,
+  projectId,
+  scheduled = false,
   label,
   value,
   onChange,
@@ -179,24 +180,25 @@ export function ProfileField({
   label: string;
   value: string | null;
   onChange: (value: string | null) => void;
-  none: string;
+  /** The words for choosing none, where that is possible. */
+  none?: string;
   hint?: string;
-  scheduleProject?: string;
+  /** Says for each agent whether it can run in this project. */
+  projectId?: string;
+  scheduled?: boolean;
 }) {
-  const { data: profiles = [] } = useQuery(
-    queries.profiles(false, scheduleProject, !!scheduleProject),
-  );
+  const { data: profiles = [] } = useQuery(queries.profiles(false, projectId, scheduled));
   const select = (names: { id: string; describedBy?: string } | { label: string }) => (
     <Select
       {...names}
-      value={value ?? "none"}
+      value={value ?? (none ? "none" : null)}
       onChange={(next) => onChange(next === "none" ? null : next)}
       options={[
-        { value: "none", label: none },
+        ...(none ? [{ value: "none", label: none }] : []),
         ...profiles.map((p) => ({
           value: p.id,
           label: p.name,
-          disabled: !!scheduleProject && !!p.problem,
+          disabled: !!projectId && !!p.problem,
           note: p.problem ?? p.wait?.text,
         })),
       ]}

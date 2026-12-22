@@ -46,6 +46,7 @@ export function Transcript({
   seen,
   sent,
   asked,
+  resend,
 }: {
   log: JobLog;
   entries: readonly Entry[];
@@ -57,6 +58,8 @@ export function Transcript({
   sent: number;
   /** Open requests. They stand above the composer, so here they are only a line. */
   asked: readonly RequestView[];
+  /** Null: this person cannot send a message. */
+  resend: ((text: string) => Promise<unknown>) | null;
 }) {
   const { ready, complete, loadingOlder, error } = useStore(log.state);
   const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
@@ -172,6 +175,7 @@ export function Transcript({
                       : toggled.has(row.key)
                   }
                   toggle={toggle}
+                  resend={resend}
                 />
               </div>
             );
@@ -211,11 +215,13 @@ const RowView = memo(function RowView({
   row,
   open,
   toggle,
+  resend,
 }: {
   row: Row;
   /** Unfolded, or for a request: not answered yet. */
   open: boolean;
   toggle: (key: string) => void;
+  resend: ((text: string) => Promise<unknown>) | null;
 }) {
   if (row.type === "seen")
     return (
@@ -228,7 +234,7 @@ const RowView = memo(function RowView({
   if (row.type === "group")
     return <GroupHeader row={row} open={open} toggle={() => toggle(row.key)} />;
   if (row.type === "step") return <StepRow row={row} open={open} toggle={() => toggle(row.key)} />;
-  return <EntryView entry={row.entry} open={open} />;
+  return <EntryView entry={row.entry} open={open} resend={resend} />;
 });
 
 function GroupHeader({
@@ -489,7 +495,15 @@ const markerTone = {
   warning: "text-warning",
 };
 const decided = { approve: "Allowed", deny: "Denied" } as Record<string, string>;
-function EntryView({ entry, open }: { entry: Exclude<Entry, Step>; open: boolean }) {
+function EntryView({
+  entry,
+  open,
+  resend,
+}: {
+  entry: Exclude<Entry, Step>;
+  open: boolean;
+  resend: ((text: string) => Promise<unknown>) | null;
+}) {
   switch (entry.kind) {
     case "person":
       return (
@@ -512,6 +526,19 @@ function EntryView({ entry, open }: { entry: Exclude<Entry, Step>; open: boolean
               </ul>
             )}
           </div>
+          {entry.lost && (
+            <div className="mt-1.5 flex max-w-[88%] items-center gap-2 text-xs">
+              <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden />
+              <p className="min-w-0 text-destructive wrap-anywhere">
+                Not delivered. {visibleText(entry.lost.why)}
+              </p>
+              {resend && !entry.lost.again && (
+                <Button size="sm" onClick={() => resend(entry.text)}>
+                  Send again
+                </Button>
+              )}
+            </div>
+          )}
         </div>
       );
     case "deed":
