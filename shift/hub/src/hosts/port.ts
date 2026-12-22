@@ -20,7 +20,14 @@ export type Issue = { number: number; url: string; title: string; body: string; 
 export type Repository = { fullName: string; cloneUrl: string; defaultBranch: string };
 export type Method = ProjectPolicy["mergeMethod"];
 export type Host = {
-  findOrCreate(branch: string, base: string, title: string, body: string): Promise<number>;
+  /** Finds the open pull of this branch, or the one that carries `head`. Names are reused; commits are not. */
+  findOrCreate(
+    branch: string,
+    base: string,
+    title: string,
+    body: string,
+    head: string,
+  ): Promise<number>;
   read(number: number, branch: string, base: string): Promise<Pull>;
   checks(head: string): Promise<Proof[]>;
   reviews(number: number, head: string): Promise<Proof[]>;
@@ -31,7 +38,10 @@ export type Host = {
   ): Promise<{ files: string[]; diff: string | null }>;
   merge(number: number, head: string, method: Method): Promise<void>;
   issues(): Promise<Issue[]>;
-  labeler(number: number, label: string): Promise<string | null>;
+  /** The person who applied the label that is on the issue now. Null for a bot. */
+  labeler(number: number, label: string): Promise<{ user: string; at: string } | null>;
+  /** Who changed the issue's text since then, bots included. */
+  editors(number: number, since: string): Promise<string[]>;
   canWrite(user: string): Promise<boolean>;
   comment(number: number, body: string, marker: string): Promise<void>;
 };

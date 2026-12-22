@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto";
 import { lookup } from "node:dns";
 import { BlockList, isIP } from "node:net";
-import { Agent, fetch, type RequestInit } from "undici";
+import { Agent, fetch, type RequestInit, type Response } from "undici";
 import { z } from "zod";
 import { ShiftError } from "../domain/core.ts";
 
@@ -51,7 +52,9 @@ const dispatcher = new Agent({
 });
 export class HostError extends ShiftError {
   readonly status: number;
-  constructor(status = 0) {
+  /** Seconds the host asked us to stay away. */
+  readonly retryAfter: number;
+  constructor(status = 0, retryAfter = 0) {
     super(
       "unavailable",
       status === 401 || status === 403
@@ -60,12 +63,30 @@ export class HostError extends ShiftError {
           ? "Repository or resource unavailable. Check its address and installation."
           : status === 409 || status === 405 || status === 422
             ? "Code host refused the change. Check the head, branch protection and merge queue."
-            : status
-              ? "Code host returned HTTP " + status + ". Check the host and retry."
-              : "Could not reach the code host. Check the address and retry.",
+            : status === 429
+              ? "Code host rate limit reached. Shift tries again when it is lifted."
+              : status
+                ? "Code host returned HTTP " + status + ". Check the host and retry."
+                : "Could not reach the code host. Check the address and retry.",
     );
     this.status = status;
+    this.retryAfter = retryAfter;
   }
+}
+/** GitHub answers 403, not 429, to most requests over a limit. That is a wait, not a refusal. */
+async function refusal(response: Response) {
+  const { status, headers } = response;
+  const text = status === 403 ? await boundedText(response, 100000).catch(() => "") : "";
+  const spent = headers.get("x-ratelimit-remaining") === "0";
+  await response.body?.cancel().catch(() => {});
+  if (
+    status !== 429 &&
+    !(status === 403 && (headers.has("retry-after") || spent || /rate limit/i.test(text)))
+  )
+    return new HostError(status);
+  const reset = Number(headers.get("x-ratelimit-reset")) - Date.now() / 1000;
+  const seconds = Number(headers.get("retry-after")) || (spent && reset) || 60;
+  return new HostError(429, Math.ceil(Math.min(3600, Math.max(1, seconds))));
 }
 export async function send(url: string, options: RequestInit = {}) {
   webBase(new URL(url).origin);
@@ -76,10 +97,7 @@ export async function send(url: string, options: RequestInit = {}) {
       dispatcher,
       redirect: "error",
     });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new HostError(response.status);
-    }
+    if (!response.ok && response.status !== 304) throw await refusal(response);
     return response;
   } catch (error) {
     throw error instanceof HostError ? error : new HostError();
@@ -110,14 +128,39 @@ export async function boundedText(res: Awaited<ReturnType<typeof send>>, limit =
     throw invalidResponse();
   }
 }
+/**
+ * What hosts answered last, by credential and address. Each is asked again with its ETag, so it is
+ * never stale, and GitHub does not count "not modified" against the hourly limit.
+ */
+const remembered = new Map<string, { etag: string; text: string; link: string }>();
+const MAX_REMEMBERED = 400;
+const MAX_REMEMBERED_BYTES = 100_000;
+
 export function client(base: string, headers: Record<string, string>) {
+  const credential = JSON.stringify(headers);
   async function request<T>(path: string, schema: z.ZodType<T>, method = "GET", body?: unknown) {
+    const key = createHash("sha256").update(`${credential}\n${base}${path}`).digest("base64");
+    const before = method === "GET" ? remembered.get(key) : undefined;
     const res = await send(base + path, {
       method,
-      headers: { "Content-Type": "application/json", ...headers },
+      headers: {
+        "Content-Type": "application/json",
+        ...headers,
+        ...(before && { "If-None-Match": before.etag }),
+      },
       body: JSON.stringify(body),
     });
-    const text = await boundedText(res);
+    const same = res.status === 304 && before;
+    const answer = await boundedText(res);
+    if (res.status === 304 && !same) throw invalidResponse();
+    const text = same ? same.text : answer;
+    const next = same ? same.link : (res.headers.get("link") ?? "");
+    const etag = res.headers.get("etag") ?? (same ? same.etag : null);
+    remembered.delete(key);
+    if (method === "GET" && etag && text.length <= MAX_REMEMBERED_BYTES) {
+      remembered.set(key, { etag, text, link: next });
+      if (remembered.size > MAX_REMEMBERED) remembered.delete(remembered.keys().next().value!);
+    }
     let data: unknown;
     try {
       data = text ? JSON.parse(text) : null;
@@ -126,7 +169,7 @@ export function client(base: string, headers: Record<string, string>) {
     }
     return {
       value: parse(schema, data),
-      more: /rel="next"/.test(res.headers.get("link") ?? "") || !!res.headers.get("x-next-page"),
+      more: /rel="next"/.test(next) || !!res.headers.get("x-next-page"),
     };
   }
   async function pages<T>(path: string, schema: z.ZodType<T[]>, limit = 100) {
@@ -150,5 +193,7 @@ export function client(base: string, headers: Record<string, string>) {
 export type Client = ReturnType<typeof client>;
 export const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 export const link = z.url({ protocol: /^https?$/ }).max(2048);
+/** Shown only. An odd one never hides the check or review it belongs to. */
+export const optionalLink = link.nullish().catch(null);
 export const encode = encodeURIComponent;
 export const excerpt = (s?: string | null) => s?.replaceAll("\0", "").slice(0, 2000) || null;

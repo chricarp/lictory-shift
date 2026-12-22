@@ -7,6 +7,7 @@ import {
   HostError,
   invalidResponse,
   link,
+  optionalLink,
   sha,
   type Client,
 } from "./http.ts";
@@ -37,6 +38,8 @@ const identity = z.object({
   target_project_id: z.int(),
   source_branch: z.string(),
   target_branch: z.string(),
+  state: z.enum(["opened", "merged", "closed", "locked"]),
+  sha: sha.nullable(),
 });
 export function gitlab({ api, pages }: Client, repo: string): Host {
   const path = "/projects/" + encode(repo);
@@ -47,14 +50,14 @@ export function gitlab({ api, pages }: Client, repo: string): Host {
     pr.target_branch === base;
   let changed: string | null = null;
   return {
-    async findOrCreate(branch, base, title, body) {
+    async findOrCreate(branch, base, title, body, head) {
       const params = { source_branch: branch, target_branch: base };
       const found = (
         await pages(
           pulls + "?" + new URLSearchParams({ ...params, scope: "all", state: "all" }),
           z.array(identity),
         )
-      ).find((row) => same(row, branch, base));
+      ).find((row) => same(row, branch, base) && (row.state === "opened" || row.sha === head));
       return (
         found?.iid ??
         (
@@ -72,7 +75,6 @@ export function gitlab({ api, pages }: Client, repo: string): Host {
         identity.extend({
           web_url: link,
           sha,
-          state: z.enum(["opened", "merged", "closed", "locked"]),
           draft: z.boolean(),
           merge_commit_sha: sha.nullable(),
           squash_commit_sha: sha.nullable(),
@@ -100,7 +102,8 @@ export function gitlab({ api, pages }: Client, repo: string): Host {
             name: z.string(),
             sha,
             status: z.string(),
-            target_url: link.nullish(),
+            target_url: optionalLink,
+            allow_failure: z.boolean().nullish(),
             description: z.string().nullish(),
             failure_reason: z.string().nullish(),
           }),
@@ -115,7 +118,9 @@ export function gitlab({ api, pages }: Client, repo: string): Host {
             conclusion:
               r.status === "success"
                 ? "success"
-                : r.status === "skipped"
+                : // Nobody has to run a manual job, and a job that may fail blocks nothing on the host either.
+                  ["skipped", "manual"].includes(r.status) ||
+                    (r.status === "failed" && r.allow_failure)
                   ? "neutral"
                   : ["failed", "canceled"].includes(r.status)
                     ? "failure"
@@ -130,7 +135,12 @@ export function gitlab({ api, pages }: Client, repo: string): Host {
       // Reviewer state alone has no commit id. Carry objections conservatively, never infer an approval.
       const reviewers = await pages(
         pulls + "/" + number + "/reviewers",
-        z.array(z.object({ user: z.object({ username: z.string() }), state: z.string() })),
+        z.array(
+          z.object({
+            user: z.object({ id: z.int().positive(), username: z.string() }),
+            state: z.string(),
+          }),
+        ),
       );
       const objections = reviewers.filter(
         (r) => r.state === "requested_changes" || r.state === "changes_requested",
@@ -146,10 +156,12 @@ export function gitlab({ api, pages }: Client, repo: string): Host {
           }),
         ),
       );
-      return objections.map(({ user }): Proof => ({
+      // Whoever cannot write here can hold a merge back, but not send the agent to work.
+      const writers = await Promise.all(objections.map((r) => this.canWrite(String(r.user.id))));
+      return objections.map(({ user }, i): Proof => ({
         kind: "review",
         name: user.username,
-        conclusion: "failure",
+        conclusion: writers[i] ? "failure" : "pending",
         url: null,
         detail: excerpt(notes.find((n) => !n.system && n.author.username === user.username)?.body),
       }));
@@ -218,12 +230,39 @@ export function gitlab({ api, pages }: Client, repo: string): Host {
           z.object({
             action: z.string(),
             label: z.object({ name: z.string() }).nullable(),
-            user: z.object({ id: z.int().positive() }).nullable(),
+            user: z.object({ id: z.int().positive(), username: z.string() }).nullable(),
+            created_at: z.iso.datetime({ offset: true }),
           }),
         ),
       );
       const last = rows.findLast((r) => r.label?.name === label);
-      return last?.action === "add" && last.user ? String(last.user.id) : null;
+      // Access tokens and service accounts are members with write access, but not people.
+      return last?.action === "add" &&
+        last.user &&
+        !/^(?:(?:project|group)_\d+_bot|service_account_)/.test(last.user.username)
+        ? { user: String(last.user.id), at: last.created_at }
+        : null;
+    },
+    async editors(n, since) {
+      const notes = await pages(
+        path + "/issues/" + n + "/notes",
+        z.array(
+          z.object({
+            author: z.object({ id: z.int().positive() }),
+            body: z.string(),
+            system: z.boolean(),
+            created_at: z.iso.datetime({ offset: true }),
+          }),
+        ),
+      );
+      return notes
+        .filter(
+          (r) =>
+            r.system &&
+            /^changed (?:the description|title)/.test(r.body) &&
+            Date.parse(r.created_at) >= Date.parse(since),
+        )
+        .map((r) => String(r.author.id));
     },
     async canWrite(id) {
       try {

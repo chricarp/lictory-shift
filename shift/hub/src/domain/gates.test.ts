@@ -63,6 +63,12 @@ describe("gates", () => {
       check({ evidence: [good[0]!], files }, { requireHumanReview: false }).autopilotBlockers,
     ).toHaveLength(1);
     expect(check({ evidence: good, files }).autopilotBlockers).toEqual([]);
+    // What the reviewing agent obeys and what the pipeline runs are part of the proof.
+    for (const file of [".gitlab-ci.yml", "CLAUDE.md", "pkg/AGENTS.md", ".claude/settings.json"])
+      expect(
+        check({ evidence: [good[0]!], files: [file] }, { requireHumanReview: false })
+          .autopilotBlockers,
+      ).toHaveLength(1);
   });
 });
 

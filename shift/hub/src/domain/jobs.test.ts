@@ -37,6 +37,7 @@ import {
   started,
   type NodeRow,
 } from "./leases.ts";
+import { storeSecret } from "./secrets.ts";
 import { listJobs, listRequests, readJob } from "./views.ts";
 
 const { hub } = await openWorld();
@@ -117,29 +118,33 @@ describe("starting", () => {
   test("a person's subscription serves only work they start themselves", async () => {
     const anna = await addMember(hub, org.organizationId, "member", "Anna");
     const connectionId = newId("con");
-    await hub.db
-      .insert(modelConnection)
-      .values({
-        id: connectionId,
-        organizationId: org.organizationId,
-        name: "Anna's plan",
-        provider: "harness-login",
-        credentialKind: "person",
-        ownerUserId: anna.userId,
-        wires: [],
-        models: [],
-      });
+    await hub.db.insert(modelConnection).values({
+      id: connectionId,
+      organizationId: org.organizationId,
+      name: "Anna's plan",
+      provider: "harness-login",
+      credentialKind: "person",
+      ownerUserId: anna.userId,
+      harness: "claude",
+      secretId: await storeSecret(
+        hub.db,
+        hub.config,
+        org.organizationId,
+        "model-connection",
+        "anna-token",
+      ),
+      wires: [],
+      models: [],
+    });
     const profileId = newId("prof");
-    await hub.db
-      .insert(profile)
-      .values({
-        id: profileId,
-        organizationId: org.organizationId,
-        name: "Anna",
-        harness: "claude",
-        connectionId,
-        runtimeMode: "auto-accept-edits",
-      });
+    await hub.db.insert(profile).values({
+      id: profileId,
+      organizationId: org.organizationId,
+      name: "Anna",
+      harness: "claude",
+      connectionId,
+      runtimeMode: "auto-accept-edits",
+    });
     await expect(start({ profileId })).rejects.toMatchObject({ kind: "invalid" });
     await expect(
       startJob(hub, anna, { projectId: org.project.id, title: "x", task: "x", profileId }),
@@ -408,4 +413,16 @@ describe("after the end", () => {
       await hub.db.select().from(node).where(eq(node.organizationId, org.organizationId)),
     ).toHaveLength(1);
   });
+});
+
+test("only a changed policy makes a new policy version", async () => {
+  const { updateProject, readProject } = await import("./projects.ts");
+  const view = await readProject(hub, org.owner, org.project.id);
+  await updateProject(hub, org.owner, org.project.id, { ...view, name: "Renamed" });
+  expect((await readProject(hub, org.owner, org.project.id)).policyVersion).toBe(1);
+  await updateProject(hub, org.owner, org.project.id, {
+    ...view,
+    policy: { ...view.policy, maxFollowUps: 1 },
+  });
+  expect((await readProject(hub, org.owner, org.project.id)).policyVersion).toBe(2);
 });

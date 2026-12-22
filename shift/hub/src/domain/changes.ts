@@ -56,8 +56,15 @@ export async function updateChange(w: Write, id: string, set: Partial<Change>) {
 }
 export async function recordPushed(w: Write, row: JobRow, pushed: Pushed): Promise<void> {
   const [current] = await w.tx.select().from(change).where(where(w, row.id)).for("update");
-  requireStep(changeMachine, current!.state, "push");
+  if (!changeMachine.allows(current!.state, "push")) {
+    // The branch is pushed and the agent is done. Refusing to hear it would only lose the job.
+    await updateChange(w, row.id, {
+      problem: "Merged before the last push. Start a new job for what is left on the branch.",
+    });
+    return;
+  }
   await updateChange(w, row.id, {
+    mergeRequestedBy: null,
     state: changeMachine.allows(current!.state, "requestMerge") ? "open" : "pushed",
     headSha: pushed.headSha,
     files: pushed.files,
@@ -259,6 +266,10 @@ export async function applyObservation(
   const merging = changeMachine.allows(old.state, "mergeRefused");
   const common = { headSha, number, url, mergedSha, observedAt: await databaseNow(w.tx) };
   if (pull.state !== "open") {
+    if (pull.state === old.state) {
+      if (old.problem) await updateChange(w, j.id, { problem: null });
+      return false;
+    }
     requireStep(changeMachine, old.state, pull.state === "merged" ? "merged" : "close");
     await updateChange(w, j.id, { ...common, state: pull.state, mergeIntent: null, problem: null });
     await w.audit(
@@ -275,6 +286,7 @@ export async function applyObservation(
   const c = await updateChange(w, j.id, {
     ...common,
     files,
+    ...(!merging && old.headSha !== headSha && { mergeRequestedBy: null }),
     state: merging ? "merging" : "open",
     problem:
       draft ?? (old.headSha === headSha && old.mergeRequestedBy && !merging ? old.problem : null),

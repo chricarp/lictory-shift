@@ -8,6 +8,7 @@ import {
   HostError,
   invalidResponse,
   link,
+  optionalLink,
   sha,
   type Client,
 } from "./http.ts";
@@ -147,11 +148,11 @@ export async function githubRepositories({ pages }: Client, app: boolean) {
 }
 const identity = z.object({
   number: z.int().positive(),
-  head: z.object({ ref: z.string(), repo: z.object({ full_name: z.string() }).nullable() }),
+  state: z.enum(["open", "closed"]),
+  head: z.object({ ref: z.string(), sha, repo: z.object({ full_name: z.string() }).nullable() }),
   base: z.object({ ref: z.string() }),
 });
 const user = z.object({ login: z.string().min(1), type: z.string() });
-const optionalLink = link.nullish();
 const checkName = z.string().min(1).max(500);
 export function github({ api, pages }: Client, repo: string): Host {
   const path = "/repos/" + repo;
@@ -161,15 +162,29 @@ export function github({ api, pages }: Client, repo: string): Host {
     pr.head.ref === branch &&
     pr.base.ref === base;
   let changed: number | undefined;
+  const events = (n: number) =>
+    pages(
+      path + "/issues/" + n + "/events",
+      z.array(
+        z.object({
+          event: z.string(),
+          actor: user.nullish(),
+          label: z.object({ name: z.string() }).nullish(),
+          created_at: z.iso.datetime(),
+        }),
+      ),
+    );
   return {
-    async findOrCreate(branch, base, title, body) {
+    async findOrCreate(branch, base, title, body, head) {
       const params = new URLSearchParams({
         state: "all",
         head: repo.split("/")[0] + ":" + branch,
         base,
       });
       const find = async () =>
-        (await pages(pulls + "?" + params, z.array(identity))).find((p) => same(p, branch, base));
+        (await pages(pulls + "?" + params, z.array(identity))).find(
+          (p) => same(p, branch, base) && (p.state === "open" || p.head.sha === head),
+        );
       const existing = await find();
       if (existing) return existing.number;
       try {
@@ -194,8 +209,6 @@ export function github({ api, pages }: Client, repo: string): Host {
         pulls + "/" + number,
         identity.extend({
           html_url: link,
-          head: identity.shape.head.extend({ sha }),
-          state: z.enum(["open", "closed"]),
           merged: z.boolean(),
           merge_commit_sha: sha.nullable(),
           draft: z.boolean(),
@@ -296,21 +309,36 @@ export function github({ api, pages }: Client, repo: string): Host {
           }),
         ),
       );
-      const latest = new Map<string, Proof>();
+      const latest = new Map<string, (typeof reviews)[number]>();
       for (const r of reviews) {
+        // A deleted account can no longer write here.
+        if (!r.user || !["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state)) continue;
+        // An approval is about one commit. An objection stands until its author takes it back.
         if (
-          r.commit_id !== head ||
-          !["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(r.state)
+          r.commit_id === head ||
+          r.state === "CHANGES_REQUESTED" ||
+          latest.get(r.user.login)?.commit_id !== head
         )
-          continue;
-        if (!r.user) throw invalidResponse();
-        const name = r.user.login;
-        const conclusion =
-          r.state === "CHANGES_REQUESTED"
-            ? "failure"
-            : r.state === "APPROVED" && r.user.type === "User" && (await this.canWrite(name))
-              ? "success"
-              : "neutral";
+          latest.set(r.user.login, r);
+      }
+      const proof: Proof[] = [];
+      for (const [name, r] of latest) {
+        const current = r.commit_id === head;
+        const objects = r.state === "CHANGES_REQUESTED";
+        // Anyone may review a public repository. Bots review only where an administrator installed them.
+        const counts =
+          objects && r.user!.type === "Bot"
+            ? true
+            : (objects || (r.state === "APPROVED" && current && r.user!.type === "User")) &&
+              (await this.canWrite(name));
+        if (!counts && !current) continue;
+        const conclusion = !counts
+          ? "neutral"
+          : !objects
+            ? "success"
+            : current
+              ? "failure"
+              : "pending";
         let detail = excerpt(r.body);
         if (conclusion === "failure" && !detail && r.id) {
           const comments = await pages(
@@ -319,9 +347,9 @@ export function github({ api, pages }: Client, repo: string): Host {
           );
           detail = excerpt(comments.map((c) => c.path + ": " + c.body).join("\n"));
         }
-        latest.set(name, { kind: "review", name, conclusion, url: r.html_url ?? null, detail });
+        proof.push({ kind: "review", name, conclusion, url: r.html_url ?? null, detail });
       }
-      return [...latest.values()];
+      return proof;
     },
     async compare(number, _head, review) {
       const rows = await pages(
@@ -377,22 +405,46 @@ export function github({ api, pages }: Client, repo: string): Host {
         }));
     },
     async labeler(n, label) {
-      const rows = await pages(
-        path + "/issues/" + n + "/events",
-        z.array(
-          z.object({
-            event: z.string(),
-            actor: user.nullish(),
-            label: z.object({ name: z.string() }).nullish(),
-          }),
-        ),
-      );
-      const last = rows.findLast(
+      const last = (await events(n)).findLast(
         (r) => r.label?.name === label && ["labeled", "unlabeled"].includes(r.event),
       );
-      return last?.event === "labeled" && last.actor?.type === "User" ? last.actor.login : null;
+      return last?.event === "labeled" && last.actor?.type === "User"
+        ? { user: last.actor.login, at: last.created_at }
+        : null;
+    },
+    async editors(n, since) {
+      const renamed = (await events(n)).filter(
+        (r) => r.event === "renamed" && Date.parse(r.created_at) >= Date.parse(since),
+      );
+      const [owner, name] = repo.split("/");
+      const who = z.object({ login: z.string() }).nullable();
+      // Only GraphQL tells when the text was edited. It lives beside /api/v3, or at the root of api.github.com.
+      const { data } = await api(
+        "/../graphql",
+        z.object({
+          data: z.object({
+            repository: z.object({
+              issue: z.object({ lastEditedAt: z.string().nullable(), editor: who }),
+            }),
+          }),
+        }),
+        "POST",
+        {
+          query:
+            "query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){lastEditedAt editor{login}}}}",
+          variables: { owner, name, n },
+        },
+      );
+      const { lastEditedAt, editor } = data.repository.issue;
+      return [
+        ...renamed.map((r) => r.actor?.login ?? ""),
+        ...(lastEditedAt && Date.parse(lastEditedAt) >= Date.parse(since)
+          ? [editor?.login ?? ""]
+          : []),
+      ];
     },
     async canWrite(login) {
+      if (!login) return false;
       try {
         const r = await api(
           path + "/collaborators/" + encode(login) + "/permission",

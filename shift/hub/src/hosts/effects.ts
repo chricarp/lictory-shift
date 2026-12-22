@@ -1,7 +1,7 @@
 import { changeMachine } from "@lictory/shift-contracts";
-import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { organization } from "../db/auth-schema.ts";
-import { change, job, outbox, project } from "../db/schema.ts";
+import { change, job, outbox, project, webhookDelivery } from "../db/schema.ts";
 import {
   applyObservation,
   locked,
@@ -72,6 +72,8 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
       )
       .returning({ id: change.jobId });
     if (!rows.length) {
+      if (order && !c.hostLease)
+        throw new HostError(429, (+c.hostLeaseUntil! - +(await databaseNow(w.tx))) / 1000);
       if (order) throw new ShiftError("conflict", "Refresh in progress. Retry the merge.");
       return;
     }
@@ -79,6 +81,7 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
   });
   if (!ctx) return;
   const { p, j, c } = ctx;
+  let pause = 0;
   try {
     let number = c.number;
     if (!number) {
@@ -92,7 +95,7 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
         summary,
         "[View job and commands](" + hub.config.SHIFT_URL + "/jobs/" + id + ")",
       ].join("\n\n");
-      number = await host.findOrCreate(j.branch, j.baseBranch, title, body);
+      number = await host.findOrCreate(j.branch, j.baseBranch, title, body, c.headSha!);
       // Keep the receipt even when the subsequent checks or review API is unavailable.
       const numberFound = number;
       await write(hub, org, async (w) => {
@@ -111,8 +114,12 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
           current.j.generation !== j.generation ||
           current.p.connectionId !== p.connectionId ||
           current.p.lictoryConnectionId
-        )
+        ) {
+          // Nobody else carries this order, so it must not end as if it had been obeyed.
+          if (merge && current.c.mergeIntent === merge.intent)
+            throw new ShiftError("conflict", "The change moved during the merge. Retry it.");
           return false;
+        }
         if (!merge && current.c.mergeIntent && data.pull.state === "open") {
           const [failed] = await w.tx
             .select({ id: outbox.id })
@@ -141,6 +148,7 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
     await save({ pull: receipt, proof: [], files: [], diff: null });
   } catch (error) {
     const failure = safe(error);
+    if (error instanceof HostError) pause = error.retryAfter;
     const retry =
       !(error instanceof HostError && [401, 403, 404, 405, 409, 422].includes(error.status)) &&
       failure.kind !== "invalid";
@@ -154,7 +162,9 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
     if (retry) throw failure;
   } finally {
     await write(hub, org, async (w) => {
-      await w.tx.update(change).set({ hostLease: null, hostLeaseUntil: null }).where(mine);
+      // While the host asks us to stay away, the change keeps its turn, held by nobody.
+      const hostLeaseUntil = pause ? sql`clock_timestamp()+make_interval(secs => ${pause})` : null;
+      await w.tx.update(change).set({ hostLease: null, hostLeaseUntil }).where(mine);
     });
   }
 }
@@ -180,27 +190,59 @@ export async function pollHosts(
             scope ? eq(project.connectionId, scope.connectionId) : isNotNull(project.connectionId),
           ),
         );
+      // One waiting refresh reads the truth for every delivery that came before it.
+      const waiting = new Set(
+        (
+          await w.tx
+            .select({ payload: outbox.payload })
+            .from(outbox)
+            .where(
+              and(
+                eq(outbox.organizationId, org),
+                eq(outbox.state, "queued"),
+                inArray(outbox.kind, ["issue.poll", "change.refresh"]),
+              ),
+            )
+        ).map(({ payload }) => payload.jobId ?? payload.projectId),
+      );
+      const heard = new Set(
+        (
+          await w.tx
+            .selectDistinct({ id: webhookDelivery.connectionId })
+            .from(webhookDelivery)
+            .where(
+              and(
+                eq(webhookDelivery.organizationId, org),
+                gt(webhookDelivery.receivedAt, sql`now()-interval '1 day'`),
+              ),
+            )
+        ).map(({ id }) => id),
+      );
       for (const p of targets) {
+        // A host that calls us is asked now and then, for what a lost call would hide.
+        const quiet = !scope && heard.has(p.connectionId!);
+        const round = quiet ? "quarter" + Math.floor(Number(bucket) / 8) : bucket;
         if (
-          p.policy.intake.labels.length ||
-          (
-            await w.tx
-              .select({ id: job.id })
-              .from(job)
-              .where(
-                and(
-                  eq(job.organizationId, org),
-                  eq(job.projectId, p.id),
-                  eq(job.sourceKind, "issue"),
-                  isNull(job.endedAt),
-                ),
-              )
-              .limit(1)
-          ).length
+          !waiting.has(p.id) &&
+          (p.policy.intake.labels.length ||
+            (
+              await w.tx
+                .select({ id: job.id })
+                .from(job)
+                .where(
+                  and(
+                    eq(job.organizationId, org),
+                    eq(job.projectId, p.id),
+                    eq(job.sourceKind, "issue"),
+                    isNull(job.endedAt),
+                  ),
+                )
+                .limit(1)
+            ).length)
         )
-          await w.enqueue("issue.poll", "issues:" + p.id + ":" + bucket, { projectId: p.id });
+          await w.enqueue("issue.poll", "issues:" + p.id + ":" + round, { projectId: p.id });
         const rows = await w.tx
-          .select({ id: change.jobId })
+          .select({ id: change.jobId, observedAt: change.observedAt })
           .from(change)
           .innerJoin(
             job,
@@ -211,10 +253,19 @@ export async function pollHosts(
               eq(change.organizationId, org),
               eq(change.projectId, p.id),
               inArray(change.state, [...changeMachine.steps.merged.from]),
+              // A closed pull may be reopened, but is not asked about forever.
+              or(ne(change.state, "closed"), gt(change.updatedAt, sql`now()-interval '30 days'`)),
             ),
           );
         for (const row of rows)
-          await w.enqueue("change.refresh", "poll:" + row.id + ":" + bucket, { jobId: row.id });
+          if (!waiting.has(row.id))
+            await w.enqueue(
+              "change.refresh",
+              "poll:" + row.id + ":" + round,
+              { jobId: row.id },
+              // CI reports in bursts, and one refresh costs several of the host's limited requests.
+              new Date(Math.max(Date.now(), (row.observedAt?.getTime() ?? 0) + 20000)),
+            );
       }
     });
 }

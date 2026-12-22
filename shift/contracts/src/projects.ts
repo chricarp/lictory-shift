@@ -17,10 +17,28 @@ export const projectPolicy = z.object({
   requireHumanReview: z.boolean().default(true),
   /** A second agent reviews each head commit with this profile. */
   reviewProfileId: z.string().nullable().default(null),
+  mergeMethod: z.enum(["merge", "squash", "rebase"]).default("merge"),
   /** How often red checks or requested changes send the agent back by itself. */
   maxFollowUps: z.number().int().min(0).max(10).default(3),
-  /** Paths whose change always needs a person, whatever the autonomy level. Globs. */
-  protectedPaths: z.array(z.string().min(1).max(300)).max(50).default([".github/workflows/**"]),
+  /**
+   * Paths whose change always needs a person, whatever the autonomy level. Globs. By default what
+   * makes the proof: the pipeline, and the files a reviewing agent takes instructions from.
+   */
+  protectedPaths: z
+    .array(z.string().min(1).max(300))
+    .max(50)
+    .default([
+      ".github/**",
+      ".gitlab-ci.yml",
+      ".gitlab/**",
+      "**/AGENTS.md",
+      "**/CLAUDE.md",
+      "**/GEMINI.md",
+      "**/.claude/**",
+      "**/.codex/**",
+      ".mcp.json",
+      "opencode.json",
+    ]),
   intake: z
     .object({
       /** Issues carrying one of these labels, applied by someone on the host with write access. */

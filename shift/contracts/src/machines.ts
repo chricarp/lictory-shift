@@ -164,7 +164,7 @@ export const changeMachine = machine("change", changeStates, {
     refused: "No merge is in progress.",
   },
   merged: {
-    from: ["open", "merging", "pushed"],
+    from: ["open", "merging", "pushed", "closed"],
     to: ["merged"],
     automatic: true,
     refused: "This change is not open.",

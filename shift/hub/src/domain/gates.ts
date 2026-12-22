@@ -86,6 +86,7 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
 
   const people = of("review", "approval");
   const objections = people.filter((r) => r.conclusion === "failure");
+  const waiting = people.filter((r) => r.conclusion === "pending");
   const approved = people.some((r) => r.conclusion === "success");
   const agent = of("agent_review").find((e) => e.name === policy.reviewProfileId);
   const guarded = files.filter((f) => policy.protectedPaths.some((p) => matchesPath(p, f)));
@@ -98,6 +99,10 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
   if (unproven.length) blockers.push(`Skipped but required: ${unproven.join(", ")}.`);
   if (objections.length)
     blockers.push(`Changes requested by ${objections.map((r) => r.name).join(", ")}.`);
+  if (waiting.length)
+    blockers.push(
+      `Changes requested on an earlier commit by ${waiting.map((r) => r.name).join(", ")}. Ask for another look.`,
+    );
   if (policy.requireHumanReview && !approved) blockers.push("Needs a person's approval.");
   if (policy.reviewProfileId && agent?.conclusion !== "success")
     blockers.push(
@@ -123,7 +128,8 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
         : pending || unproven.length > 0
           ? "pending"
           : "passed",
-    review: objections.length ? "changes_requested" : approved ? "approved" : "none",
+    review:
+      objections.length || waiting.length ? "changes_requested" : approved ? "approved" : "none",
     failedChecks,
     blockers,
     autopilotBlockers,

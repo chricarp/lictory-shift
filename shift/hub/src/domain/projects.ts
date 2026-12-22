@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   projectInput,
   projectRole,
@@ -7,7 +8,8 @@ import {
 import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { member, user } from "../db/auth-schema.ts";
-import { connection, profile, project, projectMember } from "../db/schema.ts";
+import { validateRepository } from "../hosts/credentials.ts";
+import { connection, job, profile, project, projectMember } from "../db/schema.ts";
 import {
   actor,
   projectCapabilitiesOf,
@@ -56,7 +58,7 @@ async function checkReferences(w: Write, input: z.output<typeof projectInput>): 
   }
   if (input.repository.connectionId) {
     const [row] = await w.tx
-      .select({ kind: connection.kind })
+      .select()
       .from(connection)
       .where(
         and(
@@ -65,6 +67,7 @@ async function checkReferences(w: Write, input: z.output<typeof projectInput>): 
         ),
       );
     if (!row || row.kind === "lictory") throw notFound("connection");
+    validateRepository(row, input.repository.fullName, input.repository.cloneUrl);
   }
 }
 const columns = ({ repository, ...rest }: z.output<typeof projectInput>) => ({
@@ -90,6 +93,7 @@ export function createProject(
   return write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
     requireCan(now, "createProject");
+    if (input.repository.connectionId) requireCan(now, "manageConnections");
     await checkReferences(w, input);
     const by = actor(now);
     const id = newId("prj");
@@ -140,13 +144,46 @@ export function updateProject(
   const input = projectInput.parse(raw);
   checkRepository(hub, input.repository.cloneUrl);
   return manageProject(hub, principal, id, async (w, row, by) => {
+    if (
+      row.connectionId !== input.repository.connectionId ||
+      row.repository !== input.repository.fullName ||
+      row.cloneUrl !== input.repository.cloneUrl
+    ) {
+      if (row.connectionId || input.repository.connectionId) {
+        requireCan(await refresh(w.tx, principal), "manageConnections");
+        const [used] = await w.tx
+          .select({ id: job.id })
+          .from(job)
+          .where(and(eq(job.organizationId, w.organizationId), eq(job.projectId, id)))
+          .limit(1);
+        if (
+          used &&
+          (row.repository !== input.repository.fullName ||
+            row.cloneUrl !== input.repository.cloneUrl)
+        )
+          throw new ShiftError(
+            "conflict",
+            "This repository has jobs. Create another project to change repositories.",
+          );
+        if (used && row.connectionId && !row.archivedAt)
+          throw new ShiftError(
+            "conflict",
+            "Archive this project before disconnecting its code host.",
+          );
+      }
+    }
     await checkReferences(w, input);
+    if (row.lictoryConnectionId && row.cloneUrl !== input.repository.cloneUrl)
+      throw new ShiftError(
+        "conflict",
+        "Unmap this project in Lictory settings before changing its repository.",
+      );
     if (row.lictoryConnectionId && input.policy.autonomy !== "assist")
       throw new ShiftError(
         "conflict",
         "Lictory decides about this project's work, so its autonomy is set there.",
       );
-    const policyChanged = JSON.stringify(row.policy) !== JSON.stringify(input.policy);
+    const policyChanged = !isDeepStrictEqual(row.policy, input.policy);
     await w.tx
       .update(project)
       .set({
@@ -205,7 +242,8 @@ export const setProjectMember = (
       .select({ name: user.name })
       .from(member)
       .innerJoin(user, eq(user.id, member.userId))
-      .where(and(eq(member.organizationId, w.organizationId), eq(member.userId, userId)));
+      .where(and(eq(member.organizationId, w.organizationId), eq(member.userId, userId)))
+      .for("share", { of: member });
     if (!person) throw notFound("person");
     if (role === null)
       await w.tx
@@ -274,6 +312,16 @@ export function projectView(p: ProjectRow, capabilities: ProjectCapability[]) {
     archived: p.archivedAt !== null,
     capabilities,
   };
+}
+/** Whom a maintainer can add: every person of the organization, by name only. */
+export async function listCandidates(hub: Hub, principal: Principal, id: string) {
+  await requireProject(hub.db, principal, id, "manageProject");
+  return hub.db
+    .select({ id: user.id, name: user.name })
+    .from(member)
+    .innerJoin(user, eq(user.id, member.userId))
+    .where(eq(member.organizationId, principal.organizationId))
+    .orderBy(asc(user.name));
 }
 export async function readProject(hub: Hub, principal: Principal, id: string) {
   const { capabilities, ...row } = await requireProject(hub.db, principal, id, "readProject");
