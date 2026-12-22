@@ -42,6 +42,8 @@ const throughProxy: Record<string, string> = {
   // Yarn 2 and later reads only these.
   YARN_HTTP_PROXY: proxy,
   YARN_HTTPS_PROXY: proxy,
+  // Corepack gets Yarn from a host of its own otherwise, which is no package registry.
+  COREPACK_NPM_REGISTRY: "https://registry.npmjs.org",
   // Node and Java have a proxy setting of their own.
   NODE_USE_ENV_PROXY: "1",
   JAVA_TOOL_OPTIONS: ["http", "https"]
@@ -93,7 +95,8 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
     // No swap on top, or the limit would only make the machine slow.
     `--memory-swap=${config.SHIFT_NODE_MEMORY_MB}m`,
     `--cpus=${config.SHIFT_NODE_CPUS}`,
-    "--tmpfs=/tmp:rw,nosuid,nodev,size=1g,mode=1777",
+    // Java loads its native libraries from here, so what is in it may run, as anywhere else inside.
+    "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=1g,mode=1777",
     "--log-driver=none",
     // The machine's own handler would keep a crashed agent's memory, keys included.
     "--ulimit=core=0",
