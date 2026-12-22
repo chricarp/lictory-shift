@@ -1,16 +1,39 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { expect, onTestFinished, test } from "vitest";
-import { Mirror } from "./git.ts";
+import { type GitCredential, Mirror } from "./git.ts";
 import { processHost } from "./sandbox/process.ts";
-import { folder, git, repository } from "./test/host.ts";
+import { folder, git, repository, serve } from "./test/host.ts";
 import { JobError, Workspace } from "./workspace.ts";
 
 const signal = new AbortController().signal;
 const BRANCH = "shift/pay-1";
-type Repository = ReturnType<typeof repository>;
+type Repository = Pick<ReturnType<typeof repository>, "url"> & { credential?: GitCredential };
+
+/** What the hub keeps when the host does not take the work. */
+function hub() {
+  const file = join(folder(), "work.bundle");
+  const kept = {
+    head: null as string | null,
+    put: async (at: { head: string }, from: string) => {
+      copyFileSync(from, file);
+      kept.head = at.head;
+    },
+    get: async (to: string) => copyFileSync(file, to),
+  };
+  return kept;
+}
 
 /** What one attempt sees: a sandbox, the node's copy and the job. */
 async function attempt(
@@ -18,6 +41,11 @@ async function attempt(
   over: {
     branch?: string;
     resumeRef?: string | null;
+    resumeSha?: string | null;
+    trailers?: string[];
+    keeper?: ReturnType<typeof hub>;
+    /** The agent was done before. */
+    publishOnly?: boolean;
     readOnly?: boolean;
     generation?: number;
   } = {},
@@ -29,20 +57,31 @@ async function attempt(
   );
   onTestFinished(() => sandbox.destroy());
   const asked: string[] = [];
+  const said: string[] = [];
+  const keeper = over.keeper ?? hub();
   const workspace = new Workspace({
     mirror,
-    sandbox,
+    sandbox: over.publishOnly ? null : sandbox,
     signal,
-    credential: async (purpose) => (asked.push(purpose), null),
+    keeper,
+    dir: join(folder(), "kept"),
+    say: (message) => void said.push(message),
+    credential: async (purpose) => (asked.push(purpose), repo.credential ?? null),
     assignment: {
       attemptId: id,
       generation: over.generation ?? 1,
-      job: { id: "job1", title: "Pay", readOnly: over.readOnly ?? false },
+      job: {
+        id: "job1",
+        title: "Pay",
+        readOnly: over.readOnly ?? false,
+        trailers: over.trailers ?? [],
+      },
       repository: {
         cloneUrl: repo.url,
         baseBranch: "main",
         branch: over.branch ?? BRANCH,
         resumeRef: over.resumeRef ?? null,
+        resumeSha: over.resumeSha ?? null,
       },
     } as Assignment,
   });
@@ -52,8 +91,15 @@ async function attempt(
     sandbox,
     mirror,
     asked,
+    said,
+    keeper,
     dir,
-    write: (name: string, text: string) => writeFileSync(join(dir, name), text),
+    write(name: string, text: string) {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), text);
+    },
+    remove: (name: string) => rmSync(join(dir, name), { recursive: true }),
+    has: (name: string) => existsSync(join(dir, name)),
     read: (name: string) => readFileSync(join(dir, name), "utf8"),
     git: (...args: string[]) => git(dir, ...args),
     commit(name: string, text: string) {
@@ -76,16 +122,16 @@ test("work is published on the job's branch, with every path it touches", async 
   a.git("mv", "README.md", "README");
   // A branch of the agent's own stays with the agent.
   a.git("branch", "other");
-  const pushed = await a.publish();
-  expect(pushed).toMatchObject({ branch: BRANCH });
-  expect(pushed!.files.toSorted()).toEqual(["README", "README.md", "one.txt"]);
-  expect(repo.has(`refs/heads/${BRANCH}`)).toBe(pushed!.headSha);
+  const outcome = await a.publish();
+  expect(outcome).toMatchObject({ publication: "updated", pushed: { branch: BRANCH }, held: null });
+  expect(outcome.pushed!.files.toSorted()).toEqual(["README", "README.md", "one.txt"]);
+  expect(repo.has(`refs/heads/${BRANCH}`)).toBe(outcome.headSha);
   expect(git(repo.bare, "branch", "--format=%(refname:short)").split("\n").toSorted()).toEqual([
     "main",
     BRANCH,
   ]);
   // Asked again after a lost answer, it says the same.
-  expect(await a.workspace.publish()).toEqual(pushed);
+  expect(await a.workspace.publish()).toEqual(outcome);
 });
 
 test("Shift never works on the default or the base branch", async () => {
@@ -117,8 +163,8 @@ test("a checkpoint restores committed and uncommitted work as it was", async () 
   expect(second.git("log", "-1", "--format=%s")).toBe("done.txt");
   expect(second.git("status", "--porcelain")).toBe(first.git("status", "--porcelain"));
   expect(second.read("draft.txt")).toBe("half");
-  const pushed = await second.publish();
-  expect(git(repo.bare, "log", "--format=%s", `main..${pushed!.headSha}`).split("\n")).toEqual([
+  const { headSha } = await second.publish();
+  expect(git(repo.bare, "log", "--format=%s", `main..${headSha}`).split("\n")).toEqual([
     "The rest",
     "done.txt",
   ]);
@@ -154,16 +200,385 @@ test("a read-only job never asks for the right to publish", async () => {
   expect(a.asked).toEqual(["read"]);
 });
 
-test("what setup made is not the agent's work", async () => {
-  const a = await attempt(repository());
+/** Installs what `needs` names, and notes it in a lockfile as package managers do. */
+const install = (a: Awaited<ReturnType<typeof attempt>>) => async () => {
+  const needs = a.read("needs.json");
+  if (needs.includes("<<")) throw new JobError("The setup command ended with code 1.");
+  a.write("installed/x.js", needs);
+  a.write("lock.json", `locks ${needs}`);
+};
+function withSetup() {
+  const repo = repository();
+  repo.commit("main", "needs.json", "a");
+  return repo;
+}
+
+test("what setup made is not the agent's work, also when it commits everything", async () => {
+  const repo = withSetup();
+  const a = await attempt(repo);
   await a.workspace.prepare(signal);
-  mkdirSync(join(a.dir, "node_modules"));
-  a.write("node_modules/x.js", "x");
-  a.write("odd [name]*.log", "x");
-  await a.workspace.ignoreSetup();
+  await a.workspace.setup(async () => {
+    await install(a)();
+    a.write("odd [name]*.log", "x");
+  });
   a.write("odd n.log", "mine");
-  const pushed = await a.publish();
-  expect(pushed!.files).toEqual(["odd n.log"]);
+  a.commit("docs.md", "text");
+  a.write("installed/more.js", "the agent's own");
+  const saved = (await a.workspace.checkpoint())!;
+  expect(git(repo.bare, "diff", "--name-only", "main", saved.sha).split("\n")).toEqual([
+    "docs.md",
+    "installed/more.js",
+    "odd n.log",
+  ]);
+  const { pushed } = await a.publish();
+  expect(pushed!.files).toEqual(["docs.md", "installed/more.js", "odd n.log"]);
+  // Nothing went from the folder the agent sees.
+  expect(a.has("lock.json")).toBe(true);
+});
+
+test("what the agent changes of it is, and stays so when the job resumes", async () => {
+  const repo = withSetup();
+  const first = await attempt(repo);
+  await first.workspace.prepare(signal);
+  await first.workspace.setup(install(first));
+  first.write("needs.json", "a b");
+  first.write("lock.json", "locks a b");
+  first.write("new.ts", "half");
+  const saved = (await first.workspace.checkpoint())!;
+
+  const second = await attempt(repo, {
+    resumeRef: saved.ref,
+    resumeSha: saved.sha,
+    generation: 2,
+  });
+  await second.workspace.prepare(signal);
+  let ran = "";
+  await second.workspace.setup(async () => {
+    ran = second.read("needs.json");
+    await install(second)();
+  });
+  expect(ran).toBe("a b");
+  expect(second.read("new.ts")).toBe("half");
+  const { pushed } = await second.publish();
+  expect(pushed!.files).toEqual(["lock.json", "needs.json", "new.ts"]);
+  expect(git(repo.bare, "show", `${pushed!.headSha}:lock.json`)).toBe("locks a b");
+});
+
+test("half-written work that breaks setup does not end the job", async () => {
+  const repo = withSetup();
+  const first = await attempt(repo);
+  await first.workspace.prepare(signal);
+  await first.workspace.setup(install(first));
+  first.commit("done.txt", "1");
+  first.write("needs.json", "a <<");
+  first.write("src/new.ts", "half");
+  const saved = (await first.workspace.checkpoint())!;
+
+  const second = await attempt(repo, { resumeRef: saved.ref, generation: 2 });
+  await second.workspace.prepare(signal);
+  await second.workspace.setup(install(second));
+  expect(second.said).toHaveLength(1);
+  expect(second.read("installed/x.js")).toBe("a");
+  expect(second.read("needs.json")).toBe("a <<");
+  expect(second.read("src/new.ts")).toBe("half");
+  expect(second.git("log", "-1", "--format=%s")).toBe("done.txt");
+  second.write("needs.json", "a c");
+  const { pushed } = await second.publish();
+  expect(pushed!.files).toEqual(["done.txt", "needs.json", "src/new.ts"]);
+
+  // On the base branch itself there is nothing else to try.
+  repo.commit("main", "needs.json", "<<");
+  const broken = await attempt(repo, { branch: "shift/pay-2" });
+  await broken.workspace.prepare(signal);
+  await expect(broken.workspace.setup(install(broken))).rejects.toThrow(JobError);
+});
+
+test("a repository inside the folder is saved with its files", async () => {
+  const repo = repository();
+  const a = await attempt(repo);
+  await a.workspace.prepare(signal);
+  a.write("one.txt", "1");
+  a.write("inner/a file.txt", "2");
+  a.write("inner/deeper/x.txt", "3");
+  a.write("inner/.gitignore", "*.log\n");
+  a.write("inner/noise.log", "-");
+  git(join(a.dir, "inner"), "init", "--quiet");
+  git(join(a.dir, "inner/deeper"), "init", "--quiet");
+  const saved = (await a.workspace.checkpoint())!;
+  const all = ["inner/.gitignore", "inner/a file.txt", "inner/deeper/x.txt", "one.txt"];
+  expect(git(repo.bare, "diff", "--name-only", "main", saved.sha).split("\n")).toEqual(all);
+  // Committed, it is a link git has nothing for.
+  git(join(a.dir, "inner/deeper"), "add", "--all");
+  git(join(a.dir, "inner/deeper"), "commit", "--quiet", "--message", "Mine");
+  a.git("add", "--all", "one.txt");
+  a.git("commit", "--quiet", "--message", "One");
+  const { pushed } = await a.publish();
+  expect(pushed!.files.toSorted()).toEqual(all);
+});
+
+const LOGIN = { username: "shift", password: "synthetic" };
+const isPush = (url = "") => url.endsWith("/git-receive-pack");
+
+test("a checkpoint whose answer was lost does not stop the next ones", async () => {
+  const repo = repository();
+  git(repo.bare, "config", "http.receivepack", "true");
+  let pushes = 0;
+  let away = false;
+  const host = await serve(
+    repo.dir,
+    LOGIN,
+    // The push arrives, and then the host is gone before anyone can look.
+    (req) => isPush(req.url) && ++pushes === 1 && (away = true),
+    (_, res) => {
+      if (away) res.writeHead(502).end();
+      return away;
+    },
+  );
+  const keeper = hub();
+  const a = await attempt(host, { keeper });
+  await a.workspace.prepare(signal);
+  a.write("one.txt", "1");
+  const first = (await a.workspace.checkpoint())!;
+  expect(first.ref).toBe("hub");
+  expect(keeper.head).toBe(first.sha);
+  away = false;
+  a.write("two.txt", "2");
+  const second = (await a.workspace.checkpoint())!;
+  expect(second.ref).toMatch(/\/2$/);
+  expect(repo.has(second.ref)).toBe(second.sha);
+});
+
+test("a host that takes no checkpoints leaves them with the hub, and the job goes on from there", async () => {
+  const repo = repository();
+  writeFileSync(join(repo.bare, "hooks/pre-receive"), "#!/bin/sh\ngrep -q refs/heads/\n", {
+    mode: 0o755,
+  });
+  const keeper = hub();
+  const first = await attempt(repo, { keeper });
+  await first.workspace.prepare(signal);
+  first.commit("one.txt", "1");
+  first.write("two.txt", "half");
+  const saved = (await first.workspace.checkpoint())!;
+  expect(saved).toEqual({ ref: "hub", sha: keeper.head });
+
+  // On another machine.
+  const second = await attempt(repo, { keeper, resumeSha: saved.sha, generation: 2 });
+  await second.workspace.prepare(signal);
+  expect(second.git("log", "-1", "--format=%s")).toBe("one.txt");
+  expect(second.read("two.txt")).toBe("half");
+  expect((await second.publish()).pushed!.files).toEqual(["one.txt", "two.txt"]);
+});
+
+test("saved work that is gone or not what it was is said, never taken", async () => {
+  const repo = repository();
+  const first = await attempt(repo);
+  await first.workspace.prepare(signal);
+  first.write("one.txt", "1");
+  const saved = (await first.workspace.checkpoint())!;
+  const again = async (keeper = hub()) => {
+    const a = await attempt(repo, {
+      resumeRef: keeper.head ? null : saved.ref,
+      resumeSha: saved.sha,
+      generation: 2,
+      keeper,
+    });
+    const start = await a.workspace.prepare(signal);
+    expect(start.missing).toBeTruthy();
+    expect(start.start).toBe(start.base);
+    expect(a.said).toEqual([expect.stringContaining(saved.sha.slice(0, 7))]);
+    expect(a.has("one.txt")).toBe(false);
+  };
+  git(repo.bare, "update-ref", saved.ref, "main");
+  await again();
+  git(repo.bare, "update-ref", "-d", saved.ref);
+  await again();
+  // The hub gives something else.
+  const other = hub();
+  const file = join(folder(), "other.bundle");
+  repo.commit("else", "else.txt", "1");
+  git(repo.seed, "bundle", "create", "--quiet", file, "else", "--not", "main");
+  await other.put({ head: "else" }, file);
+  await again(other);
+});
+
+test("each attempt says what became of the change", async () => {
+  const repo = repository();
+  const nothing = await attempt(repo);
+  await nothing.workspace.prepare(signal);
+  expect(await nothing.publish()).toMatchObject({ publication: "none", pushed: null });
+  expect(repo.has(`refs/heads/${BRANCH}`)).toBe("");
+
+  const first = await attempt(repo);
+  await first.workspace.prepare(signal);
+  first.commit("one.txt", "1");
+  const { headSha } = await first.publish();
+
+  const looked = await attempt(repo, { generation: 2 });
+  await looked.workspace.prepare(signal);
+  expect(await looked.publish()).toMatchObject({
+    publication: "unchanged",
+    pushed: { headSha, files: ["one.txt"] },
+  });
+
+  const undone = await attempt(repo, { generation: 3 });
+  await undone.workspace.prepare(signal);
+  undone.remove("one.txt");
+  const emptied = await undone.publish();
+  expect(emptied).toMatchObject({ publication: "emptied", pushed: { files: [] } });
+  // The host shows it too: merging there cannot bring the old change back.
+  expect(repo.has(`refs/heads/${BRANCH}`)).toBe(emptied.headSha);
+
+  const still = await attempt(repo, { generation: 4 });
+  await still.workspace.prepare(signal);
+  expect(await still.publish()).toMatchObject({ publication: "none", pushed: null });
+});
+
+test("a host that refuses workflows gets the rest, and the held files stay in the work", async () => {
+  const repo = repository();
+  const flow = ".github/workflows/ci.yml";
+  const guard = join(repo.bare, "hooks/update");
+  writeFileSync(
+    guard,
+    `#!/bin/sh
+case $1 in refs/heads/*) ;; *) exit 0;; esac
+git diff --name-only main "$3" | grep -q ^.github/workflows/ || exit 0
+echo "refusing to allow a GitHub App to create or update workflow \\\`${flow}\\\` without \\\`workflows\\\` permission" >&2
+exit 1
+`,
+    { mode: 0o755 },
+  );
+  const first = await attempt(repo);
+  await first.workspace.prepare(signal);
+  first.commit("one.txt", "1");
+  first.write(flow, "on: push\n");
+  const saved = (await first.workspace.checkpoint())!;
+  const outcome = await first.publish();
+  expect(outcome).toMatchObject({
+    publication: "updated",
+    pushed: { files: ["one.txt"] },
+    held: { files: [flow], why: expect.stringContaining("workflows") },
+  });
+  expect(outcome.headSha).not.toBe(outcome.pushed!.headSha);
+  expect(repo.has(`refs/heads/${BRANCH}`)).toBe(outcome.pushed!.headSha);
+  const { files } = await first.workspace.change(outcome.pushed!.headSha, outcome.held);
+  expect(files.map((f) => f.path)).toEqual(["one.txt"]);
+
+  // The next attempt still has them, and what it publishes joins what is there.
+  const last = (await first.workspace.checkpoint()) ?? saved;
+  const second = await attempt(repo, { resumeRef: last.ref, generation: 2 });
+  const start = await second.workspace.prepare(signal);
+  expect(start.earlier).toBeNull();
+  expect(second.read(flow)).toBe("on: push\n");
+  second.commit("two.txt", "2");
+  const next = await second.publish();
+  expect(next.pushed!.files).toEqual(["one.txt", "two.txt"]);
+  expect(git(repo.bare, "merge-base", "--is-ancestor", outcome.pushed!.headSha, BRANCH)).toBe("");
+
+  // Alone they are nothing to publish.
+  const only = await attempt(repo, { branch: "shift/pay-2" });
+  await only.workspace.prepare(signal);
+  only.write(flow, "on: push\n");
+  await expect(only.publish()).rejects.toMatchObject({ refused: true });
+  await only.workspace.keep();
+  expect(only.keeper.head).toBeTruthy();
+});
+
+test("work the host refused is published later without the agent", async () => {
+  const repo = repository();
+  const guard = join(repo.bare, "hooks/pre-receive");
+  writeFileSync(guard, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const keeper = hub();
+  const first = await attempt(repo, { keeper });
+  await first.workspace.prepare(signal);
+  first.commit("one.txt", "1");
+  first.write("two.txt", "2");
+  await expect(first.publish()).rejects.toMatchObject({ refused: true });
+  await first.workspace.keep();
+
+  rmSync(guard);
+  const again = { keeper, resumeSha: keeper.head, publishOnly: true, generation: 2 };
+  const second = await attempt(repo, again);
+  await second.workspace.prepare(signal);
+  expect(second.has(".git")).toBe(false);
+  const outcome = await second.workspace.publish();
+  expect(outcome).toMatchObject({
+    publication: "updated",
+    headSha: keeper.head,
+    pushed: { files: ["one.txt", "two.txt"] },
+  });
+  expect(repo.has(`refs/heads/${BRANCH}`)).toBe(keeper.head);
+
+  // Without the agent nobody can bring two changes together.
+  repo.commit(BRANCH, "theirs.txt", "1");
+  const third = await attempt(repo, again);
+  await expect(third.workspace.prepare(signal)).rejects.toThrow(JobError);
+});
+
+test("the change shows every kind of file, and its patch gives the same files", async () => {
+  const repo = repository();
+  repo.commit("main", "old name.txt", "1\n2\n3\n4\n5\n6\n");
+  git(repo.seed, "checkout", "--quiet", "main");
+  writeFileSync(join(repo.seed, "logo.png"), Buffer.from([0, 1, 2, 255]));
+  repo.commit("main", "gone.txt", "bye\n");
+  const a = await attempt(repo);
+  await a.workspace.prepare(signal);
+  a.git("mv", "old name.txt", "new näme.txt");
+  a.write("new näme.txt", "1\n2\n3\n4\n5\nsix\n");
+  a.git("rm", "--quiet", "gone.txt");
+  writeFileSync(join(a.dir, "logo.png"), Buffer.from([0, 9, 9, 255]));
+  a.commit("wide.txt", "zürich\ndiff --git a/x b/x\n");
+  a.write("huge.txt", "line\n".repeat(30_000));
+  const { headSha } = await a.publish();
+  const { files, truncated, patch } = await a.workspace.change(headSha);
+  const by = Object.fromEntries(files.map((f) => [f.path, f]));
+  expect(by["new näme.txt"]).toMatchObject({
+    status: "renamed",
+    previousPath: "old name.txt",
+    additions: 1,
+    deletions: 1,
+    patch: expect.stringContaining("+six"),
+  });
+  expect(by["gone.txt"]).toMatchObject({ status: "deleted", deletions: 1 });
+  expect(by["logo.png"]).toMatchObject({ status: "modified", binary: true, patch: null });
+  expect(by["wide.txt"]!.patch).toContain("+zürich\n+diff --git a/x b/x");
+  // Too long to show, and it says so.
+  expect(by["huge.txt"]).toMatchObject({ status: "added", additions: 30_000, patch: null });
+  expect(truncated).toBe(true);
+
+  const mail = join(folder(), "change.patch");
+  writeFileSync(mail, patch!, "latin1");
+  git(repo.seed, "checkout", "--quiet", "-B", "applied", "main");
+  execFileSync("git", ["-C", repo.seed, "am", "--quiet", mail], {
+    env: { ...process.env, GIT_COMMITTER_NAME: "Ada", GIT_COMMITTER_EMAIL: "ada@example.test" },
+  });
+  expect(git(repo.seed, "rev-parse", "applied^{tree}")).toBe(
+    git(repo.bare, "rev-parse", `${headSha}^{tree}`),
+  );
+});
+
+test("every commit of the agent says what it came from, and stays the same one", async () => {
+  const repo = repository();
+  const trailers = ["Shift-Job: PAY-1", "Shift-Requested-By: Olivia Örn"];
+  const a = await attempt(repo, { trailers });
+  await a.workspace.prepare(signal);
+  a.commit("one.txt", "1");
+  const saved = (await a.workspace.checkpoint())!;
+  a.write("two.txt", "2");
+  a.git("add", "--all");
+  a.git("commit", "--quiet", "--message", "Two\n\nCo-authored-by: Ada <ada@example.test>");
+  const { headSha } = await a.publish();
+  expect(git(repo.bare, "merge-base", "--is-ancestor", saved.sha, headSha)).toBe("");
+  expect(git(repo.bare, "log", "--format=%(trailers:unfold,separator=|)", `main..${headSha}`)).toBe(
+    `Co-authored-by: Ada <ada@example.test>|${trailers.join("|")}\n${trailers.join("|")}`,
+  );
+
+  // Where it goes on, nothing gets them twice.
+  const next = await attempt(repo, { trailers, resumeRef: saved.ref, generation: 2 });
+  await next.workspace.prepare(signal);
+  next.commit("three.txt", "3");
+  await next.publish();
+  const log = git(repo.bare, "log", "--format=%B", `main..${BRANCH}`);
+  expect(log.match(/Shift-Job/g)).toHaveLength(3);
 });
 
 test("the agent's git configuration and hooks run without anything of the node", async () => {
@@ -192,7 +607,7 @@ test("the agent's git configuration and hooks run without anything of the node",
   }
   a.write("one.txt", "1");
   await a.workspace.checkpoint();
-  const pushed = await a.publish();
+  const { pushed } = await a.publish();
   expect(pushed!.files.toSorted()).toEqual([".gitattributes", "one.txt"]);
   // Traps that ran did so as the agent; none ran where a push happens.
   expect(existsSync(`${proof}.pre-push`)).toBe(false);

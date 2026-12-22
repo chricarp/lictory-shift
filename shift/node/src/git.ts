@@ -1,8 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
+import { MAX_PATCH } from "@lictory/shift-contracts/node-protocol";
+import { diffLimits, type DiffFile } from "@lictory/shift-contracts/work";
 import { plainEnvironment } from "./environment.ts";
 import { INCOMING, MAX_POINTER, readPointer, type Pointer } from "./pointer.ts";
 import { killGroup, must, run, type RunOptions, type RunResult } from "./proc.ts";
@@ -21,8 +23,40 @@ const MAX_TAKE = 4 * 2 ** 30;
 /** Names of new objects to look through, about 800,000. */
 const MAX_NAMES = 32 * 2 ** 20;
 
+/** The code host did not do what was asked. */
+export class HostError extends Error {
+  /** It answered no, and would again. Otherwise it is away, and trying later helps. */
+  readonly refused: boolean;
+  constructor(message: string, said: string) {
+    super(`${message}${said && ` ${said}`}`);
+    this.refused =
+      /\[remote rejected\]|returned error: (?:40[134]|413)|terminal prompts disabled|could not read Username|Authentication failed|not found/i.test(
+        said,
+      );
+  }
+}
+/** What git printed, without its own lines around what the host said. */
+const saying = (stderr: string, max: number) =>
+  stderr
+    .split("\n")
+    .map((line) => line.replace(/^remote: ?/, "").trim())
+    .filter((line) => line && !/^(?:To |error: failed to push some refs)/.test(line))
+    .join("\n")
+    .slice(-max);
+
+/** The base branches of earlier jobs. The next one downloads only what is new since then. */
+const KEEP = "refs/keep";
+
 export type Remote = { defaultBranch: string | null; refs: Map<string, string> };
-export type Commit = { parents: string[]; tree: string; uncommitted: boolean };
+export type Commit = {
+  parents: string[];
+  tree: string;
+  uncommitted: boolean;
+  /** The whole work, when this is only what the host took of it. */
+  partOf: string | null;
+};
+/** In the message of a commit that leaves out what the host refused. */
+export const PART_OF = "Shift-Part-Of: ";
 
 /**
  * A bare copy of one repository that only the supervisor touches. What agents write reaches it as
@@ -114,7 +148,7 @@ export class Mirror {
       cwd: "/",
     });
     if (result.code !== 0)
-      throw new Error(`Cannot read the repository: ${result.stderr.trim().slice(-600)}`);
+      throw new HostError("Cannot read the repository.", saying(result.stderr, 600));
     const refs = new Map<string, string>();
     let defaultBranch: string | null = null;
     for (const line of result.stdout.split("\n")) {
@@ -176,11 +210,19 @@ export class Mirror {
       if (result.code === 0) break;
       // The host just answered, so the copy itself may be damaged. It holds nothing unique.
       if (again || this.users > 1)
-        throw new Error(`Cannot fetch the repository: ${result.stderr.trim().slice(-600)}`);
+        throw new HostError("Cannot fetch the repository.", saying(result.stderr, 600));
       this.#ready = null;
       await rm(this.dir, { recursive: true, force: true });
     }
     await utimes(this.dir, new Date(), new Date());
+  }
+  /** Keeps a branch's history here after the attempt that fetched it. */
+  async keep(branch: string, sha: string): Promise<void> {
+    await this.#git(["update-ref", `${KEEP}/${branch}`, sha]).catch(async () => {
+      // `release` was a branch once, and now there is `release/2`.
+      await this.forget(KEEP);
+      await this.#git(["update-ref", `${KEEP}/${branch}`, sha]);
+    });
   }
 
   /** Takes one ref out of a sandbox. The other side is hostile: only checked objects come through. */
@@ -226,6 +268,12 @@ export class Mirror {
       parents: parents.split(" ").filter(Boolean),
       tree,
       uncommitted: body.split("\n").includes(UNCOMMITTED),
+      partOf:
+        body
+          .split("\n")
+          .find((line) => line.startsWith(PART_OF))
+          ?.slice(PART_OF.length)
+          .trim() ?? null,
     };
   }
   async contains(descendant: string, ancestor: string): Promise<boolean> {
@@ -336,6 +384,205 @@ export class Mirror {
     return [...raw.matchAll(/:\d+ 160000 \S+ \S+ [AMT]\0([^\0]+)\0/g)].map((m) => m[1]!);
   }
 
+  /** The change between two commits, file by file. */
+  async diff(from: string, to: string): Promise<{ files: DiffFile[]; truncated: boolean }> {
+    const show = (args: string[], keepBytes: number, more: string[] = []) =>
+      this.#git(
+        [
+          "diff",
+          "--find-renames",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--no-color",
+          "--ignore-submodules=none",
+          ...args,
+          from,
+          to,
+          "--",
+          ...more,
+        ],
+        { keepBytes },
+      );
+    const big = 64 * 2 ** 20;
+    const raw = (await show(["--raw", "-z"], big)).split("\0");
+    const counts = (await show(["--numstat", "-z"], big)).split("\0");
+    const files: (DiffFile & { lines: number })[] = [];
+    // Both lists have the same order. A rename has its two paths in fields of their own.
+    for (let i = 0, k = 0; raw[i];) {
+      const kind = raw[i++]!.split(" ")[4]![0]!;
+      const previousPath = kind === "R" ? raw[i++]! : undefined;
+      const path = raw[i++]!;
+      const [added = "", removed = ""] = counts[k++]!.split("\t");
+      if (previousPath !== undefined) k += 2;
+      const binary = added === "-";
+      files.push({
+        path,
+        ...(previousPath !== undefined && { previousPath }),
+        status: { A: "added", D: "deleted", R: "renamed" }[kind] ?? "modified",
+        additions: Number(added) || 0,
+        deletions: Number(removed) || 0,
+        patch: null,
+        ...(binary && { binary: true as const }),
+        lines: Number(added) + Number(removed) || 0,
+      } as DiffFile & { lines: number });
+    }
+    let truncated = files.length > diffLimits.files;
+    files.length = Math.min(files.length, diffLimits.files);
+    const wanted = files.filter((f) => !f.binary && f.lines <= 20_000);
+    if (wanted.length < files.filter((f) => !f.binary).length) truncated = true;
+    let room: number = diffLimits.totalBytes;
+    const read = async (some: typeof wanted): Promise<void> => {
+      const text = await show(
+        ["--patch"],
+        big,
+        some.flatMap((f) => [f.previousPath ?? [], f.path].flat().map((p) => `:(literal)${p}`)),
+      );
+      // Every line of content begins with a sign, so only git's own headers begin like this.
+      const patches = text.split(/^(?=diff --git )/m).filter(Boolean);
+      // A file that became a link has two.
+      if (some.length === 1) patches.splice(0, patches.length, patches.join(""));
+      else if (patches.length !== some.length) {
+        for (const file of some) if (room > 0) await read([file]);
+        return;
+      }
+      for (const [n, patch] of patches.entries()) {
+        if (patch.length > diffLimits.fileBytes || patch.length > room) continue;
+        room -= patch.length;
+        some[n]!.patch = patch;
+      }
+    };
+    for (let i = 0; i < wanted.length && room > 0; i += 200) await read(wanted.slice(i, i + 200));
+    if (wanted.some((f) => f.patch === null)) truncated = true;
+    return { files: files.map(({ lines: _, ...file }) => file), truncated };
+  }
+  /**
+   * The same as a mailbox for `git am`, one character per byte: commit by commit, or as one when
+   * there are merges, which a mailbox cannot hold. Null when it is too large.
+   */
+  async patch(from: string, to: string, title: string): Promise<string | null> {
+    const merges = await this.#git(["rev-list", "--merges", "--count", `${from}..${to}`]);
+    const tip = Number(merges) ? await this.commitTree(`${to}^{tree}`, [from], title) : to;
+    const text = await this.#git(
+      ["format-patch", "--stdout", "--binary", "--full-index", "--no-ext-diff", `${from}..${tip}`],
+      { keepBytes: MAX_PATCH + 1, encoding: "latin1" },
+    );
+    return text.length > MAX_PATCH ? null : text;
+  }
+
+  async commitTree(tree: string, parents: string[], message: string): Promise<string> {
+    const person = { NAME: "Lictory Shift", EMAIL: "shift@users.noreply.invalid" };
+    const { env, ...options } = this.#options(null, "", { stdin: `${message}\n` });
+    const said = await must(
+      ["git", "commit-tree", await this.#tree(tree), ...parents.flatMap((p) => ["-p", p])],
+      {
+        ...options,
+        env: {
+          ...env,
+          ...Object.fromEntries(
+            Object.entries(person).flatMap(([k, v]) => [
+              [`GIT_AUTHOR_${k}`, v],
+              [`GIT_COMMITTER_${k}`, v],
+            ]),
+          ),
+        },
+      },
+    );
+    return said.trim();
+  }
+  async #tree(name: string): Promise<string> {
+    return (await this.#git(["rev-parse", "--verify", `${name}`])).trim();
+  }
+  /** The tree of `to` with some paths as they are in `from`. */
+  async without(to: string, from: string, paths: string[]): Promise<string> {
+    const index = join(this.dir, `held.${randomUUID()}`);
+    const git = (args: string[], stdin?: string) => {
+      const options = this.#options(null, "", { stdin });
+      return must(["git", ...args], { ...options, env: { ...options.env, GIT_INDEX_FILE: index } });
+    };
+    try {
+      await git(["read-tree", to]);
+      const gone = paths.map((path) => `0 ${"0".repeat(from.length)}\t${path}\0`).join("");
+      // `ls-tree` prints what `update-index` reads.
+      const before = await git(["ls-tree", "-r", "-z", from, "--", ...paths]);
+      await git(["update-index", "-z", "--index-info"], gone + before);
+      return (await git(["write-tree"])).trim();
+    } finally {
+      await rm(index, { force: true });
+    }
+  }
+
+  /**
+   * Ends every new commit with `trailers`, so each says for itself what it came from. The same
+   * commit always becomes the same one. `known` ends the history that is not ours to touch, and
+   * `done` remembers earlier rounds.
+   */
+  async stamp(
+    head: string,
+    known: string[],
+    trailers: string[],
+    done: Map<string, string>,
+  ): Promise<string> {
+    const list = await this.#git(
+      ["rev-list", "--reverse", "--topo-order", head, "--not", "--tags", ...known],
+      { keepBytes: MAX_NAMES },
+    );
+    const fresh = list.split("\n").filter((sha) => sha && !done.has(sha));
+    // One byte is one character: a message may be in any encoding.
+    const lines = trailers.map((t) => Buffer.from(t).toString("latin1"));
+    for (const sha of fresh) {
+      const raw = await this.#git(["cat-file", "commit", sha], { encoding: "latin1" });
+      const end = raw.indexOf("\n\n");
+      const headers = raw
+        .slice(0, end)
+        // A signature is about the commit as it was.
+        .replace(/\ngpgsig(?:-sha256)? .*(?:\n .*)*/g, "")
+        .replace(/^parent (\S+)$/gm, (_, parent: string) => `parent ${done.get(parent) ?? parent}`);
+      let message = raw.slice(end + 2);
+      const missing = lines.filter((line) => !message.split("\n").includes(line));
+      if (missing.length && !message.includes(UNCOMMITTED)) {
+        message = message.trimEnd();
+        const last = message.split("\n\n").slice(1).at(-1) ?? "";
+        const joins = last && last.split("\n").every((line) => /^[\w-]+: /.test(line));
+        message += `${joins ? "\n" : "\n\n"}${missing.join("\n")}\n`;
+      }
+      const stamped = await this.#git(["hash-object", "-t", "commit", "-w", "--stdin"], {
+        stdin: Buffer.from(`${headers}\n\n${message}`, "latin1"),
+      });
+      done.set(sha, stamped.trim());
+    }
+    return done.get(head) ?? head;
+  }
+  async point(ref: string, sha: string): Promise<void> {
+    await this.#git(["update-ref", ref, sha]);
+  }
+
+  /** Writes everything after `base` to a file that `receive` reads. */
+  async save(ref: string, base: string, file: string): Promise<void> {
+    await this.#git(["bundle", "create", "--quiet", file, ref, "--not", base]);
+  }
+  /** Takes the one ref of such a file, which has to be `sha`. */
+  async receive(file: string, sha: string, to: string, signal: AbortSignal): Promise<void> {
+    await must(
+      [
+        "git",
+        "-c",
+        "fetch.fsckObjects=true",
+        "fetch",
+        "--quiet",
+        "--force",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--",
+        file,
+        `+refs/*:${to}/*`,
+      ],
+      this.#options(null, "file", { signal }),
+    );
+    await this.#git(["cat-file", "-e", `${sha}^{commit}`]);
+    await this.forget(to);
+    await this.point(to, sha);
+  }
+
   /** The history behind `refs` as one stream. */
   bundle(refs: string[], signal: AbortSignal): { stream: Readable; done: Promise<void> } {
     const options = this.#options(null, "", {});
@@ -395,7 +642,7 @@ export class Mirror {
       throw new Error(
         `${ref.replace(/^refs\/heads\//, "")} changed on the host while the job ran, so Shift did not overwrite it.`,
       );
-    throw new Error(`The host refused the push: ${result.stderr.trim().slice(-1000)}`);
+    throw new HostError("The code host did not take the push.", saying(result.stderr, 900));
   }
 
   async forget(prefix: string): Promise<void> {

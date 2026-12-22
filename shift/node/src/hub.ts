@@ -9,6 +9,7 @@ import {
   NODE_API,
   protocolErrors,
   type claimRequest,
+  type diffRequest,
   type enrollRequest,
   type eventsRequest,
   type finishRequest,
@@ -18,6 +19,7 @@ import {
   type ProtocolErrorKind,
   type releaseRequest,
   type startRequest,
+  type workRequest,
 } from "@lictory/shift-contracts/node-protocol";
 import { z } from "zod";
 
@@ -74,15 +76,19 @@ export class HubClient {
       const res = await fetch(this.#base + path, {
         method: "POST",
         headers: {
-          "content-type": "application/json",
+          "content-type": Buffer.isBuffer(body) ? "application/octet-stream" : "application/json",
           ...(this.#credential && { authorization: `Bearer ${this.#credential}` }),
         },
-        body: JSON.stringify(body),
+        body: Buffer.isBuffer(body) ? new Uint8Array(body) : JSON.stringify(body),
         // The credential goes to the configured hub and nowhere else.
         redirect: "error",
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       status = res.status;
+      if (res.ok && res.headers.get("content-type") === "application/octet-stream") {
+        const parsed = answer.safeParse(Buffer.from(await res.arrayBuffer()));
+        if (parsed.success) return parsed.data;
+      }
       text = await res.text();
     } catch (error) {
       signal?.throwIfAborted();
@@ -167,6 +173,17 @@ export class HubClient {
           timeoutMs: ((body.wait ?? 25) + 15) * 1000,
           ...(stop && { signal: AbortSignal.any([signal, stop]) }),
         }),
+      diff: (body: Without<typeof diffRequest>) =>
+        post("diff", body, anything, { timeoutMs: 120_000 }),
+      /** Has the hub keep a git bundle the code host did not take. */
+      keepWork: (about: Without<typeof workRequest>, bundle: Buffer) =>
+        this.#call(
+          `${path}/work`,
+          Buffer.concat([Buffer.from(`${JSON.stringify({ leaseToken, ...about })}\n`), bundle]),
+          anything,
+          { signal, timeoutMs: 10 * 60_000 },
+        ),
+      keptWork: () => post("work/read", {}, z.instanceof(Buffer), { timeoutMs: 10 * 60_000 }),
       finish: (body: Without<typeof finishRequest>) => post("finish", body, anything),
       release: (body: Without<typeof releaseRequest>, options: Options = {}) =>
         post("release", body, anything, options),

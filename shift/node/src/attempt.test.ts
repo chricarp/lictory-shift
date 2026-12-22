@@ -36,6 +36,9 @@ function attempt(over: {
     inputs: async () => ({ inputs: [] }),
     finish: async (body) => void ends.push(["finish", body]),
     release: async (body) => void ends.push(["release", body.reason]),
+    diff: async () => ({}),
+    keepWork: async () => ({}),
+    keptWork: async () => Buffer.alloc(0),
     ...over.hub,
   };
   const lease = new Lease(performance.now(), 60_000);

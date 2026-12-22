@@ -1,11 +1,14 @@
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Cause } from "@lictory/shift-contracts/causes";
+import { storable } from "@lictory/shift-contracts/events";
 import type { Assignment, JobInput } from "@lictory/shift-contracts/node-protocol";
 import { REGISTRIES } from "@lictory/shift-contracts/network";
 import type { Config } from "./config.ts";
 import { Egress } from "./egress.ts";
 import { Engine, type Result } from "./engine/engine.ts";
-import type { GitCredential, Mirrors } from "./git.ts";
-import { authorization } from "./git.ts";
+import { authorization, HostError, type GitCredential, type Mirrors } from "./git.ts";
 import { isHubError, type AttemptHub } from "./hub.ts";
 import type { Lease } from "./lease.ts";
 import { info, reason, secrets, warn } from "./log.ts";
@@ -13,13 +16,17 @@ import { pick } from "./environment.ts";
 import { Outbox } from "./outbox.ts";
 import { redactor } from "./redact.ts";
 import type { Sandbox, SandboxHost } from "./sandbox/sandbox.ts";
-import { JobError, Workspace } from "./workspace.ts";
+import { few, JobError, Workspace, type Outcome } from "./workspace.ts";
 
 /** How an attempt ends. `release` puts the job back in the queue: the cause is this machine, not the job. */
 type Verdict =
   | { kind: "completed" }
-  | { kind: "failed"; error: string }
-  | { kind: "release"; reason: string; planned?: boolean };
+  | { kind: "failed"; error: string; cause?: Cause }
+  /** `done`: the agent was, and only publishing is left. */
+  | { kind: "release"; reason: string; cause?: Cause; done?: true };
+
+/** An agent's first work is saved this soon. After that the interval decides. */
+const FIRST_CHECKPOINT_SECONDS = 15;
 
 export type AttemptInput = {
   assignment: Assignment;
@@ -46,9 +53,14 @@ export class Attempt {
   /** Kept as a promise: the attempt may be over before its sandbox is there. */
   #sandbox: Promise<Sandbox> | null = null;
   #workspace: Workspace | null = null;
+  #startSha: string | null = null;
   #engine: Engine | null = null;
   #egress: Egress | null = null;
   #saving: Promise<boolean> = Promise.resolve(false);
+  /** Some of its work is safe. */
+  #saved = false;
+  /** People know that its newest work is not. */
+  #unsaved = false;
   /** The agent finished a job that ends by itself: one more look for messages, then publish. */
   #closing = false;
   #wake: () => void = () => {};
@@ -113,7 +125,7 @@ export class Attempt {
 
   /** Gives the job back after saving its work. */
   release(why: string, planned = false): void {
-    this.#end({ kind: "release", reason: why, planned });
+    this.#end({ kind: "release", reason: why, ...(planned && { cause: "node" as const }) });
   }
   #end(verdict: Verdict) {
     this.#verdict.resolve(verdict);
@@ -138,15 +150,22 @@ export class Attempt {
       () =>
         this.#end({
           kind: "failed",
-          error: "The job reached its time limit. Its work is saved; retry to continue.",
+          error: "The job reached its time limit.",
+          cause: "time_limit",
         }),
       // Longer waits overflow the timer.
       Math.min(2 ** 31 - 1, assignment.maxSeconds * 1000),
     );
-    const every = setInterval(
-      () => void this.#save(),
-      this.#in.config.SHIFT_NODE_CHECKPOINT_SECONDS * 1000,
-    );
+    let every: NodeJS.Timeout | undefined;
+    const saveLater = () => {
+      const seconds = this.#in.config.SHIFT_NODE_CHECKPOINT_SECONDS;
+      const wait = this.#saved ? seconds : Math.min(seconds, FIRST_CHECKPOINT_SECONDS);
+      every = setTimeout(
+        () => void this.#save().then(() => this.#over.signal.aborted || saveLater()),
+        wait * 1000,
+      );
+    };
+    saveLater();
     const fenced = () => this.#end({ kind: "release", reason: "Lost." });
     if (lease.signal.aborted) fenced();
     lease.signal.addEventListener("abort", fenced, { once: true });
@@ -156,7 +175,7 @@ export class Attempt {
         async (mirror) => {
           this.#work(mirror).catch((error) => this.#end(this.#failure(error)));
           let verdict = await this.#verdict.promise;
-          clearInterval(every);
+          clearTimeout(every);
           // Stopping would cut off a checkpoint on its way. A lost lease already did.
           await this.#saving;
           await this.#engine?.stop().catch(() => {});
@@ -187,7 +206,7 @@ export class Attempt {
       warn("Attempt failed", { ...at, error: reason(error) });
     } finally {
       clearTimeout(deadline);
-      clearInterval(every);
+      clearTimeout(every);
       lease.signal.removeEventListener("abort", fenced);
       lease.close();
       for (const forget of [...this.#forget, ...this.#credentials]) forget();
@@ -211,6 +230,26 @@ export class Attempt {
     const signal = AbortSignal.any([lease.signal, this.#over.signal]);
     this.#outbox.add("status", { phase: "preparing" });
     signal.throwIfAborted();
+    const open = (sandbox: Sandbox | null) =>
+      (this.#workspace = new Workspace({
+        mirror,
+        sandbox,
+        assignment,
+        credential: this.#credential,
+        keeper: {
+          put: async (at, file) => hub.keepWork(at, await readFile(file)),
+          get: async (file) => writeFile(file, await hub.keptWork(), { mode: 0o600 }),
+        },
+        dir: join(config.SHIFT_NODE_DIR, "kept"),
+        signal: lease.signal,
+        say: (message) => this.#outbox.add("error", { message }),
+      }));
+    if (job.publishOnly) {
+      const { base, branch } = await open(null).prepare(signal);
+      this.#startSha = branch ?? base;
+      await hub.start({ baseSha: base });
+      return this.#end({ kind: "completed" });
+    }
     const egress = this.#wayOut();
     this.#clean = false;
     this.#unfit = true;
@@ -218,22 +257,13 @@ export class Attempt {
     const sandbox = await this.#sandbox;
     this.#unfit = false;
     signal.throwIfAborted();
-    const workspace = new Workspace({
-      mirror,
-      sandbox,
-      assignment,
-      credential: this.#credential,
-      signal: lease.signal,
-      say: (message) => this.#outbox.add("error", { message }),
-    });
-    this.#workspace = workspace;
+    const workspace = open(sandbox);
     const start = await workspace.prepare(signal);
+    this.#startSha = start.branch ?? start.base;
     await hub.start({ baseSha: start.base });
 
-    if (repository.setupCommand) {
-      await this.#setup(sandbox, repository.setupCommand, signal);
-      await workspace.ignoreSetup();
-    }
+    const { setupCommand } = repository;
+    if (setupCommand) await workspace.setup(() => this.#setup(sandbox, setupCommand, signal));
     signal.throwIfAborted();
 
     const engine = new Engine({
@@ -247,9 +277,15 @@ export class Attempt {
     engine.onIdle = (result) =>
       void this.#idle(result).catch((error) => this.#end(this.#failure(error)));
     this.#outbox.add("status", { phase: "working" });
-    const prompt = start.earlier
-      ? `${job.prompt}\n\nWork of an earlier attempt no longer fits on this branch. It is on the local branch shift-earlier-work: take over what is still useful.`
-      : job.prompt;
+    const prompt = [
+      job.prompt,
+      start.earlier &&
+        "Work of an earlier attempt no longer fits on this branch. It is on the local branch shift-earlier-work: take over what is still useful.",
+      start.missing &&
+        "The saved work of the earlier attempt is missing, whatever was said above. Look at what is here before you go on.",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     const shared = pick(config.SHIFT_NODE_PASS_ENV);
     // A region or a profile name is no secret; keys and tokens are longer.
     this.#redact.add(...Object.values(shared).filter((v) => v.length >= 16));
@@ -385,46 +421,63 @@ export class Attempt {
         this.lease.signal.throwIfAborted();
         this.#report();
         const done = await this.#workspace.checkpoint();
-        if (done) this.#outbox.add("checkpoint", done);
+        this.#unsaved = false;
+        if (!done) return true;
+        this.#saved = true;
+        this.#outbox.add("checkpoint", done);
+        await this.#show(done.sha);
         return true;
       })
       .catch((error) => {
         if (this.lease.signal.aborted) return false;
         this.#problem = `Could not save a checkpoint: ${reason(error)}`;
         warn("Checkpoint failed", { attempt: this.id, error: reason(error) });
+        if (!this.#unsaved)
+          this.#outbox.add("error", {
+            message: `The newest work is not saved: ${reason(error)}`.slice(0, 4000),
+            retryable: true,
+          });
+        this.#unsaved = true;
         return false;
       });
     return this.#saving;
   }
 
+  /** Lets people read the change as it is. That it fails is no reason to lose anything. */
+  async #show(sha: string, held?: Outcome["held"]) {
+    try {
+      const { files, patch, ...change } = await this.#workspace!.change(sha, held);
+      await this.#in.hub.diff({
+        ...change,
+        files: this.#redact
+          .deep(files)
+          .map((f) => ({ ...f, path: storable(f.path), patch: f.patch && storable(f.patch) })),
+        patch: patch && storable(this.#redact.text(patch)),
+      });
+    } catch (error) {
+      this.lease.signal.throwIfAborted();
+      warn("Could not show the change", { attempt: this.id, error: reason(error) });
+    }
+  }
+
   /** The agent has stopped. Takes its work out and tells the hub how it ended. */
   async #conclude(verdict: Verdict): Promise<Verdict> {
     const { hub, assignment } = this.#in;
-    let pushed: Awaited<ReturnType<Workspace["publish"]>> = null;
     let ending = verdict;
+    let outcome: Partial<Outcome> = {};
+    let held: string | null = null;
     await this.#engine?.written();
     this.#report();
-    if (verdict.kind === "completed" && !assignment.job.readOnly && this.#workspace) {
-      this.#outbox.add("status", { phase: "publishing" });
-      let saved = false;
-      try {
-        const clean = await this.#workspace.commitRest(
-          assignment.job.title.slice(0, 200) || "Work",
-        );
-        // Also when publishing fails, the finished work is on the host.
-        saved = await this.#save();
-        if (!clean)
-          throw new JobError("The agent stopped in the middle of a merge. Retry to let it finish.");
-        pushed = await this.#publish(this.#workspace);
-      } catch (error) {
-        this.lease.signal.throwIfAborted();
-        if (isHubError(error)) throw error;
-        const kept = saved
-          ? "The work is saved but not published."
-          : "The work could not be published.";
-        ending = { kind: "failed", error: `${kept} ${reason(error)}` };
+    if (verdict.kind === "completed" && !assignment.job.readOnly && this.#workspace)
+      ({ ending, outcome, held } = await this.#publish(this.#workspace));
+    else if (this.#engine) {
+      const saved = await this.#save();
+      if (ending.kind === "failed") {
+        const kept = this.#saved ? "Its work is saved; retry to continue." : "";
+        const error = `${ending.error} ${saved ? kept : "Its newest work could not be saved."}`;
+        ending = { ...ending, error: error.trim() };
       }
-    } else if (this.#engine) await this.#save();
+    }
 
     const usage = this.#engine?.usage ?? null;
     if (ending.kind === "release") {
@@ -437,21 +490,26 @@ export class Attempt {
         {
           reason: this.#redact.text(ending.reason).slice(0, 400),
           lastSeq: this.#outbox.lastSeq,
-          ...(ending.planned && { cause: "node" as const }),
+          ...(ending.cause && { cause: ending.cause }),
+          ...(ending.done && { done: { summary: this.#summary() } }),
         },
         { retry: false },
       );
       return ending;
     }
-    const summary = this.#engine?.summary;
     for (;;) {
       await this.#outbox.flush();
       try {
         await hub.finish({
           outcome: ending.kind,
-          summary: summary ? this.#redact.text(summary).slice(0, 12_000) : null,
+          summary: this.#summary(),
           error: ending.kind === "failed" ? this.#redact.text(ending.error).slice(0, 4000) : null,
-          pushed,
+          ...(ending.kind === "failed" && ending.cause && { cause: ending.cause }),
+          pushed: outcome.pushed ?? null,
+          ...(outcome.publication && { publication: outcome.publication }),
+          startSha: this.#startSha,
+          headSha: outcome.headSha ?? null,
+          held: held && this.#redact.text(held).slice(0, 1000),
           lastSeq: this.#outbox.lastSeq,
           usage,
         });
@@ -463,15 +521,69 @@ export class Attempt {
     }
   }
 
-  /** A host that is briefly away should not cost a finished job. */
-  async #publish(workspace: Workspace) {
-    for (let tries = 1; ; tries++)
-      try {
-        return await workspace.publish();
-      } catch (error) {
-        this.lease.signal.throwIfAborted();
-        if (error instanceof JobError || isHubError(error) || tries === 3) throw error;
-        await sleep(2000 * tries, undefined, { signal: this.lease.signal });
-      }
+  #summary(): string | null {
+    const said = this.#engine?.summary;
+    return said ? this.#redact.text(said).slice(0, 12_000) : null;
+  }
+
+  /** The agent is done. Its work goes to the host, or stays where a later attempt or a person finds it. */
+  async #publish(
+    workspace: Workspace,
+  ): Promise<{ ending: Verdict; outcome: Partial<Outcome>; held: string | null }> {
+    this.#outbox.add("status", { phase: "publishing" });
+    let kept = false;
+    let problem: unknown = null;
+    try {
+      const { title } = this.#in.assignment.job;
+      const clean = await workspace.commitRest(title.slice(0, 200) || "Work");
+      await this.#save();
+      if (!clean)
+        throw new JobError("The agent stopped in the middle of a merge. Retry to let it finish.");
+      for (let tries = 1; ; tries++)
+        try {
+          const outcome = await workspace.publish();
+          const { held, pushed, headSha } = outcome;
+          await this.#show(pushed?.headSha ?? headSha, held);
+          return {
+            ending: { kind: "completed" },
+            outcome,
+            held: held && `Not published: ${few(held.files)}. ${held.why}`,
+          };
+        } catch (error) {
+          this.lease.signal.throwIfAborted();
+          if (isHubError(error) || error instanceof JobError) throw error;
+          problem = error;
+          kept ||= await workspace.keep().then(
+            () => true,
+            (why) => {
+              this.lease.signal.throwIfAborted();
+              problem = new Error(`${reason(error)} ${reason(why)}`);
+              return false;
+            },
+          );
+          const refused = error instanceof HostError && error.refused;
+          // While nobody else has the work, this node goes on trying for hours.
+          if (refused || (kept && tries === 3) || tries === 100) break;
+          await sleep(Math.min(300_000, 2000 * 2 ** (tries - 1)), undefined, {
+            signal: this.lease.signal,
+          });
+        }
+    } catch (error) {
+      this.lease.signal.throwIfAborted();
+      if (isHubError(error)) throw error;
+      problem = error;
+    }
+    const why = reason(problem);
+    const outcome = { publication: "kept" as const };
+    warn("Did not publish", { attempt: this.id, error: why });
+    if (problem instanceof JobError)
+      return { ending: { kind: "failed", error: why, cause: "agent" }, outcome, held: null };
+    if (kept && !(problem instanceof HostError && problem.refused))
+      return {
+        ending: { kind: "release", reason: why, cause: "host", done: true },
+        outcome,
+        held: null,
+      };
+    return { ending: { kind: "completed" }, outcome, held: why };
   }
 }
