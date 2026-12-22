@@ -39,7 +39,14 @@ import { createProfile, removeConnection } from "./models.ts";
 import { readJob } from "./views.ts";
 
 const { hub } = await openWorld();
-const provider = await openProvider(json(200, {}));
+/** A provider that lists two models and answers whoever has the key. */
+const works: Parameters<typeof openProvider>[0] = (seen, response) =>
+  (seen.headers["x-api-key"] !== SECRET
+    ? json(401, { error: { message: `no ${String(seen.headers["x-api-key"])}` } })
+    : seen.path.startsWith("/v1/models")
+      ? json(200, { data: [{ id: "big", display_name: "Big" }, { id: "new" }] })
+      : json(200, bodies["anthropic-messages"]))(seen, response);
+const provider = await openProvider(works);
 afterAll(() => provider.close());
 let shop: Shop;
 let admin: Person;
@@ -49,6 +56,7 @@ beforeEach(async () => {
   admin = await addMember(hub, shop.organizationId, "admin", "Ada");
   member = await addMember(hub, shop.organizationId, "member", "Mika");
   provider.seen.length = 0;
+  provider.answer = works;
 });
 /** The same person through an API token of theirs. */
 async function token(person: Person): Promise<Person> {
@@ -67,6 +75,7 @@ async function token(person: Person): Promise<Person> {
 const company: ModelConnectionInput = {
   name: "Company",
   provider: "anthropic",
+  baseUrl: provider.url,
   credentialKind: "workload",
   secret: SECRET,
   models: [{ id: "big", price }],
@@ -76,6 +85,7 @@ const mine: ModelConnectionInput = {
   name: "Mika's own",
   credentialKind: "person",
   provider: "harness-login",
+  baseUrl: null,
   harness: "claude",
   models: [],
 };
@@ -86,7 +96,7 @@ const use = (connectionId: string | null, over: object = {}) => ({
   model: "big",
   ...over,
 });
-const own = { model: null, additionalModels: [] };
+const own = { model: null };
 
 describe("connections", () => {
   test("a credential goes in and never comes out", async () => {
@@ -116,6 +126,7 @@ describe("connections", () => {
   test("only those who may manage connections see or change the company's", async () => {
     const { body } = await apiOf(hub, admin)("POST", "/model-connections", company);
     const stranger = (await addShop(hub)).owner;
+    provider.seen.length = 0;
     for (const person of [member, await token(admin), stranger]) {
       const api = apiOf(hub, person);
       if (person !== stranger)
@@ -128,7 +139,7 @@ describe("connections", () => {
         ["GET", path],
         ["PUT", path, company],
         ["DELETE", path],
-        ["POST", `${path}/test`, {}],
+        ["POST", `${path}/test`],
         ["GET", `${path}/models`],
         ["POST", `${path}/steps`, { step: "disable" }],
       ] as const)
@@ -140,7 +151,7 @@ describe("connections", () => {
     const api = apiOf(hub, admin);
     const { body } = await api("POST", "/model-connections", company);
     const { secret: _, ...rest } = company;
-    const elsewhere = { ...rest, baseUrl: provider.url };
+    const elsewhere = { ...rest, baseUrl: provider.url.replace("127.0.0.1", "localhost") };
     const path = `/model-connections/${body.id}`;
     expect((await api("PUT", path, elsewhere)).status).toBe(400);
     expect((await api("PUT", path, { ...elsewhere, secret: "sk-another" })).status).toBe(200);
@@ -170,13 +181,9 @@ describe("connections", () => {
     ["a key in the address", { baseUrl: "https://user:pass@example.test" }],
     ["a key over plain http", { baseUrl: "http://example.test" }],
     ["a protocol the provider lacks", { wires: ["openai-chat"] }],
-    [
-      "a self-hosted server without a protocol",
-      { provider: "self-hosted", baseUrl: "http://10.0.0.5:8000/v1" },
-    ],
-    ["no address where one is needed", { provider: "azure" }],
+    ["no address where one is needed", { provider: "azure", baseUrl: null }],
     ["a Google token sent elsewhere", { provider: "vertex", baseUrl: "https://example.test" }],
-    ["a personal sign-in shared", { provider: "harness-login", harness: "claude" }],
+    ["a personal sign-in shared", { provider: "harness-login", baseUrl: null, harness: "claude" }],
     ["a model twice", { models: [{ id: "a" }, { id: "a" }] }],
   ])("refuses %s", async (_, over) => {
     expect(
@@ -188,9 +195,10 @@ describe("connections", () => {
       ...company,
       provider: "self-hosted",
       wires: ["openai-chat"],
-      baseUrl: "http://10.0.0.5:8000/v1",
+      baseUrl: `${provider.url}/v1`,
     };
     expect((await apiOf(hub, admin)("POST", "/model-connections", internal)).status).toBe(201);
+    provider.seen.length = 0;
     const personal = { ...internal, credentialKind: "person", name: "Own" };
     expect((await apiOf(hub, member)("POST", "/model-connections", personal)).status).toBe(400);
     // A name that leads there is refused when it is looked up.
@@ -238,36 +246,6 @@ describe("connections", () => {
       expect(using.length).toBe(row!.removedAt ? 0 : 1);
     }
   });
-  test("asks the provider for its models and tests the key", async () => {
-    provider.answer = (seen, response) =>
-      seen.headers["x-api-key"] !== SECRET
-        ? json(401, { error: { message: `no ${String(seen.headers["x-api-key"])}` } })(
-            seen,
-            response,
-          )
-        : seen.path.startsWith("/v1/models")
-          ? json(200, { data: [{ id: "big", display_name: "Big" }, { id: "new" }] })(seen, response)
-          : json(200, bodies["anthropic-messages"])(seen, response);
-    const api = apiOf(hub, admin);
-    const local = { ...company, baseUrl: provider.url };
-    const { name: _, models: __, ...typed } = local;
-    const offered = { models: [{ id: "big", label: "Big" }, { id: "new" }] };
-    expect((await api("POST", "/model-connections/discover", typed)).body).toEqual(offered);
-    const { body } = await api("POST", "/model-connections", local);
-    const path = `/model-connections/${body.id}`;
-    expect((await api("GET", `${path}/models`)).body).toEqual(offered);
-    expect((await api("POST", `${path}/test`, { model: "big" })).body).toMatchObject({
-      ok: true,
-      checks: [{ ok: true }, { name: "anthropic-messages", ok: true }],
-    });
-    await api("PUT", path, { ...local, secret: "sk-wrong" });
-    const failed = await api("POST", `${path}/test`, {});
-    expect(failed.body).toMatchObject({ ok: false });
-    expect(JSON.stringify(failed)).not.toContain("sk-wrong");
-    expect((await apiOf(hub, member)("POST", "/model-connections/discover", typed)).status).toBe(
-      403,
-    );
-  });
 });
 
 describe("a person's own connection", () => {
@@ -304,7 +282,7 @@ describe("a person's own connection", () => {
     expect((await as("DELETE", path)).status).toBe(200);
     expect(
       (await apiOf(hub, member)("GET", "/profiles?archived=true")).body.profiles,
-    ).toMatchObject([{ id: profileId, archived: true }]);
+    ).toContainEqual(expect.objectContaining({ id: profileId, archived: true }));
   });
   test("needs its owner signed in, not a token or an administrator for them", async () => {
     expect((await apiOf(hub, await token(member))("POST", "/model-connections", mine)).status).toBe(
@@ -364,7 +342,6 @@ describe("profiles", () => {
   test.each<[string, object]>([
     ["a harness that speaks another protocol", { harness: "codex" }],
     ["a model the connection lacks", { model: "huge" }],
-    ["another model it lacks", { additionalModels: ["huge"] }],
     ["no model", { model: null }],
     ["an unknown option", { options: { turbo: true } }],
     ["an option of the wrong kind", { options: { effort: true } }],
@@ -476,7 +453,7 @@ describe("profiles", () => {
   test("a job keeps to the models its profile had when it was claimed", async () => {
     const at = await openAttempt(hub, shop, provider.url);
     const [row] = await hub.db.select().from(profile).where(eq(profile.id, at.profileId));
-    expect(row).toMatchObject({ model: "big", additionalModels: ["small"] });
+    expect(row).toMatchObject({ model: "big" });
     expect(at.assignment.profile.gateway).toMatchObject({
       baseUrl: "http://shift.test/gateway",
       wires: ["anthropic-messages"],

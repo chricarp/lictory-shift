@@ -8,7 +8,7 @@ const profile = (over: Partial<Assignment["profile"]>): Assignment["profile"] =>
   harness: "claude",
   model: "some-model",
   options: {},
-  runtimeMode: "approval-required",
+  runtimeMode: "auto-accept-edits",
   command: null,
   gateway: null,
   environment: {},
@@ -27,7 +27,7 @@ test("only the profile's harness is on, with the profile's permissions", () => {
     expect(Object.keys(instances).filter((id) => instances[id]!.enabled)).toEqual([
       selection.instanceId,
     ]);
-    expect(settings.defaultRuntimeMode).toBe("approval-required");
+    expect(settings.defaultRuntimeMode).toBe("auto-accept-edits");
   }
 });
 

@@ -3,6 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { generateKeyPairSync } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
 import { attempt, gatewayKey, job, modelCall, modelConnection } from "../db/schema.ts";
+import { checkConnection } from "../domain/checks.ts";
 import { cancelJob } from "../domain/jobs.ts";
 import { finished, recoverLost } from "../domain/leases.ts";
 import { setConnectionEnabled, updateConnection } from "../domain/models.ts";
@@ -247,9 +248,8 @@ describe("a key", () => {
     });
     expect(((await listed.json()) as { data: { id: string }[] }).data.map((m) => m.id)).toEqual([
       "big",
-      "small",
     ]);
-    expect((await call(at.key, "openai-chat", { model: "small", stream: false })).status).toBe(200);
+    expect((await call(at.key, "openai-chat", { model: "big", stream: false })).status).toBe(200);
     provider.seen.length = 0;
     const refused: (object | string)[] = [
       { model: "other" },
@@ -378,9 +378,8 @@ describe("requests", () => {
     provider.answer = json(200, bodies["anthropic-messages"]);
     const at = await openAt("anthropic-messages", { profile: { model: "other" } });
     await call(at.key, "anthropic-messages", { model: "other", stream: false });
-    await call(at.key, "anthropic-messages", { model: "small", stream: false });
-    const costs = (await recorded(at.jobId, 2)).map((r) => [r.model, r.costMicroUsd]);
-    expect(Object.fromEntries(costs)).toEqual({ other: null, small: 1500 });
+    const [cost] = await recorded(at.jobId, 1);
+    expect(cost).toMatchObject({ model: "other", costMicroUsd: null });
     expect((await jobRow(at.jobId)).costMicroUsd).toBeNull();
   });
   test("a stopping hub writes down the calls it cuts off", async () => {
@@ -425,9 +424,13 @@ describe("providers", () => {
       const asked = provider.seen.filter((s) => s.path !== "/token");
       expect(asked.map((s) => s.headers.authorization)).toEqual(Array(2).fill("Bearer ya29.token"));
       provider.answer = json(403, { error: { message: "refused ya29.token" } });
-      const { testConnection } = await import("../domain/models.ts");
-      const check = await testConnection(hub, shop.owner, at.connectionId, { model: "big" });
-      expect(JSON.stringify(check)).not.toContain("ya29.token");
+      await checkConnection(hub, shop.owner, at.connectionId);
+      const [row] = await hub.db
+        .select()
+        .from(modelConnection)
+        .where(eq(modelConnection.id, at.connectionId));
+      expect(row!.problem).toContain("refused");
+      expect(row!.problem).not.toContain("ya29.token");
     } finally {
       google.tokenUrl = before;
     }
@@ -461,7 +464,7 @@ describe("providers", () => {
         wires: [],
         models: [],
       },
-      profile: { model: null, additionalModels: [] },
+      profile: { model: null },
     });
     const { assignment } = await runJob(hub, shop, profileId);
     expect(assignment!.profile).toMatchObject({

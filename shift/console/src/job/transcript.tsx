@@ -309,6 +309,7 @@ function StepRow({
   const line = (
     <>
       <Icon className="size-3.5 shrink-0" aria-hidden />
+      {step.from && <span className="shrink-0 text-xs font-medium">{visibleText(step.from)}</span>}
       <span
         className={cn(
           "min-w-0 truncate",
@@ -432,6 +433,13 @@ const At = ({ at }: { at: string }) => (
     {clock(at)}
   </time>
 );
+const From = ({ name }: { name: string | undefined }) =>
+  name ? (
+    <p className="mb-1 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+      <Bot className="size-3.5" aria-hidden />
+      {visibleText(name)}
+    </p>
+  ) : null;
 const markerTone = {
   neutral: "",
   danger: "text-destructive",
@@ -487,7 +495,12 @@ function EntryView({
         </p>
       );
     case "agent":
-      return <Markdown text={entry.text} className="py-2.5" />;
+      return (
+        <div className="py-2.5">
+          <From name={entry.from} />
+          <Markdown text={entry.text} />
+        </div>
+      );
     case "plan":
       return (
         <section aria-label="Plan" className="my-2.5 rounded-xl px-4 py-3 shadow-edge">
@@ -537,6 +550,7 @@ function EntryView({
               <Clock className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
             )}
             <div className="min-w-0 flex-1">
+              <From name={entry.from} />
               <p className="font-medium break-words">{visibleText(entry.title)}</p>
               {request ? (
                 <RequestAnswer request={request} className="mt-2.5" />

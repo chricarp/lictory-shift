@@ -87,7 +87,6 @@ export async function addModel(
     harness: wireHarness[wire],
     connectionId,
     model: "big",
-    additionalModels: ["small"],
     ...profile,
   });
   return { connectionId, profileId };

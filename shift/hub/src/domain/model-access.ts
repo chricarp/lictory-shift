@@ -15,15 +15,10 @@ export const GATEWAY_KEY = "shiftmodel";
 /** The protocols this harness and this connection have in common. */
 export const sharedWires = (profile: Pick<Profile, "harness">, wires: readonly ModelWire[]) =>
   wires.filter((w) => (harnesses[profile.harness].wires as readonly ModelWire[]).includes(w));
-export const modelsOf = (profile: Pick<Profile, "model" | "additionalModels">) =>
-  profile.model === null ? [] : [...new Set([profile.model, ...profile.additionalModels])];
 
 /** Why nothing can run with this profile, whoever asks, or null. */
 export function profileProblem(
-  profile: Pick<
-    Profile,
-    "name" | "harness" | "model" | "additionalModels" | "command" | "archivedAt"
-  >,
+  profile: Pick<Profile, "name" | "harness" | "model" | "command" | "archivedAt">,
   connection: Connection | null,
 ): string | null {
   const { label, signIn } = harnesses[profile.harness];
@@ -43,10 +38,9 @@ export function profileProblem(
   if (!sharedWires(profile, connection.wires).length)
     return `${label} cannot talk to ${connection.name}: they share no protocol. Choose another connection.`;
   if (profile.model === null) return `Choose a model of ${connection.name} for ${profile.name}.`;
-  const missing = modelsOf(profile).find((id) => !connection.models.some((m) => m.id === id));
-  return missing
-    ? `${connection.name} has no model ${missing}. Add it there or choose another.`
-    : null;
+  return connection.models.some((m) => m.id === profile.model)
+    ? null
+    : `${connection.name} has no model ${profile.model}. Add it there or choose another.`;
 }
 
 export const oneOwner = (connection: Connection) =>
@@ -133,7 +127,7 @@ export async function grantModelAccess(
     organizationId: w.organizationId,
     attemptId: input.attemptId,
     connectionId: connection.id,
-    models: modelsOf(profile),
+    models: profile.model === null ? [] : [profile.model],
   });
   return {
     gateway: {

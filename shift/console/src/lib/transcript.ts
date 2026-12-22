@@ -5,7 +5,8 @@ import { deedOf } from "./deeds.ts";
 // Turns a job's log into what a person reads. The log is append-only: an item (a command, a message)
 // is written again when it changes, and here only its last version counts, at its first place.
 
-type Base = { key: string; at: string };
+/** `from`: the helper it comes from, when it is not the job's own agent. */
+type Base = { key: string; at: string; from?: string };
 export type Step = Base & {
   kind: "command" | "tool" | "thinking" | "files" | "subagent" | "checkpoint";
   title: string;
@@ -103,10 +104,23 @@ function evidence(
   return passed ? marker(`Checks passed: ${passed}`, "success") : null;
 }
 
+const without = (missing: unknown) =>
+  Array.isArray(missing)
+    ? missing
+        .map((m: { name?: unknown; why?: unknown }) => `. Without ${text(m.name)}: ${text(m.why)}`)
+        .join("")
+        .replace(/\.$/, "")
+    : "";
+
 function read(event: JobEventView, task: string): Entry | null {
   const { data, at, generation, seq, type } = event;
   const item = text(data.itemId);
-  const base = { key: item ? `${generation}:${type}:${item}` : `#${seq}`, at };
+  const from = text((data.agent as { name?: unknown } | undefined)?.name);
+  const base = {
+    key: item ? `${generation}:${type}:${item}` : `#${seq}`,
+    at,
+    ...(from && { from }),
+  };
   const marker = (words: string, tone: Marker["tone"] = "neutral"): Marker | null =>
     words ? { ...base, kind: "marker", tone, text: words } : null;
   switch (type) {
@@ -173,7 +187,7 @@ function read(event: JobEventView, task: string): Entry | null {
       return {
         ...base,
         kind: "subagent",
-        title: text(data.title) || "Subagent",
+        title: [text(data.name), text(data.title)].filter(Boolean).join(": ") || "Subagent",
         status: /fail|error/i.test(text(data.status))
           ? "failed"
           : /complete|done|finish|idle|success/i.test(text(data.status))
@@ -214,7 +228,7 @@ function read(event: JobEventView, task: string): Entry | null {
     case "assigned": {
       const reason = text(data.reason) as AttemptReason;
       return marker(
-        `${attemptText[reason] ?? "Started"} on ${text(data.node) || "a node"}${generation > 1 ? ` · attempt ${generation}` : ""}`,
+        `${attemptText[reason] ?? "Started"} on ${text(data.node) || "a node"}${generation > 1 ? ` · attempt ${generation}` : ""}${without(data.missingHelpers)}`,
       );
     }
     case "lost":
@@ -263,7 +277,6 @@ export function createReader(task: string) {
   return (events: readonly JobEventView[]): Entry[] => {
     const entries: Entry[] = [];
     const place = new Map<string, number>();
-    const unanswered = new Map<string, number[]>();
     for (const event of events) {
       const over = ends(event);
       if (over)
@@ -271,10 +284,11 @@ export function createReader(task: string) {
           if (isStep(entry) && entry.status === "running") entries[i] = { ...entry, status: over };
         });
       if (event.type === "request_answered") {
-        const index = unanswered.get(text(event.data.title))?.shift();
-        const asked = index === undefined ? undefined : entries[index];
+        const key = requestKey(Number(event.data.generation), text(event.data.externalId));
+        const index = entries.findLastIndex((e) => e.kind === "request" && e.requestKey === key);
+        const asked = entries[index];
         if (asked?.kind === "request")
-          entries[index!] = {
+          entries[index] = {
             ...asked,
             answer: {
               by: who(event.data),
@@ -296,8 +310,6 @@ export function createReader(task: string) {
         continue;
       }
       place.set(entry.key, entries.length);
-      if (entry.kind === "request")
-        unanswered.set(entry.title, [...(unanswered.get(entry.title) ?? []), entries.length]);
       entries.push(entry);
     }
     return entries;

@@ -1,6 +1,6 @@
 import {
   harnesses,
-  harnessIds,
+  offeredHarnesses,
   harnessOptions,
   runtimeModes,
   type Harness,
@@ -150,15 +150,13 @@ export default function Profiles() {
   );
 }
 
-const agents = harnessIds.map((value) => ({ value, label: harnesses[value].label }));
+const agents = offeredHarnesses.map((value) => ({ value, label: harnesses[value].label }));
 const modes = runtimeModes.map((value) => ({
   value,
   label: runtimeModeLabel[value],
   note: {
-    "approval-required": "Every edit and command waits for a person",
-    "auto-accept-edits": "Commands wait for a person",
-    auto: "Only what it finds risky waits",
-    "full-access": "The sandbox is the only limit",
+    "full-access": "Its sandbox is the limit",
+    "auto-accept-edits": "Each command waits for a person",
   }[value],
 }));
 /** Whether this agent can work through this connection. The API decides again. */
@@ -198,19 +196,23 @@ function EditProfile({
   const connection = choices.find((c) => c.id === connectionId) ?? null;
   const models = connection?.settings?.models ?? [];
   const [model, setModel] = useState(profile ? profile.model : (models[0]?.id ?? null));
-  const [additional, setAdditional] = useState<readonly string[]>(profile?.additionalModels ?? []);
+  const { data: profiles } = useQuery(queries.profiles(false));
+  const [helpers, setHelpers] = useState<readonly string[]>(profile?.helpers ?? []);
   const [options, setOptions] = useState<Record<string, string | boolean>>(profile?.options ?? {});
   const [free, setFree] = useState(optionsText(profile?.options ?? {}));
-  const [mode, setMode] = useState<RuntimeMode>(profile?.runtimeMode ?? "auto-accept-edits");
+  const [mode, setMode] = useState<RuntimeMode>(profile?.runtimeMode ?? "full-access");
   const [command, setCommand] = useState(profile?.command?.join("\n") ?? "");
   const [poolId, setPoolId] = useState(profile?.poolId ?? null);
   const [minutes, setMinutes] = useState(String(profile?.maxMinutes ?? 120));
   const known = harnessOptions[harness];
+  // One person's own profile helps only their own.
+  const candidates = (profiles ?? []).filter(
+    (p) => p.id !== profile?.id && (!p.owner || p.owner.id === connection?.owner?.id),
+  );
   const connect = (next: Connection | null) => {
     setConnectionId(next?.id ?? null);
     const offered = next?.settings?.models ?? [];
     if (!offered.some((m) => m.id === model)) setModel(offered[0]?.id ?? null);
-    setAdditional(additional.filter((a) => offered.some((m) => m.id === a)));
   };
   const chooseAgent = (next: Harness) => {
     if (name === harnesses[harness].label) setName(harnesses[next].label);
@@ -232,7 +234,7 @@ function EditProfile({
           harness,
           connectionId: connection?.id ?? null,
           model: model?.trim() || null,
-          additionalModels: additional.filter((m) => m !== model),
+          helpers: helpers.filter((h) => candidates.some((c) => c.id === h)),
           options: known ? options : optionsOf(free),
           runtimeMode: mode,
           command: harness === "acp" ? lines(command) : null,
@@ -261,7 +263,18 @@ function EditProfile({
       </Field>
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Agent">
-          {({ id }) => <Select id={id} value={harness} onChange={chooseAgent} options={agents} />}
+          {({ id }) => (
+            <Select
+              id={id}
+              value={harness}
+              onChange={chooseAgent}
+              options={
+                agents.some((a) => a.value === harness)
+                  ? agents
+                  : [...agents, { value: harness, label: harnesses[harness].label }]
+              }
+            />
+          )}
         </Field>
         <Field label="Models from">
           {({ id }) => (
@@ -325,14 +338,6 @@ function EditProfile({
           )
         }
       </Field>
-      {models.length > 1 && (
-        <Checks
-          legend="May also use"
-          options={models.filter((m) => m.id !== model).map((m) => ({ id: m.id, label: m.id }))}
-          chosen={additional}
-          onChange={(id, on) => setAdditional(flip(additional, id, on))}
-        />
-      )}
       {known ? (
         <div className="grid gap-4 sm:grid-cols-2">
           {known.map((option) => (
@@ -361,9 +366,17 @@ function EditProfile({
           )}
         </Field>
       )}
-      <Field label="Approvals">
+      <Field label="Works">
         {({ id }) => <Select id={id} value={mode} onChange={setMode} options={modes} />}
       </Field>
+      {candidates.length > 0 && (
+        <Checks
+          legend="Helpers it may hand work to"
+          options={candidates.map((p) => ({ id: p.id, label: p.name }))}
+          chosen={helpers}
+          onChange={(id, on) => setHelpers(flip(helpers, id, on))}
+        />
+      )}
       <div className="grid gap-4 sm:grid-cols-2">
         {fleet && (fleet.pools.length > 1 || poolId) && (
           <Field label="Runs in">

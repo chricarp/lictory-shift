@@ -39,11 +39,17 @@ test("what did not change is the same object, so its row does not render again",
   expect(after[0]).toBe(before[0]);
   expect(after[1]).not.toBe(before[1]);
 });
-test("answers go to the requests they answer, the oldest of one title first", () => {
+test("answers go to the requests they answer, whatever their titles", () => {
   const ask = (requestId: string) => event("request", { requestId, title: "Run a command" });
-  const reply = (decision: string) =>
-    event("request_answered", { title: "Run a command", decision, by: { name: "Priya" } });
-  const entries = createReader("")([ask("1"), ask("2"), reply("approve"), reply("deny"), ask("3")]);
+  const reply = (externalId: string, decision: string) =>
+    event("request_answered", { externalId, generation: 1, decision, by: { name: "Priya" } });
+  const entries = createReader("")([
+    ask("1"),
+    ask("2"),
+    reply("2", "deny"),
+    reply("1", "approve"),
+    ask("3"),
+  ]);
   expect(entries.map((e) => e.kind === "request" && [e.requestKey, e.answer?.decision])).toEqual([
     [requestKey(1, "1"), "approve"],
     [requestKey(1, "2"), "deny"],

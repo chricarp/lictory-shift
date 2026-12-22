@@ -5,6 +5,7 @@ import {
   type NodeEvent,
   type NodeEventType,
   type Usage,
+  wholeRequest,
 } from "@lictory/shift-contracts/events";
 import { isHubError, type AttemptHub } from "./hub.ts";
 import type { Redactor } from "./redact.ts";
@@ -50,7 +51,9 @@ export class Outbox {
     if (this.#failed) return;
     if (this.#waiting > MAX_WAITING)
       return this.#fail(new Error("The agent says more than the hub takes."));
-    let clean = boundEvent(this.#redact.deep(data));
+    const redacted = this.#redact.deep(data);
+    // The engine refused what is too large before it came here.
+    let clean = type === "request" ? (wholeRequest(redacted) ?? {}) : boundEvent(redacted);
     let kind = type;
     // One event the hub refuses would block every later one, so nothing it refuses is queued.
     if (!nodeEventData[type].safeParse(clean).success) {
