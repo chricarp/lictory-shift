@@ -185,8 +185,18 @@ export type ProtocolErrorKind = (typeof protocolErrors)[number];
  * Frames on `/node/v1/tunnel`. Each stream is one HTTP request or WebSocket to one attempt's engine.
  * A frame is: 1 byte type, 4 bytes big-endian stream id, payload.
  */
-export const tunnelFrames = { open: 1, head: 2, data: 3, text: 4, end: 5, reset: 6 } as const;
+export const tunnelFrames = {
+  open: 1,
+  head: 2,
+  data: 3,
+  text: 4,
+  end: 5,
+  reset: 6,
+  ack: 7,
+  ready: 8,
+} as const;
 export const tunnelOpen = z.object({
+  browser: z.string().length(64),
   attemptId: z.string(),
   method: z.string(),
   path: z.string(),

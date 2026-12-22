@@ -1,0 +1,29 @@
+import { readConfig } from "./config.ts";
+import { info, reason, secrets, warn } from "./log.ts";
+import { Supervisor } from "./supervisor.ts";
+
+try {
+  const config = readConfig();
+  secrets.add(config.SHIFT_NODE_TOKEN);
+  // Nothing that starts from here on inherits it.
+  delete process.env.SHIFT_NODE_TOKEN;
+  const supervisor = await Supervisor.open(config);
+  let asked = 0;
+  for (const signal of ["SIGTERM", "SIGINT"] as const)
+    process.on(signal, () => {
+      // A second one means now. The next start ends what is left.
+      if (asked++) process.exit(1);
+      supervisor.drain();
+    });
+  info("Ready", {
+    url: config.SHIFT_URL,
+    slots: config.SHIFT_NODE_SLOTS,
+    isolation: config.SHIFT_NODE_ISOLATION,
+  });
+  await supervisor.run();
+  info("Stopped");
+  process.exit(0);
+} catch (error) {
+  warn("The node stopped", { error: reason(error) });
+  process.exit(1);
+}

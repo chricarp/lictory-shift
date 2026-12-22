@@ -669,6 +669,7 @@ export const readInputs = (
           eq(jobInput.organizationId, row.organizationId),
           eq(jobInput.jobId, row.id),
           gt(jobInput.seq, after),
+          sql`${jobInput.data}->>'workspaceAttempt' is distinct from ${attemptId}`,
           // Only messages can carry over. Never replay a previous attempt's answers or controls.
           or(
             gt(jobInput.seq, held.inputCursor),

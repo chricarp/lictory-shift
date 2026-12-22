@@ -1,0 +1,149 @@
+import { nodeEventData, type NodeEventType } from "@lictory/shift-contracts/events";
+import { expect, test } from "vitest";
+import type { Run, StreamItem, TurnItem } from "./protocol.ts";
+import { Transcript } from "./transcript.ts";
+
+type Fields = Partial<TurnItem> & Record<string, unknown>;
+const item = (type: TurnItem["type"], fields: Fields): TurnItem =>
+  ({
+    id: `item-${type}`,
+    runId: "r",
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    type,
+    ...fields,
+  }) as TurnItem;
+const event = (type: string, payload: unknown): StreamItem => ({
+  kind: "event",
+  sequence: 1,
+  event: { type, payload },
+});
+const update = (payload: TurnItem) => event("turn-item.updated", payload);
+const snapshot = (turnItems: TurnItem[], runs: Run[] = []): StreamItem => ({
+  kind: "snapshot",
+  snapshotSequence: 1,
+  projection: { runs, turnItems, runtimeRequests: [], providerTurns: [], providerThreads: [] },
+});
+
+function open(
+  whole: (id: string) => Promise<TurnItem> = async () => Promise.reject(new Error("away")),
+) {
+  const log: { type: NodeEventType; data: Record<string, unknown> }[] = [];
+  const transcript = new Transcript({
+    workspace: "/shift/workspace",
+    partial: (text) => text,
+    item: whole,
+    changed: () => {},
+    emit(type, data) {
+      // What the hub would refuse is a bug here.
+      nodeEventData[type].parse(data);
+      log.push({ type, data });
+    },
+  });
+  return { transcript, log };
+}
+
+test("a new connection repeats nothing, and brings what was missed", () => {
+  const { transcript, log } = open();
+  const first = item("assistant_message", { id: "a", text: "One", streaming: false });
+  transcript.read(update(first));
+  const second = item("assistant_message", { id: "b", ordinal: 2, text: "Two", streaming: false });
+  transcript.read(snapshot([first, second]));
+  transcript.read(update(second));
+  expect(log.map((e) => e.data.text)).toEqual(["One", "Two"]);
+  // A late update of an earlier message is not the summary.
+  transcript.read(update({ ...first, text: "One, again" } as TurnItem));
+  expect(transcript.summary).toBe("Two");
+});
+
+test("long text is kept whole, in parts", () => {
+  const { transcript, log } = open();
+  const text = Array.from({ length: 9000 }, (_, i) => `word${i}`).join(" ");
+  transcript.read(update(item("assistant_message", { text, streaming: false })));
+  expect(log.length).toBeGreaterThan(1);
+  expect(log.map((e) => e.data.text).join("")).toBe(text);
+  expect(new Set(log.map((e) => e.data.itemId)).size).toBe(log.length);
+});
+
+test("output the stream left out is fetched, and its absence loses only the output", async () => {
+  const step = item("command_execution", { input: "make", outputOmitted: true, exitCode: 0 });
+  const found = open(async () => ({ ...step, output: "built", outputOmitted: false }) as TurnItem);
+  found.transcript.read(update(step));
+  await found.transcript.written();
+  expect(found.log).toMatchObject([
+    { type: "command", data: { command: "make", output: "built", exitCode: 0 } },
+  ]);
+  const missing = open();
+  missing.transcript.read(update(step));
+  await missing.transcript.written();
+  expect(missing.log).toMatchObject([
+    { type: "command", data: { command: "make", status: "completed" } },
+  ]);
+});
+
+test("a request is asked once and is over when the engine settles it", () => {
+  const { transcript, log } = open();
+  const ask = item("approval_request", {
+    status: "waiting",
+    requestId: "req-1",
+    requestKind: "command",
+    prompt: "rm -rf build",
+    options: [
+      { decision: "accept", label: "Allow" },
+      { decision: "decline", label: "Deny" },
+    ],
+  });
+  transcript.read(snapshot([ask]));
+  transcript.read(snapshot([ask]));
+  expect(log).toHaveLength(1);
+  const id = String(log[0]!.data.requestId);
+  expect(transcript.request(id)).toMatchObject({ engineId: "req-1" });
+  transcript.read(
+    event("runtime-request.updated", { id: "req-1", kind: "command", status: "cancelled" }),
+  );
+  expect(transcript.request(id)).toBeNull();
+});
+
+test("questions asked together are answered one by one", () => {
+  const { transcript, log } = open();
+  const question = (id: string) => ({
+    id,
+    header: id,
+    question: `${id}?`,
+    options: [{ label: "Yes", description: "Do it" }],
+  });
+  transcript.read(
+    update(
+      item("user_input_request", {
+        status: "waiting",
+        requestId: "req-2",
+        questions: [question("a"), question("b")],
+      }),
+    ),
+  );
+  expect(log.map((e) => e.data.title)).toEqual(["a?", "b?"]);
+  const [first, second] = log.map((e) => transcript.request(String(e.data.requestId)));
+  expect(first).toMatchObject({ kind: "question", question: { id: "a" }, engineId: "req-2" });
+  expect(second).toMatchObject({ kind: "question", question: { id: "b" }, engineId: "req-2" });
+});
+
+test("tokens of all turns add up, and an unknown count is not zero", () => {
+  const { transcript } = open();
+  transcript.read(
+    event("provider-turn.updated", { id: "t0", turnTokenUsage: { usageStatus: "unavailable" } }),
+  );
+  expect(transcript.usage).toBeNull();
+  for (const [id, inputTokens] of [
+    ["t1", 5],
+    ["t1", 10],
+    ["t2", 100],
+  ] as const)
+    transcript.read(
+      event("provider-turn.updated", {
+        id,
+        turnTokenUsage: { usageStatus: "complete", inputTokens, outputTokens: 1 },
+      }),
+    );
+  expect(transcript.usage).toEqual({ inputTokens: 110, outputTokens: 2, cachedInputTokens: 0 });
+});

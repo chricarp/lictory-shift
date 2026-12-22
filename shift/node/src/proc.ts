@@ -1,0 +1,142 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { createServer } from "node:net";
+import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
+import { pipeline } from "node:stream/promises";
+
+export type RunOptions = {
+  cwd?: string | undefined;
+  /** The whole environment of the command. Nothing is inherited. */
+  env?: Record<string, string>;
+  stdin?: string | Buffer | Readable | undefined;
+  timeoutMs?: number | undefined;
+  signal?: AbortSignal | undefined;
+  /** Sees output as it comes, both streams together. */
+  onOutput?: ((text: string) => void) | undefined;
+  /** Most of what is kept of each stream. The end is kept. */
+  keepBytes?: number;
+};
+export type RunResult = { code: number; stdout: string; stderr: string };
+
+export class RunError extends Error {
+  readonly result: RunResult;
+  constructor(message: string, result: RunResult) {
+    super(message);
+    this.result = result;
+  }
+}
+
+/** Ends a process and everything in its group. */
+export function killGroup(child: ChildProcess | number, signal: NodeJS.Signals = "SIGKILL"): void {
+  const pid = typeof child === "number" ? child : child.pid;
+  if (!pid) return;
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // Already gone.
+  }
+}
+
+const tail = (limit: number) => {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  return {
+    push(chunk: Buffer) {
+      chunks.push(chunk);
+      size += chunk.length;
+      while (size - chunks[0]!.length >= limit) size -= chunks.shift()!.length;
+    },
+    text: () => Buffer.concat(chunks).toString("utf8"),
+  };
+};
+
+/**
+ * Runs a command in its own process group and never through a shell. A timeout or abort ends the
+ * whole group. Rejects when it cannot start or was stopped; an exit code is the caller's to read.
+ */
+export async function run(argv: string[], options: RunOptions = {}): Promise<RunResult> {
+  const { signal, timeoutMs, keepBytes = 1024 * 1024 } = options;
+  signal?.throwIfAborted();
+  const [file, ...args] = argv;
+  const child = spawn(file!, args, {
+    cwd: options.cwd,
+    env: options.env ?? {},
+    detached: true,
+    stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+  });
+  const stdout = tail(keepBytes);
+  const stderr = tail(Math.min(keepBytes, 256 * 1024));
+  const watch = (stream: Readable, into: typeof stdout) => {
+    const decoder = new StringDecoder("utf8");
+    stream.on("data", (chunk: Buffer) => {
+      into.push(chunk);
+      options.onOutput?.(decoder.write(chunk));
+    });
+  };
+  watch(child.stdout!, stdout);
+  watch(child.stderr!, stderr);
+
+  let stopped: Error | null = null;
+  const stop = (why: Error) => {
+    stopped ??= why;
+    killGroup(child);
+    // A grandchild outside the group may hold the pipes open.
+    child.stdout!.destroy();
+    child.stderr!.destroy();
+  };
+  const timer =
+    timeoutMs === undefined
+      ? null
+      : setTimeout(
+          () => stop(new Error(`${file} took longer than ${Math.round(timeoutMs / 1000)} s.`)),
+          timeoutMs,
+        );
+  const onAbort = () =>
+    stop(signal!.reason instanceof Error ? signal!.reason : new Error("Stopped."));
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    const exit = new Promise<number>((resolve, reject) => {
+      child.once("error", (error: NodeJS.ErrnoException) =>
+        reject(error.code === "ENOENT" ? new Error(`${file} is not installed.`) : error),
+      );
+      child.once("close", (code) => resolve(code ?? 1));
+    });
+    let feeding: Promise<void> = Promise.resolve();
+    if (options.stdin !== undefined) {
+      if (typeof options.stdin === "string" || Buffer.isBuffer(options.stdin)) {
+        child.stdin!.on("error", () => {});
+        child.stdin!.end(options.stdin);
+      } else
+        feeding = pipeline(options.stdin, child.stdin!).catch((error: NodeJS.ErrnoException) => {
+          // The command stopped reading: its exit code says why.
+          if (error.code !== "EPIPE" && error.code !== "ERR_STREAM_PREMATURE_CLOSE") stop(error);
+        });
+    }
+    const code = await exit;
+    await feeding;
+    if (stopped) throw stopped;
+    return { code, stdout: stdout.text(), stderr: stderr.text() };
+  } finally {
+    if (timer) clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+/** Like `run`, but a non-zero exit is an error that says what the command said. */
+export async function must(argv: string[], options: RunOptions = {}): Promise<string> {
+  const result = await run(argv, options);
+  if (result.code === 0) return result.stdout;
+  const said = (result.stderr.trim() || result.stdout.trim()).slice(-1500);
+  throw new RunError(said || `${argv[0]} ended with ${result.code}.`, result);
+}
+
+/** A port of this machine that was free a moment ago. */
+export const freePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address() as { port: number };
+      server.close(() => resolve(port));
+    });
+  });

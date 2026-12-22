@@ -1,4 +1,4 @@
-import { LEASE_SECONDS, liveAttemptStates } from "@lictory/shift-contracts";
+import { liveAttemptStates } from "@lictory/shift-contracts";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { member } from "../db/auth-schema.ts";
 import { attempt, budget, gatewayKey, job, modelConnection, usageRecord } from "../db/schema.ts";
@@ -178,7 +178,7 @@ class Calls {
     } catch (error) {
       logError(error, { task: "gateway" });
       // Without the database nobody knows whether a lease holds. After its length it no longer counts.
-      if (Date.now() - this.#checked > LEASE_SECONDS * 1000)
+      if (Date.now() - this.#checked > this.#hub.config.SHIFT_LEASE_SECONDS * 1000)
         for (const call of this.#open) call.end.abort(new AttemptEnded());
     } finally {
       this.#checking = false;

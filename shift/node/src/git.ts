@@ -1,0 +1,368 @@
+import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
+import { join } from "node:path";
+import type { Readable } from "node:stream";
+import { plainEnvironment } from "./environment.ts";
+import { killGroup, must, run, type RunOptions, type RunResult } from "./proc.ts";
+
+export type GitCredential = { username: string; password: string } | null;
+/** The repository on its host, as one attempt reaches it. */
+export type Host = { url: string; credential: GitCredential };
+/** Marks a checkpoint commit that only holds uncommitted work. */
+export const UNCOMMITTED = "Shift-Checkpoint: uncommitted";
+const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+export const authorization = (c: NonNullable<GitCredential>) =>
+  `Basic ${Buffer.from(`${c.username}:${c.password}`).toString("base64")}`;
+
+export type Remote = { defaultBranch: string | null; refs: Map<string, string> };
+export type Commit = { parents: string[]; tree: string; uncommitted: boolean };
+
+/**
+ * A bare copy of one repository that only the supervisor touches. What agents write reaches it as
+ * objects through git's transport, never as configuration, hooks or files.
+ */
+export class Mirror {
+  readonly dir: string;
+  users = 0;
+  #ready: Promise<void> | null = null;
+
+  constructor(dir: string) {
+    this.dir = dir;
+  }
+
+  /** Git reads no settings but these. The credential is in the environment of this one process. */
+  #options(host: Host | null, protocols: string, extra: RunOptions): RunOptions {
+    if (host && !/^(https?|file):\/\/[^\s]+$/.test(host.url))
+      throw new Error("The repository address must start with https:// or file://.");
+    const settings: [string, string][] = [
+      ["core.hooksPath", "/dev/null"],
+      ["core.fsmonitor", "false"],
+      ["credential.helper", ""],
+      ["gc.auto", "0"],
+      ["maintenance.auto", "false"],
+      ["protocol.version", "2"],
+      ["push.followTags", "false"],
+      ["submodule.recurse", "false"],
+      ["safe.directory", "*"],
+      ...(host?.credential
+        ? [
+            [
+              `http.${host.url}.extraHeader`,
+              `Authorization: ${authorization(host.credential)}`,
+            ] as [string, string],
+          ]
+        : []),
+    ];
+    return {
+      cwd: this.dir,
+      timeoutMs: 30 * 60_000,
+      ...extra,
+      env: {
+        ...plainEnvironment(),
+        LC_ALL: "C",
+        HOME: this.dir,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_ATTR_NOSYSTEM: "1",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_ASKPASS: "",
+        SSH_ASKPASS: "",
+        GIT_ALLOW_PROTOCOL: protocols,
+        GIT_CONFIG_COUNT: String(settings.length),
+        ...Object.fromEntries(
+          settings.flatMap(([key, value], i) => [
+            [`GIT_CONFIG_KEY_${i}`, key],
+            [`GIT_CONFIG_VALUE_${i}`, value],
+          ]),
+        ),
+      },
+    };
+  }
+  #git(args: string[], extra: RunOptions = {}): Promise<string> {
+    return must(["git", ...args], this.#options(null, "", extra));
+  }
+  #remote(args: string[], host: Host, signal: AbortSignal): Promise<RunResult> {
+    return run(["git", ...args], this.#options(host, "https:http:file", { signal }));
+  }
+
+  /** What the host has now: the default branch and those of `names` that exist. */
+  async look(host: Host, names: string[], signal: AbortSignal): Promise<Remote> {
+    const result = await run(["git", "ls-remote", "--symref", "--", host.url, "HEAD", ...names], {
+      ...this.#options(host, "https:http:file", { signal, timeoutMs: 120_000 }),
+      cwd: "/",
+    });
+    if (result.code !== 0)
+      throw new Error(`Cannot read the repository: ${result.stderr.trim().slice(-600)}`);
+    const refs = new Map<string, string>();
+    let defaultBranch: string | null = null;
+    for (const line of result.stdout.split("\n")) {
+      const [value, name] = line.split("\t");
+      if (!value || !name) continue;
+      if (name === "HEAD" && value.startsWith("ref: refs/heads/"))
+        defaultBranch = value.slice("ref: refs/heads/".length);
+      // Patterns match the end of a name, so a branch called `x/refs/heads/main` answers too.
+      else if (names.includes(name) && SHA.test(value)) refs.set(name, value);
+    }
+    return { defaultBranch, refs };
+  }
+
+  async #make(sample: string) {
+    if (await stat(join(this.dir, "HEAD")).catch(() => null)) return;
+    const fresh = `${this.dir}.new`;
+    await rm(fresh, { recursive: true, force: true });
+    await mkdir(fresh, { recursive: true, mode: 0o700 });
+    const format = sample.length === 64 ? "sha256" : "sha1";
+    await this.#git(["init", "--quiet", "--bare", `--object-format=${format}`, "."], {
+      cwd: fresh,
+    });
+    await rename(fresh, this.dir);
+  }
+
+  /** Brings refs of the host here, each under a name of ours. */
+  async fetch(
+    host: Host,
+    refs: { from: string; to: string }[],
+    sample: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const args = [
+      "fetch",
+      "--quiet",
+      "--force",
+      "--no-write-fetch-head",
+      "--no-recurse-submodules",
+      "--",
+      host.url,
+      ...refs.map((r) => `+${r.from}:${r.to}`),
+    ];
+    for (let again = false; ; again = true) {
+      this.#ready ??= this.#make(sample);
+      await this.#ready.catch((error) => {
+        this.#ready = null;
+        throw error;
+      });
+      const result = await this.#remote(args, host, signal);
+      if (result.code === 0) break;
+      // The host just answered, so the copy itself may be damaged. It holds nothing unique.
+      if (again || this.users > 1)
+        throw new Error(`Cannot fetch the repository: ${result.stderr.trim().slice(-600)}`);
+      this.#ready = null;
+      await rm(this.dir, { recursive: true, force: true });
+    }
+    await utimes(this.dir, new Date(), new Date());
+  }
+
+  /** Takes one ref out of a sandbox. The other side is hostile: only checked objects come through. */
+  async take(command: string[], from: string, to: string, signal: AbortSignal): Promise<string> {
+    // `ext` splits at spaces and knows `%` escapes.
+    const words = command.map((w) => w.replaceAll("%", "%%").replaceAll(" ", "% "));
+    await must(
+      [
+        "git",
+        "-c",
+        "fetch.fsckObjects=true",
+        "fetch",
+        "--quiet",
+        "--force",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--no-recurse-submodules",
+        "--",
+        `ext::${words.join(" ")}`,
+        `+${from}:${to}`,
+      ],
+      this.#options(null, "ext", { signal, timeoutMs: 10 * 60_000 }),
+    ).catch((error: Error) => {
+      signal.throwIfAborted();
+      throw new Error(`Cannot take the agent's commits: ${error.message.slice(-600)}`);
+    });
+    return this.resolve(to);
+  }
+
+  async resolve(ref: string): Promise<string> {
+    return (await this.#git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).trim();
+  }
+  async commit(sha: string): Promise<Commit> {
+    const [parents = "", tree = "", body = ""] = (
+      await this.#git(["show", "--no-patch", "--format=%P%x00%T%x00%B", sha])
+    ).split("\0");
+    return {
+      parents: parents.split(" ").filter(Boolean),
+      tree,
+      uncommitted: body.split("\n").includes(UNCOMMITTED),
+    };
+  }
+  async contains(descendant: string, ancestor: string): Promise<boolean> {
+    const { code, stderr } = await run(
+      ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+      this.#options(null, "", {}),
+    );
+    if (code > 1) throw new Error(stderr.trim());
+    return code === 0;
+  }
+  /** Null when the two share no history. */
+  async mergeBase(a: string, b: string): Promise<string | null> {
+    const { code, stdout } = await run(["git", "merge-base", a, b], this.#options(null, "", {}));
+    return code === 0 ? stdout.trim() : null;
+  }
+  /** Every path a change touches. A rename counts as both of its paths. */
+  async files(from: string, to: string): Promise<string[]> {
+    const names = await this.#git(
+      [
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--ignore-submodules=none",
+        "-z",
+        from,
+        to,
+        "--",
+      ],
+      { keepBytes: 64 * 1024 * 1024 },
+    );
+    return names.split("\0").filter(Boolean);
+  }
+
+  /** The history behind `refs` as one stream. */
+  bundle(refs: string[], signal: AbortSignal): { stream: Readable; done: Promise<void> } {
+    const options = this.#options(null, "", {});
+    const child = spawn("git", ["bundle", "create", "--quiet", "-", "--tags", ...refs], {
+      cwd: this.dir,
+      env: options.env,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stop = () => killGroup(child);
+    signal.addEventListener("abort", stop, { once: true });
+    let said = "";
+    child.stderr.on("data", (chunk: Buffer) => (said = (said + chunk.toString()).slice(-1000)));
+    const done = new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", (code) => {
+        signal.removeEventListener("abort", stop);
+        if (code === 0) resolve();
+        else reject(new Error(`Cannot pack the repository: ${said.trim()}`));
+      });
+    });
+    done.catch(() => {});
+    return { stream: child.stdout, done };
+  }
+
+  /**
+   * Moves one ref of the host from exactly `expected` (null: it must not exist) to `sha`. A push
+   * whose answer was lost counts as done when the host shows its result.
+   */
+  async push(
+    host: Host,
+    sha: string,
+    ref: string,
+    expected: string | null,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!SHA.test(sha)) throw new Error("Not a commit.");
+    const result = await this.#remote(
+      [
+        "push",
+        "--quiet",
+        "--no-verify",
+        "--no-recurse-submodules",
+        `--force-with-lease=${ref}:${expected ?? ""}`,
+        "--",
+        host.url,
+        `${sha}:${ref}`,
+      ],
+      host,
+      signal,
+    );
+    if (result.code === 0) return;
+    signal.throwIfAborted();
+    const now = (await this.look(host, [ref], signal)).refs.get(ref) ?? null;
+    if (now === sha) return;
+    if (now !== expected)
+      throw new Error(
+        `${ref.replace(/^refs\/heads\//, "")} changed on the host while the job ran, so Shift did not overwrite it.`,
+      );
+    throw new Error(`The host refused the push: ${result.stderr.trim().slice(-1000)}`);
+  }
+
+  async forget(prefix: string): Promise<void> {
+    const refs = await this.#git(["for-each-ref", "--format=delete %(refname)", prefix]);
+    if (refs) await this.#git(["update-ref", "--stdin"], { stdin: refs });
+  }
+  /** Only while nobody uses the mirror. */
+  async tidy(): Promise<void> {
+    await run(
+      [
+        "git",
+        "-c",
+        "gc.auto=2000",
+        "-c",
+        "gc.autoPackLimit=40",
+        "-c",
+        "gc.autoDetach=false",
+        "gc",
+        "--auto",
+        "--quiet",
+        "--prune=1.day.ago",
+      ],
+      this.#options(null, "", {}),
+    );
+  }
+}
+
+/** All mirrors of a node. */
+export class Mirrors {
+  readonly #dir: string;
+  readonly #open = new Map<string, Mirror>();
+  constructor(dir: string) {
+    this.#dir = dir;
+  }
+
+  /** `key` names the repository: two attempts on it share one copy. */
+  async use<T>(key: string, work: (mirror: Mirror) => Promise<T>): Promise<T> {
+    await mkdir(this.#dir, { recursive: true, mode: 0o700 });
+    const name = createHash("sha256").update(key).digest("hex").slice(0, 32);
+    const mirror = this.#open.get(name) ?? new Mirror(join(this.#dir, `${name}.git`));
+    this.#open.set(name, mirror);
+    mirror.users++;
+    try {
+      return await work(mirror);
+    } finally {
+      if (mirror.users === 1) await mirror.tidy().catch(() => {});
+      mirror.users--;
+      if (!mirror.users) this.#open.delete(name);
+    }
+  }
+
+  /** Clears what a killed supervisor left half done. Call before any mirror is used. */
+  async sweep(): Promise<void> {
+    for (const name of await readdir(this.#dir).catch(() => [])) {
+      const dir = join(this.#dir, name);
+      if (!name.endsWith(".git")) await rm(dir, { recursive: true, force: true });
+      else
+        for (const left of [
+          "packed-refs.lock",
+          "config.lock",
+          "HEAD.lock",
+          "shallow.lock",
+          "gc.pid",
+        ])
+          await rm(join(dir, left), { force: true });
+    }
+  }
+
+  /** Drops mirrors nobody uses, the longest unused first, until `enough` says stop. */
+  async evict(enough: () => Promise<boolean>): Promise<void> {
+    const found = [];
+    for (const name of await readdir(this.#dir).catch(() => []))
+      found.push({ name, used: (await stat(join(this.#dir, name))).mtimeMs });
+    for (const { name } of found.toSorted((a, b) => a.used - b.used)) {
+      if (await enough()) return;
+      if (!this.#open.has(name.replace(/\.git$/, "")))
+        await rm(join(this.#dir, name), { recursive: true, force: true });
+    }
+  }
+}

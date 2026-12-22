@@ -1,0 +1,55 @@
+import type { Isolation } from "@lictory/shift-contracts/node-protocol";
+import type { RunOptions, RunResult } from "../proc.ts";
+import type { Exit } from "./leash.ts";
+
+/** Folders of one attempt, as the agent sees them. */
+export type Paths = {
+  root: string;
+  home: string;
+  /** The engine's own data. */
+  data: string;
+  workspace: string;
+  tmp: string;
+};
+export const pathsIn = (root: string): Paths => ({
+  root,
+  home: `${root}/home`,
+  data: `${root}/engine`,
+  workspace: `${root}/workspace`,
+  tmp: `${root}/tmp`,
+});
+
+/** Where one attempt runs. Whatever runs in it is not trusted, git included. */
+export type Sandbox = {
+  readonly isolation: Isolation;
+  readonly paths: Paths;
+  /** How to start the engine in here. */
+  readonly engine: string[];
+  /** Settles when the engine, or the whole sandbox, ends. */
+  readonly ended: Promise<Exit>;
+  /** The end of the engine's output. */
+  output(): string;
+  run(argv: string[], options?: RunOptions): Promise<RunResult>;
+  /** The host command that runs `argv` in here with its streams connected. Holds no secret. */
+  command(argv: string[]): string[];
+  /** Starts the engine and returns where the supervisor reaches it. The environment is in no argument list. */
+  start(
+    args: (port: number, host: string) => string[],
+    env: Record<string, string>,
+  ): Promise<string>;
+  /** Ends the engine and everything it started. Files stay and `run` works. */
+  stop(): Promise<void>;
+  /** Ends everything and removes the files. */
+  destroy(): Promise<void>;
+};
+
+export type SandboxHost = {
+  readonly isolation: Isolation;
+  /** Fails with what to do when sandboxes cannot be made here. */
+  check(): Promise<void>;
+  open(attemptId: string): Promise<Sandbox>;
+  /** Runs a command in a throwaway sandbox like the ones jobs get. */
+  probe(argv: string[]): Promise<RunResult>;
+  /** Ends and removes everything an earlier run of this node left, by the node's own marks. */
+  sweep(): Promise<number>;
+};

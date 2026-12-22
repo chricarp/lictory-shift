@@ -1,0 +1,176 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  claimResponse,
+  enrollResponse,
+  eventsResponse,
+  gitCredentialResponse,
+  heartbeatResponse,
+  inputsResponse,
+  NODE_API,
+  protocolErrors,
+  type claimRequest,
+  type enrollRequest,
+  type eventsRequest,
+  type finishRequest,
+  type gitCredentialRequest,
+  type heartbeatRequest,
+  type inputsRequest,
+  type ProtocolErrorKind,
+  type releaseRequest,
+  type startRequest,
+} from "@lictory/shift-contracts/node-protocol";
+import { z } from "zod";
+
+export class HubError extends Error {
+  readonly kind: ProtocolErrorKind;
+  /** With `sequence_gap`: the last event the hub has. */
+  readonly acked: number | null;
+  constructor(kind: ProtocolErrorKind, message: string, acked: number | null = null) {
+    super(message);
+    this.kind = kind;
+    this.acked = acked;
+  }
+}
+export const isHubError = (error: unknown, ...kinds: ProtocolErrorKind[]): error is HubError =>
+  error instanceof HubError && (!kinds.length || kinds.includes(error.kind));
+
+const failure = z.object({
+  error: z.object({
+    kind: z.enum(protocolErrors),
+    message: z.string(),
+    acked: z.number().optional(),
+  }),
+});
+const anything = z.unknown();
+
+type Options = {
+  signal?: AbortSignal | undefined;
+  /** How long the hub may take to answer one try. */
+  timeoutMs?: number;
+  /** False: one try. The caller has its own rhythm. */
+  retry?: boolean;
+};
+
+/** The node's side of `/node/v1`. Every call may be repeated: the hub answers a repeat like the first. */
+export class HubClient {
+  readonly #base: string;
+  readonly #credential: string | null;
+  constructor(url: string, credential: string | null) {
+    this.#base = url.replace(/\/+$/, "") + NODE_API;
+    this.#credential = credential;
+  }
+
+  async #once<T extends z.ZodType>(
+    path: string,
+    body: unknown,
+    answer: T,
+    { signal, timeoutMs = 20_000 }: Options,
+  ): Promise<z.output<T>> {
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(timeoutMs);
+    let status: number;
+    let text: string;
+    try {
+      const res = await fetch(this.#base + path, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(this.#credential && { authorization: `Bearer ${this.#credential}` }),
+        },
+        body: JSON.stringify(body),
+        // The credential goes to the configured hub and nowhere else.
+        redirect: "error",
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      status = res.status;
+      text = await res.text();
+    } catch (error) {
+      signal?.throwIfAborted();
+      const cause = (error as { cause?: { code?: string; message?: string } }).cause;
+      throw new HubError(
+        "unavailable",
+        `The hub did not answer (${cause?.code ?? cause?.message ?? (timeout.aborted ? "timeout" : (error as Error).message)}).`,
+      );
+    }
+    let json: unknown = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      // A proxy's own error page.
+    }
+    if (status >= 200 && status < 300) {
+      const parsed = answer.safeParse(json);
+      if (parsed.success) return parsed.data;
+      throw new HubError("invalid", `The hub's answer to ${path} makes no sense. Update the node.`);
+    }
+    const said = failure.safeParse(json);
+    if (said.success) {
+      const { kind, message, acked } = said.data.error;
+      throw new HubError(kind, message, acked ?? null);
+    }
+    throw new HubError(
+      status >= 500 ? "unavailable" : status === 429 ? "rate_limited" : "invalid",
+      `The hub answered ${status}. Check SHIFT_URL.`,
+    );
+  }
+
+  async #call<T extends z.ZodType>(
+    path: string,
+    body: unknown,
+    answer: T,
+    options: Options = {},
+  ): Promise<z.output<T>> {
+    for (let tries = 0; ; tries++) {
+      try {
+        return await this.#once(path, body, answer, options);
+      } catch (error) {
+        if (options.retry === false || !isHubError(error, "unavailable", "rate_limited"))
+          throw error;
+        const wait = Math.min(10_000, 250 * 2 ** Math.min(tries, 6));
+        await sleep(wait / 2 + Math.random() * (wait / 2), undefined, {
+          ...(options.signal && { signal: options.signal }),
+        });
+      }
+    }
+  }
+
+  enroll(body: z.input<typeof enrollRequest>) {
+    return this.#call("/enroll", body, enrollResponse, { retry: false });
+  }
+  heartbeat(body: z.input<typeof heartbeatRequest>, options: Options) {
+    return this.#call("/heartbeat", body, heartbeatResponse, { ...options, retry: false });
+  }
+  claim(body: z.input<typeof claimRequest>, signal: AbortSignal) {
+    return this.#call("/claim", body, claimResponse, {
+      signal,
+      retry: false,
+      timeoutMs: ((body.wait ?? 25) + 15) * 1000,
+    });
+  }
+  /** The calls of one attempt. They stop, whatever they wait for, when `signal` aborts. */
+  attempt(attemptId: string, leaseToken: string, signal: AbortSignal) {
+    const path = `/attempts/${encodeURIComponent(attemptId)}`;
+    const post = <T extends z.ZodType>(
+      step: string,
+      body: object,
+      answer: T,
+      options: Options = {},
+    ) => this.#call(`${path}/${step}`, { leaseToken, ...body }, answer, { signal, ...options });
+    type Without<T extends z.ZodType> = Omit<z.input<T>, "leaseToken">;
+    return {
+      start: (body: Without<typeof startRequest>) => post("start", body, anything),
+      gitCredential: (purpose: z.input<typeof gitCredentialRequest>["purpose"]) =>
+        post("git-credential", { purpose }, gitCredentialResponse),
+      events: (body: Without<typeof eventsRequest>) => post("events", body, eventsResponse),
+      inputs: (body: Without<typeof inputsRequest>, stop?: AbortSignal) =>
+        post("inputs", body, inputsResponse, {
+          timeoutMs: ((body.wait ?? 25) + 15) * 1000,
+          ...(stop && { signal: AbortSignal.any([signal, stop]) }),
+        }),
+      finish: (body: Without<typeof finishRequest>) => post("finish", body, anything),
+      release: (body: Without<typeof releaseRequest>, options: Options = {}) =>
+        post("release", body, anything, options),
+    };
+  }
+}
+export type AttemptHub = ReturnType<HubClient["attempt"]>;
