@@ -1,6 +1,7 @@
 import type {
   AttemptState,
   OidcSettings,
+  OrganizationSettings,
   OrganizationRole,
   ChangeState,
   Harness,
@@ -9,6 +10,7 @@ import type {
   MachineReport,
   ModelEntry,
   ModelWire,
+  NodeReach,
   NodeState,
   ProjectPolicy,
   ProjectRole,
@@ -18,6 +20,8 @@ import type {
   CredentialKind,
   ModelProvider,
   JobSourceKind,
+  DiffFile,
+  Publication,
 } from "@lictory/shift-contracts";
 import { sql } from "drizzle-orm";
 import {
@@ -45,6 +49,12 @@ const org = () =>
   text("organization_id")
     .notNull()
     .references(() => organization.id, { onDelete: "cascade" });
+
+/** Written when somebody first changes one; read through `domain/settings.ts`, which knows the defaults. */
+export const organizationSetting = pgTable("organization_setting", {
+  organizationId: org().primaryKey(),
+  settings: jsonb("settings").$type<Partial<OrganizationSettings>>().notNull(),
+});
 
 /** Encrypted with SHIFT_ENCRYPTION_KEY, bound to its row by `purpose`. Read only through `domain/secrets.ts`. */
 export const secret = pgTable("secret", {
@@ -96,7 +106,18 @@ export const signInProvider = pgTable("sign_in_provider", {
     .notNull()
     .references(() => secret.id),
   revision: text("revision").notNull(),
+  /** The last real sign-in an owner tried with these settings. Sign-on is enforced only after one worked. */
+  test: jsonb("test").$type<SignInTest | null>(),
+  /** Set: the directory manages accounts at `/scim/v2` with this token. */
+  scimTokenHash: text("scim_token_hash").unique(),
 });
+export type SignInTest = {
+  at: string;
+  ok: boolean;
+  reason: string | null;
+  email: string | null;
+  role: OrganizationRole | null;
+};
 
 export const federatedIdentity = pgTable(
   "federated_identity",
@@ -124,6 +145,13 @@ export const auditWebhook = pgTable("audit_webhook", {
     .notNull()
     .references(() => secret.id),
   url: text("url").notNull(),
+  /** Entries go out one after the other in the order of the chain. This one went last. */
+  deliveredSeq: bigint("delivered_seq", { mode: "number" }).notNull(),
+  deliveredAt: at("delivered_at"),
+  failures: integer("failures").notNull().default(0),
+  problem: text("problem"),
+  failingSince: at("failing_since"),
+  runAt: at("run_at").notNull().defaultNow(),
 });
 
 export const apiToken = pgTable("api_token", {
@@ -187,6 +215,8 @@ export const node = pgTable(
       .notNull()
       .references(() => pool.id),
     name: text("name").notNull(),
+    /** Whose code may go to this machine: what whoever let it in may read. */
+    reach: text("reach").$type<NodeReach>().notNull().default("none"),
     state: text("state").$type<NodeState>().notNull().default("active"),
     credentialHash: text("credential_hash").notNull().unique(),
     machine: jsonb("machine").$type<MachineReport>().notNull(),
@@ -489,6 +519,8 @@ export const job = pgTable(
     checkpointSha: text("checkpoint_sha"),
     notBefore: at("not_before"),
     dismissedGeneration: integer("dismissed_generation"),
+    /** Its transcript and instructions were removed when their time was over. */
+    detailsRemovedAt: at("details_removed_at"),
     stateSince: at("state_since").notNull().defaultNow(),
     lastEventSeq: integer("last_event_seq").notNull().default(0),
     lastInputSeq: integer("last_input_seq").notNull().default(0),
@@ -522,7 +554,7 @@ export const job = pgTable(
     index("job_recent").on(t.organizationId, t.updatedAt),
   ],
 );
-export type AttemptReason = "start" | "retry" | "recovery" | "follow_up" | "review";
+export type AttemptReason = "start" | "retry" | "recovery" | "follow_up" | "review" | "publish";
 
 /** One durable inbox and log cursor per upstream session. A null lease closes the binding. */
 export const lictorySession = pgTable(
@@ -572,6 +604,10 @@ export const attempt = pgTable(
     inputCursor: integer("input_cursor").notNull(),
     /** Inputs up to this sequence have reached the engine. */
     inputAcked: integer("input_acked").notNull(),
+    /** What became of its work on the host. Null: it did not get that far. */
+    publication: text("publication").$type<Publication>(),
+    startSha: text("start_sha"),
+    headSha: text("head_sha"),
     error: text("error"),
     startedAt: at("started_at"),
     endedAt: at("ended_at"),
@@ -587,6 +623,38 @@ export const attempt = pgTable(
       .where(sql`${t.state} in ('assigned','running','waiting')`),
   ],
 );
+
+/** A job's whole change, as its last checkpoint or its end left it. */
+export const jobChange = pgTable("job_change", {
+  jobId: text("job_id")
+    .primaryKey()
+    .references(() => job.id, { onDelete: "cascade" }),
+  organizationId: org(),
+  attemptId: text("attempt_id").notNull(),
+  base: text("base").notNull(),
+  head: text("head").notNull(),
+  files: jsonb("files").$type<DiffFile[]>().notNull(),
+  truncated: boolean("truncated").notNull(),
+  /** For `git am`. */
+  patch: text("patch"),
+  updatedAt: at("updated_at").notNull().defaultNow(),
+});
+
+/** Commits the code host did not take. Gone when it has them. */
+export const jobWork = pgTable("job_work", {
+  jobId: text("job_id")
+    .primaryKey()
+    .references(() => job.id, { onDelete: "cascade" }),
+  organizationId: org(),
+  attemptId: text("attempt_id").notNull(),
+  base: text("base").notNull(),
+  head: text("head").notNull(),
+  /** The agent was done, having read people's input up to `inputSeq`: only publishing is left. */
+  finished: boolean("finished").notNull(),
+  inputSeq: integer("input_seq").notNull(),
+  bundle: bytea("bundle").notNull(),
+  createdAt: created(),
+});
 
 export const jobEvent = pgTable(
   "job_event",
@@ -773,26 +841,39 @@ export const webhookDelivery = pgTable(
   (t) => [primaryKey({ columns: [t.connectionId, t.deliveryId] })],
 );
 
-/** Who did what, append-only: a trigger refuses updates and deletes. */
+/** Who did what, append-only: a trigger refuses changes, except that the names of someone who left can go. */
 export const auditEntry = pgTable(
   "audit_entry",
   {
     id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
     organizationId: text("organization_id").notNull(),
     actor: jsonb("actor")
-      .$type<{
-        kind: "person" | "service" | "system" | "node";
-        id: string;
-        name: string;
-        tokenId?: string;
-      }>()
+      .$type<{ kind: "person" | "service" | "system" | "node"; id: string; tokenId?: string }>()
       .notNull(),
     action: text("action").notNull(),
-    target: jsonb("target").$type<{ kind: string; id: string; name?: string }>().notNull(),
+    target: jsonb("target").$type<{ kind: string; id: string }>().notNull(),
+    outcome: text("outcome").$type<"done" | "refused" | "failed">().notNull().default("done"),
     data: jsonb("data").$type<Record<string, unknown>>().notNull(),
+    /** Null: erased. The entry's hash covers `names_digest`, so the chain holds without them. */
+    names: jsonb("names").$type<{ actor: string; target: string | null } | null>(),
+    namesDigest: text("names_digest").notNull().default(""),
     at: created(),
   },
-  (t) => [index("audit_org").on(t.organizationId, t.id)],
+  (t) => [
+    index("audit_org").on(t.organizationId, t.id),
+    index("audit_target").on(t.organizationId, sql`(${t.target}->>'id')`),
+  ],
+);
+/** Each entry's hash over the entry and the hash before it, in the order of commits. Written by a trigger. */
+export const auditSeal = pgTable(
+  "audit_seal",
+  {
+    organizationId: text("organization_id").notNull(),
+    seq: bigint("seq", { mode: "number" }).notNull(),
+    entryId: bigint("entry_id", { mode: "number" }).notNull().unique(),
+    hash: text("hash").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.organizationId, t.seq] })],
 );
 
 export const workerPass = pgTable("worker_pass", {

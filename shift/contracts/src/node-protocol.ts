@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { harness, modelWires, runtimeModes } from "./profiles.ts";
+import { causes } from "./causes.ts";
 import { nodeEvent, eventLimits, storable, usage } from "./events.ts";
+import { jobDiff, publications } from "./work.ts";
 
 // The node protocol. Outbound from the node only: HTTPS requests with its credential, long polls
 // for work and steering, one WebSocket for live workspaces. Every write about an attempt carries
@@ -12,6 +14,8 @@ export const HEARTBEAT_SECONDS = 15;
 export const LEASE_SECONDS = 90;
 export const ONLINE_SECONDS = 45;
 export const MAX_POLL_SECONDS = 25;
+/** A job that waits for a person this long is saved and gives its slot back. */
+export const PARK_SECONDS = 300;
 
 const said = (max: number) => z.string().max(max).transform(storable);
 
@@ -90,8 +94,15 @@ export const assignment = z.object({
     title: z.string(),
     /** The first message of the engine's thread, complete: project instructions, task, handoff. */
     prompt: z.string(),
+    /** What is new since the last attempt, for a harness that resumes its own conversation. */
+    continuation: z.string().nullable().default(null),
+    /** The agent has nothing left to do: take what was saved and publish it. No engine starts. */
+    publishOnly: z.boolean().optional(),
+    /** Kept open. A `keep_open` input changes it. */
     interactive: z.boolean(),
     url: z.string(),
+    /** Say in every commit what it came from: job, requester, agent, model. */
+    trailers: z.array(z.string()).optional(),
   }),
   repository: z.object({
     /** The same for every attempt on this repository, for the node's copy of it. `cloneUrl` may differ. */
@@ -101,6 +112,8 @@ export const assignment = z.object({
     branch: z.string(),
     /** Start here instead of the base branch: what an earlier attempt left on the host. */
     resumeRef: z.string().nullable(),
+    /** What it has to be. Without a ref the hub itself has it. */
+    resumeSha: z.string().nullable().optional(),
     setupCommand: z.string().nullable(),
   }),
   profile: z.object({
@@ -121,12 +134,18 @@ export const assignment = z.object({
   /** Steering after this sequence belongs to this attempt. */
   inputCursor: z.number().int().nonnegative(),
   deadline: z.iso.datetime(),
-  /** The same as a length of time: the machine's clock may be wrong. */
+  /** The same as a length of time: the machine's clock may be wrong. It runs only while the agent works. */
   maxSeconds: z.number().int().positive(),
+  /** Save and give the job back after it waited this long for a person. */
+  parkSeconds: z.number().int().positive().default(PARK_SECONDS),
 });
 export type Assignment = z.infer<typeof assignment>;
 export const claimResponse = z.object({ assignment: assignment.nullable() });
 
+const commit = z.string().regex(/^[0-9a-f]{40,64}$/);
+/** Longer patches and larger bundles do not reach the hub. */
+export const MAX_PATCH = 16 * 2 ** 20;
+export const MAX_WORK = 48 * 2 ** 20;
 const leased = z.object({ leaseToken: z.string().min(1).max(200) });
 export const startRequest = leased.extend({ baseSha: z.string().regex(/^[0-9a-f]{40,64}$/) });
 /** A short-lived credential for this repository only. Held by the node's supervisor, never by the engine. */
@@ -150,6 +169,9 @@ export const jobInput = z.discriminatedUnion("kind", [
   }),
   z.object({ seq: z.number().int().positive(), kind: z.literal("interrupt") }),
   z.object({ seq: z.number().int().positive(), kind: z.literal("finish") }),
+  z.object({ seq: z.number().int().positive(), kind: z.literal("keep_open"), open: z.boolean() }),
+  /** End the agent now, save its work and release the attempt. */
+  z.object({ seq: z.number().int().positive(), kind: z.literal("stop") }),
   z.object({
     seq: z.number().int().positive(),
     kind: z.literal("answer"),
@@ -170,6 +192,8 @@ export const finishRequest = leased.extend({
   outcome: z.enum(["completed", "failed"]),
   summary: said(eventLimits.text).nullable(),
   error: said(4000).nullable(),
+  /** With `failed`. Absent: `agent`. */
+  cause: z.enum(causes).optional(),
   /** The branch the supervisor pushed. Null: the agent changed nothing. */
   pushed: z
     .object({
@@ -178,13 +202,42 @@ export const finishRequest = leased.extend({
       files: z.array(z.string().max(1000)).max(3000),
     })
     .nullable(),
+  /** Absent: an older node. */
+  publication: z.enum(publications).optional(),
+  /** The job's branch when the attempt began, or its base. */
+  startSha: commit.nullish(),
+  /** The work's own head, wherever it is now. */
+  headSha: commit.nullish(),
+  /** Why the host does not have the work, or not all of it. */
+  held: said(1000).nullish(),
   lastSeq: z.number().int().nonnegative(),
   usage: usage.nullable(),
 });
+/** The job's change as it is now. `patch` is a mailbox for `git am`, null when it is too large. */
+export const diffRequest = leased.extend({
+  ...jobDiff.pick({ files: true, truncated: true }).shape,
+  base: commit,
+  head: commit,
+  patch: z.string().max(MAX_PATCH).nullable(),
+});
+/**
+ * Work the code host did not take, for the hub to keep: this as one line of JSON, then a git bundle
+ * of everything after `base`.
+ */
+export const workRequest = leased.extend({
+  base: commit,
+  head: commit,
+  /** The agent is done: what is left is to publish it. */
+  finished: z.boolean(),
+  summary: said(eventLimits.text).nullable(),
+});
+export const workReadRequest = leased;
 export const releaseRequest = leased.extend({
   reason: said(400),
-  /** An operator or an update took the node away. That says nothing against the job. */
-  planned: z.boolean().optional(),
+  /** What this node knows about the reason. Absent: nobody knows, and the job counts it as a loss. */
+  cause: z.enum(causes).optional(),
+  /** Nothing happens until a person says something. The job keeps its question and waits without a node. */
+  parked: z.boolean().optional(),
   lastSeq: z.number().int().nonnegative(),
 });
 
