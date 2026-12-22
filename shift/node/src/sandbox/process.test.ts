@@ -62,17 +62,19 @@ test.skipIf(process.platform !== "linux")(
   },
 );
 
-test.skipIf(process.platform !== "linux")(
-  "a killed supervisor leaves nothing running",
-  async () => {
+test.skipIf(process.platform !== "linux").each(["at work", "held still"])(
+  "a killed supervisor leaves nothing running that was %s",
+  async (how) => {
     const dir = folder();
     const code = `const { processHost } = await import(${JSON.stringify(new URL("process.ts", import.meta.url).href)});
 const s = await processHost({ dir: ${JSON.stringify(join(dir, "attempts"))}, nodeId: "n2", engine: ${JSON.stringify(engine(dir))} }).open("att2");
-await s.start(() => [], {}); setInterval(() => {}, 1000);`;
+await s.start(() => [], {}); setInterval(() => {}, 1000);
+${how === "at work" ? "" : `setTimeout(() => s.freeze(true).then(() => console.log("held")), 500);`}`;
     const supervisor = spawn(process.execPath, ["--input-type=module", "-e", code], {
-      stdio: "inherit",
+      stdio: ["ignore", "pipe", "inherit"],
     });
     const pids = await read(join(dir, "attempts/att2/workspace/pids"));
+    if (how !== "at work") await once(supervisor.stdout!, "data");
     expect(pids.every(alive)).toBe(true);
     supervisor.kill("SIGKILL");
     await once(supervisor, "exit");

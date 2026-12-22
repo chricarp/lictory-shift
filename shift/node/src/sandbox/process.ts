@@ -107,10 +107,12 @@ export function processHost(input: { dir: string; nodeId: string; engine: string
       },
       hubUrl: (url) => url,
       async freeze(still) {
-        // Twice: something may have been starting something else.
+        // Twice: something may have been starting something else. Never the leash, which ends all of
+        // them when this node is killed meanwhile.
         for (let round = 0; round < 2; round++)
           for (const pid of marked(`SHIFT_ATTEMPT=${attemptId}`))
             try {
+              if (pid === leash.child.pid) continue;
               process.kill(pid, still ? "SIGSTOP" : "SIGCONT");
             } catch {
               // Already gone.

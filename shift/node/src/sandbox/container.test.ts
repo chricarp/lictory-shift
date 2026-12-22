@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { setTimeout as sleep } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { readConfig } from "../config.ts";
 import { inspect } from "../machine.ts";
@@ -104,6 +105,14 @@ describe.skipIf(!image)("a filtered job", () => {
       "pip",
       "python3 -m venv venv && venv/bin/pip install --quiet idna && venv/bin/python -c 'import idna'",
     ],
+    [
+      "yarn 4",
+      `mkdir yarn && cd yarn && echo '{"name":"a","packageManager":"yarn@4.9.2"}' > package.json && touch yarn.lock && yarn add is-even && grep -q is-even yarn.lock`,
+    ],
+    [
+      "uv",
+      "uv venv uv && uv pip install --python uv/bin/python idna && uv/bin/python -c 'import idna'",
+    ],
     ["git", "git ls-remote https://github.com/octocat/Hello-World.git HEAD"],
     [
       "node",
@@ -122,6 +131,7 @@ test.skipIf(!image)(
     const sandbox = await host.open(id());
     const slow = await sandbox.run(["sh", "-c", "sleep 60 & echo $!; wait"], { timeoutMs: 1000 });
     expect(slow.code).toBe(124);
+    expect(await sandbox.starved()).toBe(false);
     const hungry = await sandbox.run(
       ["node", "-e", "for (const a = []; ; ) a.push(Buffer.alloc(5e7, 1))"],
       {
@@ -129,6 +139,8 @@ test.skipIf(!image)(
       },
     );
     expect(hungry.code).not.toBe(0);
+    // Its agent only saw that something ended.
+    expect(await sandbox.starved()).toBe(true);
     await sandbox.destroy();
   },
   60_000,
@@ -141,6 +153,25 @@ test.skipIf(!image)(
     expect(harnesses.map((h) => h.id)).toEqual(
       expect.arrayContaining(["claude", "codex", "copilot", "opencode", "pi"]),
     );
+  },
+  60_000,
+);
+
+test.skipIf(!image)(
+  "a container that is held still goes on where it was",
+  async () => {
+    const sandbox = await host.open(id());
+    let over = false;
+    const work = sandbox
+      .run(["sh", "-c", "for i in 1 2 3 4 5 6; do sleep 0.2; done; echo done"])
+      .finally(() => (over = true));
+    await sleep(300);
+    await sandbox.freeze(true);
+    await sleep(2500);
+    expect(over).toBe(false);
+    await sandbox.freeze(false);
+    expect((await work).stdout).toBe("done\n");
+    await sandbox.destroy();
   },
   60_000,
 );
