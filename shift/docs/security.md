@@ -2,30 +2,95 @@
 
 ## What we assume
 
-The agent and everything it reads (the repository, issues, web pages, model output) may be hostile. People
-in one organization must not reach another's data. An administrator is trusted with their organization;
-whoever controls a node's machine is trusted with the work that runs there.
+The agent and everything it reads (the repository, issues, web pages, model output) may be hostile. People in one
+organization must not reach another's data. An administrator is trusted with their organization. Whoever controls a
+machine is trusted with the code of every job that runs there.
 
 ## What holds it
 
-| Risk                               | Answer                                                                                            |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------- |
-| An agent steals provider keys      | It gets a gateway key for its own attempt, which dies with it.                                    |
-| An agent pushes elsewhere          | It has no git credential. The supervisor pushes one branch, from its own mirror.                  |
-| An agent attacks the machine       | One container per attempt: no root, no capabilities, read-only system, limits, no network.        |
-| An agent attacks the network       | Its only way out is a proxy that refuses private, loopback and metadata addresses.                |
-| Text talks an agent into something | Text authorizes nothing. Permissions, merges and settings need a person or a policy a person set. |
-| A lost machine comes back          | Its lease is over. Every write names a lease token and is refused.                                |
-| A merge of something unproven      | Evidence counts only for the exact head commit, which the merge names.                            |
-| A stolen database                  | Credentials are encrypted with a key that is not in it. Tokens are stored as hashes.              |
+| Risk                               | Answer                                                                                                        |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| An agent takes a model key         | It gets a key of the gateway for its own attempt, which dies with it. [Subscriptions differ](#what-does-not). |
+| An agent pushes elsewhere          | It has no git credential. The machine pushes one branch, from its own mirror.                                 |
+| An agent attacks the machine       | One container per attempt: no root, no capabilities, read-only system, limits.                                |
+| An agent attacks the network       | Its only way out is a proxy that refuses private, loopback and metadata addresses.                            |
+| Text talks an agent into something | Text authorizes nothing. Permissions, merges and settings need a person, or a policy a person set.            |
+| Code goes to the wrong model       | A project uses only the model connections allowed for it, and personal ones only where that is allowed.       |
+| Somebody adds a machine for code   | A machine gets only code that whoever let it in may read.                                                     |
+| A lost machine comes back          | Its lease is over. Every write names a lease token and is refused.                                            |
+| A merge of something unproven      | Evidence counts only for the exact head commit, which the merge names.                                        |
+| A stolen database                  | Credentials are encrypted with a key that is not in it. Tokens are stored as hashes.                          |
+| Somebody left the company          | [Sign-in, tokens and schedules end](sign-in.md#when-somebody-leaves).                                         |
 
 ## What does not
 
-- `process` isolation is for developing Shift: an agent there can read what the node's user can read.
-- Agents reach the internet unless the node or the project names the hosts. A hostile repository can send out
-  what the agent may read, which is that repository.
-- Nodes run the code their hub supplies, and access to a machine's Docker is root there. Whoever controls the
-  hub controls its nodes. Rootless Docker limits that to one user; `SHIFT_NODE_UPDATES=false` stops updates.
+- **A subscription is readable by its job.** The sign-in of an agent, such as a personal Claude plan, goes into
+  the job as it is, because only that agent can use it. A hostile repository can take it. Use API keys for code you do
+  not trust, and turn off personal connections under **Settings, Project rules**.
+- **A project's own secrets are readable by its jobs** too. Give them only what a test needs.
+- **Your CI runs the agent's branch.** A push can change the workflow and the tests before anybody has read them. Keep
+  secrets of value out of workflows that run on every branch, and require approval for deployments. Protected paths
+  stop the merge, not the run.
+- **Containers share the machine's kernel.** A hole in the kernel is a way out. Use machines that hold nothing else, and
+  separate pools for projects that must not meet.
+- **Agents reach the internet** unless the machine, the project or the organization names the hosts. Until then a hostile
+  repository can send out what the agent may read.
+- **Whoever controls the hub controls its machines.** They run the code the hub supplies, and access to Docker is root
+  there. Rootless Docker limits that to one user. `SHIFT_NODE_UPDATES=false` stops updates.
+- `process` isolation is for developing Shift: an agent there can read what the machine's user can read.
 - Shift does not judge code. Reviews and required checks do.
 
-Report a vulnerability privately through GitHub's security advisories, not in an issue.
+## Who may let in a machine
+
+- An **operator** may add one. It gets no code before an administrator allows it.
+- An **administrator's** machine gets every project that is not private.
+- An **owner's** machine gets private projects too.
+
+The console shows what a machine is waiting for. To take a machine out at once, quarantine it.
+
+## Rules for every project
+
+Owners and administrators set them under **Settings, Project rules**: approval, approval by somebody else, required
+checks, protected paths, hosts, model connections. A project can only be stricter. A change counts for the next merge
+and the next attempt; an agent that runs already keeps the hosts it started with.
+
+## Audit log
+
+It records who did what to what, with the name at that time: sign-ins and failed ones, second factors, refusals, reading
+transcripts and diffs, exports, and every change of settings and work.
+
+Each entry carries a hash over itself and the one before. This finds an entry that was changed or removed:
+
+```sh
+docker compose exec hub node hub/src/admin.ts verify-audit
+```
+
+Somebody who can write to the database can also compute the whole chain anew. So keep the newest hash elsewhere, or
+send the log to a system of your own with **Webhook** on its page: in order, signed, and tried again until it is taken.
+The page shows what waits and why.
+
+## How long things are kept
+
+- **Transcripts, instructions, diffs, single model calls:** 180 days after the end of a job, or what you set under
+  **Settings, Security**. The job, its result, its evidence and its cost stay.
+- **The audit log** stays.
+- **A project** can be deleted once it is archived, with everything in it.
+- **A person who left** can be erased under **Settings, Members**. What they did stays and says “Former member”.
+
+Backups keep what they had. Delete old ones by the same rule.
+
+## Change the encryption key
+
+1. In `.env`, move the value of `SHIFT_ENCRYPTION_KEY` to `SHIFT_ENCRYPTION_KEY_OLD` and put a new one in its place:
+   `openssl rand -hex 32`.
+2. Restart every hub: `docker compose up -d`. Both keys work now.
+3. `docker compose exec hub node hub/src/admin.ts rotate-key`
+4. Remove `SHIFT_ENCRYPTION_KEY_OLD` and restart again. Older backups still need the old key.
+
+Leave `SHIFT_SECRET` as it is. A new one signs everybody out, makes every second factor useless and asks for new DNS
+records for single sign-on.
+
+## Report a vulnerability
+
+Privately, through [a security advisory of this repository](https://github.com/chricarp/lictory-shift/security/advisories/new),
+not in an issue. Test only on a Shift of your own.

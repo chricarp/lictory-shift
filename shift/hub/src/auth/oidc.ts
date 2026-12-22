@@ -304,7 +304,8 @@ export async function beginSso(
   const url = oidc.buildAuthorizationUrl(client, {
     redirect_uri: callback(hub, organizationId),
     response_type: "code",
-    scope: "openid email profile",
+    // Okta leaves the groups out unless asked. Entra ID refuses scopes it does not know.
+    scope: `openid email profile${client.serverMetadata().scopes_supported?.includes("groups") ? " groups" : ""}`,
     nonce,
     state,
     code_challenge: await oidc.calculatePKCECodeChallenge(verifier),

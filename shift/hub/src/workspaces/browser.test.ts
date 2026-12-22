@@ -35,7 +35,6 @@ test.skipIf(!output)("real engine, chat, shell, reconnect and loss of access", a
   const url = "http://127.0.0.1:" + port;
   const config = {
     ...hub.config,
-    SHIFT_SIGNUP: true,
     SHIFT_URL: url,
     SHIFT_WORKSPACE_DOMAIN: "localhost",
   };

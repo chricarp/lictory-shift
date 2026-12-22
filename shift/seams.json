@@ -8,6 +8,10 @@
     {
       "path": "vite.config.ts",
       "why": "Keeps upstream's Effect lint rules out of shift/, which has its own."
+    },
+    {
+      "path": ".github/SECURITY.md",
+      "why": "A vulnerability in Shift is reported to us, not to T3 Code."
     }
   ],
   "built": [

@@ -13,6 +13,7 @@ type Answers = {
 
 /** An identity provider in memory: hand `fetch` to the hub in place of the network. */
 export function identityProvider(issuer: string, clientId: string) {
+  const okta = issuer.includes(".okta.");
   let idToken = "";
   let userinfo: Record<string, unknown> | null = null;
   return {
@@ -25,6 +26,7 @@ export function identityProvider(issuer: string, clientId: string) {
           jwks_uri: `${issuer}/keys`,
           userinfo_endpoint: `${issuer}/userinfo`,
           id_token_signing_alg_values_supported: ["RS256"],
+          scopes_supported: ["openid", "email", "profile", ...(okta ? ["groups"] : [])],
         });
       if (url.href === `${issuer}/keys`)
         return Response.json({
@@ -52,7 +54,12 @@ export function identityProvider(issuer: string, clientId: string) {
       const signature = sign("RSA-SHA256", Buffer.from(signed), privateKey);
       if (tamper === "signature") signature[0] = signature[0]! ^ 1;
       idToken = `${signed}.${signature.toString("base64url")}`;
+      const scopes = asked.get("scope")!.split(" ");
+      if (!okta && scopes.includes("groups"))
+        throw new Error("This provider knows no scope groups");
       userinfo = more;
+      // Okta says nothing about groups to whoever did not ask.
+      if (more && okta && !scopes.includes("groups")) userinfo = { ...more, groups: undefined };
       return new URLSearchParams({
         code: "code",
         state: tamper === "state" ? "wrong" : asked.get("state")!,

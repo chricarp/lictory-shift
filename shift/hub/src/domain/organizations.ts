@@ -637,7 +637,7 @@ export async function acceptInvitation(
   });
 }
 
-// A local password controls all memberships. One tenant cannot reset a shared account.
+// A password signs in to every organization of its owner, so one of them alone cannot reset it.
 async function resettable(w: Write, userId: string) {
   await w.tx.select({ id: user.id }).from(user).where(eq(user.id, userId)).for("update");
   const [another] = await w.tx
