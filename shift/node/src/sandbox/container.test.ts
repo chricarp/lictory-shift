@@ -4,6 +4,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { readConfig } from "../config.ts";
+import { inspect } from "../machine.ts";
 import { Egress } from "../egress.ts";
 import { containerHost } from "./container.ts";
 import type { Sandbox } from "./sandbox.ts";
@@ -129,6 +130,17 @@ test.skipIf(!image)(
     );
     expect(hungry.code).not.toBe(0);
     await sandbox.destroy();
+  },
+  60_000,
+);
+
+test.skipIf(!image)(
+  "the node finds every agent of the image, or the hub would never send it their jobs",
+  async () => {
+    const { harnesses } = await inspect(host, ["node"]);
+    expect(harnesses.map((h) => h.id)).toEqual(
+      expect.arrayContaining(["claude", "codex", "copilot", "opencode", "pi"]),
+    );
   },
   60_000,
 );

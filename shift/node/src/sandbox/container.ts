@@ -276,6 +276,8 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
           ...confined,
           `--label=${mine}`,
           "--network=none",
+          // A home to write to, as in a job. Some agents do not even name their version without one.
+          "--volume=/shift",
           config.SHIFT_NODE_IMAGE,
           ...argv,
         ],
