@@ -83,6 +83,8 @@ export const assignment = z.object({
   job: z.object({
     /** A review must never checkpoint or publish. The prompt includes the immutable diff. */
     readOnly: z.boolean().optional(),
+    /** Refuse a review checkout if the branch has moved. */
+    reviewHeadSha: z.string().optional(),
     id: z.string(),
     name: z.string(),
     title: z.string(),

@@ -16,6 +16,8 @@ export const projectPolicy = z.object({
   requiredChecks: z.array(z.string().min(1).max(200)).max(50).default([]),
   /** A person must approve the head commit before a merge, on the host or in Shift. */
   requireHumanReview: z.boolean().default(true),
+  /** If omitted, require an independent approver when two people can merge. */
+  fourEyes: z.boolean().optional(),
   /** A second agent reviews each head commit with this profile. */
   reviewProfileId: z.string().nullable().default(null),
   mergeMethod: z.enum(["merge", "squash", "rebase"]).default("merge"),
