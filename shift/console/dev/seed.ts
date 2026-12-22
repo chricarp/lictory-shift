@@ -156,9 +156,8 @@ const careful = await makeProfile({
   harness: "claude",
   connectionId: anthropic,
   model: "large-synthetic",
-  additionalModels: ["swift-synthetic"],
   options: { effort: "high" },
-  runtimeMode: "approval-required",
+  runtimeMode: "auto-accept-edits",
 });
 const codex = await makeProfile({
   name: "Codex",
@@ -172,7 +171,6 @@ const small = await makeProfile({
   harness: "opencode",
   connectionId: gpu,
   model: "small-synthetic",
-  runtimeMode: "auto",
   maxMinutes: 30,
 });
 await makeProfile({ name: "Mine", harness: "claude", connectionId: mine, model: null });
@@ -263,7 +261,7 @@ const guarded = await makeProfile({
   harness: "claude",
   connectionId: anthropic,
   model: "large-synthetic",
-  runtimeMode: "approval-required",
+  runtimeMode: "auto-accept-edits",
   poolId: secure.id,
 });
 const join = async (name: string, poolId: string, over: Partial<MachineReport> = {}) => {
@@ -629,7 +627,7 @@ await emit(
 );
 await end(refund, refundSummary, refundFiles);
 await observe(refund, [...passed, reviewed], refundFiles);
-await decideChange(hub, olivia, refund.jobId, head(refund), "approve");
+await decideChange(hub, await load(people[3]!), refund.jobId, head(refund), "approve");
 await age(refund, 97, 61);
 await spend(refund, payments, careful.model, 1_840_000, 31_200, 2_410_000);
 
@@ -930,7 +928,6 @@ await createToken(hub, mateo, {
   service: false,
   scopes: ["jobs:read"],
   projectIds: null,
-  expiresAt: null,
 });
 const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
 await createToken(hub, olivia, {
