@@ -51,7 +51,7 @@ docker compose logs --follow hub
 ```
 
 Use `GET /healthz` for liveness. `GET /readyz` needs PostgreSQL and a worker recovery pass in the last 30 seconds.
-A process running a worker must also have passed locally. Check failed deliveries in Fleet and retry after fixing the host.
+A process running a worker must also have passed locally. Check failed deliveries under Machines and retry after fixing the host.
 
 Scrape `GET /metrics` on each process with `Authorization: Bearer <SHIFT_METRICS_TOKEN>`. Set a random token of at least
 24 characters. Without it only direct loopback requests with no proxy configured work. Provider errors are per process.

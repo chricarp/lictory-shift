@@ -44,6 +44,17 @@ export function RepositoryFields({
   }, [first, onChange, value]);
   const list = useId();
   const chosen = repositories.find((r) => r.fullName === value.fullName);
+  // The name may have been typed before the list was there.
+  useEffect(() => {
+    if (isNew && chosen && chosen.cloneUrl !== value.cloneUrl)
+      onChange({ ...value, cloneUrl: chosen.cloneUrl, defaultBranch: chosen.defaultBranch });
+  }, [isNew, chosen, onChange, value]);
+  // A list can be cut short. What nothing in it resembles is asked for by its address.
+  const unlisted =
+    !isLoading &&
+    !chosen &&
+    value.fullName !== "" &&
+    (value.cloneUrl !== "" || !repositories.some((r) => r.fullName.includes(value.fullName)));
   const readOnly = chosen ? !chosen.canPush : value.connectionId === null && value.cloneUrl !== "";
   return (
     <>
@@ -76,6 +87,15 @@ export function RepositoryFields({
               <TextInput
                 wiring={wiring}
                 list={list}
+                ref={(input) =>
+                  input?.setCustomValidity(
+                    value.fullName === "" || value.cloneUrl !== "" || unlisted
+                      ? ""
+                      : isLoading
+                        ? "The repositories are still being asked for."
+                        : "Choose a repository from the list.",
+                  )
+                }
                 required
                 spellCheck={false}
                 placeholder="acme/payments"
@@ -86,7 +106,9 @@ export function RepositoryFields({
                   onChange({
                     ...value,
                     fullName,
-                    ...(known && { cloneUrl: known.cloneUrl, defaultBranch: known.defaultBranch }),
+                    ...(known
+                      ? { cloneUrl: known.cloneUrl, defaultBranch: known.defaultBranch }
+                      : isNew && { cloneUrl: "" }),
                   });
                 }}
               />
@@ -101,8 +123,7 @@ export function RepositoryFields({
           )}
         </Field>
       ) : null}
-      {(!value.connectionId ||
-        (!isLoading && !chosen && (!isNew || (value.fullName !== "" && error !== null)))) && (
+      {(!value.connectionId || (isNew ? unlisted : !isLoading && !chosen)) && (
         <Field
           label="Repository address"
           hint={!value.connectionId && readOnly ? noPush : undefined}

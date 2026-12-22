@@ -99,7 +99,7 @@ describe("a key", () => {
     provider.answer = serves(["claude-opus-5-6"]);
     const { status, body } = await save({ secret: "sk-wrong" });
     expect(status).toBe(201);
-    expect(body.problem).toBe("It refused the credential.");
+    expect(body.problem).toMatch(/refused/);
     expect(await agents()).toEqual([]);
     const { secret: _, ...rest } = input;
     const again = await api("PUT", `/model-connections/${body.id}`, { ...rest, secret: SECRET });
@@ -117,7 +117,9 @@ describe("a key", () => {
   test("refused in the middle of work shows at once", async () => {
     const at = await openAttempt(hub, shop, provider.url);
     await credentialRefused(hub, await rowOf(at.connectionId));
-    expect(await rowOf(at.connectionId)).toMatchObject({ problem: "It refused the credential." });
+    expect(await rowOf(at.connectionId)).toMatchObject({
+      problem: expect.stringMatching(/refused/),
+    });
   });
 });
 
@@ -253,7 +255,7 @@ describe("as time goes by", () => {
     // Two workers, one question.
     await Promise.all([checkConnections(hub), checkConnections(hub)]);
     expect(provider.seen.map((s: Seen) => s.method)).toEqual(["GET"]);
-    expect((await rowOf(body.id)).problem).toBe("It refused the credential.");
+    expect((await rowOf(body.id)).problem).toMatch(/refused/);
   });
   test("one that failed is asked soon, and works again by itself", async () => {
     provider.answer = json(503, {});

@@ -134,7 +134,7 @@ export function FirstRun() {
     },
     {
       title: "Start the first job",
-      meta: agent?.wait?.text ?? "Say what an agent should do",
+      meta: (online.length > 0 && agent?.wait?.text) || "Say what an agent should do",
       done: false,
       actions: project
         ? [
@@ -192,7 +192,7 @@ function StepRow({ step, number, next }: { step: Step; number: number; next: boo
   return (
     <li
       aria-current={next ? "step" : undefined}
-      className="flex min-h-15 items-center gap-3.5 border-b px-4 py-2.5 last:border-0"
+      className="flex min-h-15 items-center gap-3.5 border-b px-4 py-2.5 last:border-0 max-sm:flex-wrap max-sm:gap-y-2"
     >
       <span
         className={cn(
@@ -209,7 +209,7 @@ function StepRow({ step, number, next }: { step: Step; number: number; next: boo
       >
         {mark}
       </span>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 max-sm:min-w-44">
         <h3 className="font-medium">
           {title}
           {done && <span className="sr-only">, done</span>}
@@ -223,18 +223,21 @@ function StepRow({ step, number, next }: { step: Step; number: number; next: boo
           {problem ?? meta}
         </p>
       </div>
-      {!done &&
-        actions.map(({ label, run }, i) => (
-          <Button
-            key={label}
-            size="sm"
-            variant={i < actions.length - 1 ? "ghost" : next ? "primary" : "secondary"}
-            aria-label={`${label}: ${title}`}
-            onClick={run}
-          >
-            {label}
-          </Button>
-        ))}
+      {!done && actions.length > 0 && (
+        <span className="ml-auto flex shrink-0 gap-2">
+          {actions.map(({ label, run }, i) => (
+            <Button
+              key={label}
+              size="sm"
+              variant={i < actions.length - 1 ? "ghost" : next ? "primary" : "secondary"}
+              aria-label={`${label}: ${title}`}
+              onClick={run}
+            >
+              {label}
+            </Button>
+          ))}
+        </span>
+      )}
     </li>
   );
 }

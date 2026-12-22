@@ -198,7 +198,7 @@ export function redactStream(secret: string | null) {
 
 /** A provider's answer in a sentence for an administrator. */
 export function refusal(status: number, body: Buffer, secret: string | null): string {
-  if (status === 401) return "It refused the credential.";
+  if (status === 401) return "The key was refused. Enter another one.";
   const parsed = z
     .object({ error: z.union([z.string(), z.object({ message: z.string() })]) })
     .safeParse(parse(body));

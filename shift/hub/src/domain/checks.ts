@@ -188,7 +188,7 @@ export async function credentialRefused(hub: Hub, row: Models): Promise<void> {
   await write(hub, row.organizationId, async (w) => {
     const done = await w.tx
       .update(modelConnection)
-      .set({ problem: "It refused the credential.", checkedAt: new Date() })
+      .set({ problem: "The key was refused. Enter another one.", checkedAt: new Date() })
       .where(
         and(
           eq(modelConnection.id, row.id),
