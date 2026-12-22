@@ -2,6 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Cause } from "@lictory/shift-contracts/causes";
+import { serviceVariables } from "@lictory/shift-contracts/environment";
 import { storable } from "@lictory/shift-contracts/events";
 import type { Assignment, JobInput } from "@lictory/shift-contracts/node-protocol";
 import { REGISTRIES } from "@lictory/shift-contracts/network";
@@ -16,7 +17,8 @@ import { info, reason, secrets, warn } from "./log.ts";
 import { pick } from "./environment.ts";
 import { Outbox } from "./outbox.ts";
 import { redactor } from "./redact.ts";
-import type { Sandbox, SandboxHost } from "./sandbox/sandbox.ts";
+import type { Needs, Sandbox, SandboxHost } from "./sandbox/sandbox.ts";
+import { DEV_CONTAINER, devContainerImage, forgetSetupSecrets, servicesOf } from "./setup.ts";
 import { few, JobError, Workspace, type Outcome } from "./workspace.ts";
 
 /** How an attempt ends. `release` puts the job back in the queue: the cause is this machine, not the job. */
@@ -65,6 +67,7 @@ export class Attempt {
   #saved = false;
   /** People's input up to here reached the agent. */
   #heard: number;
+  #head: string | null = null;
   /** People know that its newest work is not. */
   #unsaved = false;
   /** The agent finished a job that ends by itself: one more look for messages, then publish. */
@@ -107,7 +110,12 @@ export class Attempt {
         cause: "time_limit",
       }),
     );
-    const known = [leaseToken, profile.gateway?.key, ...Object.values(profile.environment)];
+    const known = [
+      leaseToken,
+      profile.gateway?.key,
+      ...Object.values(profile.environment),
+      ...input.assignment.environment.secrets.map((s) => s.value),
+    ];
     this.#redact.add(...known);
     this.#forget.push(secrets.add(...known));
     this.#outbox = new Outbox(
@@ -279,7 +287,7 @@ export class Attempt {
 
   async #work(mirror: ConstructorParameters<typeof Workspace>[0]["mirror"]) {
     const { assignment, hub, host, lease, config } = this.#in;
-    const { job, repository } = assignment;
+    const { job, repository, environment } = assignment;
     const signal = AbortSignal.any([lease.signal, this.#over.signal]);
     this.#outbox.add("status", { phase: "preparing" });
     signal.throwIfAborted();
@@ -310,9 +318,10 @@ export class Attempt {
       return this.#end({ kind: "completed" });
     }
     const egress = this.#wayOut();
+    const needs = await this.#needs(() => open(null), signal);
     this.#clean = false;
     this.#unfit = this.#opening = true;
-    this.#sandbox = host.open(this.id, egress);
+    this.#sandbox = host.open(this.id, egress, needs);
     const sandbox = await this.#sandbox;
     this.#unfit = this.#opening = false;
     signal.throwIfAborted();
@@ -322,7 +331,13 @@ export class Attempt {
     await hub.start({ baseSha: start.base });
 
     const { setupCommand } = repository;
-    if (setupCommand) await workspace.setup(() => this.#setup(sandbox, setupCommand, signal));
+    if (setupCommand)
+      await workspace.setup(async () => {
+        await this.#setup(sandbox, setupCommand, signal).finally(async () => {
+          const said = await forgetSetupSecrets(sandbox, environment, signal);
+          if (said) this.#outbox.add("error", { message: said.slice(0, 4000) });
+        });
+      });
     signal.throwIfAborted();
 
     const engine = new Engine({
@@ -395,7 +410,23 @@ export class Attempt {
     return this.#egress;
   }
 
+  /** The project's own image and services. Without a word about an image, its dev container's counts. */
+  async #needs(open: () => Workspace, signal: AbortSignal): Promise<Needs> {
+    const { host, assignment } = this.#in;
+    const { environment } = assignment;
+    const say = (message: string) => this.#outbox.add("error", { message });
+    const needs: Needs = { image: null, services: servicesOf(environment), say };
+    if (environment.image) needs.image = { name: environment.image, optional: false };
+    else if (host.isolation === "container") {
+      const described = await open().baseFile(DEV_CONTAINER, signal);
+      const name = described && devContainerImage(described);
+      if (name) needs.image = { name, optional: true };
+    }
+    return needs;
+  }
+
   async #setup(sandbox: Sandbox, command: string, signal: AbortSignal) {
+    const { environment } = this.#in.assignment;
     this.#outbox.add("status", { phase: "setup" });
     const minutes = this.#in.config.SHIFT_NODE_SETUP_MINUTES;
     this.#outbox.add("command", { itemId: "setup", command, status: "running" });
@@ -406,7 +437,11 @@ export class Attempt {
     };
     const result = await sandbox
       .run(["sh", "-c", command], {
-        env: { CI: "1" },
+        env: {
+          CI: "1",
+          ...serviceVariables(environment.services),
+          ...Object.fromEntries(environment.secrets.map((s) => [s.name, s.value])),
+        },
         signal,
         timeoutMs: minutes * 60_000,
         onOutput: (text) => (output = (output + text).slice(-10_000)),
@@ -575,6 +610,7 @@ export class Attempt {
         this.#unsaved = false;
         if (done) {
           this.#saved = true;
+          this.#head = done.sha;
           this.#outbox.add("checkpoint", done);
           await this.#show(done.sha);
         }
@@ -751,7 +787,7 @@ export class Attempt {
       problem = error;
     }
     const why = reason(problem);
-    const outcome = { publication: "kept" as const };
+    const outcome = { publication: "kept" as const, ...(this.#head && { headSha: this.#head }) };
     warn("Did not publish", { attempt: this.id, error: why });
     if (problem instanceof JobError)
       return { ending: { kind: "failed", error: why, cause: "agent" }, outcome, held: null };

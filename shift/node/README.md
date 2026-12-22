@@ -71,8 +71,8 @@ neither the code host nor the hub took, one git bundle a job. The log of the job
 `container` (default): a read-only container without capabilities, as an unprivileged user, with limits for memory,
 CPU and processes, and a volume of its own. Nothing of the machine is mounted.
 
-`process`: plain processes of the node's user. An agent can read what that user can, and its network is not filtered.
-Only for development and for machines one team trusts.
+`process`: plain processes of the node's user, for developing Shift. An agent can read what that user can, its network
+is not filtered, and projects have no services and no image of their own.
 
 In both, git credentials, the node's credential and the hub's stay with the supervisor. An agent has its attempt's
 model gateway key, or its profile's own environment, and what `SHIFT_NODE_PASS_ENV` names. For cloud access prefer
@@ -97,8 +97,8 @@ A container has no network. Its only way out is an HTTP proxy in the supervisor,
   a project, because it cannot hold it to that.
 - What was refused is in the job's log, each host once.
 - Only HTTP, HTTPS and what can use an HTTP proxy get out. Git over SSH and databases on the internet do not. npm, pnpm,
-  pip, cargo, Go, git, curl, Node and Java find the proxy through the environment; other tools may need its address,
-  `HTTPS_PROXY`.
+  Yarn, pip, uv, cargo, Go, git, curl, Node, Java and Maven find the proxy by themselves; other tools may need its
+  address, `HTTPS_PROXY`. Maven has it in `~/.m2/settings.xml`: keep it when your setup writes that file.
 - With `HTTPS_PROXY` in the node's settings (`HTTP_PROXY` too for a hub or repository on plain HTTP), that proxy looks names up again, and for names this machine cannot look up it alone decides
   what is private. With `open`, jobs see its address, password included.
 - An allowed host is a way out for data. Name few.
@@ -111,7 +111,8 @@ A container has no network. Its only way out is an HTTP proxy in the supervisor,
 
 ## Tools for your repositories
 
-Build an image on top and set `SHIFT_NODE_IMAGE`:
+A project can [name an image of its own](../docs/environment.md). For all projects of a machine, build one on top of
+Shift's and set `SHIFT_NODE_IMAGE`:
 
 ```dockerfile
 FROM lictory-shift-engine:dev

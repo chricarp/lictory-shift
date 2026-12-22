@@ -126,7 +126,11 @@ export const secretScopes = ["setup", "agent"] as const;
 export const projectSecretName = variable;
 export const projectSecretInput = z.object({
   /** Omitted on update keeps the stored one. */
-  value: z.string().min(1).max(20_000).optional(),
+  value: z
+    .string()
+    .min(8, "Use at least 8 characters. Shorter ones cannot be hidden in logs.")
+    .max(20_000)
+    .optional(),
   scope: z.enum(secretScopes).default("setup"),
 });
 export type ProjectSecretView = {
@@ -147,3 +151,7 @@ export const assignedEnvironment = projectEnvironment.extend({
     .default([]),
 });
 export type AssignedEnvironment = z.infer<typeof assignedEnvironment>;
+
+/** What the setup command and the agent find in their environment about the services. */
+export const serviceVariables = (services: ProjectService[]): Record<string, string> =>
+  Object.assign({}, ...services.map((s) => (s.kind === "image" ? {} : serviceKinds[s.kind].gives)));

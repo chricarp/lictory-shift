@@ -9,5 +9,43 @@
       "path": "vite.config.ts",
       "why": "Keeps upstream's Effect lint rules out of shift/, which has its own."
     }
+  ],
+  "built": [
+    {
+      "by": "deploy/engine/brand/build.mjs",
+      "why": "The live workspace is one job's: our name and icon, without what the hub refuses or a job has no use for. Changes a copy of the sources before they are built.",
+      "places": [
+        "apps/web/index.html",
+        "apps/web/src/branding.logic.ts",
+        "apps/web/src/components/ChatView.tsx",
+        "apps/web/src/components/CommandPalette.tsx",
+        "apps/web/src/components/Sidebar.tsx",
+        "apps/web/src/components/T3AppIcon.tsx",
+        "apps/web/src/components/T3Wordmark.tsx",
+        "apps/web/src/components/chat/ComposerControlsBar.tsx",
+        "apps/web/src/components/chat/ComposerFooterControls.tsx",
+        "apps/web/src/components/chat/ThreadDetailsPanel.tsx",
+        "apps/web/src/components/sidebar/SidebarChrome.tsx",
+        "apps/web/src/components/sidebar/SidebarProjectScopeMenu.tsx",
+        "apps/web/src/components/sidebar/SidebarThreadHeader.tsx",
+        "apps/web/src/components/threadActionMenu.logic.ts",
+        "apps/web/src/components/ui/standalone-page.tsx",
+        "apps/web/src/routes/__root.tsx",
+        "apps/web/src/routes/_chat.index.tsx",
+        "apps/web/vite.config.ts"
+      ]
+    },
+    {
+      "by": "node/src/engine/upstream.ts",
+      "why": "What T3 Code tells its agents and asks people has to be true in a job. Changes the built server in memory when it starts.",
+      "places": [
+        "what T3 Code tells its agents",
+        "linking pull requests",
+        "how to show files to a person",
+        "the list of tools to search for",
+        "the tools themselves",
+        "what Claude Code asks permission for"
+      ]
+    }
   ]
 }

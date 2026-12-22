@@ -46,7 +46,7 @@ test.skipIf(process.platform !== "linux")(
       dir: join(dir, "attempts"),
       nodeId: "n1",
       engine: engine(dir),
-    }).open("att1");
+    }).open(`att-${process.pid}`);
     onTestFinished(() => sandbox.destroy());
     await sandbox.start(() => [], { GIVEN: "yes" });
     const pids = await read(join(sandbox.paths.workspace, "pids"));

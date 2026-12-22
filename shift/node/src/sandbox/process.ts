@@ -6,7 +6,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { plainEnvironment } from "../environment.ts";
 import { freePort, run } from "../proc.ts";
 import { Leash, leashCommand } from "./leash.ts";
-import { pathsIn, type Sandbox, type SandboxHost } from "./sandbox.ts";
+import { pathsIn, type Needs, type Sandbox, type SandboxHost } from "./sandbox.ts";
+import { JobError } from "../workspace.ts";
 
 const marks = (nodeId: string, attemptId: string) => ({
   SHIFT_NODE_ID: nodeId,
@@ -60,7 +61,11 @@ export function processHost(input: { dir: string; nodeId: string; engine: string
     await rm(join(dir, attemptId), { recursive: true, force: true, maxRetries: 5 });
   }
 
-  async function open(attemptId: string): Promise<Sandbox> {
+  async function open(attemptId: string, _: unknown, needs?: Needs | null): Promise<Sandbox> {
+    if (needs?.image || needs?.services.length)
+      throw new JobError(
+        "This project has its own image or services. This machine runs jobs without containers: use one with Docker.",
+      );
     const root = join(dir, attemptId);
     const paths = pathsIn(root);
     for (const path of Object.values(paths)) await mkdir(path, { recursive: true, mode: 0o700 });

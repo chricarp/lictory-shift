@@ -134,7 +134,7 @@ export class Supervisor {
       secrets.add(identity.credential);
       if (host.isolation === "process")
         warn(
-          "Jobs run as this user without a container. Use this only where one team trusts all of its work.",
+          "Jobs run as this user without a container. That is for developing Shift: an agent here can read all this user can.",
         );
       const supervisor = new Supervisor({
         config,

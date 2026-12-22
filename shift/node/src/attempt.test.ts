@@ -12,6 +12,8 @@ import { processHost } from "./sandbox/process.ts";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
 import { folder, repository } from "./test/host.ts";
 
+/** Processes are found by it on the whole machine, where the same test may run twice. */
+const ID = `att-${process.pid}`;
 type Finish = Parameters<AttemptHub["finish"]>[0];
 
 /** One attempt with a hub that only takes notes. */
@@ -19,6 +21,7 @@ function attempt(over: {
   setup?: string;
   deadlineMs?: number;
   environment?: Record<string, string>;
+  secrets?: Assignment["environment"]["secrets"];
   hub?: Partial<AttemptHub>;
   host?: (host: SandboxHost) => SandboxHost;
 }) {
@@ -56,7 +59,7 @@ function attempt(over: {
     config: readConfig({ SHIFT_URL: "http://127.0.0.1:1", SHIFT_NODE_DIR: dir }),
     mirrors: new Mirrors(join(dir, "mirrors")),
     assignment: {
-      attemptId: "att1",
+      attemptId: ID,
       leaseToken: "lease-token",
       generation: 1,
       inputCursor: 0,
@@ -86,10 +89,18 @@ function attempt(over: {
         runtimeMode: "full-access",
         gateway: null,
         environment: over.environment ?? {},
+        helpers: [],
+      },
+      environment: {
+        services: [],
+        secrets: over.secrets ?? [],
+        mcpServers: {},
+        skills: [],
+        image: null,
       },
     } as unknown as Assignment,
   });
-  return { running, lease, said, ends, sandbox: join(dir, "attempts/att1"), repo };
+  return { running, lease, said, ends, sandbox: join(dir, `attempts/${ID}`), repo };
 }
 
 test("a setup command that fails ends the job and shows its output without secrets", async () => {

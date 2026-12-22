@@ -21,8 +21,7 @@ whoever controls a node's machine is trusted with the work that runs there.
 
 ## What does not
 
-- `process` isolation is for development and for machines one team trusts: an agent there can read what the
-  node's user can read.
+- `process` isolation is for developing Shift: an agent there can read what the node's user can read.
 - Agents reach the internet unless the node or the project names the hosts. A hostile repository can send out
   what the agent may read, which is that repository.
 - Nodes run the code their hub supplies, and access to a machine's Docker is root there. Whoever controls the

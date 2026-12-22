@@ -1,12 +1,16 @@
 import { createServer, type AddressInfo } from "node:net";
 import { pipeline } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import { ownAuthorities, trusting } from "../authorities.ts";
 import type { Config } from "../config.ts";
 import { PROXY_PORT, type Egress } from "../egress.ts";
 import { networkEnvironment } from "../environment.ts";
 import { must, run } from "../proc.ts";
+import { JobError } from "../workspace.ts";
 import { Leash, leashCommand } from "./leash.ts";
-import { pathsIn, type Sandbox, type SandboxHost } from "./sandbox.ts";
+import { adapt, refresh, TOOLS } from "./own-image.ts";
+import { pathsIn, type Needs, type Sandbox, type SandboxHost } from "./sandbox.ts";
+import { startServices } from "./services.ts";
 
 export const ENGINE_IN_IMAGE = "/opt/engine/apps/server/dist/bin.mjs";
 const ENGINE_PORT = 3773;
@@ -35,12 +39,25 @@ const throughProxy: Record<string, string> = {
   https_proxy: proxy,
   NO_PROXY: "localhost,127.0.0.1,::1",
   no_proxy: "localhost,127.0.0.1,::1",
+  // Yarn 2 and later reads only these.
+  YARN_HTTP_PROXY: proxy,
+  YARN_HTTPS_PROXY: proxy,
   // Node and Java have a proxy setting of their own.
   NODE_USE_ENV_PROXY: "1",
   JAVA_TOOL_OPTIONS: ["http", "https"]
     .map((s) => `-D${s}.proxyHost=127.0.0.1 -D${s}.proxyPort=${PROXY_PORT}`)
     .join(" "),
 };
+/** Maven asks neither the environment nor Java. */
+const mavenSettings = `<settings><proxies>${["http", "https"]
+  .map(
+    (s) =>
+      `<proxy><id>shift-${s}</id><active>true</active><protocol>${s}</protocol><host>127.0.0.1</host><port>${PROXY_PORT}</port><nonProxyHosts>localhost|127.0.0.1</nonProxyHosts></proxy>`,
+  )
+  .join("")}</proxies></settings>\n`;
+
+/** An image jobs run in, and where it has what Shift needs. */
+type Image = { name: string; node: string; engine: string; mounts: string[] };
 
 /**
  * One container per attempt, made only from what this file writes. The one mount is a volume of its
@@ -60,6 +77,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       .filter(([k]) => CLIENT.includes(k))
       .map(([k, v]) => `${k}=${v}`),
   ];
+  const authorities = ownAuthorities();
   const call = (args: string[]) => must([runtime, ...args], { env, timeoutMs: 120_000 });
   const mine = `${LABEL}.node=${nodeId}`;
   const ofAttempt = (attemptId: string) => `${LABEL}.attempt=${attemptId}`;
@@ -119,7 +137,58 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
     }
   }
 
-  async function make(attemptId: string, egress: Egress | null): Promise<Sandbox> {
+  const theirs = {
+    label: mine,
+    call,
+    run: (args: string[], minutes: number) =>
+      run([runtime, ...args], { env, timeoutMs: minutes * 60_000 }),
+  };
+  const usual: Image = {
+    name: config.SHIFT_NODE_IMAGE,
+    node: "node",
+    engine: ENGINE_IN_IMAGE,
+    mounts: [],
+  };
+  /** Shift's own programs in a volume that jobs with another image share. They cannot write to it. */
+  const toolsOf = (id: string) => `lictory-shift-tools-${id.replace("sha256:", "").slice(0, 16)}`;
+  const idOf = async (image: string) =>
+    (await call(["image", "inspect", "--format={{.Id}}", image])).trim();
+  let tools: Promise<string> | null = null;
+  async function fillTools(): Promise<string> {
+    const volume = toolsOf(await idOf(config.SHIFT_NODE_IMAGE));
+    // An empty volume starts as a copy of what the image has there.
+    await must(
+      [
+        runtime,
+        "run",
+        "--rm",
+        "--network=none",
+        `--label=${mine}`,
+        `--mount=type=volume,src=${volume},dst=${TOOLS}`,
+        config.SHIFT_NODE_IMAGE,
+        "test",
+        "-f",
+        `${TOOLS}/engine/apps/server/dist/bin.mjs`,
+      ],
+      { env, timeoutMs: 10 * 60_000 },
+    );
+    return volume;
+  }
+  async function own(image: string): Promise<Image> {
+    tools ??= fillTools().catch((error) => {
+      tools = null;
+      throw error;
+    });
+    const [volume, name] = await Promise.all([tools, adapt(theirs, image)]);
+    return {
+      name,
+      node: `${TOOLS}/bin/node`,
+      engine: `${TOOLS}/engine/apps/server/dist/bin.mjs`,
+      mounts: [`--mount=type=volume,src=${volume},dst=${TOOLS},readonly`],
+    };
+  }
+
+  async function make(attemptId: string, egress: Egress | null, image: Image): Promise<Sandbox> {
     const name = `lictory-shift-${attemptId}`;
     const paths = pathsIn("/shift");
     const network = await connect(attemptId, egress !== null);
@@ -132,6 +201,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       TMPDIR: paths.tmp,
       SHIFT_ATTEMPT: attemptId,
       SHIFT_CONTAINER: "1",
+      ...(authorities && trusting("/shift/ca.pem")),
     };
     const command = [
       runtime,
@@ -146,8 +216,9 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       ...Object.entries(inside).map(([k, v]) => `--env=${k}=${v}`),
       // By name only: a proxy address may hold a password.
       ...Object.keys(way).map((k) => `--env=${k}`),
-      config.SHIFT_NODE_IMAGE,
-      ...leashCommand("node"),
+      ...image.mounts,
+      image.name,
+      ...leashCommand(image.node),
     ];
     const leash = new Leash(command, { ...env, ...way }, (stream) =>
       egress ? egress.accept(stream) : stream.destroy(),
@@ -159,19 +230,38 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       pipeline(socket, leash.connect(ENGINE_PORT), socket, () => {});
     });
     await call(["exec", name, "mkdir", "-p", "-m", "0700", ...Object.values(paths).slice(1)]);
-    const exec = (argv: string[], cwd?: string, extra: Record<string, string> = {}) => [
+    if (authorities) {
+      const write = "cat /etc/ssl/certs/ca-certificates.crt - > /shift/ca.pem";
+      await must([runtime, "exec", "--interactive", name, "sh", "-c", write], {
+        env,
+        timeoutMs: 120_000,
+        stdin: authorities,
+      });
+    }
+    const exec = (argv: string[], cwd?: string, names: string[] = []) => [
       runtime,
       "exec",
       "--interactive",
       ...(cwd ? [`--workdir=${cwd}`] : []),
-      ...Object.entries(extra).map(([k, v]) => `--env=${k}=${v}`),
+      ...names.map((k) => `--env=${k}`),
       name,
       ...argv,
     ];
+    if (egress)
+      await must(
+        exec([
+          "sh",
+          "-c",
+          'mkdir -m 0700 "$1/.m2" && cat > "$1/.m2/settings.xml"',
+          "sh",
+          paths.home,
+        ]),
+        { env, timeoutMs: 60_000, stdin: mavenSettings },
+      );
     return {
       isolation: "container",
       paths,
-      engine: ["node", ENGINE_IN_IMAGE],
+      engine: [image.node, image.engine],
       ended: leash.ended,
       output: () => leash.output,
       run: (argv, options = {}) => {
@@ -180,19 +270,28 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
         const bounded = timeoutMs
           ? ["timeout", "--kill-after=5", String(Math.ceil(timeoutMs / 1000)), ...argv]
           : argv;
-        return run(exec(bounded, options.cwd ?? paths.workspace, options.env), {
+        const given = options.env ?? {};
+        const clash = Object.keys(given).find((k) => k === "PATH" || CLIENT.includes(k));
+        if (clash) throw new Error(`${clash} is the container client's own.`);
+        return run(exec(bounded, options.cwd ?? paths.workspace, Object.keys(given)), {
           ...options,
           cwd: undefined,
-          env,
+          // By name in the arguments, which everybody on this machine can read.
+          env: { ...env, ...given },
           timeoutMs: timeoutMs && timeoutMs + 15_000,
           stdin: options.stdin ?? "",
         });
       },
       command: (argv) => [...client, ...exec(argv)],
-      async start(args, extra) {
+      async start(args, extra, preload) {
         const path = (await call(["exec", name, "printenv", "PATH"])).trim();
         leash.start(
-          ["node", ENGINE_IN_IMAGE, ...args(ENGINE_PORT, "127.0.0.1")],
+          [
+            image.node,
+            ...(preload ? [`--import=file://${preload}`] : []),
+            image.engine,
+            ...args(ENGINE_PORT, "127.0.0.1"),
+          ],
           { PATH: path, ...way, ...inside, ...extra },
           paths.workspace,
         );
@@ -202,6 +301,14 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
         return `http://127.0.0.1:${(door.address() as AddressInfo).port}`;
       },
       hubUrl: (url) => egress?.hubUrl(url) ?? url,
+      freeze: async (still) => void (await call([still ? "pause" : "unpause", name])),
+      async starved() {
+        const events = await run(exec(["cat", "/sys/fs/cgroup/memory.events"]), {
+          env,
+          timeoutMs: 15_000,
+        }).catch(() => null);
+        return /^oom_kill [1-9]/m.test(events?.stdout ?? "");
+      },
       stop: () => leash.stop(),
       async destroy() {
         door.close();
@@ -209,6 +316,38 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
         await clear(ofAttempt(attemptId));
       },
     };
+  }
+
+  /** Starts in the project's image, and says what is wrong with it when it cannot. */
+  async function inOwn(
+    { name, optional }: NonNullable<Needs["image"]>,
+    open: (image: Image) => Promise<Sandbox>,
+    { say }: Needs,
+  ): Promise<Sandbox> {
+    try {
+      const image = await own(name);
+      const sandbox = await open(image).catch((error: Error) => {
+        throw new Error(
+          `Shift's programs do not run in it. It has to be a Linux image with glibc, such as Debian 12, Ubuntu 22.04 or newer. ${error.message.slice(-300)}`,
+        );
+      });
+      const lacks = await sandbox.run(
+        ["sh", "-c", "for p in git tar gzip timeout; do command -v $p >/dev/null || echo $p; done"],
+        { cwd: sandbox.paths.root, timeoutMs: 30_000 },
+      );
+      if (lacks.code === 0 && !lacks.stdout.trim()) return sandbox;
+      await sandbox.destroy();
+      throw new Error(
+        `It lacks ${lacks.stdout.trim().split("\n").join(", ") || "a shell"}. Add it.`,
+      );
+    } catch (error) {
+      const why = (error as Error).message;
+      if (!optional) throw new JobError(`The project's image ${name} cannot be used. ${why}`);
+      say(
+        `The image of the repository's dev container (${name}) cannot be used, so the job runs in Shift's. ${why}`,
+      );
+      return open(usual);
+    }
   }
 
   const pull = async (image: string) => {
@@ -242,7 +381,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       }).catch((error: Error) => ({ code: 1, stdout: "", stderr: error.message }));
       if (version.code !== 0)
         throw new Error(
-          `${runtime} does not answer: ${version.stderr.trim().slice(0, 300)}\nStart it, or set SHIFT_NODE_ISOLATION=process on a machine one team trusts.`,
+          `${runtime} does not answer: ${version.stderr.trim().slice(0, 300)}\nStart it, and let this user use it.`,
         );
       await pull(config.SHIFT_NODE_IMAGE);
       // Finds out now, not in the first job, whether this machine can hold a job to its limits.
@@ -271,14 +410,35 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
           `Jobs would run as root in ${config.SHIFT_NODE_IMAGE}. End its Dockerfile with USER shift.`,
         );
     },
-    open: (attemptId, egress = null) =>
-      make(attemptId, egress).catch(async (error) => {
-        await clear(ofAttempt(attemptId)).catch(() => {});
-        throw error;
-      }),
+    async open(attemptId, egress = null, needs = null) {
+      const once = (image: Image) =>
+        make(attemptId, egress, image).catch(async (error) => {
+          await clear(ofAttempt(attemptId)).catch(() => {});
+          throw error;
+        });
+      const sandbox = await (needs?.image ? inOwn(needs.image, once, needs) : once(usual));
+      if (needs?.services.length)
+        await startServices(
+          {
+            run: theirs.run,
+            refresh: (image) => refresh(theirs, image),
+            job: `lictory-shift-${attemptId}`,
+            labels: labels(attemptId),
+            sandbox,
+          },
+          needs.services,
+        ).catch(async (error: Error) => {
+          await sandbox.destroy();
+          throw new JobError(error.message);
+        });
+      return sandbox;
+    },
     // Without force it fails for an image in use, which is right.
-    discard: async (image) =>
-      void (await run([runtime, "image", "rm", image], { env, timeoutMs: 120_000 })),
+    async discard(image) {
+      const id = await idOf(image).catch(() => null);
+      const gone = await run([runtime, "image", "rm", image], { env, timeoutMs: 120_000 });
+      if (id && gone.code === 0) await theirs.run(["volume", "rm", toolsOf(id)], 2);
+    },
     remove: async (attemptId) => void (await clear(ofAttempt(attemptId))),
     probe: (argv) =>
       run(

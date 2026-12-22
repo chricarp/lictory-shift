@@ -52,12 +52,28 @@ export type Sandbox = {
   destroy(): Promise<void>;
 };
 
+/** Something that answers on a port beside the job. */
+export type Service = {
+  label: string;
+  image: string;
+  port: number;
+  environment: Record<string, string>;
+};
+/** What a project wants of a sandbox. */
+export type Needs = {
+  /** An image of its own. `optional`: Shift's will do when this one does not work. */
+  image: { name: string; optional: boolean } | null;
+  services: Service[];
+  /** Tells people what they should know. */
+  say(message: string): void;
+};
+
 export type SandboxHost = {
   readonly isolation: Isolation;
   /** Fails with what to do when sandboxes cannot be made here. */
   check(): Promise<void>;
   /** `egress`: the only way out, where the sandbox can hold its agent to it. */
-  open(attemptId: string, egress?: Egress | null): Promise<Sandbox>;
+  open(attemptId: string, egress?: Egress | null, needs?: Needs | null): Promise<Sandbox>;
   /** Ends and removes what is left of one attempt. */
   remove(attemptId: string): Promise<void>;
   /** Gets an image ready for later jobs and copies the Node it contains into `folder`. */

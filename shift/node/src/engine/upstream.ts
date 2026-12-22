@@ -96,13 +96,13 @@ export function changed(text: string, wanted: Change[]): string {
 }
 
 /** A module for `node --import`, in front of the engine at `bin`. */
-export const preload = () => `import { readdirSync, readFileSync } from "node:fs";
+export const preload = () => `import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 const changes = ${JSON.stringify(changes)};
 const changed = ${changed.toString()};
-const folder = dirname(process.argv[1]);
+const folder = dirname(realpathSync(process.argv[1]));
 const texts = new Map();
 for (const file of new Set(changes.map((c) => c.file))) {
   const names = readdirSync(folder).filter((n) => n.startsWith(file) && n.endsWith(".mjs"));

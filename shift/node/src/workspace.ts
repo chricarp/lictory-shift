@@ -291,6 +291,22 @@ export class Workspace {
     return inside(this.#sandbox!, script, args, { signal: this.#signal, ...options });
   }
 
+  /** The first of these files that the base branch has. No sandbox is needed, and no agent wrote it. */
+  async baseFile(paths: string[], signal: AbortSignal): Promise<string | null> {
+    const from = `refs/heads/${this.#work.repository.baseBranch}`;
+    const host = await this.#host("read");
+    const { refs } = await this.#mirror.look(host, [from], signal);
+    const sample = refs.get(from);
+    if (!sample) return null;
+    const to = `${this.#ours}/base`;
+    await this.#mirror.fetch(host, [{ from, to }], sample, signal);
+    for (const path of paths) {
+      const text = await this.#mirror.file(to, path);
+      if (text !== null) return text;
+    }
+    return null;
+  }
+
   /** Fetches the repository and what an earlier attempt left, and checks it out for the agent. */
   async prepare(signal: AbortSignal): Promise<Start> {
     const { baseBranch, branch, resumeRef, resumeSha } = this.#work.repository;

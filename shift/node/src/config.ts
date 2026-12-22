@@ -58,7 +58,9 @@ export const configSchema = z.object({
   SHIFT_NODE_ISOLATION: z
     .enum(isolations)
     .default("container")
-    .describe("`container`, or `process` for development and machines one team trusts."),
+    .describe(
+      "`container`. `process` is for developing Shift: it holds no agent back, and has no services or images of a project.",
+    ),
   SHIFT_NODE_RUNTIME: z.enum(["docker", "podman"]).default("docker"),
   SHIFT_NODE_IMAGE: z
     .string()

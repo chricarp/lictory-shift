@@ -28,7 +28,9 @@ export class HostError extends Error {
   /** It answered no, and would again. Otherwise it is away, and trying later helps. */
   readonly refused: boolean;
   constructor(message: string, said: string) {
-    super(`${message}${said && ` ${said}`}`);
+    const lines = said.split("\n").filter((line) => !line.startsWith("! ["));
+    // Git's own line names commits and refs. It helps only when the host gave no reason.
+    super([message, lines.join("\n").trim() || said].filter(Boolean).join(" "));
     this.refused =
       /\[remote rejected\]|returned error: (?:40[134]|413)|terminal prompts disabled|could not read Username|Authentication failed|not found/i.test(
         said,
@@ -260,6 +262,12 @@ export class Mirror {
   async resolve(ref: string): Promise<string> {
     return (await this.#git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).trim();
   }
+  /** A small text file of a commit. Null: it has none there. */
+  file(ref: string, path: string): Promise<string | null> {
+    return this.#git(["cat-file", "blob", `${ref}:${path}`], { keepBytes: 256 * 1024 }).catch(
+      () => null,
+    );
+  }
   async commit(sha: string): Promise<Commit> {
     const [parents = "", tree = "", body = ""] = (
       await this.#git(["show", "--no-patch", "--format=%P%x00%T%x00%B", sha])
@@ -406,7 +414,7 @@ export class Mirror {
     const big = 64 * 2 ** 20;
     const raw = (await show(["--raw", "-z"], big)).split("\0");
     const counts = (await show(["--numstat", "-z"], big)).split("\0");
-    const files: (DiffFile & { lines: number })[] = [];
+    const files: DiffFile[] = [];
     // Both lists have the same order. A rename has its two paths in fields of their own.
     for (let i = 0, k = 0; raw[i];) {
       const kind = raw[i++]!.split(" ")[4]![0]!;
@@ -423,12 +431,11 @@ export class Mirror {
         deletions: Number(removed) || 0,
         patch: null,
         ...(binary && { binary: true as const }),
-        lines: Number(added) + Number(removed) || 0,
-      } as DiffFile & { lines: number });
+      } as DiffFile);
     }
     let truncated = files.length > diffLimits.files;
     files.length = Math.min(files.length, diffLimits.files);
-    const wanted = files.filter((f) => !f.binary && f.lines <= 20_000);
+    const wanted = files.filter((f) => !f.binary && f.additions + f.deletions <= 20_000);
     if (wanted.length < files.filter((f) => !f.binary).length) truncated = true;
     let room: number = diffLimits.totalBytes;
     const read = async (some: typeof wanted): Promise<void> => {
@@ -453,7 +460,7 @@ export class Mirror {
     };
     for (let i = 0; i < wanted.length && room > 0; i += 200) await read(wanted.slice(i, i + 200));
     if (wanted.some((f) => f.patch === null)) truncated = true;
-    return { files: files.map(({ lines: _, ...file }) => file), truncated };
+    return { files, truncated };
   }
   /**
    * The same as a mailbox for `git am`, one character per byte: commit by commit, or as one when

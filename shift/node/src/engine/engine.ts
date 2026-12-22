@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
+import { serviceVariables } from "@lictory/shift-contracts/environment";
 import type { NodeEventType, Usage } from "@lictory/shift-contracts/events";
 import type { AssignedAgent, Assignment, JobInput } from "@lictory/shift-contracts/node-protocol";
 import type { Redactor } from "../redact.ts";
@@ -256,6 +257,7 @@ export class Engine {
       ],
       {
         ...shared,
+        ...serviceVariables(work.environment.services),
         ...Object.fromEntries(
           work.environment.secrets.filter((s) => s.scope === "agent").map((s) => [s.name, s.value]),
         ),

@@ -26,7 +26,8 @@ mkdirSync(copy + "/engine", { recursive: true });
 writeFileSync(copy + "/engine/kept.json", JSON.stringify(about));
 for (const folder of databases)
   for (const name of existsSync(folder) ? readdirSync(folder) : []) {
-    if (!/\\.(db|sqlite)$/.test(name)) continue;
+    // The engine holds this one locked as long as it runs, and it is empty.
+    if (!/\\.(db|sqlite)$/.test(name) || name === "server-owner.sqlite") continue;
     mkdirSync(copy + "/" + folder, { recursive: true });
     const from = new DatabaseSync(folder + "/" + name, { readOnly: true, timeout: 10000 });
     from.exec("VACUUM INTO '" + copy + "/" + folder + "/" + name + "'");
