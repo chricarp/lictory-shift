@@ -69,21 +69,24 @@ more than its part, nor more than 8 GB. `SHIFT_NODE_MEMORY_MB` sets the limit of
 On a shared 8-core ARM server with PostgreSQL 17, [the load driver](../scripts/scale.ts) measured these response
 times with 50,000 past jobs, 190 running, 1,000 queued, 200 machines and 300 signed-in live streams.
 
-| Request        | Median | 95th percentile |
-| -------------- | -----: | --------------: |
-| Running        |  43 ms |           77 ms |
-| Waiting        |  65 ms |          127 ms |
-| Recent         |  65 ms |          108 ms |
-| Needs you      |  41 ms |          191 ms |
-| Search by name |  77 ms |          138 ms |
-| Append events  |  45 ms |          111 ms |
-| Check for work |  31 ms |           61 ms |
+| Request        | First run p95 | Repeat p95 |
+| -------------- | ------------: | ---------: |
+| Running        |         77 ms |     178 ms |
+| Waiting        |        127 ms |     187 ms |
+| Recent         |        108 ms |     180 ms |
+| Needs you      |        191 ms |     176 ms |
+| Search by name |        138 ms |     287 ms |
+| Append events  |        111 ms |     300 ms |
+| Check for work |         61 ms |     154 ms |
+
+Both samples completed without request errors. Other builds and tests shared the server. The repeat included
+checkpoint path search and a batched evidence query. Measure on your own hardware before sizing the installation.
 
 Run `node scripts/scale.ts 300 45` from `shift` against a disposable test server. It creates and drops its own database.
-Two processes shared machine traffic, one also ran the worker, one served live streams and transcripts, and one served
+Two processes shared machine traffic. One also ran the worker. A third served live streams and transcripts, and a fourth served
 lists. See [running several hubs](operate.md#several-hubs).
 
-The 45-second sample covers steady traffic with 90 open transcripts and each list sampled every 1.5 seconds.
+Each 45-second sample covers steady traffic with 90 open transcripts and each list sampled every 1.5 seconds.
 The queue was at its project limit, so checks for work returned no assignment. The test excludes simultaneous
 page loads, real model traffic and builds.
 

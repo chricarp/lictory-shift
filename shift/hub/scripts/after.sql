@@ -58,6 +58,13 @@ CREATE INDEX job_words ON job USING gin(search_words(title || ' ' || task || ' '
 --> statement-breakpoint
 CREATE INDEX change_words ON change USING gin(search_words(files::text));
 --> statement-breakpoint
+-- Checkpoints can be the only copy of a change. Never index the patch text.
+CREATE FUNCTION changed_paths(files jsonb) RETURNS tsvector LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT public.search_words((jsonb_path_query_array(files, '$[*].path') || jsonb_path_query_array(files, '$[*].previousPath'))::text)
+$$;
+--> statement-breakpoint
+CREATE INDEX job_change_words ON job_change USING gin(changed_paths(files));
+--> statement-breakpoint
 CREATE FUNCTION mark_transition() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NEW.state IS DISTINCT FROM OLD.state THEN
