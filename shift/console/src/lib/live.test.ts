@@ -49,10 +49,14 @@ test("a dropped stream comes back and says that changes may have been missed", a
       tries++;
       if (tries === 1) return new Response(streamOf(ready, change("a")));
       if (tries < 4) throw new Failure("offline", "down");
-      return held(signal, ready, change("b"));
+      return held(
+        signal,
+        ready,
+        'event: change\ndata: [{"topic":"job","id":"b"},{"topic":"log","id":"c"}]\n\n',
+      );
     },
   });
-  await vi.waitFor(() => expect(events.map((e) => e.id)).toEqual(["a", "b"]));
+  await vi.waitFor(() => expect(events.map((e) => e.id)).toEqual(["a", "b", "c"]));
   live.close();
   expect(states).toEqual([
     ["connecting", false],

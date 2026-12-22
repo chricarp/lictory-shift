@@ -10,7 +10,7 @@ import {
   type OrganizationRole,
 } from "@lictory/shift-contracts";
 import type { ChangeDecision } from "@lictory/shift-contracts/api";
-import { and, desc, eq, inArray, or } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { member } from "../db/auth-schema.ts";
 import type { Executor } from "../db/client.ts";
 import { evidence, jobInput, project, projectMember } from "../db/schema.ts";
@@ -70,35 +70,35 @@ export async function mergeFacts(db: Executor, org: string, rows: Context[], loc
         mergers.get(row.id)!.add(row.userId);
       }
     }
-    for (const row of await db
-      .selectDistinct({ id: jobInput.jobId, user: jobInput.userId })
-      .from(jobInput)
-      .where(
-        and(
-          eq(jobInput.organizationId, org),
-          inArray(
-            jobInput.jobId,
-            heads.map(({ j }) => j.id),
+    // A single set of (job, head) pairs keeps the query plan small even
+    // when an inbox counts hundreds of open changes.
+    const pairs = JSON.stringify(Object.fromEntries(heads.map(({ j, c }) => [j.id, c.headSha])));
+    const [inputs, records] = await Promise.all([
+      db
+        .selectDistinct({ id: jobInput.jobId, user: jobInput.userId })
+        .from(jobInput)
+        .where(
+          and(
+            eq(jobInput.organizationId, org),
+            sql`${jobInput.jobId} in (select jsonb_object_keys(${pairs}::jsonb))`,
           ),
         ),
-      )) {
+      db
+        .selectDistinctOn([evidence.jobId, evidence.kind, evidence.name])
+        .from(evidence)
+        .where(
+          and(
+            eq(evidence.organizationId, org),
+            sql`(${evidence.jobId},${evidence.headSha}) in (select * from jsonb_each_text(${pairs}::jsonb))`,
+          ),
+        )
+        .orderBy(evidence.jobId, evidence.kind, evidence.name, desc(evidence.sequence)),
+    ]);
+    for (const row of inputs) {
       if (!authors.has(row.id)) authors.set(row.id, new Set());
       if (row.user) authors.get(row.id)!.add(row.user);
     }
-    for (const row of await db
-      .selectDistinctOn([evidence.jobId, evidence.kind, evidence.name])
-      .from(evidence)
-      .where(
-        and(
-          eq(evidence.organizationId, org),
-          or(
-            ...heads.map(({ j, c }) =>
-              and(eq(evidence.jobId, j.id), eq(evidence.headSha, c.headSha!)),
-            ),
-          ),
-        ),
-      )
-      .orderBy(evidence.jobId, evidence.kind, evidence.name, desc(evidence.sequence))) {
+    for (const row of records) {
       if (row.retired) continue;
       if (!proof.has(row.jobId)) proof.set(row.jobId, []);
       proof.get(row.jobId)!.push(row);

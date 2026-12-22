@@ -275,19 +275,19 @@ async function watch({ api, url, headers }: Client, from: JobDetail): Promise<nu
   const stop = new AbortController();
   const listen = (async () => {
     while (!stop.signal.aborted) {
-      const response = await fetch(`${url}/api/v1/live`, { headers, signal: stop.signal });
+      const response = await fetch(`${url}/api/v1/live?log=${encodeURIComponent(from.id)}`, {
+        headers,
+        signal: stop.signal,
+      });
       let rest = "";
       for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
         const parts = (rest + chunk).split("\n\n");
         rest = parts.pop()!;
         for (const part of parts) {
           const data = part.match(/^data: (.+)$/m)?.[1];
-          if (
-            part.includes("event: change") &&
-            data &&
-            (JSON.parse(data) as LiveEvent).id === from.id
-          )
-            wake();
+          if (!part.includes("event: change") || !data) continue;
+          const batch = JSON.parse(data) as LiveEvent | LiveEvent[];
+          if ((Array.isArray(batch) ? batch : [batch]).some((e) => e.id === from.id)) wake();
         }
       }
     }

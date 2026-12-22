@@ -24,12 +24,23 @@ test("an older exact name ranks first across pages, and files, branches, numbers
   await sql`insert into job(id,organization_id,project_id,number,title,task,source_kind,profile_id,base_branch,branch,state)
  select 'search'||i,${organizationId},${project.id},i,'Change PAY-1','Pay','person',${profileId},'main','shift/pay-'||i,'completed' from generate_series(2,201)i`;
   await sql`insert into change(job_id,organization_id,project_id,branch) select id,organization_id,project_id,branch from job where organization_id=${organizationId} and number>1`;
+  await sql`insert into job_change(job_id,organization_id,attempt_id,base,head,files,truncated)
+  values(${first.job.id},${organizationId},'test','base','head','[{"path":"local/credits.ts","previousPath":"previous/entries.ts","patch":"outsideindex"}]',false)`;
+  expect((await listJobs(hub, owner, { search: "outsideindex" })).jobs).toEqual([]);
   const page = await listJobs(hub, owner, { search: "pay-1", limit: 1 });
   expect(page.jobs[0]?.id).toBe(first.job.id);
   expect((await listJobs(hub, owner, { search: "PAY-1", before: page.next! })).jobs).toHaveLength(
     50,
   );
-  for (const search of ["30.00", "src/ledger/refunds.ts", "interest", "#721", first.job.branch])
+  for (const search of [
+    "30.00",
+    "src/ledger/refunds.ts",
+    "local/credits",
+    "previous/entries",
+    "interest",
+    "#721",
+    first.job.branch,
+  ])
     expect((await listJobs(hub, owner, { search })).jobs.map((j) => j.id)).toEqual([first.job.id]);
   expect(
     (await listJobs(hub, (await addOrganization(hub)).owner, { search: "interest" })).jobs,
