@@ -111,8 +111,6 @@ export const wireLabel: Record<ModelWire, string> = {
   "anthropic-messages": "Anthropic Messages",
 };
 export const runtimeModeLabel: Record<RuntimeMode, string> = {
-  "approval-required": "Asks for everything",
-  "auto-accept-edits": "Asks, except for edits",
-  auto: "Agent decides when to ask",
-  "full-access": "Never asks",
+  "full-access": "On its own",
+  "auto-accept-edits": "Asks before commands",
 };
