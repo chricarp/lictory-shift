@@ -159,11 +159,15 @@ export async function reserve(
   most: Estimate,
 ): Promise<Reservation> {
   const scope = appliesTo(call.organizationId, call.projectId);
-  const [any] = await hub.db.select({ id: budget.id }).from(budget).where(scope).limit(1);
-  if (!any) return { held: false };
   return hub.db.transaction(async (tx) => {
     // The lock comes first and alone: a statement that waited for it would still see what was before.
-    await tx.select({ id: budget.id }).from(budget).where(scope).orderBy(budget.id).for("update");
+    const locked = await tx
+      .select({ id: budget.id })
+      .from(budget)
+      .where(scope)
+      .orderBy(budget.id)
+      .for("update");
+    if (!locked.length) return { held: false };
     const all = await spending(tx, scope);
     const spent = all.find((s) => reached(s));
     if (spent) return { refused: spentText(spent) };

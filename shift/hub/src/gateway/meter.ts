@@ -84,19 +84,26 @@ export class Meter {
   readonly #stream: boolean;
   #usage: Json | null = null;
   #finished = false;
-  #premium = false;
+  #terminal = false;
+  #premium: boolean | undefined;
+  readonly #requestedPremium: boolean;
   /** Characters of the answer, for an estimate when the stream breaks off. */
   #answered = 0;
   #pending: Buffer[] = [];
   #pendingBytes = 0;
   #skipping = false;
 
-  constructor(wire: ModelWire, stream: boolean, requestBytes: number) {
+  constructor(wire: ModelWire, stream: boolean, requestBytes: number, requestedPremium = false) {
+    this.#requestedPremium = requestedPremium;
     this.#wire = wire;
     this.#stream = stream;
     this.#requestBytes = requestBytes;
   }
 
+  /** A provider may keep the socket open after delivering the last usage event. */
+  get terminal(): boolean {
+    return this.#terminal;
+  }
   push(chunk: Buffer): void {
     if (!this.#stream) return this.#keep(chunk);
     let from = 0;
@@ -130,7 +137,7 @@ export class Meter {
     if (!line || line.length < 6 || line.toString("latin1", 0, 5) !== "data:") return;
     if (line.length > SMALL_EVENT && !line.includes('"usage"')) return;
     const text = line.toString("utf8", 5).trim();
-    if (text === "[DONE]") this.#finished = true;
+    if (text === "[DONE]") this.#terminal = this.#finished = true;
     else this.#event(parse(text));
   }
   #event(event: Json): void {
@@ -139,6 +146,7 @@ export class Meter {
         if (event.type === "message_start") this.#merge(object(event.message).usage);
         else if (event.type === "message_delta") {
           this.#merge(event.usage);
+          if (object(event.delta).stop_reason) this.#terminal = true;
           this.#finished = true;
         } else if (event.type === "error") this.#finished = false;
         const delta = object(event.delta);
@@ -150,6 +158,8 @@ export class Meter {
         if (response.usage) {
           this.#merge(response.usage);
           this.#tier(response.service_tier);
+          if (event.type === "response.completed" || event.type === "response.incomplete")
+            this.#terminal = true;
           this.#finished = true;
         }
         this.#answered += length(event.delta);
@@ -158,6 +168,8 @@ export class Meter {
       case "openai-chat": {
         this.#merge(event.usage);
         this.#tier(event.service_tier);
+        if (event.usage && Array.isArray(event.choices) && !event.choices.length)
+          this.#terminal = this.#finished = true;
         for (const choice of Array.isArray(event.choices) ? event.choices.map(object) : []) {
           if (choice.finish_reason) this.#finished = true;
           const delta = object(choice.delta);
@@ -178,7 +190,7 @@ export class Meter {
     this.#tier(this.#usage.speed);
   }
   #tier(tier: unknown): void {
-    if (!isStandardTier(tier)) this.#premium = true;
+    if (tier != null) this.#premium ||= !isStandardTier(tier);
   }
 
   /** What the call used. Asked once, when the response has ended one way or the other. */
@@ -193,17 +205,13 @@ export class Meter {
     } else this.#line();
     const parts = this.#usage ? readers[this.#wire](this.#usage) : [];
     const complete = this.#finished && parts.some((p) => p.input + p.output > 0);
-    if (complete) return { parts, complete, premium: this.#premium };
+    if (complete) return { parts, complete, premium: this.#premium ?? this.#requestedPremium };
     // About four characters make a token. Thinking the provider keeps to itself is not in it.
-    const [first] = parts;
-    const output = Math.max(first?.output ?? 0, Math.ceil(this.#answered / 4));
-    return {
-      parts: [
-        first?.input ? { ...first, output } : part(Math.ceil(this.#requestBytes / 4), {}, output),
-      ],
-      complete,
-      premium: this.#premium,
-    };
+    if (!parts.length) parts.push(part(0, {}, 0));
+    if (!parts.some((p) => p.input)) parts[0]!.input = Math.ceil(this.#requestBytes / 4);
+    const known = parts.reduce((sum, p) => sum + p.output, 0);
+    parts.at(-1)!.output += Math.max(0, Math.ceil(this.#answered / 4) - known);
+    return { parts, complete, premium: this.#premium ?? this.#requestedPremium };
   }
 }
 function parse(text: string): Json {
@@ -221,27 +229,25 @@ export function costOf(
   models: readonly ModelEntry[],
 ): number | null {
   if (premium) return null;
-  let total = 0;
+  let total = 0n;
   for (const p of parts) {
     const price = models.find((m) => m.id === (p.model ?? model))?.price;
     if (!price) return null;
     total += partCost(p, price);
   }
-  return Math.ceil(total);
+  return Number((total + 3_999_999n) / 4_000_000n);
 }
-function partCost(p: Part, { longContext, ...base }: ModelPrice): number {
+function partCost(p: Part, { longContext, ...base }: ModelPrice): bigint {
   const price = longContext && p.input > longContext.above ? longContext : base;
-  // Writes follow the input price where the table does not name them, as vendors price them.
-  const write = (own: number | undefined, times: number) =>
-    price === base && own !== undefined ? own : price.input * times;
-  const written = p.written - p.writtenLong;
+  // Quarter units keep the 1.25x write rate exact until the one rounding for the whole call.
+  const write = (own: number | undefined, quarters: number) =>
+    price === base && own !== undefined ? own * 4 : price.input * quarters;
   return (
-    ((p.input - p.cached - p.written) * price.input +
-      p.cached * (price.cachedInput ?? price.input) +
-      written * write(base.cacheWrite, 1.25) +
-      p.writtenLong * write(base.cacheWriteLong, 2) +
-      p.output * price.output) /
-    1e6
+    BigInt(p.input - p.cached - p.written) * BigInt(price.input * 4) +
+    BigInt(p.cached) * BigInt((price.cachedInput ?? price.input) * 4) +
+    BigInt(p.written - p.writtenLong) * BigInt(write(base.cacheWrite, 5)) +
+    BigInt(p.writtenLong) * BigInt(write(base.cacheWriteLong, 8)) +
+    BigInt(p.output) * BigInt(price.output * 4)
   );
 }
 
@@ -249,11 +255,11 @@ function partCost(p: Part, { longContext, ...base }: ModelPrice): number {
 const MAX_OUTPUT = 128_000;
 /** More than a call is likely to use: three bytes a token, nothing cached, the longest answer. */
 export function mostOf(
-  request: { bytes: number; maxOutputTokens: number | null; model: string },
+  request: { bytes: number; maxOutputTokens: number | null; model: string; answers?: number },
   models: readonly ModelEntry[],
 ): { tokens: number; microUsd: number | null } {
   const input = Math.ceil(request.bytes / 3);
-  const output = Math.min(request.maxOutputTokens ?? MAX_OUTPUT, 1e9);
+  const output = Math.min(request.maxOutputTokens ?? MAX_OUTPUT * (request.answers ?? 1), 1e9);
   const parts = [part(input, {}, output)];
   return {
     tokens: input + output,

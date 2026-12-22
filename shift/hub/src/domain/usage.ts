@@ -142,8 +142,7 @@ export async function readUsage(
       ),
     )
     .groupBy(sql`1`)
-    .orderBy(query.group === "day" ? sql`1` : sql`7 desc nulls last, 6 desc`)
-    .limit(1000);
+    .orderBy(query.group === "day" ? sql`1` : sql`7 desc nulls last, 6 desc`);
   return report(
     from,
     to,

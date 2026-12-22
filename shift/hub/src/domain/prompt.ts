@@ -18,6 +18,8 @@ export function firstPrompt(input: {
     | "interactive"
     | "checkpointRef"
     | "generation"
+    | "sourceKind"
+    | "sourceKey"
   >;
   messages: { text: string; from: string }[];
 }): string {
@@ -33,7 +35,8 @@ export function firstPrompt(input: {
   return [
     project.instructions.trim() &&
       `<project_instructions>\n${project.instructions.trim()}\n</project_instructions>`,
-    `# ${job.title}\n\n${job.task}`,
+    // An issue's title is its author's text. It is in the task, marked as data.
+    `# ${job.sourceKind === "issue" ? `Issue #${job.sourceKey}` : job.title}\n\n${job.task}`,
     job.generation > 1 &&
       job.summary &&
       `<earlier_result>\n${cut(job.summary, 8000)}\n</earlier_result>`,

@@ -117,6 +117,7 @@ export type ModelRequest = {
   stream: boolean;
   /** The most it may answer with, or null when it does not say. */
   maxOutputTokens: number | null;
+  answers: number;
   /** Asks for a tier that is priced differently. */
   premium: string | null;
   /** The body to send, which differs from what came only when `usageAsked`. */
@@ -166,18 +167,21 @@ export function readRequest(
     );
 
   const stream = value("stream") === true;
-  const limit = ["max_output_tokens", "max_completion_tokens", "max_tokens"]
+  const limits = ["max_output_tokens", "max_completion_tokens", "max_tokens"]
     .map(value)
-    .find((v): v is number => typeof v === "number" && v > 0);
+    .filter((v): v is number => typeof v === "number" && v > 0);
   const answers = Math.max(1, Number(value("n")) || 1, Number(value("best_of")) || 1);
   const [tier, speed] = [value("service_tier"), value("speed")];
   const options = value("stream_options") as { include_usage?: unknown } | null | undefined;
+  if (options != null && (typeof options !== "object" || Array.isArray(options)))
+    throw new RequestProblem("Send stream_options as an object.");
   const usageAsked =
     askForUsage && wire === "openai-chat" && stream && options?.include_usage !== true;
   return {
     model,
     stream,
-    maxOutputTokens: limit === undefined ? null : Math.ceil(limit * answers),
+    answers,
+    maxOutputTokens: limits.length ? Math.ceil(Math.max(...limits) * answers) : null,
     premium: [tier, speed].find((t) => !isStandardTier(t))?.toString() ?? null,
     body: usageAsked ? withUsage(body, members.get("stream_options"), options) : body,
     usageAsked,

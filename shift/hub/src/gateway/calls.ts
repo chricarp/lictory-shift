@@ -1,9 +1,10 @@
 import { LEASE_SECONDS, liveAttemptStates } from "@lictory/shift-contracts";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { member } from "../db/auth-schema.ts";
-import { attempt, gatewayKey, job, modelConnection, usageRecord } from "../db/schema.ts";
+import { attempt, budget, gatewayKey, job, modelConnection, usageRecord } from "../db/schema.ts";
 import { releaseHold, renewHolds } from "../domain/budgets.ts";
-import { hash, type Hub } from "../domain/core.ts";
+import { hash, logError, type Hub } from "../domain/core.ts";
+import { executionAuthorized } from "../domain/leases.ts";
 import { addUsage } from "../domain/usage.ts";
 import { costOf, type Metered } from "./meter.ts";
 
@@ -21,13 +22,15 @@ export type Grant = {
   jobId: string;
   attemptId: string;
   models: string[];
+  budgeted: boolean;
   connection: typeof modelConnection.$inferSelect;
 };
 
 /** Keys that work right now: the attempt lives, its lease and deadline hold, its connection is on. */
-const working = (hashes: string[]) =>
+const working = () =>
   and(
-    inArray(gatewayKey.hash, hashes),
+    sql`${gatewayKey.hash} = any(string_to_array(${sql.placeholder("digests")}, ','))`,
+    executionAuthorized,
     inArray(attempt.state, [...liveAttemptStates]),
     sql`${attempt.leaseExpiresAt} > clock_timestamp()`,
     sql`${attempt.deadline} > clock_timestamp()`,
@@ -47,6 +50,9 @@ const keys = (hub: Hub) =>
       jobId: attempt.jobId,
       projectId: job.projectId,
       connection: modelConnection,
+      budgeted: sql<boolean>`exists (select 1 from ${budget} b
+        where b.organization_id = ${gatewayKey.organizationId}
+        and (b.project_id is null or b.project_id = ${job.projectId}))`,
     })
     .from(gatewayKey)
     .innerJoin(attempt, eq(attempt.id, gatewayKey.attemptId))
@@ -54,16 +60,41 @@ const keys = (hub: Hub) =>
       job,
       and(eq(job.id, attempt.jobId), eq(job.organizationId, gatewayKey.organizationId)),
     )
-    .innerJoin(modelConnection, eq(modelConnection.id, gatewayKey.connectionId));
+    .innerJoin(modelConnection, eq(modelConnection.id, gatewayKey.connectionId))
+    .where(working())
+    .prepare("gateway_keys");
 
+const lookups = new WeakMap<Hub, ReturnType<typeof keys>>();
+function lookup(hub: Hub, hashes: string[]) {
+  let query = lookups.get(hub);
+  if (!query) lookups.set(hub, (query = keys(hub)));
+  return query.execute({ digests: hashes.join(",") });
+}
+
+// Group requests from the same event-loop turn. Never reuse an earlier authorization.
+const batches = new WeakMap<Hub, ReturnType<typeof batch>>();
+function batch(hub: Hub) {
+  const hashes = new Set<string>();
+  const result = new Promise<void>((resolve) => setImmediate(resolve)).then(async () => {
+    if (batches.get(hub)?.hashes === hashes) batches.delete(hub);
+    const rows = await lookup(hub, [...hashes]);
+    return new Map(rows.map((r) => [r.key.hash, r]));
+  });
+  return { hashes, result };
+}
 export async function grantOf(hub: Hub, key: string): Promise<Grant | null> {
-  const [found] = await keys(hub).where(working([hash(key)]));
+  const digest = hash(key);
+  let group = batches.get(hub);
+  if (!group || group.hashes.size >= 500) batches.set(hub, (group = batch(hub)));
+  group.hashes.add(digest);
+  const found = (await group.result).get(digest);
   return found
     ? {
         hash: found.key.hash,
         organizationId: found.key.organizationId,
         attemptId: found.key.attemptId,
         models: found.key.models,
+        budgeted: found.budgeted,
         jobId: found.jobId,
         projectId: found.projectId,
         connection: found.connection,
@@ -134,7 +165,7 @@ class Calls {
       const calls = [...this.#open];
       const hashes = [...new Set(calls.map((c) => c.grant.hash))];
       if (!hashes.length) return;
-      const alive = new Set((await keys(this.#hub).where(working(hashes))).map((k) => k.key.hash));
+      const alive = new Set((await lookup(this.#hub, hashes)).map((k) => k.key.hash));
       this.#checked = Date.now();
       for (const call of calls) if (!alive.has(call.grant.hash)) call.end.abort(new AttemptEnded());
       if (Date.now() - this.#renewed > 30_000) {
@@ -145,9 +176,7 @@ class Calls {
         );
       }
     } catch (error) {
-      console.error(
-        JSON.stringify({ level: "error", message: (error as Error).message, task: "gateway" }),
-      );
+      logError(error, { task: "gateway" });
       // Without the database nobody knows whether a lease holds. After its length it no longer counts.
       if (Date.now() - this.#checked > LEASE_SECONDS * 1000)
         for (const call of this.#open) call.end.abort(new AttemptEnded());
@@ -167,15 +196,12 @@ class Calls {
         try {
           return await record(this.#hub, call, used);
         } catch (error) {
-          console.error(
-            JSON.stringify({
-              level: "error",
-              message: `A model call's usage was not recorded: ${(error as Error).message}`,
-              call: call.id,
-              jobId: call.grant.jobId,
-              final: attempt >= 5,
-            }),
-          );
+          logError(error, {
+            task: "usage",
+            call: call.id,
+            jobId: call.grant.jobId,
+            final: attempt >= 5,
+          });
           if (attempt >= 5) return;
           await new Promise((resolve) => setTimeout(resolve, 200 * 3 ** attempt));
         }

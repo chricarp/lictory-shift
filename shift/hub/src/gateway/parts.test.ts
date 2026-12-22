@@ -185,3 +185,33 @@ describe("addresses", () => {
     expect(urlProblem("http://0xa9.0xfe.0xa9.0xfe/", false)).not.toBeNull();
   });
 });
+
+test("rounds once across all iterations of one call", () => {
+  const iterations = [33, 56, 11].map((input_tokens) => ({ type: "message", input_tokens }));
+  const usage = metered("anthropic-messages", [{ type: "message_delta", usage: { iterations } }]);
+  expect(costOf(usage, "big", [{ id: "big", price: { input: 10_000, output: 1 } }])).toBe(1);
+});
+
+test("an interrupted call retains usage from every reported iteration", () => {
+  const iterations = [
+    { type: "compaction", input_tokens: 1000, output_tokens: 100 },
+    { type: "message", input_tokens: 10, output_tokens: 1 },
+  ];
+  const result = metered("anthropic-messages", [
+    { type: "message_start", message: { usage: { iterations } } },
+  ]);
+  expect(result.parts.map((p) => p.input)).toEqual([1000, 10]);
+});
+
+test("chat options cannot expand a string into a field for every character", () => {
+  expect(() => read({ model: "big", stream: true, stream_options: "x".repeat(4096) })).toThrow(
+    RequestProblem,
+  );
+});
+
+test("reserves every chat answer, including calls with no explicit output limit", () => {
+  const models = [{ id: "big", price }];
+  const estimate = (n: number) => mostOf({ ...read({ model: "big", n }), bytes: 300 }, models);
+  expect.soft(estimate(3).tokens).toBeGreaterThan(estimate(1).tokens);
+  expect(read({ model: "big", max_tokens: 1000, max_output_tokens: 1 }).maxOutputTokens).toBe(1000);
+});

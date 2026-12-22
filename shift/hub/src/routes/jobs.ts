@@ -1,4 +1,4 @@
-import { jobStates } from "@lictory/shift-contracts";
+import { changeStates, jobStates } from "@lictory/shift-contracts";
 import { answerInput, messageInput, startJobInput } from "@lictory/shift-contracts/api";
 import { z } from "zod";
 import {
@@ -23,6 +23,12 @@ const listQuery = z.object({
     .string()
     .transform((v) => v.split(","))
     .pipe(z.array(z.enum(jobStates)))
+    .optional(),
+  /** Comma-separated states of the pull request. */
+  changes: z
+    .string()
+    .transform((v) => v.split(","))
+    .pipe(z.array(z.enum(changeStates)))
     .optional(),
   before: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),

@@ -1,3 +1,5 @@
+import { pipeline } from "node:stream";
+import { createGunzip } from "node:zlib";
 import { lookup } from "node:dns";
 import http, { type IncomingMessage, type RequestOptions } from "node:http";
 import https from "node:https";
@@ -158,8 +160,12 @@ export async function send(
       outgoing.on("error", (error: NodeJS.ErrnoException) => {
         clearTimeout(connecting);
         if (error instanceof ShiftError) return reject(error);
-        // The server closed an idle connection just as it was used again: nothing was processed.
-        const stale = outgoing.reusedSocket && error.code === "ECONNRESET" && !signal.aborted;
+        // A reset after sending a POST can also mean the provider lost a billable response.
+        const stale =
+          (request.method === "GET" || !sent) &&
+          outgoing.reusedSocket &&
+          error.code === "ECONNRESET" &&
+          !signal.aborted;
         reject(stale ? new StaleConnection() : new UpstreamError(readable(error), sent));
       });
       outgoing.end(request.body);
@@ -191,12 +197,19 @@ const readable = (error: NodeJS.ErrnoException) =>
       "Its certificate cannot be verified. Set NODE_EXTRA_CA_CERTS on the hub.",
   })[error.code ?? ""] ?? error.message;
 
+/** Some providers gzip even with Accept-Encoding: identity. Decode before inspecting or forwarding. */
+export function decoded(response: IncomingMessage) {
+  if (response.headers["content-encoding"]?.toLowerCase() !== "gzip") return response;
+  delete response.headers["content-encoding"];
+  return pipeline(response, createGunzip(), () => {}); // The iterator receives any stream error.
+}
+
 /** Reads a body that should be small, and stops at `limit` bytes. */
 export async function readSmall(response: IncomingMessage, limit: number): Promise<Buffer> {
   const parts: Buffer[] = [];
   let size = 0;
   try {
-    for await (const part of response as AsyncIterable<Buffer>) {
+    for await (const part of decoded(response) as AsyncIterable<Buffer>) {
       parts.push(part);
       size += part.length;
       if (size >= limit) break;

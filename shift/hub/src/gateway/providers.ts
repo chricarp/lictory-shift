@@ -24,6 +24,20 @@ export type Endpoint = {
   publicOnly: boolean;
   secret: string | null;
 };
+// Simultaneous calls can share a read. Rotation always issues a new secret id.
+const pending = new WeakMap<Hub, Map<string, Promise<string>>>();
+function credential(hub: Hub, org: string, id: string) {
+  let reads = pending.get(hub);
+  if (!reads) pending.set(hub, (reads = new Map()));
+  const key = JSON.stringify([org, id]);
+  const existing = reads.get(key);
+  if (existing) return existing;
+  const reading = readSecret(hub.db, hub.config, org, MODEL_SECRET, id).finally(() =>
+    reads.delete(key),
+  );
+  reads.set(key, reading);
+  return reading;
+}
 export async function endpointOf(
   hub: Hub,
   row: typeof modelConnection.$inferSelect,
@@ -32,9 +46,7 @@ export async function endpointOf(
     provider: row.provider,
     baseUrl: row.baseUrl,
     publicOnly: row.credentialKind === "person",
-    secret: row.secretId
-      ? await readSecret(hub.db, hub.config, row.organizationId, MODEL_SECRET, row.secretId)
-      : null,
+    secret: row.secretId ? await credential(hub, row.organizationId, row.secretId) : null,
   };
 }
 export type Path = "messages" | "count_tokens" | "responses" | "chat" | "models";
@@ -162,6 +174,27 @@ function parse(body: Buffer): unknown {
 export const withoutSecret = (text: string, secret: string | null) =>
   secret ? text.replaceAll(secret, "***") : text;
 
+/** Hold only a possible prefix at a chunk boundary. Match bytes without decoding partial UTF-8. */
+export function redactStream(secret: string | null) {
+  const key = Buffer.from(secret ?? "");
+  let pending = Buffer.alloc(0);
+  return (chunk?: Buffer): Buffer => {
+    if (!chunk) return pending;
+    if (!key.length) return chunk;
+    let data = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+    pending = Buffer.alloc(0);
+    if (data.includes(key))
+      data = Buffer.from(withoutSecret(data.toString("latin1"), secret), "latin1");
+    const start = Math.max(0, data.length - key.length + 1);
+    for (let i = data.indexOf(key[0]!, start); i >= 0; i = data.indexOf(key[0]!, i + 1)) {
+      if (!key.subarray(0, data.length - i).equals(data.subarray(i))) continue;
+      pending = Buffer.from(data.subarray(i));
+      return data.subarray(0, i);
+    }
+    return data;
+  };
+}
+
 /** A provider's answer in a sentence for an administrator. */
 export function refusal(status: number, body: Buffer, secret: string | null): string {
   if (status === 401) return "It refused the credential.";
@@ -264,8 +297,9 @@ export async function askOnce(
     "openai-responses": { model, input: say, store: false },
     "openai-chat": { model, messages: [{ role: "user", content: say }] },
   }[wire];
+  const target = await targetFor(endpoint, wirePaths[wire]);
   const response = await send(
-    await targetFor(endpoint, wirePaths[wire]),
+    target,
     {
       method: "POST",
       headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" },
@@ -275,7 +309,14 @@ export async function askOnce(
   );
   const answer = await readSmall(response, 1_000_000);
   if (response.statusCode !== 200)
-    throw new UpstreamError(refusal(response.statusCode!, answer, endpoint.secret), true);
+    throw new UpstreamError(
+      refusal(
+        response.statusCode!,
+        answer,
+        target.headers.authorization?.slice("Bearer ".length) ?? endpoint.secret,
+      ),
+      true,
+    );
 }
 
 /** Checks a key where the list of models is public and proves nothing. */

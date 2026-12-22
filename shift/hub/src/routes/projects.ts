@@ -2,6 +2,7 @@ import { projectInput, projectRole } from "@lictory/shift-contracts";
 import { z } from "zod";
 import {
   createProject,
+  listCandidates,
   listProjects,
   readProject,
   setProjectArchived,
@@ -42,6 +43,9 @@ export const projects = router()
       );
       return c.json(done);
     },
+  )
+  .get("/projects/:id/candidates", async (c) =>
+    c.json({ people: await listCandidates(c.var.hub, c.var.principal, c.req.param("id")) }),
   )
   .put(
     "/projects/:id/members/:userId",

@@ -1,5 +1,7 @@
 import type {
   AttemptState,
+  OidcSettings,
+  OrganizationRole,
   ChangeState,
   Harness,
   JobEventType,
@@ -23,6 +25,7 @@ import {
   boolean,
   customType,
   index,
+  date,
   integer,
   jsonb,
   pgTable,
@@ -50,6 +53,77 @@ export const secret = pgTable("secret", {
   purpose: text("purpose").notNull(),
   ciphertext: bytea("ciphertext").notNull(),
   createdAt: created(),
+});
+
+export const authLimit = pgTable(
+  "auth_limit",
+  {
+    key: text("key").primaryKey(),
+    attempts: integer("attempts").notNull(),
+    expiresAt: at("expires_at").notNull(),
+  },
+  (t) => [index("auth_limit_expiry").on(t.expiresAt)],
+);
+
+export const setupComplete = pgTable("setup_complete", {
+  id: boolean("id").primaryKey().default(true),
+  createdAt: created(),
+});
+
+export const accessLink = pgTable(
+  "access_link",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    hash: text("hash").notNull().unique(),
+    createdBy: text("created_by")
+      .notNull()
+      .references(() => user.id),
+    email: text("email").notNull(),
+    role: text("role").$type<OrganizationRole>().notNull(),
+    /** Only password resets target a particular membership. */
+    membershipId: text("membership_id"),
+    expiresAt: at("expires_at").notNull(),
+    createdAt: created(),
+  },
+  (t) => [index("access_link_org").on(t.organizationId, t.email)],
+);
+
+export const signInProvider = pgTable("sign_in_provider", {
+  organizationId: org().primaryKey(),
+  settings: jsonb("settings").$type<OidcSettings>().notNull(),
+  secretId: text("secret_id")
+    .notNull()
+    .references(() => secret.id),
+  revision: text("revision").notNull(),
+});
+
+export const federatedIdentity = pgTable(
+  "federated_identity",
+  {
+    organizationId: org(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id),
+    issuer: text("issuer"),
+    subject: text("subject"),
+    /** Only roles provisioned through OIDC follow subsequent changes in claims. */
+    managedRole: boolean("managed_role").notNull().default(false),
+    /** A removed member must be invited back, even with just-in-time provisioning. */
+    blocked: boolean("blocked").notNull().default(false),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.userId] }),
+    uniqueIndex("federated_subject").on(t.organizationId, t.issuer, t.subject),
+  ],
+);
+
+export const auditWebhook = pgTable("audit_webhook", {
+  organizationId: org().primaryKey(),
+  secretId: text("secret_id")
+    .notNull()
+    .references(() => secret.id),
+  url: text("url").notNull(),
 });
 
 export const apiToken = pgTable("api_token", {
@@ -138,11 +212,19 @@ export const modelConnection = pgTable(
     wires: jsonb("wires").$type<ModelWire[]>().notNull(),
     baseUrl: text("base_url"),
     secretId: text("secret_id").references(() => secret.id, { onDelete: "set null" }),
+    /** Set for `harness-login`: whose sign-in the secret is. */
+    harness: text("harness").$type<Harness>(),
     models: jsonb("models").$type<ModelEntry[]>().notNull(),
     enabled: boolean("enabled").notNull().default(true),
     createdAt: created(),
+    /** Its secret is gone. The row stays for the archived profiles that name it. */
+    removedAt: at("removed_at"),
   },
-  (t) => [uniqueIndex("model_connection_name").on(t.organizationId, t.name)],
+  (t) => [
+    uniqueIndex("model_connection_name")
+      .on(t.organizationId, t.name)
+      .where(sql`${t.removedAt} is null`),
+  ],
 );
 
 export const profile = pgTable(
@@ -154,6 +236,7 @@ export const profile = pgTable(
     harness: text("harness").$type<Harness>().notNull(),
     connectionId: text("connection_id").references(() => modelConnection.id),
     model: text("model"),
+    additionalModels: jsonb("additional_models").$type<string[]>().notNull().default([]),
     options: jsonb("options").$type<Record<string, string | boolean>>().notNull().default({}),
     runtimeMode: text("runtime_mode").$type<RuntimeMode>().notNull(),
     command: jsonb("command").$type<string[] | null>(),
@@ -179,8 +262,39 @@ export const gatewayKey = pgTable("gateway_key", {
   connectionId: text("connection_id")
     .notNull()
     .references(() => modelConnection.id, { onDelete: "cascade" }),
+  /** The only models it may ask for, as the profile named them when the attempt began. */
+  models: jsonb("models").$type<string[]>().notNull(),
   createdAt: created(),
 });
+
+/** What calls in flight may still cost, counted against a budget until they are settled. */
+export const modelCall = pgTable(
+  "model_call",
+  {
+    id: text("id").primaryKey(),
+    organizationId: org(),
+    projectId: text("project_id").notNull(),
+    tokens: bigint("tokens", { mode: "number" }).notNull(),
+    microUsd: bigint("micro_usd", { mode: "number" }).notNull(),
+    /** Renewed by the hub that serves the call, so one that dies frees what it held. */
+    expiresAt: at("expires_at").notNull(),
+  },
+  (t) => [index("model_call_org").on(t.organizationId)],
+);
+
+/** Running totals per project and UTC day, so that asking a budget stays cheap. */
+export const usageDay = pgTable(
+  "usage_day",
+  {
+    organizationId: org(),
+    projectId: text("project_id").notNull(),
+    day: date("day", { mode: "string" }).notNull(),
+    tokens: bigint("tokens", { mode: "number" }).notNull().default(0),
+    /** A call of unknown cost counts with the most it could have cost, when that is known. */
+    microUsd: bigint("micro_usd", { mode: "number" }).notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.organizationId, t.day, t.projectId] })],
+);
 
 /** One row per model call that went through the gateway, or per usage report of a harness that signs in by itself. */
 export const usageRecord = pgTable(
@@ -193,11 +307,15 @@ export const usageRecord = pgTable(
     attemptId: text("attempt_id").notNull(),
     model: text("model"),
     source: text("source").$type<"gateway" | "harness">().notNull(),
+    /** All input, with what was read from and written to a cache. */
     inputTokens: bigint("input_tokens", { mode: "number" }).notNull(),
     cachedInputTokens: bigint("cached_input_tokens", { mode: "number" }).notNull(),
+    cacheWriteTokens: bigint("cache_write_tokens", { mode: "number" }).notNull().default(0),
     outputTokens: bigint("output_tokens", { mode: "number" }).notNull(),
     /** Null: the price is unknown. Never treated as zero. */
     costMicroUsd: bigint("cost_micro_usd", { mode: "number" }),
+    /** The call broke off before the provider said what it used; the tokens are counted from its bytes. */
+    estimated: boolean("estimated").notNull().default(false),
     at: created(),
   },
   (t) => [index("usage_org_at").on(t.organizationId, t.at), index("usage_job").on(t.jobId)],
@@ -229,6 +347,8 @@ export const connection = pgTable(
     name: text("name").notNull(),
     config: jsonb("config").$type<Record<string, unknown>>().notNull(),
     secretId: text("secret_id").references(() => secret.id, { onDelete: "set null" }),
+    runnerOwner: text("runner_owner"),
+    runnerUntil: at("runner_until"),
     webhookSecretId: text("webhook_secret_id").references(() => secret.id, {
       onDelete: "set null",
     }),
@@ -260,6 +380,7 @@ export const project = pgTable(
     /** Set: Lictory decides about this project's work, and Shift starts nothing here by itself. */
     lictoryConnectionId: text("lictory_connection_id").references(() => connection.id),
     nextJobNumber: integer("next_job_number").notNull().default(1),
+    issuePoll: text("issue_poll"),
     pausedAt: at("paused_at"),
     archivedAt: at("archived_at"),
     createdAt: created(),
@@ -335,6 +456,8 @@ export const job = pgTable(
     sourceLabel: text("source_label"),
     /** The person accountable for this job. */
     requestedBy: text("requested_by").references(() => user.id, { onDelete: "set null" }),
+    /** Whoever last asked for it to run: by starting, resuming, retrying or sending it back. Null: Shift itself. */
+    runBy: text("run_by").references(() => user.id, { onDelete: "set null" }),
     requestedByToken: text("requested_by_token").references(() => apiToken.id, {
       onDelete: "set null",
     }),
@@ -380,6 +503,32 @@ export const job = pgTable(
   ],
 );
 export type AttemptReason = "start" | "retry" | "recovery" | "follow_up" | "review";
+
+/** One durable inbox and log cursor per upstream session. A null lease closes the binding. */
+export const lictorySession = pgTable(
+  "lictory_session",
+  {
+    organizationId: org(),
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => connection.id),
+    sessionId: text("session_id").notNull(),
+    attempt: integer("attempt").notNull(),
+    jobId: text("job_id").references(() => job.id),
+    leaseId: text("lease_id").references(() => secret.id, { onDelete: "set null" }),
+    expiresAt: at("expires_at").notNull(),
+    gitId: text("git_id").references(() => secret.id, { onDelete: "set null" }),
+    gitExpiresAt: at("git_expires_at"),
+    eventBase: integer("event_base").notNull().default(0),
+    acked: integer("acked").notNull().default(0),
+    inputCursor: integer("input_cursor").notNull(),
+    failure: text("failure"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.connectionId, t.sessionId] }),
+    uniqueIndex("lictory_job").on(t.jobId),
+  ],
+);
 
 export const attempt = pgTable(
   "attempt",
@@ -511,6 +660,10 @@ export const change = pgTable(
     >(),
     problem: text("problem"),
     observedAt: at("observed_at"),
+    hostLease: text("host_lease"),
+    hostLeaseUntil: at("host_lease_until"),
+    mergeIntent: text("merge_intent"),
+    repairs: jsonb("repairs").$type<string[]>().notNull().default([]),
     updatedAt: at("updated_at").notNull().defaultNow(),
   },
   (t) => [
@@ -574,6 +727,7 @@ export const outbox = pgTable(
 export const webhookDelivery = pgTable(
   "webhook_delivery",
   {
+    organizationId: org(),
     connectionId: text("connection_id")
       .notNull()
       .references(() => connection.id, { onDelete: "cascade" }),

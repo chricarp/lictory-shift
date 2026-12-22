@@ -1,6 +1,6 @@
 {
-  "id": "5919d3da-5c1c-413c-8d80-1e634c949b9c",
-  "prevId": "d98323ab-6c21-40b4-bee4-e608e6c9765d",
+  "id": "40d1bb06-f00b-4aea-a8c1-f30aaa3c6be4",
+  "prevId": "b6a386bd-5f17-47d2-b54a-21926fa8914e",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -692,6 +692,121 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.access_link": {
+      "name": "access_link",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hash": {
+          "name": "hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_by": {
+          "name": "created_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "membership_id": {
+          "name": "membership_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "access_link_org": {
+          "name": "access_link_org",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "email",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "access_link_organization_id_organization_id_fk": {
+          "name": "access_link_organization_id_organization_id_fk",
+          "tableFrom": "access_link",
+          "columnsFrom": ["organization_id"],
+          "tableTo": "organization",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "access_link_created_by_user_id_fk": {
+          "name": "access_link_created_by_user_id_fk",
+          "tableFrom": "access_link",
+          "columnsFrom": ["created_by"],
+          "tableTo": "user",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "access_link_hash_unique": {
+          "name": "access_link_hash_unique",
+          "columns": ["hash"],
+          "nullsNotDistinct": false
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.api_token": {
       "name": "api_token",
       "schema": "",
@@ -1101,6 +1216,103 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.audit_webhook": {
+      "name": "audit_webhook",
+      "schema": "",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "secret_id": {
+          "name": "secret_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "url": {
+          "name": "url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "audit_webhook_organization_id_organization_id_fk": {
+          "name": "audit_webhook_organization_id_organization_id_fk",
+          "tableFrom": "audit_webhook",
+          "columnsFrom": ["organization_id"],
+          "tableTo": "organization",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "audit_webhook_secret_id_secret_id_fk": {
+          "name": "audit_webhook_secret_id_secret_id_fk",
+          "tableFrom": "audit_webhook",
+          "columnsFrom": ["secret_id"],
+          "tableTo": "secret",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.auth_limit": {
+      "name": "auth_limit",
+      "schema": "",
+      "columns": {
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "auth_limit_expiry": {
+          "name": "auth_limit_expiry",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.budget": {
       "name": "budget",
       "schema": "",
@@ -1276,6 +1488,31 @@
           "primaryKey": false,
           "notNull": false
         },
+        "host_lease": {
+          "name": "host_lease",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "host_lease_until": {
+          "name": "host_lease_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "merge_intent": {
+          "name": "merge_intent",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "repairs": {
+          "name": "repairs",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
         "updated_at": {
           "name": "updated_at",
           "type": "timestamp with time zone",
@@ -1380,6 +1617,18 @@
         "secret_id": {
           "name": "secret_id",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "runner_owner": {
+          "name": "runner_owner",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "runner_until": {
+          "name": "runner_until",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
@@ -1687,6 +1936,109 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.federated_identity": {
+      "name": "federated_identity",
+      "schema": "",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issuer": {
+          "name": "issuer",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "subject": {
+          "name": "subject",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "managed_role": {
+          "name": "managed_role",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "blocked": {
+          "name": "blocked",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        }
+      },
+      "indexes": {
+        "federated_subject": {
+          "name": "federated_subject",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issuer",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "subject",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "federated_identity_organization_id_organization_id_fk": {
+          "name": "federated_identity_organization_id_organization_id_fk",
+          "tableFrom": "federated_identity",
+          "columnsFrom": ["organization_id"],
+          "tableTo": "organization",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "federated_identity_user_id_user_id_fk": {
+          "name": "federated_identity_user_id_user_id_fk",
+          "tableFrom": "federated_identity",
+          "columnsFrom": ["user_id"],
+          "tableTo": "user",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "federated_identity_organization_id_user_id_pk": {
+          "name": "federated_identity_organization_id_user_id_pk",
+          "columns": ["organization_id", "user_id"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.gateway_key": {
       "name": "gateway_key",
       "schema": "",
@@ -1712,6 +2064,12 @@
         "connection_id": {
           "name": "connection_id",
           "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "models": {
+          "name": "models",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": true
         },
@@ -1859,6 +2217,12 @@
         },
         "requested_by": {
           "name": "requested_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "run_by": {
+          "name": "run_by",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -2143,6 +2507,15 @@
           "name": "job_requested_by_user_id_fk",
           "tableFrom": "job",
           "columnsFrom": ["requested_by"],
+          "tableTo": "user",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "job_run_by_user_id_fk": {
+          "name": "job_run_by_user_id_fk",
+          "tableFrom": "job",
+          "columnsFrom": ["run_by"],
           "tableTo": "user",
           "columnsTo": ["id"],
           "onUpdate": "no action",
@@ -2518,6 +2891,241 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.lictory_session": {
+      "name": "lictory_session",
+      "schema": "",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "connection_id": {
+          "name": "connection_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "session_id": {
+          "name": "session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attempt": {
+          "name": "attempt",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "job_id": {
+          "name": "job_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_id": {
+          "name": "lease_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "git_id": {
+          "name": "git_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "git_expires_at": {
+          "name": "git_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "event_base": {
+          "name": "event_base",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "acked": {
+          "name": "acked",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "input_cursor": {
+          "name": "input_cursor",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "failure": {
+          "name": "failure",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "lictory_job": {
+          "name": "lictory_job",
+          "columns": [
+            {
+              "expression": "job_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "lictory_session_organization_id_organization_id_fk": {
+          "name": "lictory_session_organization_id_organization_id_fk",
+          "tableFrom": "lictory_session",
+          "columnsFrom": ["organization_id"],
+          "tableTo": "organization",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "lictory_session_connection_id_connection_id_fk": {
+          "name": "lictory_session_connection_id_connection_id_fk",
+          "tableFrom": "lictory_session",
+          "columnsFrom": ["connection_id"],
+          "tableTo": "connection",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        },
+        "lictory_session_job_id_job_id_fk": {
+          "name": "lictory_session_job_id_job_id_fk",
+          "tableFrom": "lictory_session",
+          "columnsFrom": ["job_id"],
+          "tableTo": "job",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        },
+        "lictory_session_lease_id_secret_id_fk": {
+          "name": "lictory_session_lease_id_secret_id_fk",
+          "tableFrom": "lictory_session",
+          "columnsFrom": ["lease_id"],
+          "tableTo": "secret",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        },
+        "lictory_session_git_id_secret_id_fk": {
+          "name": "lictory_session_git_id_secret_id_fk",
+          "tableFrom": "lictory_session",
+          "columnsFrom": ["git_id"],
+          "tableTo": "secret",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "set null"
+        }
+      },
+      "compositePrimaryKeys": {
+        "lictory_session_connection_id_session_id_pk": {
+          "name": "lictory_session_connection_id_session_id_pk",
+          "columns": ["connection_id", "session_id"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.model_call": {
+      "name": "model_call",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tokens": {
+          "name": "tokens",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "micro_usd": {
+          "name": "micro_usd",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "model_call_org": {
+          "name": "model_call_org",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "concurrently": false
+        }
+      },
+      "foreignKeys": {
+        "model_call_organization_id_organization_id_fk": {
+          "name": "model_call_organization_id_organization_id_fk",
+          "tableFrom": "model_call",
+          "columnsFrom": ["organization_id"],
+          "tableTo": "organization",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.model_connection": {
       "name": "model_connection",
       "schema": "",
@@ -2576,6 +3184,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "harness": {
+          "name": "harness",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "models": {
           "name": "models",
           "type": "jsonb",
@@ -2595,6 +3209,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "removed_at": {
+          "name": "removed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -2617,6 +3237,7 @@
           "isUnique": true,
           "with": {},
           "method": "btree",
+          "where": "\"model_connection\".\"removed_at\" is null",
           "concurrently": false
         }
       },
@@ -3026,6 +3647,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "additional_models": {
+          "name": "additional_models",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
         "options": {
           "name": "options",
           "type": "jsonb",
@@ -3239,6 +3867,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": 1
+        },
+        "issue_poll": {
+          "name": "issue_poll",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "paused_at": {
           "name": "paused_at",
@@ -3592,6 +4226,149 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.setup_complete": {
+      "name": "setup_complete",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "boolean",
+          "primaryKey": true,
+          "notNull": true,
+          "default": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.sign_in_provider": {
+      "name": "sign_in_provider",
+      "schema": "",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "settings": {
+          "name": "settings",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "secret_id": {
+          "name": "secret_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revision": {
+          "name": "revision",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "sign_in_provider_organization_id_organization_id_fk": {
+          "name": "sign_in_provider_organization_id_organization_id_fk",
+          "tableFrom": "sign_in_provider",
+          "columnsFrom": ["organization_id"],
+          "tableTo": "organization",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "sign_in_provider_secret_id_secret_id_fk": {
+          "name": "sign_in_provider_secret_id_secret_id_fk",
+          "tableFrom": "sign_in_provider",
+          "columnsFrom": ["secret_id"],
+          "tableTo": "secret",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.usage_day": {
+      "name": "usage_day",
+      "schema": "",
+      "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "day": {
+          "name": "day",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tokens": {
+          "name": "tokens",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "micro_usd": {
+          "name": "micro_usd",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "usage_day_organization_id_organization_id_fk": {
+          "name": "usage_day_organization_id_organization_id_fk",
+          "tableFrom": "usage_day",
+          "columnsFrom": ["organization_id"],
+          "tableTo": "organization",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {
+        "usage_day_organization_id_day_project_id_pk": {
+          "name": "usage_day_organization_id_day_project_id_pk",
+          "columns": ["organization_id", "day", "project_id"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.usage_record": {
       "name": "usage_record",
       "schema": "",
@@ -3650,6 +4427,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "cache_write_tokens": {
+          "name": "cache_write_tokens",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
         "output_tokens": {
           "name": "output_tokens",
           "type": "bigint",
@@ -3661,6 +4445,13 @@
           "type": "bigint",
           "primaryKey": false,
           "notNull": false
+        },
+        "estimated": {
+          "name": "estimated",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "created_at": {
           "name": "created_at",
@@ -3729,6 +4520,12 @@
       "name": "webhook_delivery",
       "schema": "",
       "columns": {
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
         "connection_id": {
           "name": "connection_id",
           "type": "text",
@@ -3751,6 +4548,15 @@
       },
       "indexes": {},
       "foreignKeys": {
+        "webhook_delivery_organization_id_organization_id_fk": {
+          "name": "webhook_delivery_organization_id_organization_id_fk",
+          "tableFrom": "webhook_delivery",
+          "columnsFrom": ["organization_id"],
+          "tableTo": "organization",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
         "webhook_delivery_connection_id_connection_id_fk": {
           "name": "webhook_delivery_connection_id_connection_id_fk",
           "tableFrom": "webhook_delivery",

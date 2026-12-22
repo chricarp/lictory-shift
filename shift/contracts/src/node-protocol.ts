@@ -56,6 +56,8 @@ export const heartbeatRequest = z.object({
 export const heartbeatResponse = z.object({
   /** False: finish what runs and take nothing new. */
   acceptsWork: z.boolean(),
+  /** How long this heartbeat keeps its attempts. Absent: `LEASE_SECONDS`. */
+  leaseSeconds: z.number().int().positive().optional(),
   attempts: z.array(z.object({ attemptId: z.string(), held: z.boolean() })),
 });
 
@@ -69,6 +71,8 @@ export const assignment = z.object({
   leaseToken: z.string(),
   generation: z.number().int().positive(),
   job: z.object({
+    /** A review must never checkpoint or publish. The prompt includes the immutable diff. */
+    readOnly: z.boolean().optional(),
     id: z.string(),
     name: z.string(),
     title: z.string(),
@@ -78,6 +82,8 @@ export const assignment = z.object({
     url: z.string(),
   }),
   repository: z.object({
+    /** The same for every attempt on this repository, for the node's copy of it. `cloneUrl` may differ. */
+    key: z.string().optional(),
     cloneUrl: z.string(),
     baseBranch: z.string(),
     branch: z.string(),

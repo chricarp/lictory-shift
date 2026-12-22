@@ -3,6 +3,7 @@ import {
   jobMachine,
   jobStates,
   ONLINE_SECONDS,
+  type ChangeState,
   type JobState,
 } from "@lictory/shift-contracts";
 import type { JobDetail, JobEventView, JobView, RequestView } from "@lictory/shift-contracts/api";
@@ -186,6 +187,7 @@ function queueReason(
 export type JobFilter = {
   projectId?: string;
   states?: JobState[];
+  changes?: ChangeState[];
   before?: string;
   limit?: number;
   search?: string;
@@ -214,6 +216,7 @@ export async function listJobs(
     and(
       filter.projectId ? eq(job.projectId, filter.projectId) : undefined,
       filter.states?.length ? inArray(job.state, filter.states) : undefined,
+      filter.changes?.length ? inArray(change.state, filter.changes) : undefined,
       filter.mine && principal.kind === "person"
         ? eq(job.requestedBy, principal.userId)
         : undefined,
@@ -231,11 +234,7 @@ export async function listJobs(
 }
 export const runningStates = jobStates.filter((s) => jobMachine.allows(s, "cancel"));
 
-export async function readJob(
-  hub: Hub,
-  principal: Principal,
-  id: string,
-): Promise<JobDetail & { steps: string[] }> {
+export async function readJob(hub: Hub, principal: Principal, id: string): Promise<JobDetail> {
   const [found] = await load(hub, principal, eq(job.id, id), 1);
   if (!found) throw notFound("job");
   const attempts = await hub.db
@@ -354,6 +353,8 @@ export async function listRequests(
     jobName: jobName(key, j.number),
     jobTitle: j.title,
     projectId: j.projectId,
+    generation: r.generation,
+    externalId: r.externalId,
     kind: r.kind,
     title: r.title,
     detail: r.detail,

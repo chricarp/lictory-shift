@@ -33,7 +33,7 @@ import {
   type Hub,
   type Write,
 } from "./core.ts";
-import { credentialProblem } from "./model-access.ts";
+import { credentialProblem, requireOwnCredential } from "./model-access.ts";
 
 export type JobRow = typeof job.$inferSelect;
 export type Changes = Partial<typeof job.$inferInsert>;
@@ -77,19 +77,17 @@ export async function log(
     .where(eq(job.id, row.id))
     .returning({ last: job.lastEventSeq });
   const first = next!.last - entries.length + 1;
-  await w.tx
-    .insert(jobEvent)
-    .values(
-      entries.map((e, i) => ({
-        jobId: row.id,
-        organizationId: row.organizationId,
-        generation: row.generation,
-        seq: first + i,
-        type: e.type,
-        data: e.data,
-        at: e.at ?? new Date(),
-      })),
-    );
+  await w.tx.insert(jobEvent).values(
+    entries.map((e, i) => ({
+      jobId: row.id,
+      organizationId: row.organizationId,
+      generation: row.generation,
+      seq: first + i,
+      type: e.type,
+      data: e.data,
+      at: e.at ?? new Date(),
+    })),
+  );
 }
 
 type Step = Parameters<typeof jobMachine.allows>[1];
@@ -195,6 +193,7 @@ export async function createJob(
   const refused = credentialProblem(chosen.profile, chosen.connection, {
     sourceKind: input.source.kind,
     requestedBy: input.requestedBy,
+    runBy: input.requestedBy,
     requestedByToken: input.requestedByToken ?? null,
   });
   if (refused) throw new ShiftError("invalid", refused);
@@ -231,6 +230,7 @@ export async function createJob(
       sourceUrl: input.source.url ?? null,
       sourceLabel: input.source.label ?? null,
       requestedBy: input.requestedBy,
+      runBy: input.requestedBy,
       requestedByToken: input.requestedByToken ?? null,
       profileId,
       baseBranch,
@@ -282,6 +282,11 @@ export function startJob(
   });
 }
 
+/** A token acts for a person, but is not that person asking. */
+const runBy = (by: Actor | null) => ({
+  runBy: by?.kind === "person" && !by.tokenId ? by.id : null,
+});
+
 /** Runs a person's act on a job they may steer, with the job locked. */
 export function steer<T>(
   hub: Hub,
@@ -300,7 +305,7 @@ export function steer<T>(
 }
 
 type InputKind = (typeof jobInput.$inferSelect)["kind"];
-async function addInput(
+export async function addInput(
   w: Write,
   row: JobRow,
   kind: InputKind,
@@ -312,22 +317,21 @@ async function addInput(
     .set({ lastInputSeq: sql`${job.lastInputSeq} + 1` })
     .where(eq(job.id, row.id))
     .returning({ seq: job.lastInputSeq });
-  await w.tx
-    .insert(jobInput)
-    .values({
-      jobId: row.id,
-      organizationId: row.organizationId,
-      seq: next!.seq,
-      kind,
-      data,
-      userId: by.kind === "person" ? by.id : null,
-    });
+  await w.tx.insert(jobInput).values({
+    jobId: row.id,
+    organizationId: row.organizationId,
+    seq: next!.seq,
+    kind,
+    data,
+    userId: by.kind === "person" ? by.id : null,
+  });
   await w.notify("input", row.id);
 }
 
 export const messageJob = (hub: Hub, principal: Principal, jobId: string, text: string) =>
   steer(hub, principal, jobId, async (w, row, by) => {
     requireStep(jobMachine, row.state, "message");
+    await requireOwnCredential(w.tx, row, by);
     await addInput(w, row, "message", { text, from: by.name }, by);
     await log(w, row, [
       { type: "person_message", data: { text, by: { id: by.id, name: by.name } } },
@@ -359,7 +363,7 @@ export const holdJob = (hub: Hub, principal: Principal, jobId: string) =>
 export const resumeJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
     await requireStartable(w.tx, target);
-    await moveJob(w, row, "resume", "queued", { recoveries: 0, notBefore: null }, by);
+    await moveJob(w, row, "resume", "queued", { ...runBy(by), recoveries: 0, notBefore: null }, by);
     await w.audit(by, "job.resume", { kind: "job", id: row.id });
   });
 
@@ -422,6 +426,8 @@ export async function followUpLocked(
   const [current] = await w.tx.select().from(change).where(eq(change.jobId, row.id)).for("update");
   if (!changeMachine.allows(current!.state, "push"))
     throw new ShiftError("conflict", "This change is already merged or merging. Start a new job.");
+  // The instruction must survive a recovery or retry, which replaces the handoff.
+  await addInput(w, row, "message", { text, from: by.name }, by);
   await log(w, row, [{ type: "person_message", data: { text, by: { id: by.id, name: by.name } } }]);
   await moveJob(
     w,
@@ -429,8 +435,9 @@ export async function followUpLocked(
     "followUp",
     "queued",
     {
+      ...runBy(automatic ? null : by),
       nextReason: "follow_up",
-      handoff: text,
+      handoff: null,
       recoveries: 0,
       notBefore: null,
       error: null,
@@ -455,7 +462,14 @@ export const retryJob = (hub: Hub, principal: Principal, jobId: string) =>
       row,
       "retry",
       "queued",
-      { nextReason: "retry", handoff: row.error, recoveries: 0, notBefore: null, error: null },
+      {
+        ...runBy(by),
+        nextReason: "retry",
+        handoff: row.error,
+        recoveries: 0,
+        notBefore: null,
+        error: null,
+      },
       by,
     );
     await w.audit(by, "job.retry", { kind: "job", id: row.id });
@@ -481,52 +495,93 @@ export function answerRequest(
     await requireProject(w.tx, now, row.projectId, "answerRequest").catch((error) => {
       throw error instanceof ShiftError && error.kind === "not_found" ? notFound("request") : error;
     });
-    const [request] = await w.tx
-      .select()
-      .from(jobRequest)
-      .where(eq(jobRequest.id, requestId))
-      .for("update");
-    requireStep(requestMachine, request!.state, "answer");
-    if ((request!.kind === "permission") !== (input.decision !== "answer"))
-      throw new ShiftError(
-        "invalid",
-        request!.kind === "permission" ? "Approve or deny this request." : "Answer this question.",
-      );
-    if (input.optionId !== null && !request!.options.some((o) => o.id === input.optionId))
-      throw new ShiftError("invalid", "This option is not one of the choices.");
-    if (input.decision === "answer" && input.optionId === null && !input.text?.trim())
-      throw new ShiftError("invalid", "Choose an option or write an answer.");
-    const by = actor(now);
-    await w.tx
-      .update(jobRequest)
-      .set({ state: "answered", answer: input, answeredBy: by.id, answeredAt: sql`now()` })
-      .where(eq(jobRequest.id, requestId));
-    await addInput(w, row, "answer", { requestId: request!.externalId, ...input }, by);
-    await log(w, row, [
-      {
-        type: "request_answered",
-        data: { requestId, title: request!.title, ...input, by: { id: by.id, name: by.name } },
-      },
-    ]);
-    await w.audit(
-      by,
-      "request.answer",
-      { kind: "request", id: requestId, name: request!.title },
-      { jobId: row.id, decision: input.decision },
-    );
-    await w.notify("request", requestId, row.projectId);
-    const [open] = await w.tx
-      .select({ n: count() })
-      .from(jobRequest)
-      .where(and(eq(jobRequest.jobId, row.id), eq(jobRequest.state, "open")));
-    if (!open!.n && jobMachine.allows(row.state, "proceed")) {
-      await w.tx
-        .update(attempt)
-        .set({ state: "running" })
-        .where(and(eq(attempt.jobId, row.id), eq(attempt.state, "waiting")));
-      await moveJob(w, row, "proceed", "running", {}, by);
-    } else await w.notify("job", row.id, row.projectId);
+    await answerLocked(w, row, requestId, input, actor(now));
   });
+}
+
+/** Both the console and an authenticated Lictory answer serialize on the same job. */
+export async function answerLocked(
+  w: Write,
+  row: JobRow,
+  requestId: string,
+  input: z.output<typeof answerInput>,
+  by: Actor,
+): Promise<void> {
+  const [request] = await w.tx
+    .select()
+    .from(jobRequest)
+    .where(
+      and(
+        eq(jobRequest.id, requestId),
+        eq(jobRequest.jobId, row.id),
+        eq(jobRequest.organizationId, w.organizationId),
+      ),
+    )
+    .for("update");
+  if (!request) throw notFound("request");
+  requireStep(requestMachine, request.state, "answer");
+  await requireOwnCredential(w.tx, row, by);
+  if ((request.kind === "permission") !== (input.decision !== "answer"))
+    throw new ShiftError(
+      "invalid",
+      request.kind === "permission" ? "Approve or deny this request." : "Answer this question.",
+    );
+  if (input.optionId !== null && !request.options.some((o) => o.id === input.optionId))
+    throw new ShiftError("invalid", "This option is not one of the choices.");
+  if (input.decision === "answer" && input.optionId === null && !input.text?.trim())
+    throw new ShiftError("invalid", "Choose an option or write an answer.");
+  await w.tx
+    .update(jobRequest)
+    .set({
+      state: "answered",
+      answer: input,
+      answeredBy: by.kind === "person" ? by.id : null,
+      answeredAt: sql`now()`,
+    })
+    .where(
+      and(
+        eq(jobRequest.id, requestId),
+        eq(jobRequest.jobId, row.id),
+        eq(jobRequest.organizationId, w.organizationId),
+      ),
+    );
+  await addInput(w, row, "answer", { requestId: request.externalId, ...input }, by);
+  await log(w, row, [
+    {
+      type: "request_answered",
+      data: { requestId, title: request.title, ...input, by: { id: by.id, name: by.name } },
+    },
+  ]);
+  await w.audit(
+    by,
+    "request.answer",
+    { kind: "request", id: requestId, name: request.title },
+    { jobId: row.id, decision: input.decision },
+  );
+  await w.notify("request", requestId, row.projectId);
+  const [open] = await w.tx
+    .select({ n: count() })
+    .from(jobRequest)
+    .where(
+      and(
+        eq(jobRequest.organizationId, w.organizationId),
+        eq(jobRequest.jobId, row.id),
+        eq(jobRequest.state, "open"),
+      ),
+    );
+  if (!open!.n && jobMachine.allows(row.state, "proceed")) {
+    await w.tx
+      .update(attempt)
+      .set({ state: "running" })
+      .where(
+        and(
+          eq(attempt.organizationId, w.organizationId),
+          eq(attempt.jobId, row.id),
+          eq(attempt.state, "waiting"),
+        ),
+      );
+    await moveJob(w, row, "proceed", "running", {}, by);
+  } else await w.notify("job", row.id, row.projectId);
 }
 
 /** People's messages to a job, oldest first, after a sequence. */
@@ -534,13 +589,13 @@ export async function messagesAfter(
   tx: Executor,
   jobId: string,
   after: number,
-): Promise<{ text: string; from: string }[]> {
+): Promise<{ seq: number; text: string; from: string }[]> {
   const rows = await tx
-    .select({ data: jobInput.data })
+    .select({ seq: jobInput.seq, data: jobInput.data })
     .from(jobInput)
     .where(and(eq(jobInput.jobId, jobId), eq(jobInput.kind, "message"), gt(jobInput.seq, after)))
     .orderBy(asc(jobInput.seq));
-  return rows.map((r) => r.data as { text: string; from: string });
+  return rows.map((r) => ({ seq: r.seq, ...(r.data as { text: string; from: string }) }));
 }
 
 export const defaultPool = (organizationId: string) =>

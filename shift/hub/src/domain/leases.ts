@@ -1,7 +1,6 @@
 import {
   boundEvent,
   jobMachine,
-  LEASE_SECONDS,
   liveAttemptStates,
   nodeEventData,
   nodeMachine,
@@ -23,6 +22,7 @@ import type { z } from "zod";
 import type { Transaction } from "../db/client.ts";
 import {
   attempt,
+  gatewayKey,
   job,
   jobInput,
   jobRequest,
@@ -59,6 +59,7 @@ import {
 } from "./jobs.ts";
 import { credentialProblem, grantModelAccess } from "./model-access.ts";
 import { firstPrompt } from "./prompt.ts";
+import { addUsage } from "./usage.ts";
 
 export type NodeRow = typeof node.$inferSelect;
 type AttemptRow = typeof attempt.$inferSelect;
@@ -74,7 +75,13 @@ export class ProtocolError extends Error {
 }
 const lost = () =>
   new ProtocolError("lease_lost", "This attempt is no longer yours. Stop it and publish nothing.");
-const leaseEnd = sql`now() + ${sql.raw(`interval '${LEASE_SECONDS} seconds'`)}`;
+const leaseEnd = (hub: Hub) =>
+  sql`clock_timestamp() + make_interval(secs => ${hub.config.SHIFT_LEASE_SECONDS})`;
+// Fail closed even while all bridge workers are down.
+export const executionAuthorized = sql`(${job.authority} = 'shift' or exists (
+  select 1 from lictory_session ls where ls.organization_id = ${job.organizationId}
+    and ls.job_id = ${job.id} and ls.lease_id is not null and ls.expires_at > clock_timestamp()
+))`;
 const live = inArray(attempt.state, [...liveAttemptStates]);
 const system: Actor = { kind: "system", id: "shift", name: "Shift" };
 
@@ -90,17 +97,44 @@ export async function heartbeat(
     const [row] = await w.tx
       .update(node)
       .set({ machine: input.machine, lastError: input.lastError, lastSeenAt: sql`now()` })
-      .where(eq(node.id, by.id))
+      .where(and(eq(node.id, by.id), eq(node.organizationId, w.organizationId)))
       .returning();
     const held = new Set<string>();
     if (input.attempts.length) {
       const pairs = input.attempts.map((a) =>
         and(eq(attempt.id, a.attemptId), eq(attempt.leaseHash, hash(a.leaseToken))),
       );
+      // Take locks in emergencyStop's order. A WHERE clause evaluated before a lock wait
+      // cannot tell us whether the lease still holds when the wait ends.
+      const owned = and(
+        eq(attempt.organizationId, w.organizationId),
+        eq(attempt.nodeId, by.id),
+        live,
+        or(...pairs),
+      );
+      await w.tx
+        .select({ id: attempt.id })
+        .from(attempt)
+        .where(owned)
+        .orderBy(attempt.jobId)
+        .for("update");
       const rows = await w.tx
         .update(attempt)
-        .set({ leaseExpiresAt: leaseEnd })
-        .where(and(eq(attempt.nodeId, by.id), live, or(...pairs)))
+        .set({ leaseExpiresAt: leaseEnd(hub) })
+        .where(
+          and(
+            owned,
+            gt(attempt.leaseExpiresAt, sql`clock_timestamp()`),
+            gt(attempt.deadline, sql`clock_timestamp()`),
+            inArray(
+              attempt.jobId,
+              w.tx
+                .select({ id: job.id })
+                .from(job)
+                .where(and(eq(job.organizationId, by.organizationId), executionAuthorized)),
+            ),
+          ),
+        )
         .returning({ id: attempt.id });
       for (const { id } of rows) held.add(id);
     }
@@ -112,6 +146,7 @@ export async function heartbeat(
       await w.notify("node", by.id);
     return {
       acceptsWork: nodeMachine.allows(row!.state, "drain"),
+      leaseSeconds: hub.config.SHIFT_LEASE_SECONDS,
       attempts: input.attempts.map((a) => ({
         attemptId: a.attemptId,
         held: held.has(a.attemptId),
@@ -153,8 +188,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
       .select({ node, pool })
       .from(node)
       .innerJoin(pool, eq(pool.id, node.poolId))
-      .where(eq(node.id, by.id))
-      .for("update", { of: node });
+      .where(and(eq(node.id, by.id), eq(node.organizationId, by.organizationId)));
     if (!self || !nodeMachine.allows(self.node.state, "drain")) return null;
     const [busy] = await tx
       .select({ n: count() })
@@ -172,6 +206,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
         and(
           eq(job.organizationId, by.organizationId),
           eq(job.state, "queued"),
+          executionAuthorized,
           or(isNull(job.notBefore), lt(job.notBefore, sql`now()`)),
           isNull(project.pausedAt),
           isNull(project.archivedAt),
@@ -190,15 +225,24 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
         sql`case ${job.priority} when 'urgent' then 0 when 'normal' then 1 else 2 end`,
         running,
         asc(job.createdAt),
-      )
-      .limit(20);
+      );
 
+    let projectLocked = false;
     for (const candidate of candidates) {
       const [target] = await tx
         .select()
         .from(project)
-        .where(eq(project.id, candidate.projectId))
-        .for("update");
+        .where(
+          and(
+            eq(project.id, candidate.projectId),
+            eq(project.organizationId, by.organizationId),
+            isNull(project.pausedAt),
+            isNull(project.archivedAt),
+          ),
+        )
+        .for("update", projectLocked ? { skipLocked: true } : {});
+      if (!target) continue;
+      projectLocked = true;
       const [now] = await tx
         .select({ n: count() })
         .from(job)
@@ -212,7 +256,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
       const [row] = await tx
         .select()
         .from(job)
-        .where(and(eq(job.id, candidate.id), eq(job.state, "queued")))
+        .where(and(eq(job.id, candidate.id), eq(job.state, "queued"), executionAuthorized))
         .for("update", { skipLocked: true });
       if (!row) continue;
       const [chosen] = await tx
@@ -227,12 +271,35 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
         await moveJob(w, row, "hold", "held", { reason: problem }, system);
         continue;
       }
-      const overBudget = await budgetProblem(tx, by.organizationId, row.projectId);
+      const overBudget = await budgetProblem(tx, by.organizationId, row.projectId, chosen!);
       if (overBudget) {
         if (row.reason !== overBudget) await saveJob(w, row, { reason: overBudget });
         continue;
       }
-      return assign(hub, w, self.node, target!, row, chosen!);
+      // Like setNode, take the node after the job. Recheck placement and capacity under the lock.
+      const [current] = await tx
+        .select({ node, pool })
+        .from(node)
+        .innerJoin(pool, eq(pool.id, node.poolId))
+        .where(and(eq(node.id, by.id), eq(node.organizationId, by.organizationId)))
+        .for("update", { of: node });
+      if (
+        !current ||
+        !nodeMachine.allows(current.node.state, "drain") ||
+        (chosen!.profile.poolId
+          ? chosen!.profile.poolId !== current.pool.id
+          : !current.pool.isDefault) ||
+        (current.pool.projectIds && !current.pool.projectIds.includes(row.projectId)) ||
+        (chosen!.profile.harness !== "acp" &&
+          !current.node.machine.harnesses.some((h) => h.id === chosen!.profile.harness))
+      )
+        return null;
+      const [used] = await tx
+        .select({ n: count() })
+        .from(attempt)
+        .where(and(eq(attempt.nodeId, by.id), eq(attempt.organizationId, by.organizationId), live));
+      if (used!.n >= current.node.machine.slots) return null;
+      return assign(hub, w, current.node, target, row, chosen!);
     }
     return null;
   });
@@ -258,22 +325,28 @@ async function assign(
   const deadline = new Date(Date.now() + minutes * 60_000);
   const messages =
     generation > 1 || row.lastInputSeq > 0 ? await messagesAfter(w.tx, row.id, 0) : [];
+  // firstPrompt bounds message history at 30,000 characters. Deliver the rest whole by polling.
+  let room = 30_000;
+  const overflow = messages.findIndex(({ from, text }, i) => {
+    room -= from.length + 2 + text.length + (i ? 2 : 0);
+    return room < 0;
+  });
+  const inputCursor = overflow < 0 ? row.lastInputSeq : messages[overflow]!.seq - 1;
+  if (overflow >= 0) messages.length = overflow;
   const saved = await moveJob(w, row, "assign", "assigned", { generation });
-  await w.tx
-    .insert(attempt)
-    .values({
-      id: attemptId,
-      organizationId: row.organizationId,
-      jobId: row.id,
-      generation,
-      nodeId: by.id,
-      reason: row.nextReason,
-      leaseHash: hash(leaseToken),
-      leaseExpiresAt: leaseEnd,
-      deadline,
-      inputCursor: row.lastInputSeq,
-      inputAcked: row.lastInputSeq,
-    });
+  await w.tx.insert(attempt).values({
+    id: attemptId,
+    organizationId: row.organizationId,
+    jobId: row.id,
+    generation,
+    nodeId: by.id,
+    reason: row.nextReason,
+    leaseHash: hash(leaseToken),
+    leaseExpiresAt: leaseEnd(hub),
+    deadline,
+    inputCursor: row.lastInputSeq,
+    inputAcked: inputCursor,
+  });
   await log(w, saved, [
     { type: "assigned", data: { nodeId: by.id, node: by.name, attemptId, reason: row.nextReason } },
   ]);
@@ -292,19 +365,29 @@ async function assign(
       id: row.id,
       name: jobName(target.key, row.number),
       title: row.title,
-      prompt: firstPrompt({ project: target, job: saved, messages }),
+      ...(row.sourceKind === "review" && { readOnly: true }),
+      prompt:
+        row.sourceKind === "review"
+          ? row.task
+          : firstPrompt({ project: target, job: saved, messages }),
       interactive: row.interactive,
       url: `${hub.config.SHIFT_URL}/jobs/${row.id}`,
     },
     repository: {
-      cloneUrl: target.cloneUrl,
+      key: target.id,
+      cloneUrl:
+        row.authority === "lictory"
+          ? `${hub.config.SHIFT_URL}/api/v1/lictory/git/${row.organizationId}/${attemptId}`
+          : target.connectionId
+            ? `${hub.config.SHIFT_URL}/api/v1/git/${row.organizationId}/${target.id}`
+            : target.cloneUrl,
       baseBranch: row.baseBranch,
       branch: row.branch,
       resumeRef: row.checkpointRef,
-      setupCommand: target.setupCommand,
+      setupCommand: row.sourceKind === "review" ? null : target.setupCommand,
     },
     profile: { harness, model, options, runtimeMode, command, ...access },
-    inputCursor: row.lastInputSeq,
+    inputCursor,
     deadline: deadline.toISOString(),
   };
 }
@@ -322,16 +405,39 @@ export function withLease<T>(
     const [found] = await w.tx
       .select()
       .from(attempt)
-      .where(and(eq(attempt.id, lease.attemptId), eq(attempt.nodeId, by.id)));
+      .where(
+        and(
+          eq(attempt.organizationId, by.organizationId),
+          eq(attempt.id, lease.attemptId),
+          eq(attempt.nodeId, by.id),
+        ),
+      );
     if (!found || !sameHash(found.leaseHash, hash(lease.leaseToken))) throw lost();
     const row = await lockJob(w.tx, by.organizationId, found.jobId);
-    const [held] = await w.tx.select().from(attempt).where(eq(attempt.id, found.id)).for("update");
+    const [held] = await w.tx
+      .select()
+      .from(attempt)
+      .where(and(eq(attempt.id, found.id), eq(attempt.organizationId, w.organizationId)))
+      .for("update");
     if (!(liveAttemptStates as readonly string[]).includes(held!.state)) {
       // A node that repeats a request whose answer it never got is told the same again.
       const same = ended?.(held!);
       if (same !== undefined) return same;
       throw lost();
     }
+    // Check the database clock after both locks. Recovery may not have swept an expired lease yet.
+    const [valid] = await w.tx
+      .select({ id: job.id })
+      .from(job)
+      .where(
+        and(
+          eq(job.organizationId, by.organizationId),
+          eq(job.id, row.id),
+          executionAuthorized,
+          sql`${held!.leaseExpiresAt.toISOString()}::timestamptz > clock_timestamp()`,
+        ),
+      );
+    if (!valid) throw lost();
     return run(w, row, held!);
   });
 }
@@ -356,7 +462,13 @@ export const started = (
 
 const acknowledged = (reason: string) => new ProtocolError("invalid", reason);
 function readEvent(event: NodeEvent): NodeEvent {
-  const parsed = nodeEventData[event.type].safeParse(boundEvent(event.data));
+  const bounded = boundEvent(event.data);
+  if (
+    event.type === "request" &&
+    JSON.stringify(event.data.action) !== JSON.stringify(bounded.action)
+  )
+    throw acknowledged("This request is too large to approve safely. Send a smaller action.");
+  const parsed = nodeEventData[event.type].safeParse(bounded);
   if (!parsed.success)
     throw acknowledged(
       `Event ${event.seq} (${event.type}) is not valid: ${parsed.error.issues[0]?.message}`,
@@ -439,6 +551,8 @@ async function followEvents(
         })
         .onConflictDoNothing()
         .returning({ id: jobRequest.id });
+      if (!added && row.authority === "lictory")
+        throw acknowledged("A request ID cannot be reused in one attempt. Send a new ID.");
       if (added) await w.notify("request", id, row.projectId);
     }
   }
@@ -459,7 +573,7 @@ async function followEvents(
 export const checkpointPrefix = (jobId: string, generation: number) =>
   `refs/lictory-shift/${jobId}/${generation}/`;
 
-/** What the harness says it used, as a running total. Counted only when the gateway did not meter the calls. */
+/** What the harness says it used, as a running total. Counted only when the gateway does not meter the calls. */
 async function recordHarnessUsage(
   w: Write,
   row: JobRow,
@@ -467,18 +581,50 @@ async function recordHarnessUsage(
   total: { inputTokens: number; cachedInputTokens: number; outputTokens: number },
 ): Promise<void> {
   const [metered] = await w.tx
-    .select({ id: usageRecord.id })
-    .from(usageRecord)
-    .where(and(eq(usageRecord.attemptId, held.id), eq(usageRecord.source, "gateway")))
+    .select({ hash: gatewayKey.hash })
+    .from(gatewayKey)
+    .where(
+      and(eq(gatewayKey.attemptId, held.id), eq(gatewayKey.organizationId, row.organizationId)),
+    )
     .limit(1);
   if (metered) return;
-  const id = `harness:${held.id}`;
-  const [before] = await w.tx
-    .select()
+  // The job lock serializes reports. Keep one subtotal per UTC day, and never let a delayed
+  // report reduce what was already counted.
+  const prior = await w.tx
+    .select({
+      usage: usageRecord,
+      today: sql<boolean>`(${usageRecord.at} at time zone 'utc')::date = (now() at time zone 'utc')::date`,
+    })
     .from(usageRecord)
-    .where(eq(usageRecord.id, id))
-    .for("update");
-  const values = { ...total, model: null, costMicroUsd: null };
+    .where(
+      and(
+        eq(usageRecord.organizationId, row.organizationId),
+        eq(usageRecord.jobId, row.id),
+        eq(usageRecord.attemptId, held.id),
+        eq(usageRecord.source, "harness"),
+      ),
+    );
+  const before = prior.find((r) => r.today)?.usage;
+  const id = before?.id ?? newId("harness");
+  const subtotal = (key: keyof typeof total) =>
+    Math.max(
+      before?.[key] ?? 0,
+      total[key] - prior.reduce((n, r) => n + (r.today ? 0 : r.usage[key]), 0),
+    );
+  const values = {
+    inputTokens: subtotal("inputTokens"),
+    cachedInputTokens: subtotal("cachedInputTokens"),
+    outputTokens: subtotal("outputTokens"),
+    model: null,
+    costMicroUsd: null,
+  };
+  if (
+    prior.length &&
+    values.inputTokens === (before?.inputTokens ?? 0) &&
+    values.outputTokens === (before?.outputTokens ?? 0) &&
+    values.cachedInputTokens === (before?.cachedInputTokens ?? 0)
+  )
+    return;
   await w.tx
     .insert(usageRecord)
     .values({
@@ -491,15 +637,16 @@ async function recordHarnessUsage(
       ...values,
     })
     .onConflictDoUpdate({ target: usageRecord.id, set: values });
-  await w.tx
-    .update(job)
-    .set({
-      inputTokens: sql`${job.inputTokens} + ${total.inputTokens - (before?.inputTokens ?? 0)}`,
-      cachedInputTokens: sql`${job.cachedInputTokens} + ${total.cachedInputTokens - (before?.cachedInputTokens ?? 0)}`,
-      outputTokens: sql`${job.outputTokens} + ${total.outputTokens - (before?.outputTokens ?? 0)}`,
+  await addUsage(
+    w.tx,
+    { organizationId: row.organizationId, projectId: row.projectId, jobId: row.id },
+    {
+      inputTokens: values.inputTokens - (before?.inputTokens ?? 0),
+      cachedInputTokens: values.cachedInputTokens - (before?.cachedInputTokens ?? 0),
+      outputTokens: values.outputTokens - (before?.outputTokens ?? 0),
       costMicroUsd: null,
-    })
-    .where(eq(job.id, row.id));
+    },
+  );
 }
 
 /** Steering after `after`. Asking for it confirms that everything up to `after` reached the engine. */
@@ -517,7 +664,18 @@ export const readInputs = (
     const rows = await w.tx
       .select()
       .from(jobInput)
-      .where(and(eq(jobInput.jobId, row.id), gt(jobInput.seq, Math.max(after, held.inputCursor))))
+      .where(
+        and(
+          eq(jobInput.organizationId, row.organizationId),
+          eq(jobInput.jobId, row.id),
+          gt(jobInput.seq, after),
+          // Only messages can carry over. Never replay a previous attempt's answers or controls.
+          or(
+            gt(jobInput.seq, held.inputCursor),
+            and(eq(jobInput.kind, "message"), gt(jobInput.seq, held.inputAcked)),
+          ),
+        ),
+      )
       .orderBy(asc(jobInput.seq))
       .limit(100);
     return {
@@ -541,7 +699,7 @@ export const finished = (
         throw new ProtocolError("sequence_gap", "Send every event before finishing.", {
           acked: held.acceptedSeq,
         });
-      if (input.pushed && input.pushed.branch !== row.branch)
+      if (input.pushed && (row.sourceKind === "review" || input.pushed.branch !== row.branch))
         throw new ProtocolError("invalid", "The pushed branch is not this job's branch.");
       if (input.usage) await recordHarnessUsage(w, row, held, input.usage);
       // A message that arrived while the agent was finishing is not lost: the agent goes back for it.
@@ -550,18 +708,18 @@ export const finished = (
       await endAttempt(w, row, input.outcome, input.error);
       if (input.pushed) await recordPushed(w, row, input.pushed);
       const done = await moveJob(w, row, "finish", input.outcome, {
-        summary: input.summary ?? row.summary,
+        summary: row.sourceKind === "review" ? input.summary : (input.summary ?? row.summary),
         error: input.error,
         recoveries: 0,
       });
       if (unread.length && row.authority === "shift")
         await moveJob(w, done, "followUp", "queued", {
           nextReason: "follow_up",
-          handoff: unread.map((m) => `${m.from}: ${m.text}`).join("\n\n"),
+          handoff: null,
         });
       else if (row.authority === "lictory")
         await w.enqueue("lictory.finished", `finished:${attemptId}`, { jobId: row.id, attemptId });
-      else if (input.outcome === "completed")
+      else if (input.outcome === "completed" || row.sourceKind === "review")
         await w.enqueue("job.finished", `finished:${attemptId}`, { jobId: row.id });
     },
     (held) => (held.state === input.outcome ? (null as unknown as void) : undefined),
@@ -577,6 +735,8 @@ async function requeue(w: Write, row: JobRow, why: string): Promise<void> {
     });
     if (row.authority === "lictory")
       await w.enqueue("lictory.finished", `gave-up:${row.id}:${row.generation}`, { jobId: row.id });
+    else if (row.sourceKind === "review")
+      await w.enqueue("job.finished", `gave-up:${row.id}:${row.generation}`, { jobId: row.id });
     return;
   }
   await moveJob(w, row, "requeue", "queued", {

@@ -424,6 +424,10 @@ describe("providers", () => {
       ]);
       const asked = provider.seen.filter((s) => s.path !== "/token");
       expect(asked.map((s) => s.headers.authorization)).toEqual(Array(2).fill("Bearer ya29.token"));
+      provider.answer = json(403, { error: { message: "refused ya29.token" } });
+      const { testConnection } = await import("../domain/models.ts");
+      const check = await testConnection(hub, shop.owner, at.connectionId, { model: "big" });
+      expect(JSON.stringify(check)).not.toContain("ya29.token");
     } finally {
       google.tokenUrl = before;
     }
@@ -484,4 +488,156 @@ describe("providers", () => {
     await call(at.key, "anthropic-messages", { stream: false });
     expect(provider.seen[0]!.headers["x-api-key"]).toBe("sk-rotated");
   });
+});
+
+test("meters compressed replies even when the provider ignores identity", async () => {
+  const { gzipSync } = await import("node:zlib");
+  const wire = "openai-chat";
+  const at = await openAt(wire);
+  provider.answer = (_, response) =>
+    response
+      .writeHead(200, { "content-type": "text/event-stream", "content-encoding": "gzip" })
+      .end(
+        gzipSync(
+          events[wire]()
+            .map((e) => "data: " + JSON.stringify(e) + "\n\n")
+            .join(""),
+        ),
+      );
+  expect(await (await call(at.key, wire)).text()).toContain("Hello");
+  expect(await recordsOf(hub, at.jobId)).toMatchObject([
+    { estimated: false, inputTokens: 1200, outputTokens: 40 },
+  ]);
+});
+
+test("redacts credentials from response headers and JSON error strings", async () => {
+  const at = await openAt();
+  provider.answer = json(
+    400,
+    JSON.stringify({ error: { message: SECRET } }).replace("sk-", "\\u0073k-"),
+    { "x-request-id": SECRET },
+  );
+  const result = await call(at.key, "anthropic-messages");
+  expect(JSON.stringify([Object.fromEntries(result.headers), await result.json()])).not.toContain(
+    SECRET,
+  );
+});
+
+test("a request sent on a reused connection is never repeated on a lost response", async () => {
+  const local = await openProvider(json(200, bodies["anthropic-messages"]));
+  try {
+    const at = await openAttempt(hub, shop, local.url);
+    await (await call(at.key, "anthropic-messages")).text();
+    local.answer = (_, response) => response.destroy();
+    expect((await call(at.key, "anthropic-messages")).status).toBe(502);
+    expect(local.seen).toHaveLength(2);
+    expect(await recordsOf(hub, at.jobId)).toHaveLength(2);
+  } finally {
+    await local.close();
+  }
+});
+
+test("a Lictory attempt needs a live upstream lease for gateway access", async () => {
+  const at = await openAt();
+  await hub.db.update(job).set({ authority: "lictory" }).where(eq(job.id, at.jobId));
+  provider.answer = json(200, bodies["anthropic-messages"]);
+  expect((await call(at.key, "anthropic-messages")).status).toBe(401);
+  expect(provider.seen).toHaveLength(0);
+});
+
+test("an attempt that expires during upload cannot start a call", async () => {
+  const at = await openAt();
+  provider.answer = json(200, bodies["anthropic-messages"]);
+  const { callsOf } = await import("./calls.ts");
+  let send!: () => void;
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(Buffer.from('{"model":'));
+      send = () => {
+        controller.enqueue(Buffer.from('"big"}'));
+        controller.close();
+      };
+    },
+  });
+  const result = fetch(server.url + "/gateway/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": at.key },
+    body,
+    duplex: "half",
+  } as RequestInit);
+  await until(
+    async () => callsOf(hub).count(at.lease.attemptId),
+    (n) => n === 1,
+  );
+  await hub.db
+    .update(attempt)
+    .set({ leaseExpiresAt: sql`clock_timestamp()-interval '1 second'` })
+    .where(eq(attempt.id, at.lease.attemptId));
+  send();
+  expect((await result).status).toBe(401);
+  expect(provider.seen).toHaveLength(0);
+});
+
+test("final usage is durable when the client sees the terminal event, even before EOF", async () => {
+  const at = await openAt("openai-responses");
+  provider.answer = stream(events["openai-responses"](), { end: "hang" });
+  const reader = (await call(at.key, "openai-responses")).body!.getReader();
+  try {
+    let text = "";
+    while (!text.includes("response.completed"))
+      text += Buffer.from((await reader.read()).value!).toString();
+    expect(await recordsOf(hub, at.jobId)).toMatchObject([{ estimated: false, inputTokens: 1200 }]);
+  } finally {
+    await reader.cancel();
+  }
+});
+
+test("a streamed error cannot echo the provider credential across chunks", async () => {
+  const at = await openAt();
+  provider.answer = async (_, response) => {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write('data: {"type":"error","error":{"message":"' + SECRET.slice(0, 12));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    response.end(SECRET.slice(12) + '"}}\n\n');
+  };
+  const result = await call(at.key, "anthropic-messages");
+  expect(await result.text()).not.toContain(SECRET);
+});
+
+test("a requested premium tier without a reported tier has unknown cost", async () => {
+  const at = await openAt("openai-chat");
+  provider.answer = json(200, bodies["openai-chat"]);
+  await (await call(at.key, "openai-chat", { stream: false, service_tier: "priority" })).text();
+  expect((await recordsOf(hub, at.jobId))[0]?.costMicroUsd).toBeNull();
+});
+
+test("a budget wait cannot carry a request beyond its lease", async () => {
+  const at = await openAt();
+  const { createBudget, reserve, releaseHold } = await import("../domain/budgets.ts");
+  await createBudget(hub, shop.owner, {
+    projectId: null,
+    period: "day",
+    limitTokens: 10,
+    limitMicroUsd: null,
+  });
+  await reserve(
+    hub,
+    { id: at.jobId, organizationId: shop.organizationId, projectId: shop.project.id },
+    { tokens: 100, microUsd: 0 },
+  );
+  provider.answer = json(200, bodies["anthropic-messages"]);
+  const waiting = call(at.key, "anthropic-messages");
+  const { callsOf } = await import("./calls.ts");
+  await until(
+    async () => callsOf(hub).count(at.lease.attemptId),
+    (n) => n === 1,
+  );
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  await hub.db
+    .update(attempt)
+    .set({ leaseExpiresAt: sql`clock_timestamp()-interval '1 second'` })
+    .where(eq(attempt.id, at.lease.attemptId));
+  await releaseHold(hub.db, at.jobId);
+  expect((await waiting).status).toBe(401);
+  expect(provider.seen).toHaveLength(0);
 });

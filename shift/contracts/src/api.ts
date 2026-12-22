@@ -82,6 +82,8 @@ export const jobDetail = jobView.extend({
   task: z.string(),
   summary: z.string().nullable(),
   error: z.string().nullable(),
+  /** What this person can do with it now. */
+  steps: z.array(z.string()),
   attempts: z.array(
     z.object({
       id: z.string(),
@@ -102,6 +104,9 @@ export const requestView = z.object({
   jobName: z.string(),
   jobTitle: z.string(),
   projectId: z.string(),
+  /** Together they name the `request` event in the job's log. */
+  generation: z.number().int(),
+  externalId: z.string(),
   kind: z.enum(["permission", "question"]),
   title: z.string(),
   detail: z.string().nullable(),

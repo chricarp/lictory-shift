@@ -15,14 +15,17 @@
     "db:regenerate": "flock ../node_modules/.migrations node scripts/regenerate.ts"
   },
   "dependencies": {
-    "@better-auth/sso": "1.7.31",
     "@hono/node-server": "^2.1.13",
     "@hono/zod-validator": "^0.9.1",
     "@lictory/shift-contracts": "workspace:*",
     "better-auth": "1.7.31",
+    "cron-parser": "^5.11.0",
     "drizzle-orm": "^0.45.4",
     "hono": "^5.0.4",
+    "ipaddr.js": "^2.5.0",
+    "openid-client": "^6.9.1",
     "postgres": "^3.4.9",
+    "undici": "^8.14.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

@@ -10,7 +10,7 @@ import {
   releaseRequest,
   startRequest,
 } from "@lictory/shift-contracts/node-protocol";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { project } from "../db/schema.ts";
 import { enroll, nodeByCredential } from "../domain/fleet.ts";
 import {
@@ -24,7 +24,8 @@ import {
   started,
   withLease,
 } from "../domain/leases.ts";
-import { gitCredential } from "../hosts/credentials.ts";
+import { ticket } from "../lictory/git.ts";
+import { leaseCredential } from "../hosts/git.ts";
 import { body, done, router } from "./kit.ts";
 
 /** What nodes call. Outbound from the node only. */
@@ -74,14 +75,27 @@ export const nodeRoutes = router()
     const { hub, node } = c.var;
     const { leaseToken, purpose } = c.req.valid("json");
     // The lease is checked first; the code host is asked outside the transaction.
-    const target = await withLease(
+    const { target, git, review } = await withLease(
       hub,
       node,
       { attemptId: c.req.param("id"), leaseToken },
-      async (w, row) =>
-        (await w.tx.select().from(project).where(eq(project.id, row.projectId)))[0]!,
+      async (w, row) => ({
+        target: (
+          await w.tx
+            .select()
+            .from(project)
+            .where(and(eq(project.id, row.projectId), eq(project.organizationId, w.organizationId)))
+        )[0]!,
+        review: row.sourceKind === "review",
+        git:
+          row.authority === "lictory"
+            ? ticket(hub, w.organizationId, c.req.param("id"), purpose)
+            : null,
+      }),
     );
-    return c.json(await gitCredential(hub, target, purpose));
+    if (review && purpose === "publish")
+      throw new ProtocolError("invalid", "Review jobs cannot publish.");
+    return c.json(git ?? leaseCredential(hub, target, c.req.param("id"), purpose));
   })
   .post("/attempts/:id/events", body(eventsRequest), async (c) =>
     c.json(await appendEvents(c.var.hub, c.var.node, c.req.param("id"), c.req.valid("json"))),

@@ -3,21 +3,21 @@ import type { ModelWire } from "@lictory/shift-contracts";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { type Estimate, releaseHold, reserve } from "../domain/budgets.ts";
-import { newId, ShiftError, type Hub } from "../domain/core.ts";
+import { logError, newId, ShiftError, type Hub } from "../domain/core.ts";
 import { GATEWAY_KEY } from "../domain/model-access.ts";
 import { router, type Env } from "../routes/kit.ts";
 import { AttemptEnded, callsOf, gatewayTimes, grantOf, type Grant } from "./calls.ts";
 import { Meter, mostOf } from "./meter.ts";
 import {
-  type Endpoint,
   endpointOf,
+  redactStream,
   type Path,
   targetFor,
   wirePaths,
   withoutSecret,
 } from "./providers.ts";
 import { readRequest, RequestProblem, type ModelRequest } from "./request.ts";
-import { readSmall, send, UpstreamError } from "./upstream.ts";
+import { decoded, readSmall, send, UpstreamError } from "./upstream.ts";
 
 // What engines call for their models, authenticated by the attempt's own key. A request goes on as the
 // harness wrote it and the answer comes back as the provider sent it: the gateway changes the key,
@@ -58,14 +58,7 @@ function asGatewayError(error: Error, connection?: string): GatewayError {
       `${connection ?? "The model provider"} did not answer. ${error.message}`,
       {},
     );
-  console.error(
-    JSON.stringify({
-      level: "error",
-      message: error.message,
-      stack: error.stack,
-      path: "/gateway",
-    }),
-  );
+  logError(error, { path: "/gateway" });
   return new GatewayError(
     500,
     "api_error",
@@ -96,14 +89,14 @@ async function readBody(c: Context<Env>): Promise<Buffer> {
   return Buffer.concat(parts, size);
 }
 
-/** New `anthropic-*` headers arrive with new features, so they pass by prefix; the workspace is the connection's to choose. */
 function requestHeaders(c: Context<Env>): Record<string, string> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   c.req.raw.headers.forEach((value, name) => {
     if (
       name === "accept" ||
       name === "openai-beta" ||
-      (name.startsWith("anthropic-") && name !== "anthropic-workspace-id")
+      name === "anthropic-version" ||
+      name === "anthropic-beta"
     )
       headers[name] = value;
   });
@@ -111,10 +104,15 @@ function requestHeaders(c: Context<Env>): Record<string, string> {
 }
 const passes =
   /^(content-type|content-encoding|retry-after|retry-after-ms|x-should-retry|request-id|x-request-id|anthropic-ratelimit-.+|x-ratelimit-.+)$/;
-const responseHeaders = (response: IncomingMessage): Record<string, string> =>
+const responseHeaders = (
+  response: IncomingMessage,
+  secret: string | null,
+): Record<string, string> =>
   Object.fromEntries(
     Object.entries(response.headers).flatMap(([name, value]) =>
-      passes.test(name) && value !== undefined ? [[name, String(value)]] : [],
+      passes.test(name) && value !== undefined && !(secret && String(value).includes(secret))
+        ? [[name, String(value)]]
+        : [],
     ),
   );
 
@@ -186,21 +184,28 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
   let request: ModelRequest;
   let meter: Meter | null = null;
   let settled = false;
+  let recorded: Promise<void> | undefined;
+  const recordUsage = () =>
+    (recorded ??= calls.settle({ id, grant, model: request.model, atMost }, meter!.read()));
   /** Ends the call once, however it ended, with what is known of its use. */
   const finish = async (record: boolean) => {
     if (settled) return;
     settled = true;
     call.close();
     if (record && metered) {
-      meter ??= new Meter(wire, false, request.body.length);
-      await calls.settle({ id, grant, model: request.model, atMost }, meter.read());
+      meter ??= new Meter(wire, false, request.body.length, request.premium !== null);
+      await recordUsage();
     } else if (call.holdId) await releaseHold(hub.db, id).catch(() => {}); // It runs out by itself.
   };
   let atMost = 0;
   let response: IncomingMessage;
+  let secret: string | null;
   try {
     const sentBody = await readBody(c);
     request = readRequest(sentBody, wire, grant.models, asksForUsage(connection));
+    // Uploads can outlive a lease. Recheck it and the budget alongside the credential read.
+    const [current, endpoint] = await Promise.all([authenticate(c), endpointOf(hub, connection)]);
+    if (current.connection.secretId !== connection.secretId) throw ended();
     if (metered) {
       const { tokens, microUsd } = mostOf(
         { ...request, bytes: request.body.length },
@@ -213,23 +218,31 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
           : request.premium &&
             `The price of the ${request.premium} tier is unknown. Turn it off in the profile.`;
       if (
-        await holdBudget(
+        current.budgeted &&
+        (await holdBudget(
           hub,
           grant,
           id,
           unknown ? { tokens, unknown } : { tokens, microUsd: atMost },
           signal,
-        )
+        ))
       )
         call.holdId = id;
     }
-    const endpoint = await endpointOf(hub, connection);
     const target = await targetFor(endpoint, path);
-    const post = (body: Buffer) =>
-      send(target, { method: "POST", body, headers: requestHeaders(c) }, signal);
+    // Vertex sends a short-lived access token, not the stored service-account JSON.
+    secret = target.headers.authorization?.slice("Bearer ".length) ?? endpoint.secret;
+    const post = async (body: Buffer, retry = false) => {
+      // A budget wait, token exchange or previous response can outlive a lease.
+      if (retry || call.holdId || endpoint.provider === "vertex") {
+        const latest = await authenticate(c);
+        if (latest.connection.secretId !== connection.secretId) throw ended();
+      }
+      return send(target, { method: "POST", body, headers: requestHeaders(c) }, signal);
+    };
     response = await post(request.body);
     if (response.statusCode! >= 300) {
-      let refused = await refusedBy(response, endpoint, connection.name);
+      let refused = await refusedBy(response, secret, connection.name);
       if (
         request.usageAsked &&
         [400, 422].includes(response.statusCode!) &&
@@ -238,9 +251,9 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
         // This server does not know the question. Its streams are estimated from now on.
         withoutUsage.set(usageKey(connection), Date.now());
         request = readRequest(sentBody, wire, grant.models, false);
-        response = await post(request.body);
+        response = await post(request.body, true);
         if (response.statusCode! >= 300)
-          refused = await refusedBy(response, endpoint, connection.name);
+          refused = await refusedBy(response, secret, connection.name);
       }
       if (response.statusCode! >= 300) {
         await finish(false);
@@ -256,15 +269,17 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
     throw asGatewayError(error as Error, connection.name);
   }
 
-  const headers = responseHeaders(response);
+  const source = decoded(response);
+  const redact = redactStream(secret);
+  const headers = responseHeaders(response, secret);
   const stream = (headers["content-type"] ?? "").startsWith("text/event-stream");
   if (stream) Object.assign(headers, { "cache-control": "no-cache", "x-accel-buffering": "no" });
-  meter = new Meter(wire, stream, request.body.length);
-  const chunks = response[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
+  meter = new Meter(wire, stream, request.body.length, request.premium !== null);
+  const chunks = source[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
   let controller: ReadableStreamDefaultController<Uint8Array>;
   // Also when nobody reads: a stalled client must not keep a dead attempt's call open.
   const stop = () => {
-    response.destroy();
+    source.destroy();
     void finish(true);
     controller.error(signal.reason);
   };
@@ -278,13 +293,23 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
           const { done, value } = await chunks.next();
           if (settled) return;
           if (!done) {
-            meter!.push(value);
-            controller.enqueue(value);
+            if (!recorded && metered) {
+              meter!.push(value);
+              // A client can act on the terminal event without ever reading EOF.
+              if (
+                meter!.terminal ||
+                (source === response && response.complete && !response.readableLength)
+              )
+                await recordUsage();
+            }
+            if (!settled) controller.enqueue(redact(value));
             return;
           }
           signal.removeEventListener("abort", stop);
           // Written down before the answer ends, so the next call finds it counted.
           await finish(true);
+          const tail = redact();
+          if (tail.length) controller.enqueue(tail);
           controller.close();
         } catch (error) {
           signal.removeEventListener("abort", stop);
@@ -295,7 +320,7 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
       },
       async cancel() {
         signal.removeEventListener("abort", stop);
-        response.destroy();
+        source.destroy();
         await finish(true);
       },
     },
@@ -309,11 +334,21 @@ type Refused = { status: ContentfulStatusCode; body: string; headers: Record<str
 /** What the provider said, as it said it: harnesses recognize its wording and try again without what it refused. */
 async function refusedBy(
   response: IncomingMessage,
-  { secret }: Endpoint,
+  secret: string | null,
   connection: string,
 ): Promise<Refused> {
   const status = response.statusCode!;
-  const text = withoutSecret((await readSmall(response, 1_000_000)).toString("utf8"), secret);
+  let text = (await readSmall(response, 1_000_000)).toString("utf8");
+  if (secret && text.includes("\\")) {
+    try {
+      text = JSON.stringify(JSON.parse(text));
+    } catch {
+      // An incomplete JSON error may still quote the credential.
+      text = "";
+    }
+    text = withoutSecret(text, JSON.stringify(secret).slice(1, -1));
+  }
+  text = withoutSecret(text, secret);
   const own = (error: GatewayError): Refused => ({
     status: error.status,
     body: JSON.stringify(errorBody(error)),
@@ -336,7 +371,11 @@ async function refusedBy(
         `The provider refused the credential of ${connection}. An administrator has to replace it.`,
       ),
     );
-  return { status: status as ContentfulStatusCode, body: text, headers: responseHeaders(response) };
+  return {
+    status: status as ContentfulStatusCode,
+    body: text,
+    headers: responseHeaders(response, secret),
+  };
 }
 const errorBody = ({ type, message }: GatewayError) => ({
   type: "error",
