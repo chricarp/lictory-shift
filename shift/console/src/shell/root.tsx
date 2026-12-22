@@ -33,15 +33,15 @@ export function Root() {
         </Suspense>
       ) : isPending ? (
         <Splash />
+      ) : error instanceof Failure && error.kind === "second_factor" ? (
+        <Suspense fallback={<Splash />}>
+          <SecondFactorGate />
+        </Suspense>
       ) : me ? (
         <Shell key={me.person.id} />
       ) : me === null ? (
         <Suspense fallback={<Splash />}>
           <SignIn />
-        </Suspense>
-      ) : error instanceof Failure && error.kind === "second_factor" ? (
-        <Suspense fallback={<Splash />}>
-          <SecondFactorGate />
         </Suspense>
       ) : (
         <div className="grid h-full place-items-center">

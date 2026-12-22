@@ -63,6 +63,11 @@ export function ProjectPolicy() {
     fourEyes: fixed.fourEyes === true && project.policy.fourEyes !== true,
   };
   const allowed = project.modelConnections.map(({ id, name }) => ({ id, label: name }));
+  const names = (ids: readonly string[]) =>
+    allowed
+      .filter((c) => ids.includes(c.id))
+      .map((c) => c.label)
+      .join(", ") || "none";
   return (
     <Column>
       {lictory && (
@@ -138,6 +143,20 @@ export function ProjectPolicy() {
                   disabled={!managed || floor.requireHumanReview}
                   onChange={(requireHumanReview) => change({ requireHumanReview })}
                 />
+                <Field
+                  label="Approval by someone other than the job's author"
+                  hint={floor.fourEyes ? byOrganization : null}
+                >
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      disabled={!managed || floor.fourEyes}
+                      value={floor.fourEyes ? "always" : eyesOf(draft.fourEyes)}
+                      onChange={(eyes) => change({ fourEyes: eyesValue[eyes] })}
+                      options={eyesOptions}
+                    />
+                  )}
+                </Field>
                 <ProfileField
                   label="Reviewing agent"
                   none="None"
@@ -185,6 +204,11 @@ export function ProjectPolicy() {
               <div className="space-y-4 p-4">
                 <Toggle
                   label="Only chosen model connections"
+                  hint={
+                    fixed.modelConnections && !project.policy.modelConnections
+                      ? `The organization allows ${names(fixed.modelConnections)}.`
+                      : null
+                  }
                   checked={draft.modelConnections !== null}
                   disabled={!managed}
                   onChange={(only) =>
@@ -266,6 +290,14 @@ export function ProjectPolicy() {
   );
 }
 
+const eyesValue = { auto: undefined, always: true, never: false } as const;
+const eyesOf = (fourEyes: boolean | undefined) =>
+  fourEyes === undefined ? "auto" : fourEyes ? "always" : "never";
+const eyesOptions = [
+  { value: "auto", label: "Once two people can approve" },
+  { value: "always", label: "Always" },
+  { value: "never", label: "Not needed" },
+] as const;
 const byOrganization = "Required by the organization.";
 const Also = ({ names }: { names: readonly string[] }) =>
   names.length > 0 && (

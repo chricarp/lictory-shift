@@ -180,8 +180,7 @@ export default function Audit() {
                     <span className="min-w-32 flex-1 truncate max-sm:order-last max-sm:basis-full max-sm:pl-6.5">
                       {e.actor.name}
                       <span className="text-muted-foreground">
-                        {" "}
-                        · {e.target.name ?? e.target.kind}
+                        {e.target.id !== e.actor.id && ` · ${e.target.name ?? e.target.kind}`}
                       </span>
                     </span>
                     {e.outcome !== "done" && (
