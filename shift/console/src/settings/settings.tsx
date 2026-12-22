@@ -107,7 +107,7 @@ export function SettingsSection() {
   const Content = section.page;
   return (
     <Column wide={section.wide ?? false}>
-      <div className="flex items-center justify-between gap-3 md:min-h-8 max-md:has-[[data-actions]:empty]:-mb-6">
+      <div className="flex items-center justify-between gap-3 md:min-h-8 max-md:has-[[data-actions]:empty]:mb-0">
         {/* On a phone the choice above says it already. */}
         <h2 className="text-base font-semibold max-md:sr-only">{section.title}</h2>
         <div ref={setSlot} data-actions className="ml-auto flex items-center gap-2" />

@@ -10,6 +10,7 @@ import {
   Clock,
   Flag,
   ListTodo,
+  Paperclip,
   Pencil,
   SquareTerminal,
   Wrench,
@@ -182,7 +183,7 @@ export function Transcript({
 
 function sizeOf(row: Row): number {
   if (row.type !== "entry") return 32;
-  if (row.entry.kind === "marker") return 36;
+  if (row.entry.kind === "marker" || row.entry.kind === "deed") return 36;
   const text = "text" in row.entry ? row.entry.text : row.entry.title;
   return 56 + Math.ceil(text.length / 95) * 24;
 }
@@ -453,8 +454,35 @@ function EntryView({
           </div>
           <div className="max-w-[88%] rounded-xl rounded-tr-sm bg-muted px-3.5 py-2.5">
             <Markdown text={entry.text} />
+            {entry.files && entry.files.length > 0 && (
+              <ul aria-label="Attachments" className="mt-1.5 space-y-0.5 text-xs">
+                {entry.files.map((name, i) => (
+                  <li key={i} className="flex items-center gap-1.5 text-muted-foreground">
+                    <Paperclip className="size-3 shrink-0" aria-hidden />
+                    <span className="min-w-0 truncate">{visibleText(name)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
+      );
+    case "deed":
+      return (
+        <p className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+          <Avatar name={entry.by} />
+          <span className="shrink-0">
+            <span className="font-medium text-foreground">{entry.by}</span> {entry.did}
+          </span>
+          {entry.about && (
+            <span className="min-w-0 truncate font-mono" title={visibleText(entry.about)}>
+              {visibleText(entry.about.split("\n")[0]!)}
+            </span>
+          )}
+          {entry.failed && <span className="shrink-0 text-destructive">Failed</span>}
+          <span className="h-px min-w-6 flex-1 bg-border" aria-hidden />
+          <At at={entry.at} />
+        </p>
       );
     case "agent":
       return <Markdown text={entry.text} className="py-2.5" />;

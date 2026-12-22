@@ -10,6 +10,7 @@ import {
   Link2,
   PanelRight,
   RotateCw,
+  SquareArrowOutUpRight,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, Failure, read } from "../lib/api.ts";
@@ -29,13 +30,14 @@ import { IconButton } from "../ui/button.tsx";
 import { Confirm, Dialog } from "../ui/dialog.tsx";
 import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { Failed } from "../ui/states.tsx";
-import { toast } from "../ui/toast.tsx";
+import { copy } from "../ui/toast.tsx";
 import { ChangeChip } from "./change-chip.tsx";
 import { ChangePanel } from "./change-panel.tsx";
 import { Composer } from "./composer.tsx";
 import { StateChip } from "./state-icon.tsx";
 import { takeStep } from "./steps.ts";
 import { Transcript } from "./transcript.tsx";
+import { openWorkspace } from "./workspace.ts";
 
 const route = getRouteApi("/jobs/$jobId");
 
@@ -168,6 +170,14 @@ function JobMenu({ job }: { job: JobDetail }) {
           </IconButton>
         }
       >
+        {has("openWorkspace") && (
+          <MenuItem
+            icon={<SquareArrowOutUpRight aria-hidden />}
+            onSelect={() => openWorkspace(job.id)}
+          >
+            Open workspace
+          </MenuItem>
+        )}
         {has("hold") && (
           <MenuItem icon={<CirclePause aria-hidden />} onSelect={() => takeStep(job.id, "hold")}>
             Hold
@@ -196,15 +206,7 @@ function JobMenu({ job }: { job: JobDetail }) {
             Try again
           </MenuItem>
         )}
-        <MenuItem
-          icon={<Link2 aria-hidden />}
-          onSelect={() =>
-            navigator.clipboard.writeText(location.href).then(
-              () => toast("Link copied"),
-              () => toast("The browser did not allow copying.", true),
-            )
-          }
-        >
+        <MenuItem icon={<Link2 aria-hidden />} onSelect={() => copy(location.href, "Link copied")}>
           Copy link
         </MenuItem>
         {active && (

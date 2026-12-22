@@ -1,5 +1,6 @@
 import type { AutonomyLevel, ProjectPolicy as Policy } from "@lictory/shift-contracts";
-import { useId } from "react";
+import { useId, useState } from "react";
+import { Failure } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { autonomyLabel, autonomyMeaning } from "../lib/labels.ts";
 import { Column } from "../shell/page.tsx";
@@ -7,25 +8,36 @@ import { Field, lines, Panel, SettingsForm, TextArea, TextInput, Toggle } from "
 import { Select } from "../ui/select.tsx";
 import { Problem } from "../ui/states.tsx";
 import { inputOf } from "./form.ts";
+import { hostProblem } from "./hosts.ts";
 import { useProject } from "./project.tsx";
 import { ProfileField } from "./repository-fields.tsx";
 
-type Draft = Omit<Policy, "requiredChecks" | "protectedPaths" | "intake"> & {
+type Draft = Omit<Policy, "requiredChecks" | "protectedPaths" | "intake" | "allowedHosts"> & {
   checks: string;
   paths: string;
   labels: string;
+  /** Null: no list of its own. */
+  hosts: string | null;
 };
-const draftOf = ({ requiredChecks, protectedPaths, intake, ...rest }: Policy): Draft => ({
+const draftOf = ({
+  requiredChecks,
+  protectedPaths,
+  intake,
+  allowedHosts,
+  ...rest
+}: Policy): Draft => ({
   ...rest,
   checks: requiredChecks.join("\n"),
   paths: protectedPaths.join("\n"),
   labels: intake.labels.join("\n"),
+  hosts: allowedHosts && allowedHosts.join("\n"),
 });
-const policyOf = ({ checks, paths, labels, ...rest }: Draft): Policy => ({
+const policyOf = ({ checks, paths, labels, hosts, ...rest }: Draft): Policy => ({
   ...rest,
   requiredChecks: lines(checks),
   protectedPaths: lines(paths),
   intake: { labels: lines(labels) },
+  allowedHosts: hosts === null ? null : lines(hosts),
 });
 
 export function ProjectPolicy() {
@@ -40,7 +52,11 @@ export function ProjectPolicy() {
       )}
       <SettingsForm
         value={draftOf(project.policy)}
-        save={(draft) => save({ ...inputOf(project), policy: policyOf(draft) })}
+        save={async (draft) => {
+          const problem = draft.hosts && hostProblem(draft.hosts);
+          if (problem) throw new Failure("invalid", problem);
+          await save({ ...inputOf(project), policy: policyOf(draft) });
+        }}
         readOnly={!managed}
       >
         {(draft, change) => (
@@ -131,6 +147,20 @@ export function ProjectPolicy() {
                 </Field>
               </div>
             </Panel>
+            <Panel title="Network">
+              <div className="space-y-4 p-4">
+                <Toggle
+                  label="Only chosen hosts"
+                  hint={draft.hosts === null ? "Jobs reach what their node allows." : null}
+                  checked={draft.hosts !== null}
+                  disabled={!managed}
+                  onChange={(only) => change({ hosts: only ? "registries" : null })}
+                />
+                {draft.hosts !== null && (
+                  <Hosts value={draft.hosts} onChange={(hosts) => change({ hosts })} />
+                )}
+              </div>
+            </Panel>
             <Panel title="Limits">
               <div className="grid gap-4 p-4 sm:grid-cols-2">
                 <Field label="Jobs at once">
@@ -164,6 +194,40 @@ export function ProjectPolicy() {
         )}
       </SettingsForm>
     </Column>
+  );
+}
+
+function Hosts({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  // A host that is still being typed is not a mistake yet.
+  const [typing, setTyping] = useState(false);
+  return (
+    <Field
+      label="Hosts"
+      hint={
+        <>
+          One per line, such as <code className="font-mono">*.example.com</code>.{" "}
+          <code className="font-mono">registries</code> stands for the common package registries.
+          The hub is always reachable. Needs nodes that run jobs in containers.
+        </>
+      }
+      error={typing ? null : hostProblem(value)}
+    >
+      {(wiring) => (
+        <TextArea
+          wiring={wiring}
+          rows={3}
+          spellCheck={false}
+          autoCapitalize="none"
+          className="font-mono text-xs!"
+          value={value}
+          onChange={(e) => {
+            setTyping(true);
+            onChange(e.target.value);
+          }}
+          onBlur={() => setTyping(false)}
+        />
+      )}
+    </Field>
   );
 }
 function NumberInput({

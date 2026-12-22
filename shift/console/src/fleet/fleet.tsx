@@ -4,7 +4,9 @@ import {
   Ban,
   CirclePause,
   CirclePlay,
+  Copy,
   Ellipsis,
+  LoaderCircle,
   OctagonX,
   Pencil,
   Plus,
@@ -26,8 +28,9 @@ import { Confirm } from "../ui/dialog.tsx";
 import { Panel } from "../ui/form.tsx";
 import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
-import { act, toast } from "../ui/toast.tsx";
+import { act, copy, toast } from "../ui/toast.tsx";
 import { AddNode, EditNode, EditPool } from "./dialogs.tsx";
+import { repairCommand, versionState, type VersionState } from "./versions.ts";
 
 export type Node = Fleet["nodes"][number];
 export type Pool = Fleet["pools"][number];
@@ -49,6 +52,7 @@ export function FleetPage() {
     .filter((n) => n.state === "active")
     .reduce((sum, n) => sum + n.machine.slots, 0);
   const running = online.filter((n) => n.state === "active").reduce((sum, n) => sum + n.running, 0);
+  const behind = data?.nodes.filter((n) => versionState(n, data.release)).length ?? 0;
   const defaultPool = data?.pools.find((p) => p.isDefault);
   useNewOnArrival(() => setAdding(defaultPool!.id), manage && defaultPool !== undefined);
   return (
@@ -95,6 +99,7 @@ export function FleetPage() {
               </strong>
             )}
             {slots > 0 && ` · ${running} of ${plural(slots, "slot")} in use`}
+            {behind > 0 && ` · ${behind} not on version ${data.release}`}
           </p>
           {data.pools.map((p) => (
             <PoolPanel
@@ -102,6 +107,7 @@ export function FleetPage() {
               pool={p}
               nodes={data.nodes.filter((n) => n.poolId === p.id)}
               pools={data.pools}
+              release={data.release}
               manage={manage}
               onAdd={() => setAdding(p.id)}
               onEdit={() => setPool(p)}
@@ -114,6 +120,7 @@ export function FleetPage() {
           poolId={adding}
           pools={data.pools}
           nodes={data.nodes}
+          release={data.release}
           onClose={() => setAdding(null)}
         />
       )}
@@ -143,6 +150,7 @@ function PoolPanel({
   pool,
   nodes,
   pools,
+  release,
   manage,
   onAdd,
   onEdit,
@@ -150,6 +158,7 @@ function PoolPanel({
   pool: Pool;
   nodes: readonly Node[];
   pools: readonly Pool[];
+  release: string | null;
   manage: boolean;
   onAdd: () => void;
   onEdit: () => void;
@@ -202,7 +211,7 @@ function PoolPanel({
       {nodes.length ? (
         <ul>
           {nodes.map((n) => (
-            <NodeRow key={n.id} node={n} pools={pools} manage={manage} />
+            <NodeRow key={n.id} node={n} pools={pools} release={release} manage={manage} />
           ))}
         </ul>
       ) : pool.isDefault && manage ? (
@@ -236,7 +245,38 @@ const stateTone = {
   quarantined: "danger",
   removed: "neutral",
 } as const;
-function NodeRow({ node, pools, manage }: { node: Node; pools: readonly Pool[]; manage: boolean }) {
+const versionChip: Record<
+  NonNullable<VersionState>,
+  { label: string; tone: "neutral" | "attention" | "danger"; about: string }
+> = {
+  updating: {
+    label: "Updating",
+    tone: "neutral",
+    about: "It gets the new version ready, finishes or hands over its jobs, and starts again.",
+  },
+  pending: {
+    label: "Update waiting",
+    tone: "neutral",
+    about: "Nodes of a pool update one after another.",
+  },
+  outdated: {
+    label: "Outdated",
+    tone: "attention",
+    about: "It does not update by itself now. Run the update command on the machine.",
+  },
+  failed: { label: "Update failed", tone: "danger", about: "It went back to the version before." },
+};
+function NodeRow({
+  node,
+  pools,
+  release,
+  manage,
+}: {
+  node: Node;
+  pools: readonly Pool[];
+  release: string | null;
+  manage: boolean;
+}) {
   const [asking, setAsking] = useState<"quarantine" | "remove" | null>(null);
   const [editing, setEditing] = useState(false);
   const { machine } = node;
@@ -246,19 +286,41 @@ function NodeRow({ node, pools, manage }: { node: Node; pools: readonly Pool[]; 
       await read(api.nodes[":id"].steps.$post({ param: { id: node.id }, json: { step } }));
       await refreshFleet();
     }, done);
+  const behind = versionState(node, release);
   const share = Math.min(1, node.running / machine.slots);
   const has = (step: Node["steps"][number]) => manage && node.steps.includes(step);
   return (
     <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 border-b px-4 py-3 last:border-b-0 xl:grid-cols-[minmax(0,1.3fr)_8.5rem_minmax(0,1.4fr)_9.5rem_5rem]">
       <div className="min-w-0">
-        <p className="flex flex-wrap items-center gap-2">
+        <p className="flex flex-wrap items-center gap-2 pl-4">
           <span
-            className={cn("size-2 shrink-0 rounded-full", node.online ? "bg-success" : "bg-input")}
+            className={cn(
+              "-ml-4 size-2 shrink-0 rounded-full",
+              node.online ? "bg-success" : "bg-input",
+            )}
             aria-hidden
           />
           <span className="min-w-0 wrap-anywhere font-medium">{node.name}</span>
           {node.online ? <span className="sr-only">Online</span> : <Chip>Offline</Chip>}
           {state !== "active" && <Chip tone={stateTone[state]}>{nodeStateLabel[state]}</Chip>}
+          {behind && (
+            <Tooltip label={versionChip[behind].about}>
+              <button
+                aria-description={versionChip[behind].about}
+                type="button"
+                className="rounded-sm"
+              >
+                <Chip
+                  tone={versionChip[behind].tone}
+                  icon={
+                    behind === "updating" && <LoaderCircle className="animate-spin" aria-hidden />
+                  }
+                >
+                  {versionChip[behind].label}
+                </Chip>
+              </button>
+            </Tooltip>
+          )}
         </p>
         <p className="mt-0.5 truncate pl-4 text-xs text-muted-foreground">
           {machine.hostname !== node.name && `${machine.hostname} · `}
@@ -325,6 +387,19 @@ function NodeRow({ node, pools, manage }: { node: Node; pools: readonly Pool[]; 
                 Drain
               </MenuItem>
             )}
+            {(behind === "outdated" || behind === "failed") && (
+              <MenuItem
+                icon={<Copy aria-hidden />}
+                onSelect={() =>
+                  copy(
+                    repairCommand(location.origin),
+                    `Copied. Run it on ${machine.hostname} to update the node.`,
+                  )
+                }
+              >
+                Copy update command
+              </MenuItem>
+            )}
             <MenuItem icon={<Pencil aria-hidden />} onSelect={() => setEditing(true)}>
               Edit
             </MenuItem>
@@ -342,6 +417,12 @@ function NodeRow({ node, pools, manage }: { node: Node; pools: readonly Pool[]; 
           </Menu>
         )}
       </div>
+      {behind === "failed" && (
+        <p className="col-span-full pl-4 text-xs text-destructive max-xl:order-7">
+          Version {release} did not come up here, so the one before runs again. The other nodes of
+          the pool stay on theirs until you update this one by hand, quarantine or remove it.
+        </p>
+      )}
       {node.lastError && (
         <p className="col-span-full flex gap-2 pl-4 text-xs text-destructive max-xl:order-7">
           <span className="min-w-0 break-words">{node.lastError.message}</span>

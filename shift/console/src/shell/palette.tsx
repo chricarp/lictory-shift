@@ -11,11 +11,13 @@ import {
   Search,
   Server,
   Settings,
+  SquareArrowOutUpRight,
   Sun,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { StateIcon } from "../job/state-icon.tsx";
 import { takeStep, type PlainStep } from "../job/steps.ts";
+import { openWorkspace } from "../job/workspace.ts";
 import { visibleText } from "../lib/format.ts";
 import { queries, useProjects } from "../lib/queries.ts";
 import { signOut, useMe } from "../lib/session.ts";
@@ -67,7 +69,17 @@ export default function Palette() {
     const words = term.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const matches = (label: string) => words.every((w) => label.toLowerCase().includes(w));
     const go = (to: "/" | "/projects" | "/fleet" | "/settings") => () => navigate({ to });
-    const here: Command[] = (job?.steps ?? []).flatMap((step) => {
+    const here = (job?.steps ?? []).flatMap((step): Command[] => {
+      if (step === "openWorkspace")
+        return [
+          {
+            id: step,
+            group: job!.name,
+            label: "Open workspace",
+            icon: <SquareArrowOutUpRight aria-hidden />,
+            run: () => openWorkspace(job!.id),
+          },
+        ];
       const label = stepLabels[step as PlainStep];
       return label
         ? [

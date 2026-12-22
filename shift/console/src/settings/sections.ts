@@ -5,6 +5,7 @@ import {
   CircleUser,
   Cpu,
   FolderGit2,
+  Info,
   KeyRound,
   KeySquare,
   LogIn,
@@ -52,6 +53,13 @@ export const sections: readonly SettingsSection[] = [
     icon: KeyRound,
     group: "You",
     page: lazy(() => import("./tokens.tsx")),
+  },
+  {
+    id: "about",
+    title: "About",
+    icon: Info,
+    group: "You",
+    page: lazy(() => import("./about.tsx")),
   },
   {
     // Everyone may add a connection of their own and sees what their work used.

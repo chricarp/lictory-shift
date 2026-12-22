@@ -20,6 +20,7 @@ import {
   Power,
   Search,
   Trash2,
+  TriangleAlert,
   X,
 } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
@@ -29,7 +30,7 @@ import { wireLabel } from "../lib/labels.ts";
 import { queries, refreshSettings } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { useNewOnArrival } from "../shell/arrival.ts";
-import { Chip } from "../ui/bits.tsx";
+import { Chip, Tooltip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm, Dialog, DialogActions } from "../ui/dialog.tsx";
 import {
@@ -108,6 +109,13 @@ export default function Models() {
                   )
                 }
               >
+                {readable(c) && (
+                  <Tooltip label={readableNote}>
+                    <button aria-description={readableNote} type="button" className="rounded-sm">
+                      <Chip tone="attention">Readable by jobs</Chip>
+                    </button>
+                  </Tooltip>
+                )}
                 {!c.enabled && <Chip>Off</Chip>}
                 {c.steps.length > 0 && (
                   <Menu
@@ -182,6 +190,10 @@ export default function Models() {
     </>
   );
 }
+
+/** A sign-in goes into the job itself, unlike a provider's key, which stays at the hub. */
+const readable = (c: Connection) => Boolean(c.settings?.harness) && c.owner === null;
+const readableNote = "Every job that uses it can read this sign-in";
 
 const providers = (Object.keys(providerFacts) as ModelProvider[]).map((value) => ({
   value,
@@ -358,6 +370,12 @@ function EditConnection({
           disabled={mustOwn}
           onChange={setOwn}
         />
+      )}
+      {signIn && (connection ? readable(connection) : !mustOwn && !own) && (
+        <p className="flex gap-2 text-xs leading-4 text-warning">
+          <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
+          Every job that uses it can read this token, and so can anyone who starts one.
+        </p>
       )}
       {!signIn && <ModelList models={models} onChange={setModels} discover={discover} />}
     </FormDialog>

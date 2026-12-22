@@ -25,7 +25,14 @@ import {
   nodeByCredential,
   setNode,
 } from "../../hub/src/domain/fleet.ts";
-import { cancelJob, holdJob, messageJob, startJob } from "../../hub/src/domain/jobs.ts";
+import {
+  cancelJob,
+  holdJob,
+  lockJob,
+  log,
+  messageJob,
+  startJob,
+} from "../../hub/src/domain/jobs.ts";
 import { appendEvents, claim, finished, heartbeat, started } from "../../hub/src/domain/leases.ts";
 import { createConnection, createProfile } from "../../hub/src/domain/models.ts";
 import {
@@ -131,6 +138,14 @@ const mine = await createConnection(hub, olivia, {
   credentialKind: "person",
   secret: "synthetic",
 });
+// One sign-in of the company: every job that uses it can read it.
+await createConnection(hub, olivia, {
+  name: "Company Codex seat",
+  provider: "harness-login",
+  harness: "codex",
+  credentialKind: "workload",
+  secret: "synthetic",
+});
 const makeProfile = async (over: Parameters<typeof createProfile>[2]) => ({
   ...over,
   model: over.model ?? "synthetic",
@@ -215,7 +230,7 @@ const infra = await make(
   "OPS",
   "infrastructure",
   { visibility: "private" },
-  { autonomy: "build" },
+  { autonomy: "build", allowedHosts: ["registries", "*.example.test"] },
 );
 
 // --------------------------------------------------------------------- fleet
@@ -223,6 +238,7 @@ const infra = await make(
 const machine: MachineReport = {
   protocol: 1,
   version: "0.3.0",
+  updates: true,
   engineVersion: "0.1.17",
   hostname: "builder-1.example.test",
   os: "linux",
@@ -262,15 +278,21 @@ const second = await join("builder-2", main!.id, {
   freeMemoryMb: 9_300,
   freeDiskMb: 41_000,
   slots: 4,
+  version: "0.2.9",
+  updating: "0.3.0",
 });
 const vault = await join("vault-1", secure.id, {
   slots: 2,
+  version: "0.2.9",
+  updateFailed: "0.3.0",
   harnesses: machine.harnesses.slice(0, 1),
 });
+const waiting = await join("vault-2", secure.id, { slots: 2, version: "0.2.9" });
 const old = await join("mac-mini-office", main!.id, {
   os: "darwin",
   arch: "arm64",
   version: "0.2.4",
+  updates: false,
   slots: 2,
   isolation: "process",
   harnesses: [],
@@ -830,6 +852,48 @@ await emit(
 );
 await age(pair, 51, 12);
 
+/** What the hub writes down while a person works in the job's workspace. */
+const inWorkspace = (who: Person, r: Run, deeds: (Line | [string, object])[], ago: number) =>
+  write(hub, organizationId, async (w) => {
+    const by = { id: who.userId, name: who.name };
+    const row = await lockJob(w.tx, organizationId, r.jobId);
+    await log(
+      w,
+      row,
+      deeds.map(([name, input]) =>
+        name === "person_message"
+          ? { type: name, data: { ...input, by }, at: minutes(ago) }
+          : {
+              type: "tool" as const,
+              data: { itemId: id(), name, input, status: "completed", by },
+              at: minutes(ago),
+            },
+      ),
+    );
+  });
+await inWorkspace(
+  priya,
+  pair,
+  [
+    ["terminal.open", {}],
+    ["projects.writeFile", { path: "app/checkout/steps.tsx" }],
+    ["projects.writeFile", { path: "app/checkout/steps.tsx" }],
+    ["runtime-request.respond", { decision: "acceptForSession" }],
+    [
+      "person_message",
+      { text: "Cards first, then invoices. See the sketch.", attachments: ["checkout-sketch.png"] },
+    ],
+  ],
+  9,
+);
+await emit(
+  pair,
+  [say("Cards first. I'll build that step now."), ["status", { phase: "idle" }]],
+  7,
+  6,
+);
+await age(pair, 51, 6);
+
 const busy = await begin(
   olivia,
   storefront,
@@ -963,6 +1027,7 @@ console.log(
     flaky: flaky.jobId,
     payments: payments.id,
     storefront: storefront.id,
+    infra: infra.id,
   }),
 );
 
@@ -974,7 +1039,7 @@ if (process.argv.includes("--live")) {
   const runs = [long, busy, asks, question, pair];
   for (let tick = 0; on; tick++) {
     if (tick % 8 === 0)
-      for (const n of [builder, second, vault])
+      for (const n of [builder, second, vault, waiting])
         await heartbeat(hub, n.row, {
           machine: n.report,
           attempts: runs

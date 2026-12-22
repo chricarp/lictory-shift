@@ -20,13 +20,14 @@ export const shortcutList: readonly [string, string][] = [
   ["4", "Settings"],
 ];
 
+/** Runs only while letters are shortcuts: not in the moment a dialog that takes them still loads. */
+export const on = (run: () => void) => () => {
+  if (letters.get() && !palette.get() && !newJob.get()) run();
+};
 export function useGlobalShortcuts() {
   const { startable } = useProjects();
   const { can } = useMe();
   const navigate = useNavigate();
-  const on = (run: () => void) => () => {
-    if (letters.get()) run();
-  };
   useShortcuts({
     "mod+k": () => palette.set((open) => !open),
     n: startable.length ? on(() => newJob.set({})) : undefined,

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { organizationOf, takeToken } from "../auth/link.ts";
 import { cost } from "../lib/format.ts";
@@ -94,4 +95,9 @@ test("a schedule nobody has words for is shown as it is", () => {
     expect(describeCron(cron)).toBe(cron);
   expect(new Set(presets.map((p) => describeCron(p.cron))).size).toBe(presets.length);
   expect(describeCron("5 14 * * 3")).not.toBe(describeCron("5 14 * * 4"));
+});
+
+test("the console serves the notices as they are written", () => {
+  const text = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+  expect(text("../../public/notices.txt")).toBe(text("../../../docs/notices.md"));
 });

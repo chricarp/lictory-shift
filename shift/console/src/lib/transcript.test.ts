@@ -74,3 +74,27 @@ test("a hidden step that failed is counted by its group", () => {
     1,
   );
 });
+
+const deed = (itemId: string, name: string, input: object, state = "completed", who = "Priya") =>
+  event("tool", { itemId, name, input, status: state, by: { id: who, name: who } });
+test("what a person did in the workspace names them and stands apart from the agent's steps", () => {
+  const entries = createReader("")([
+    deed("w1", "projects.writeFile", { path: "src/a.ts" }, "running"),
+    deed("w1", "projects.writeFile", { path: "src/a.ts" }, "failed"),
+    event("tool", { itemId: "t", name: "projects.writeFile", status: "completed" }),
+    deed("w2", "something.new", {}),
+  ]);
+  expect(entries).toHaveLength(3);
+  expect(entries[0]).toMatchObject({ kind: "deed", by: "Priya", about: "src/a.ts", failed: true });
+  expect(entries[1]).toMatchObject({ kind: "tool" });
+  expect(entries[2]).toMatchObject({ kind: "deed", did: expect.stringContaining("something.new") });
+});
+test("one person saving one file again and again is one line, and a failure never hides in it", () => {
+  const save = (n: number, state?: string, who?: string) =>
+    deed(`s${n}`, "projects.writeFile", { path: "src/a.ts" }, state, who);
+  const rows = layOut(
+    createReader("")([save(1), save(2), save(3, "failed"), save(4), save(5, undefined, "Mateo")]),
+    { live: false, toggled: new Set() },
+  );
+  expect(rows).toHaveLength(4);
+});

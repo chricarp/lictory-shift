@@ -26,6 +26,12 @@ export async function act(run: () => Promise<unknown>, done?: string): Promise<b
   }
 }
 
+export const copy = (text: string, done: string) =>
+  navigator.clipboard.writeText(text).then(
+    () => toast(done),
+    () => toast("The browser did not allow copying.", true),
+  );
+
 export function Toasts() {
   const all = useStore(items);
   return (

@@ -1,5 +1,6 @@
 import type { AttemptReason } from "./labels.ts";
 import type { JobEventView } from "@lictory/shift-contracts/api";
+import { deedOf } from "./deeds.ts";
 
 // Turns a job's log into what a person reads. The log is append-only: an item (a command, a message)
 // is written again when it changes, and here only its last version counts, at its first place.
@@ -16,7 +17,9 @@ export type Step = Base & {
 };
 export type Entry =
   | Step
-  | (Base & { kind: "person"; text: string; by: string })
+  | (Base & { kind: "person"; text: string; by: string; files?: readonly string[] })
+  /** What a person did in the job's workspace, between what the agent did. */
+  | (Base & { kind: "deed"; by: string; did: string; about: string | null; failed: boolean })
   | (Base & { kind: "agent"; text: string })
   | (Base & { kind: "plan"; text: string })
   | (Base & {
@@ -110,7 +113,15 @@ function read(event: JobEventView, task: string): Entry | null {
     case "message":
       return text(data.text).trim() ? { ...base, kind: "agent", text: text(data.text) } : null;
     case "person_message":
-      return { ...base, kind: "person", text: text(data.text), by: who(data) };
+      return {
+        ...base,
+        kind: "person",
+        text: text(data.text),
+        by: who(data),
+        ...(Array.isArray(data.attachments) && {
+          files: data.attachments.map(text).filter(Boolean),
+        }),
+      };
     case "reasoning":
       return text(data.text).trim()
         ? {
@@ -131,6 +142,14 @@ function read(event: JobEventView, task: string): Entry | null {
         ...(text(data.output) && { output: plain(text(data.output)) }),
       };
     case "tool":
+      if (data.by)
+        return {
+          ...base,
+          kind: "deed",
+          by: who(data),
+          ...deedOf(text(data.name), data.input),
+          failed: data.status === "failed",
+        };
       return {
         ...base,
         kind: "tool",
@@ -272,6 +291,10 @@ export function createReader(task: string) {
   };
 }
 
+const repeats = (a: Extract<Entry, { kind: "deed" }>, b: Entry | undefined) =>
+  b?.kind === "deed" &&
+  (["by", "did", "about", "failed"] as const).every((field) => a[field] === b[field]);
+
 const TAIL = 5;
 /** Groups what the agent did between two messages. A finished group is one line until opened. */
 export function layOut(
@@ -284,6 +307,8 @@ export function layOut(
     if (!isStep(entry)) {
       rows.push({ type: "entry", key: entry.key, entry, at: entry.at });
       i++;
+      // An editor saves again and again. Once says it.
+      while (entry.kind === "deed" && repeats(entry, entries[i])) i++;
       continue;
     }
     let end = i;

@@ -9,7 +9,7 @@ import { queries, useProjects, type JobFilter } from "../lib/queries.ts";
 import type { WorkSearch } from "../router.tsx";
 import { newJob } from "../shell/new-job-state.ts";
 import { Page } from "../shell/page.tsx";
-import { letters } from "../shell/shortcuts.ts";
+import { on } from "../shell/shortcuts.ts";
 import { Kbd, Segmented, Time } from "../ui/bits.tsx";
 import { Button, buttonClass, IconButton } from "../ui/button.tsx";
 import { Select } from "../ui/select.tsx";
@@ -41,11 +41,10 @@ export function Work() {
     );
     return () => clearTimeout(timer);
   }, [term, q, navigate]);
-  const letter = (run: () => void) => () => letters.get() && run();
   useShortcuts({
-    "/": letter(() => search.current?.focus()),
-    j: letter(() => moveRow(1)),
-    k: letter(() => moveRow(-1)),
+    "/": on(() => search.current?.focus()),
+    j: on(() => moveRow(1)),
+    k: on(() => moveRow(-1)),
   });
 
   const filter: JobFilter = { ...(project && { projectId: project }), ...(mine && { mine }) };

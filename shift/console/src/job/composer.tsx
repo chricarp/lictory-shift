@@ -1,5 +1,5 @@
 import type { JobDetail } from "@lictory/shift-contracts/api";
-import { ArrowUp, CirclePlay, RotateCw, Square } from "lucide-react";
+import { ArrowUp, CirclePlay, RotateCw, Square, SquareArrowOutUpRight } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { api } from "../lib/api.ts";
 import { refreshJob } from "../lib/queries.ts";
@@ -9,6 +9,7 @@ import { Button } from "../ui/button.tsx";
 import { Problem } from "../ui/states.tsx";
 import { act } from "../ui/toast.tsx";
 import { takeStep } from "./steps.ts";
+import { openWorkspace, waitsForPerson } from "./workspace.ts";
 
 const touch = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
 
@@ -70,6 +71,18 @@ export function Composer({ job }: { job: JobDetail }) {
           className="block w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-sm leading-6 outline-none! touch:text-base"
         />
         <div className="flex items-center gap-2 px-2 pb-2">
+          {job.steps.includes("openWorkspace") && (
+            <Button
+              // In full where a person has to do something, and the same button in small elsewhere.
+              variant={waitsForPerson(job) ? "secondary" : "ghost"}
+              size={waitsForPerson(job) ? "sm" : "icon"}
+              title="Files, terminal and conversation, in a new tab"
+              onClick={() => openWorkspace(job.id)}
+            >
+              <SquareArrowOutUpRight aria-hidden />
+              <span className={waitsForPerson(job) ? "" : "sr-only"}>Open workspace</span>
+            </Button>
+          )}
           <span className="min-w-0 flex-1 truncate pl-1.5 text-xs text-muted-foreground">
             {sendBack
               ? "Runs again on the same branch"
