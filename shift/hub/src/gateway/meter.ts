@@ -1,4 +1,5 @@
-import type { ModelEntry, ModelPrice, ModelWire } from "@lictory/shift-contracts";
+import type { ModelPrice, ModelWire } from "@lictory/shift-contracts";
+import { priceOf } from "@lictory/shift-contracts/prices";
 import { isStandardTier } from "./request.ts";
 
 /** What one model did in a call. Most calls have one; a compaction or an advisor adds another. */
@@ -222,16 +223,17 @@ function parse(text: string): Json {
   }
 }
 
+type Priced = Parameters<typeof priceOf>[0];
 /** Micro-dollars, rounded up, or null when a price is unknown. */
 export function costOf(
   { parts, premium }: Pick<Metered, "parts" | "premium">,
   model: string,
-  models: readonly ModelEntry[],
+  connection: Priced,
 ): number | null {
   if (premium) return null;
   let total = 0n;
   for (const p of parts) {
-    const price = models.find((m) => m.id === (p.model ?? model))?.price;
+    const price = priceOf(connection, p.model ?? model);
     if (!price) return null;
     total += partCost(p, price);
   }
@@ -240,13 +242,13 @@ export function costOf(
 function partCost(p: Part, { longContext, ...base }: ModelPrice): bigint {
   const price = longContext && p.input > longContext.above ? longContext : base;
   // Quarter units keep the 1.25x write rate exact until the one rounding for the whole call.
-  const write = (own: number | undefined, quarters: number) =>
-    price === base && own !== undefined ? own * 4 : price.input * quarters;
+  const write =
+    price === base && base.cacheWrite !== undefined ? base.cacheWrite * 4 : price.input * 5;
   return (
     BigInt(p.input - p.cached - p.written) * BigInt(price.input * 4) +
     BigInt(p.cached) * BigInt((price.cachedInput ?? price.input) * 4) +
-    BigInt(p.written - p.writtenLong) * BigInt(write(base.cacheWrite, 5)) +
-    BigInt(p.writtenLong) * BigInt(write(base.cacheWriteLong, 8)) +
+    BigInt(p.written - p.writtenLong) * BigInt(write) +
+    BigInt(p.writtenLong) * BigInt(price.input * 8) +
     BigInt(p.output) * BigInt(price.output * 4)
   );
 }
@@ -256,13 +258,13 @@ const MAX_OUTPUT = 128_000;
 /** More than a call is likely to use: three bytes a token, nothing cached, the longest answer. */
 export function mostOf(
   request: { bytes: number; maxOutputTokens: number | null; model: string; answers?: number },
-  models: readonly ModelEntry[],
+  connection: Priced,
 ): { tokens: number; microUsd: number | null } {
   const input = Math.ceil(request.bytes / 3);
   const output = Math.min(request.maxOutputTokens ?? MAX_OUTPUT * (request.answers ?? 1), 1e9);
   const parts = [part(input, {}, output)];
   return {
     tokens: input + output,
-    microUsd: costOf({ parts, premium: false }, request.model, models),
+    microUsd: costOf({ parts, premium: false }, request.model, connection),
   };
 }

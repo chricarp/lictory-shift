@@ -1,4 +1,5 @@
 import { budgetInput } from "@lictory/shift-contracts";
+import { priceOf } from "@lictory/shift-contracts/prices";
 import type { BudgetView } from "@lictory/shift-contracts/usage";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
@@ -108,7 +109,7 @@ function spentText({ budget: b, tokens }: Spend): string {
 export function priceProblem({ profile: p, connection }: Chosen): string | null {
   if (!connection || connection.provider === "harness-login")
     return `${p.name} uses the agent's own sign-in, so its cost is unknown.`;
-  const unknown = modelsOf(p).find((id) => !connection.models.find((m) => m.id === id)?.price);
+  const unknown = modelsOf(p).find((id) => !priceOf(connection, id));
   if (unknown) return `The price of ${unknown} is unknown. Set it on ${connection.name}.`;
   const { fastMode, serviceTier = "default" } = p.options;
   return fastMode === true || serviceTier !== "default"

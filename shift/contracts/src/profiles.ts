@@ -227,8 +227,6 @@ export const modelPrice = z.object({
   cachedInput: microUsd.optional(),
   /** Absent: 1.25 times the input price. */
   cacheWrite: microUsd.optional(),
-  /** Writes Anthropic keeps for an hour. Absent: twice the input price. */
-  cacheWriteLong: microUsd.optional(),
   output: microUsd,
   /** What a whole call costs when its input is longer than `above` tokens. */
   longContext: z
@@ -245,8 +243,8 @@ export type ModelPrice = z.infer<typeof modelPrice>;
 export const modelEntry = z.object({
   id: z.string().min(1).max(200),
   label: z.string().max(120).optional(),
+  /** Entered by a person or named by the provider. Absent: the vendor's list price, if there is one. */
   price: modelPrice.optional(),
-  contextTokens: z.number().int().positive().optional(),
 });
 export type ModelEntry = z.infer<typeof modelEntry>;
 
@@ -280,6 +278,10 @@ export type ModelConnectionView = {
   /** Profiles in use that name it. */
   profiles: number;
   steps: ("update" | "test" | "enable" | "disable" | "remove")[];
+  /** Why the provider did not answer when it was last asked, or null. */
+  problem: string | null;
+  /** When it was last asked. Null: never, so nobody knows whether it works. */
+  checkedAt: string | null;
   /** Null for a colleague's own connection, of which only the name is shown. */
   settings: {
     provider: ModelProvider;

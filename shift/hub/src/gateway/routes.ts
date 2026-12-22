@@ -207,10 +207,7 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
     const [current, endpoint] = await Promise.all([authenticate(c), endpointOf(hub, connection)]);
     if (current.connection.secretId !== connection.secretId) throw ended();
     if (metered) {
-      const { tokens, microUsd } = mostOf(
-        { ...request, bytes: request.body.length },
-        connection.models,
-      );
+      const { tokens, microUsd } = mostOf({ ...request, bytes: request.body.length }, connection);
       atMost = microUsd ?? 0;
       const unknown =
         microUsd === null

@@ -233,7 +233,7 @@ async function record(
     inputTokens: total("input"),
     cachedInputTokens: total("cached"),
     outputTokens: total("output"),
-    costMicroUsd: costOf(used, model, grant.connection.models),
+    costMicroUsd: costOf(used, model, grant.connection),
   };
   const { organizationId, projectId, jobId, attemptId } = grant;
   await hub.db.transaction(async (tx) => {

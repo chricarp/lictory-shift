@@ -350,6 +350,8 @@ export async function listConnections(
       enabled: row.enabled,
       profiles,
       steps,
+      problem: row.problem,
+      checkedAt: row.checkedAt?.toISOString() ?? null,
       settings: steps.includes("update")
         ? { provider, harness, wires, baseUrl, hasSecret: secretId !== null, models }
         : null,

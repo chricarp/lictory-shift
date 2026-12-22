@@ -1,10 +1,15 @@
-import type { ModelWire } from "@lictory/shift-contracts";
+import type { ModelPrice, ModelWire } from "@lictory/shift-contracts";
 import { describe, expect, test } from "vitest";
 import { costOf, Meter, mostOf } from "./meter.ts";
 import { readRequest, RequestProblem } from "./request.ts";
 import { price } from "./test/attempt.ts";
 import { events } from "./test/provider.ts";
 import { addressProblem, urlProblem } from "./upstream.ts";
+
+const connection = (own: ModelPrice) => ({
+  provider: "self-hosted" as const,
+  models: [{ id: "big", price: own }],
+});
 
 const read = (body: object | string, wire: ModelWire = "openai-chat", ask = true) =>
   readRequest(
@@ -51,7 +56,7 @@ describe("a request", () => {
     expect(read({ model: "big", max_tokens: 100, n: 3 }).maxOutputTokens).toBe(300);
     expect(read({ model: "big" }).maxOutputTokens).toBeNull();
     expect(read({ model: "big", service_tier: "priority" }).premium).toBe("priority");
-    const models = [{ id: "big", price }];
+    const models = connection(price);
     expect(mostOf({ bytes: 3000, maxOutputTokens: 1000, model: "big" }, models)).toEqual({
       tokens: 2000,
       microUsd: 18_000,
@@ -113,7 +118,7 @@ describe("the meter", () => {
     };
     const all = metered("anthropic-messages", [{ type: "message_delta", usage }]);
     expect(all.parts.map((p) => p.input + p.output)).toEqual([1100, 15, 14]);
-    expect(costOf(all, "big", [{ id: "big", price }])).toBeNull();
+    expect(costOf(all, "big", connection(price))).toBeNull();
   });
   test("counts Gemini's hidden thinking as output", () => {
     const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 65 };
@@ -133,7 +138,7 @@ describe("a cost", () => {
         premium,
       },
       "big",
-      [{ id: "big", price: { ...price, ...own } }],
+      connection({ ...price, ...own }),
     );
   const million = 1_000_000;
   test("prices each kind of token by its own", () => {
@@ -189,7 +194,7 @@ describe("addresses", () => {
 test("rounds once across all iterations of one call", () => {
   const iterations = [33, 56, 11].map((input_tokens) => ({ type: "message", input_tokens }));
   const usage = metered("anthropic-messages", [{ type: "message_delta", usage: { iterations } }]);
-  expect(costOf(usage, "big", [{ id: "big", price: { input: 10_000, output: 1 } }])).toBe(1);
+  expect(costOf(usage, "big", connection({ input: 10_000, output: 1 }))).toBe(1);
 });
 
 test("an interrupted call retains usage from every reported iteration", () => {
@@ -210,7 +215,7 @@ test("chat options cannot expand a string into a field for every character", () 
 });
 
 test("reserves every chat answer, including calls with no explicit output limit", () => {
-  const models = [{ id: "big", price }];
+  const models = connection(price);
   const estimate = (n: number) => mostOf({ ...read({ model: "big", n }), bytes: 300 }, models);
   expect.soft(estimate(3).tokens).toBeGreaterThan(estimate(1).tokens);
   expect(read({ model: "big", max_tokens: 1000, max_output_tokens: 1 }).maxOutputTokens).toBe(1000);

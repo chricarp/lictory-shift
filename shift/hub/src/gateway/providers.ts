@@ -219,9 +219,6 @@ const listed = z.object({
       id: z.string().min(1).max(200),
       display_name: z.string().optional().catch(undefined),
       name: z.string().optional().catch(undefined),
-      context_length: z.number().int().positive().optional().catch(undefined),
-      max_model_len: z.number().int().positive().optional().catch(undefined),
-      max_input_tokens: z.number().int().positive().optional().catch(undefined),
       pricing: z
         .object({
           prompt: z.string(),
@@ -265,12 +262,10 @@ export async function listModels(
     const cachedInput = dollarsPerToken(m.pricing?.input_cache_read);
     const cacheWrite = dollarsPerToken(m.pricing?.input_cache_write);
     const label = (m.display_name ?? m.name)?.slice(0, 120);
-    const contextTokens = m.context_length ?? m.max_model_len ?? m.max_input_tokens;
     return {
       // Gemini names its models "models/…" in the list and without it in a call.
       id: endpoint.provider === "google" ? m.id.replace(/^models\//, "") : m.id,
       ...(label && { label }),
-      ...(contextTokens && { contextTokens }),
       ...(input !== undefined &&
         output !== undefined && {
           price: {
