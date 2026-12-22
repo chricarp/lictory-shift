@@ -29,11 +29,15 @@ const sh = (script: string, ...args: string[]) => {
   });
   return { status, said: stdout + stderr };
 };
-const call = (path: string, body?: object) =>
-  fetch(`${url}/api/${path}`, {
-    ...(body && { method: "POST", body: JSON.stringify(body) }),
-    headers: { "content-type": "application/json", origin: url },
-  });
+const call = (path: string, body?: object) => {
+  const ask = () =>
+    fetch(`${url}/api/${path}`, {
+      ...(body && { method: "POST", body: JSON.stringify(body) }),
+      headers: { "content-type": "application/json", origin: url },
+    });
+  // The connection kept from before may lead to a hub that was replaced.
+  return ask().catch(ask);
+};
 const person = { email: "olivia@example.test", password: "a-long-synthetic-password" };
 const signIn = async () => (await call("auth/sign-in/email", person)).status;
 

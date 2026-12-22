@@ -33,7 +33,8 @@ Anything that speaks the OpenAI or Anthropic protocol, such as vLLM, Ollama or L
 out which protocol it speaks and which models it has.
 
 - **On the hub's own server** enter `http://localhost:11434/v1`. The hub reaches it as `host.docker.internal`, so the
-  server must listen on more than localhost, for example with `OLLAMA_HOST=0.0.0.0`. Close the port to others.
+  server must listen on more than localhost, for example with `OLLAMA_HOST=0.0.0.0`. Close the port to others. With
+  rootless Docker enter the server's address on your network instead.
 - Jobs reach models only through the hub. Machines need no way to the model server.
 
 ## Behind a proxy
