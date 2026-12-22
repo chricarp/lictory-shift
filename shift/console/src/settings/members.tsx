@@ -212,30 +212,34 @@ export default function Members() {
           </p>
         </Dialog>
       )}
-      <Confirm
-        open={removing !== null}
-        onClose={() => setRemoving(null)}
-        title={`Remove ${removing?.name}?`}
-        action="Remove"
-        run={async () => {
-          await read(api.members[":userId"].$delete({ param: { userId: removing!.id } }));
-          await refresh();
-        }}
-      >
-        Their access, API tokens and schedules stop now. Their jobs stay.
-      </Confirm>
-      <Confirm
-        open={erasing !== null}
-        onClose={() => setErasing(null)}
-        title={`Erase ${erasing?.name}?`}
-        action="Erase"
-        run={async () => {
-          await read(api["former-members"][":userId"].$delete({ param: { userId: erasing!.id } }));
-          await client.invalidateQueries();
-        }}
-      >
-        Jobs, decisions and the audit log stay and say “Former member”. This cannot be undone.
-      </Confirm>
+      {removing && (
+        <Confirm
+          open
+          onClose={() => setRemoving(null)}
+          title={`Remove ${removing.name}?`}
+          action="Remove"
+          run={async () => {
+            await read(api.members[":userId"].$delete({ param: { userId: removing.id } }));
+            await refresh();
+          }}
+        >
+          Their access, API tokens and schedules stop now. Their jobs stay.
+        </Confirm>
+      )}
+      {erasing && (
+        <Confirm
+          open
+          onClose={() => setErasing(null)}
+          title={`Erase ${erasing.name}?`}
+          action="Erase"
+          run={async () => {
+            await read(api["former-members"][":userId"].$delete({ param: { userId: erasing.id } }));
+            await client.invalidateQueries();
+          }}
+        >
+          Jobs, decisions and the audit log stay and say “Former member”. This cannot be undone.
+        </Confirm>
+      )}
     </>
   );
 }
