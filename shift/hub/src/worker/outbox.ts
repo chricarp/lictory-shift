@@ -46,7 +46,12 @@ export async function drainOutbox(hub: Hub, effects: Effects, limit = 8): Promis
   await Promise.all(
     taken.map(async (effect) => {
       // Only the lease this run took may settle it.
-      const mine = and(eq(outbox.id, effect.id), eq(outbox.attempts, effect.attempts));
+      const mine = and(
+        eq(outbox.organizationId, effect.organizationId),
+        eq(outbox.state, "running"),
+        eq(outbox.id, effect.id),
+        eq(outbox.attempts, effect.attempts),
+      );
       try {
         await effects[effect.kind]!(hub, effect);
         await hub.db
@@ -72,7 +77,7 @@ export async function drainOutbox(hub: Hub, effects: Effects, limit = 8): Promis
             state: over ? "failed" : "queued",
             error: message,
             leaseUntil: null,
-            runAt: sql`now() + make_interval(secs => ${wait})`,
+            runAt: over ? sql`now()` : sql`now() + make_interval(secs => ${wait})`,
           })
           .where(mine);
       }

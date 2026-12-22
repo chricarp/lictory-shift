@@ -9,8 +9,8 @@ test("a cut connection drops buffered writes and a new transaction can commit", 
   const client = postgres(url, {
     onclose: () => closed.resolve(),
     max: 1,
-    max_pipeline: 1,
-    backoff: 0,
+    ...{ max_pipeline: 1 },
+    backoff: () => 0,
   });
   try {
     await client`create table retained(value int)`;

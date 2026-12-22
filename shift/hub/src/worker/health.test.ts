@@ -1,0 +1,108 @@
+import { expect, test } from "vitest";
+import { createApp } from "../app.ts";
+import { addOrganization, addMember, openWorld } from "../test/world.ts";
+import { deliveryPool } from "./worker.ts";
+import { passed } from "./health.ts";
+import { deliveries } from "../routes/deliveries.ts";
+import { router, failed } from "../routes/kit.ts";
+import { outbox } from "../db/schema.ts";
+import type { Principal } from "../domain/access.ts";
+const token = "test-only-metrics-credential";
+const { app, hub, auth, sql } = await openWorld({
+  SHIFT_METRICS_TOKEN: token,
+  SHIFT_ROLE: "worker",
+});
+
+test("each worker needs its own recovery pass, API and gateway share the worker's pulse", async () => {
+  const gateway = createApp({ ...hub, config: { ...hub.config, SHIFT_ROLE: "gateway" } }, auth);
+  const other = createApp({ ...hub }, auth);
+  expect((await app.request("/healthz")).status).toBe(200);
+  expect((await app.request("/readyz")).status).toBe(503);
+  await passed(hub);
+  expect((await app.request("/readyz")).status).toBe(200);
+  expect((await other.request("/readyz")).status).toBe(503);
+  expect((await gateway.request("/readyz")).status).toBe(200);
+  expect((await gateway.request("/api/v1/jobs")).status).toBe(404);
+  await sql`update worker_pass set at=now()-interval '31 seconds'`;
+  expect((await gateway.request("/readyz")).status).toBe(503);
+});
+
+test("only organization managers can requeue a failed delivery; metrics never disclose the payload", async () => {
+  const { organizationId, owner } = await addOrganization(hub);
+  const by = (principal: Principal) =>
+    router()
+      .onError(failed)
+      .use(async (c, next) => {
+        c.set("principal", principal);
+        c.set("hub", hub);
+        await next();
+      })
+      .route("/", deliveries);
+  await hub.db.insert(outbox).values({
+    id: "one",
+    organizationId,
+    kind: "test",
+    key: "one",
+    state: "failed",
+    attempts: 12,
+    payload: { text: "confidential" },
+    error: "confidential",
+  });
+  expect((await app.request("/metrics")).status).toBe(404);
+  const metrics = await app.request("/metrics", { headers: { authorization: "Bearer " + token } });
+  expect(metrics.status).toBe(200);
+  const text = await metrics.text();
+  expect(text).toContain("shift_outbox_failed 1");
+  expect(text).not.toContain("confidential");
+  const retry = async (p: Principal) =>
+    (await by(p).request("/deliveries/one/retry", { method: "POST" })).status;
+  expect(await retry((await addOrganization(hub)).owner)).toBe(404);
+  expect(await retry(await addMember(hub, organizationId, "member"))).toBe(403);
+  const result = await by(owner).request("/deliveries");
+  expect(await result.text()).not.toContain("confidential");
+  expect(await retry(owner)).toBe(200);
+  expect(await retry(owner)).toBe(404);
+  expect(await sql`select state,attempts from outbox where id='one'`).toMatchObject([
+    { state: "queued", attempts: 0 },
+  ]);
+});
+
+test("one new job wakes only one matching claimant", async () => {
+  const stop = new AbortController();
+  const waiting = Array.from({ length: 10 }, () =>
+    hub.bus.wait((n) => n.topic === "work", 2000, stop.signal),
+  );
+  await sql`select pg_notify('shift','{"organizationId":"org","topic":"work","id":"job"}')`;
+  await Promise.race(waiting);
+  stop.abort();
+  expect((await Promise.all(waiting)).filter(Boolean)).toHaveLength(1);
+});
+
+test("one slow host does not block the ninth delivery", async () => {
+  const { organizationId } = await addOrganization(hub);
+  const slow = Promise.withResolvers<void>();
+  const finished = new Set<string>();
+  await hub.db.insert(outbox).values(
+    Array.from({ length: 10 }, (_, i) => ({
+      id: "fx" + i,
+      key: "fx" + i,
+      organizationId,
+      kind: "mock",
+      payload: {},
+      runAt: new Date(Date.now() - 1000 + i),
+    })),
+  );
+  const slots = deliveryPool(hub, {
+    mock: async (_hub, row) => {
+      if (row.id === "fx0") await slow.promise;
+      finished.add(row.id);
+    },
+  });
+  try {
+    await expect.poll(() => finished.size, { timeout: 5000 }).toBe(9);
+    expect(finished.has("fx0")).toBe(false);
+  } finally {
+    slow.resolve();
+    await Promise.all(slots.map((slot) => slot.stop()));
+  }
+});
