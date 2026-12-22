@@ -52,7 +52,8 @@ export function FirstRun() {
   const hosts = useQuery(queries.connections());
   const fleet = useQuery({ ...queries.fleet(), refetchInterval: 15_000 });
   const projects = useProjects();
-  const profiles = useQuery(queries.profiles(false));
+  const [project] = projects.startable;
+  const profiles = useQuery(queries.profiles(false, project?.id));
   const all = [models, hosts, fleet, profiles];
   const failed = all.find((q) => q.isError && !q.data);
   if (failed)
@@ -72,12 +73,11 @@ export function FirstRun() {
   const agent = profiles.data.find(
     (p) => !p.problem && (p.connection ? p.connection.id === model?.id : p.wait?.on !== "machine"),
   );
-  const [project] = projects.list;
   const host = hosts.data.find((h) => h.configured && !h.problem);
   const unfinished = hosts.data.find((h) => !h.configured);
   const brokenHost = hosts.data.find((h) => h.configured && h.problem);
   const online = fleet.data.nodes.filter((n) => n.online && n.state === "active");
-  const machine = online.find((n) => !n.refusing);
+  const machine = agent?.wait?.on === "machine" ? undefined : online.find((n) => !n.refusing);
   const pool = fleet.data.pools.find((p) => p.isDefault);
 
   const steps: Step[] = [
@@ -126,17 +126,20 @@ export function FirstRun() {
       title: "Add a machine",
       meta: machine ? machine.name : "Linux with Docker. Agents run on it, each in a container.",
       done: machine !== undefined,
-      problem: machine || !online.length ? null : `${online[0]!.name} takes no work. See Machines.`,
+      problem:
+        machine || !online.length
+          ? null
+          : (agent?.wait?.text ?? `${online[0]!.name} takes no work. See Machines.`),
       actions: [{ label: "Add", run: () => setOpen({ form: "machine" }) }],
     },
     {
       title: "Start the first job",
-      meta: "Say what an agent should do",
+      meta: agent?.wait?.text ?? "Say what an agent should do",
       done: false,
       actions: project
         ? [
             {
-              label: "Start",
+              label: agent?.wait ? "Queue" : "Start",
               run: () =>
                 newJob.set({
                   projectId: project.id,

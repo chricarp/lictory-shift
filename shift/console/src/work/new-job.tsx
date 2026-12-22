@@ -42,10 +42,10 @@ export default function NewJob() {
   const draftKey = "job.draft." + key;
   const choicesKey = "job.choices." + key;
   const projects = useProjects();
-  const { data: profiles } = useQuery(queries.profiles());
   const { startable } = projects;
   const [draft, setDraft] = useState(() => {
-    const saved = storage.read<Draft>(draftKey, empty);
+    const written = storage.read<Draft>(draftKey, empty);
+    const saved = { ...written, task: written.task || (newJob.get()?.task ?? "") };
     const asked = newJob.get()?.projectId;
     return asked && asked !== saved.projectId ? { ...saved, projectId: asked, branch: "" } : saved;
   });
@@ -67,13 +67,15 @@ export default function NewJob() {
   const project = selected
     ? startable.find((p) => p.id === selected)
     : (startable.find((p) => p.id === choices.projectId) ?? startable[0]);
+  const { data: profiles } = useQuery(queries.profiles(false, project?.id));
   const usable = profiles?.filter((p) => !p.problem) ?? [];
   const remembered = project && choices.profiles[project.id];
   const profileId =
-    usable.find((p) => p.id === remembered)?.id ??
+    profiles?.find((p) => p.id === remembered)?.id ??
     usable.find((p) => p.id === project?.defaultProfileId)?.id ??
     (usable.length === 1 ? usable[0]!.id : null);
 
+  const choice = profiles?.find((p) => p.id === profileId);
   useEffect(
     () => storage.write(draftKey, draft.title || draft.task ? draft : null),
     [draft, draftKey],
@@ -97,7 +99,7 @@ export default function NewJob() {
       task.current?.focus();
       return;
     }
-    if (!profileId) return setProblem("Choose an agent profile.");
+    if (!profileId || choice?.problem) return setProblem(choice?.problem ?? "Choose an agent.");
     const json = {
       projectId: project.id,
       title: draft.title.trim() || titleFrom(draft.task),
@@ -167,6 +169,11 @@ export default function NewJob() {
             placeholder="What should the agent do?"
             className="mt-1 block field-sizing-content max-h-[46dvh] min-h-36 w-full resize-none rounded-sm bg-transparent text-sm leading-6 outline-none! touch:text-base"
           />
+          {!problem && (choice?.problem || choice?.wait) && (
+            <p role="status" className="pb-2 text-sm">
+              {choice.problem ?? choice.wait?.text}
+            </p>
+          )}
           {problem && <Problem className="pb-2">{problem}</Problem>}
         </div>
         <div className="flex flex-wrap items-center gap-1.5 px-4 pb-3">
@@ -190,8 +197,8 @@ export default function NewJob() {
           <Select
             disabled={busy}
             look="pill"
-            label="Agent profile"
-            placeholder={profiles && !usable.length ? "No profile can run" : "Agent profile"}
+            label="Agent"
+            placeholder={profiles && !usable.length ? "No agent can run" : "Agent"}
             icon={<Bot aria-hidden />}
             value={profileId}
             onChange={(id) =>
@@ -200,7 +207,10 @@ export default function NewJob() {
             options={(profiles ?? []).map((p) => ({
               value: p.id,
               label: p.name,
-              note: p.problem ?? [harnessLabel[p.harness], p.model].filter(Boolean).join(" · "),
+              note:
+                p.problem ??
+                p.wait?.text ??
+                [harnessLabel[p.harness], p.model].filter(Boolean).join(" · "),
               icon: <Bot aria-hidden />,
               disabled: Boolean(p.problem),
             }))}
@@ -256,8 +266,13 @@ export default function NewJob() {
           <Button variant="ghost" disabled={busy} onClick={close}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" busy={busy}>
-            Start
+          <Button
+            type="submit"
+            variant="primary"
+            busy={busy}
+            disabled={!choice || !!choice.problem}
+          >
+            {choice?.wait ? "Queue" : "Start"}
             <span className="touch:hidden" aria-hidden>
               <Kbd keys="mod+↵" />
             </span>

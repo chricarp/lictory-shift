@@ -203,6 +203,7 @@ function EditSchedule({
         )}
       </Field>
       <ProfileField
+        scheduleProject={projectId}
         label="Profile"
         none="Project default"
         value={draft.profileId}

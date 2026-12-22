@@ -5,6 +5,7 @@ import { memo, type KeyboardEvent } from "react";
 import { ChangeChip } from "../job/change-chip.tsx";
 import { StateIcon } from "../job/state-icon.tsx";
 import { visibleText, cost } from "../lib/format.ts";
+import { Button } from "../ui/button.tsx";
 import { Avatar, Time } from "../ui/bits.tsx";
 
 const rows = () => [...document.querySelectorAll<HTMLElement>("#main [data-row]")];
@@ -31,16 +32,24 @@ const noteOf = (job: JobView) =>
       ? job.reason
       : null;
 
-export const JobRow = memo(function JobRow({ job, note }: { job: JobView; note?: string }) {
+export const JobRow = memo(function JobRow({
+  job,
+  note,
+  dismiss,
+}: {
+  job: JobView;
+  note?: string;
+  dismiss?: () => void;
+}) {
   const words = note ?? noteOf(job);
   const at = job.endedAt ?? job.startedAt ?? job.createdAt;
   return (
-    <li className="border-b last:border-b-0">
+    <li className="flex items-center border-b last:border-b-0">
       <Link
         data-row
         to="/jobs/$jobId"
         params={{ jobId: job.id }}
-        className="grid min-h-11 grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-1.5 transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-inset max-md:py-2.5 md:grid-cols-[1rem_4.25rem_minmax(0,1fr)_auto] md:px-5"
+        className="grid min-w-0 flex-1 min-h-11 grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-1.5 transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-inset max-md:py-2.5 md:grid-cols-[1rem_4.25rem_minmax(0,1fr)_auto] md:px-5"
       >
         <StateIcon state={job.state} className="max-md:self-start max-md:mt-0.5" />
         <span className="truncate font-mono text-xs text-muted-foreground max-md:hidden">
@@ -88,6 +97,17 @@ export const JobRow = memo(function JobRow({ job, note }: { job: JobView; note?:
           </span>
         </span>
       </Link>
+      {dismiss && (
+        <Button
+          size="sm"
+          variant="ghost"
+          className="mr-2"
+          aria-label={`Dismiss ${job.name}`}
+          onClick={dismiss}
+        >
+          Dismiss
+        </Button>
+      )}
     </li>
   );
 });

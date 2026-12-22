@@ -1,11 +1,13 @@
 import type { JobView, RequestView } from "@lictory/shift-contracts/api";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { ArrowRight, Boxes, Hand, ListPlus, Plus, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { visibleText } from "../lib/format.ts";
 import { useShortcuts } from "../lib/keys.ts";
-import { queries, useProjects, type JobFilter } from "../lib/queries.ts";
+import { api, read } from "../lib/api.ts";
+import { act } from "../ui/toast.tsx";
+import { refreshJob, queries, useProjects, type JobFilter } from "../lib/queries.ts";
 import type { WorkSearch } from "../router.tsx";
 import { newJob } from "../shell/new-job-state.ts";
 import { Page } from "../shell/page.tsx";
@@ -16,11 +18,13 @@ import { Select } from "../ui/select.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
 import { FirstRun, useMaySetUp } from "./first-run.tsx";
 import { JobRow, moveRow, rowKeys } from "./job-row.tsx";
-import { active, ended, LIMIT, useNeedsYou } from "./needs.ts";
+import { useNeedsYou } from "./needs.ts";
 import { RequestAnswer } from "./request-card.tsx";
 
 const route = getRouteApi("/");
-const queued = ["queued", "held"] as const;
+const active = ["assigned", "running"] as const;
+const ended = ["completed", "failed", "canceled"] as const;
+const queued = ["queued", "held", "waiting"] as const;
 
 export function Work() {
   const { q = "", project, mine = false } = route.useSearch();
@@ -183,9 +187,6 @@ const List = ({ jobs }: { jobs: readonly JobView[] }) => (
     ))}
   </ul>
 );
-const counted = (page: { jobs: readonly JobView[]; next: string | null }) =>
-  page.next ? `${page.jobs.length}+` : page.jobs.length;
-
 function Overview({
   filter,
   canStart,
@@ -198,11 +199,23 @@ function Overview({
   noProjects: boolean;
 }) {
   const maySetUp = useMaySetUp();
-  const running = useQuery(queries.jobs({ ...filter, states: active, limit: LIMIT }));
-  const waiting = useQuery(queries.jobs({ ...filter, states: queued, limit: LIMIT }));
-  const { queries: needs, asked, changes, count } = useNeedsYou(filter);
+  const running = useInfiniteQuery(queries.jobPages({ ...filter, states: active, limit: 50 }));
+  const waiting = useInfiniteQuery(queries.jobPages({ ...filter, states: queued, limit: 50 }));
+  const { query: needs, items, count, causes } = useNeedsYou(filter);
   const recent = useInfiniteQuery(queries.jobPages({ ...filter, states: ended, limit: 30 }));
-  const all = [...needs, running, waiting, recent];
+  const [dismissed, setDismissed] = useState<JobView | null>(null);
+  const dismiss = (job: JobView, value: boolean) =>
+    act(async () => {
+      await read(
+        api.attention[":id"].$post({
+          param: { id: job.id },
+          json: { generation: job.generation, dismiss: value },
+        }),
+      );
+      setDismissed(value ? job : null);
+      await refreshJob(job.id);
+    });
+  const all = [needs, running, waiting, recent];
   const failed = all.find((r) => r.isError && r.data === undefined);
   if (failed)
     return (
@@ -211,17 +224,15 @@ function Overview({
         retry={() => all.filter((r) => r.isError).forEach((r) => void r.refetch())}
       />
     );
-  if (!running.data || !waiting.data || !recent.data || needs.some((r) => !r.data))
+  if (!running.data || !waiting.data || !recent.data || !needs.data)
     return <RowsLoading rows={9} label="Loading jobs" />;
-
-  const shown = new Set(changes.map((j) => j.id));
-  const past = recent.data.pages.flatMap((p) => p.jobs).filter((j) => !shown.has(j.id));
-  const nothing =
-    !asked.length &&
-    !changes.length &&
-    !running.data.jobs.length &&
-    !waiting.data.jobs.length &&
-    !past.length;
+  const shown = new Set<string>();
+  const unique = (job: JobView) => !shown.has(job.id) && shown.add(job.id);
+  const decisions = items.filter((i) => unique(i.job));
+  const live = running.data.pages.flatMap((p) => p.jobs).filter(unique);
+  const pending = waiting.data.pages.flatMap((p) => p.jobs).filter(unique);
+  const past = recent.data.pages.flatMap((p) => p.jobs).filter(unique);
+  const nothing = !count && !live.length && !pending.length && !past.length && !dismissed;
   if (nothing && maySetUp && !filter.mine && !filter.projectId) return <FirstRun />;
   if (nothing)
     return noProjects ? (
@@ -245,35 +256,56 @@ function Overview({
     );
   return (
     <>
+      {dismissed && (
+        <div role="status" className="flex items-center gap-2 px-4 py-2">
+          {dismissed.name} dismissed
+          <Button size="sm" onClick={() => dismiss(dismissed, false)}>
+            Undo
+          </Button>
+        </div>
+      )}
       {count > 0 && (
         <Section title="Needs you" count={count}>
+          {causes.map((g) => (
+            <p className="px-4 py-1 text-xs text-muted-foreground" key={g.cause}>
+              {g.count} jobs · {g.cause.replaceAll("_", " ")}
+            </p>
+          ))}
           <ul>
-            {asked.map((request) => (
-              <RequestRow key={request.id} request={request} />
-            ))}
-            {changes.map((job) => (
-              <JobRow
-                key={job.id}
-                job={job}
-                note={job.change.problem ?? job.change.blockers.join(" ")}
-              />
-            ))}
+            {decisions.map(({ job, request, reason, kind }) =>
+              request ? (
+                <RequestRow key={job.id} request={request} />
+              ) : (
+                <JobRow
+                  key={job.id}
+                  job={job}
+                  note={reason ?? undefined}
+                  dismiss={kind === "failed" ? () => void dismiss(job, true) : undefined}
+                />
+              ),
+            )}
           </ul>
+          <More query={needs} />
         </Section>
       )}
-      <Section title="Running" count={counted(running.data)}>
-        {running.data.jobs.length ? (
-          <List jobs={running.data.jobs} />
+      <Section title="Running" count={running.hasNextPage ? `${live.length}+` : live.length}>
+        {live.length ? (
+          <List jobs={live} />
         ) : (
           <p className="border-b px-4 py-3 text-muted-foreground md:px-5">Nothing is running.</p>
         )}
+        <More query={running} />
       </Section>
-      {waiting.data.jobs.length > 0 && (
-        <Section title="Queued" count={counted(waiting.data)}>
-          <List jobs={waiting.data.jobs} />
+      {(pending.length > 0 || waiting.hasNextPage) && (
+        <Section
+          title="Waiting"
+          count={waiting.hasNextPage ? `${pending.length}+` : pending.length}
+        >
+          <List jobs={pending} />
+          <More query={waiting} />
         </Section>
       )}
-      {past.length > 0 && (
+      {(past.length > 0 || recent.hasNextPage) && (
         <Section title="Recent">
           <List jobs={past} />
           <More query={recent} />
@@ -347,7 +379,7 @@ function Results({ filter, term }: { filter: JobFilter; term: string }) {
         </>
       ) : (
         <Empty icon={<Search />} title={`Nothing matches “${term}”`}>
-          Search finds titles and names like PAY-12.
+          Try a job name, task, branch, pull request number or file path.
         </Empty>
       )}
     </>

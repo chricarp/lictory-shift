@@ -46,8 +46,8 @@ export async function* readFrames(
 }
 
 /**
- * Keeps one live stream open until closed. `EventSource` can neither name the organization in a
- * header nor tell a signed-out session from a network that is down, so this reads it with `fetch`.
+ * Keeps one live stream open until closed. `EventSource` cannot tell a signed-out session from a
+ * network that is down, so this reads it with `fetch`.
  */
 export function openLive({
   open,
@@ -81,7 +81,10 @@ export function openLive({
             failures = 0;
             onState("live", missed);
             missed = true;
-          } else if (frame.event === "change") onEvent(JSON.parse(frame.data) as LiveEvent);
+          } else if (frame.event === "change") {
+            const batch = JSON.parse(frame.data) as LiveEvent | LiveEvent[];
+            for (const event of Array.isArray(batch) ? batch : [batch]) onEvent(event);
+          }
         }
       } catch (error) {
         if (error instanceof Failure && ["unauthenticated", "forbidden"].includes(error.kind)) {

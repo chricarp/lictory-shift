@@ -1,4 +1,4 @@
-import type { NodeState } from "@lictory/shift-contracts";
+import { nodeReaches, nodeReachOf, type NodeState } from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   Ban,
@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   Server,
+  ShieldCheck,
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
@@ -49,7 +50,7 @@ export function FleetPage() {
   const [stopping, setStopping] = useState(false);
   const online = data?.nodes.filter((n) => n.online) ?? [];
   const slots = online
-    .filter((n) => n.state === "active")
+    .filter((n) => n.state === "active" && !n.refusing)
     .reduce((sum, n) => sum + n.machine.slots, 0);
   const running = online.filter((n) => n.state === "active").reduce((sum, n) => sum + n.running, 0);
   const behind = data?.nodes.filter((n) => versionState(n, data.release)).length ?? 0;
@@ -78,7 +79,7 @@ export function FleetPage() {
           {manage && defaultPool && (
             <Button variant="primary" onClick={() => setAdding(defaultPool.id)}>
               <Plus aria-hidden />
-              Add node
+              Add machine
             </Button>
           )}
         </>
@@ -95,12 +96,13 @@ export function FleetPage() {
           <p className="text-muted-foreground empty:hidden">
             {data.nodes.length > 0 && (
               <strong className="font-medium text-foreground">
-                {online.length} of {plural(data.nodes.length, "node")} online
+                {online.length} of {plural(data.nodes.length, "machine")} online
               </strong>
             )}
             {slots > 0 && ` · ${running} of ${plural(slots, "slot")} in use`}
             {behind > 0 && ` · ${behind} not on version ${data.release}`}
           </p>
+          {can("manageOrganization") && <FailedDeliveries />}
           {data.pools.map((p) => (
             <PoolPanel
               key={p.id}
@@ -190,7 +192,7 @@ function PoolPanel({
               }
             >
               <MenuItem icon={<Plus aria-hidden />} onSelect={onAdd}>
-                Add node
+                Add machine
               </MenuItem>
               <MenuItem icon={<Pencil aria-hidden />} onSelect={onEdit}>
                 Edit
@@ -217,13 +219,13 @@ function PoolPanel({
       ) : pool.isDefault && manage ? (
         <Empty
           icon={<Server />}
-          title="No nodes yet"
-          action={<Button onClick={onAdd}>Add node</Button>}
+          title="No machines yet"
+          action={<Button onClick={onAdd}>Add machine</Button>}
         >
           Jobs wait until a machine joins.
         </Empty>
       ) : (
-        <p className="px-4 py-5 text-muted-foreground">No nodes.</p>
+        <p className="px-4 py-5 text-muted-foreground">No machines.</p>
       )}
       <Confirm
         open={removing}
@@ -244,6 +246,11 @@ const stateTone = {
   draining: "attention",
   quarantined: "danger",
   removed: "neutral",
+} as const;
+/** A machine gets only code that whoever let it in may read. */
+const reachChip = {
+  none: { label: "Waits for an administrator", about: "It gets no code before one allows it." },
+  organization: { label: "No private projects", about: "Only an owner can allow them." },
 } as const;
 const versionChip: Record<
   NonNullable<VersionState>,
@@ -279,6 +286,8 @@ function NodeRow({
 }) {
   const [asking, setAsking] = useState<"quarantine" | "remove" | null>(null);
   const [editing, setEditing] = useState(false);
+  const { me } = useMe();
+  const mine = me ? nodeReachOf(me.organization.role) : "none";
   const { machine } = node;
   const state: NodeState = node.state;
   const take = (step: "drain" | "resume" | "quarantine" | "remove", done?: string) =>
@@ -296,12 +305,31 @@ function NodeRow({
           <span
             className={cn(
               "-ml-4 size-2 shrink-0 rounded-full",
-              node.online ? "bg-success" : "bg-input",
+              node.online && node.refusing ? "bg-warning" : node.online ? "bg-success" : "bg-input",
             )}
             aria-hidden
           />
           <span className="min-w-0 wrap-anywhere font-medium">{node.name}</span>
-          {node.online ? <span className="sr-only">Online</span> : <Chip>Offline</Chip>}
+          {node.online && node.refusing ? (
+            <Chip>Refusing work</Chip>
+          ) : node.online ? (
+            <span className="sr-only">Online</span>
+          ) : (
+            <Chip>Offline</Chip>
+          )}
+          {node.reach !== "private" && (
+            <Tooltip label={reachChip[node.reach].about}>
+              <button
+                aria-description={reachChip[node.reach].about}
+                type="button"
+                className="rounded-sm"
+              >
+                <Chip tone={node.reach === "none" ? "attention" : "neutral"}>
+                  {reachChip[node.reach].label}
+                </Chip>
+              </button>
+            </Tooltip>
+          )}
           {state !== "active" && <Chip tone={stateTone[state]}>{nodeStateLabel[state]}</Chip>}
           {behind && (
             <Tooltip label={versionChip[behind].about}>
@@ -371,6 +399,24 @@ function NodeRow({
               </IconButton>
             }
           >
+            {nodeReaches.indexOf(mine) > nodeReaches.indexOf(node.reach) && (
+              <MenuItem
+                icon={<ShieldCheck aria-hidden />}
+                onSelect={() =>
+                  act(
+                    async () => {
+                      await read(api.nodes[":id"].admit.$post({ param: { id: node.id } }));
+                      await refreshFleet();
+                    },
+                    mine === "private"
+                      ? `${node.name} may run every project`
+                      : `${node.name} may run every project that is not private`,
+                  )
+                }
+              >
+                {mine === "private" ? "Allow every project" : "Allow projects"}
+              </MenuItem>
+            )}
             {has("resume") && (
               <MenuItem
                 icon={<CirclePlay aria-hidden />}
@@ -393,7 +439,7 @@ function NodeRow({
                 onSelect={() =>
                   copy(
                     repairCommand(location.origin),
-                    `Copied. Run it on ${machine.hostname} to update the node.`,
+                    `Copied. Run it on ${machine.hostname} to update the machine.`,
                   )
                 }
               >
@@ -419,8 +465,8 @@ function NodeRow({
       </div>
       {behind === "failed" && (
         <p className="col-span-full pl-4 text-xs text-destructive max-xl:order-7">
-          Version {release} did not come up here, so the one before runs again. The other nodes of
-          the pool stay on theirs until you update this one by hand, quarantine or remove it.
+          Version {release} did not come up here, so the one before runs again. The other machines
+          of the pool stay on theirs until you update this one by hand, quarantine or remove it.
         </p>
       )}
       {node.lastError && (
@@ -434,7 +480,7 @@ function NodeRow({
         open={asking !== null}
         onClose={() => setAsking(null)}
         title={asking === "remove" ? `Remove ${node.name}?` : `Quarantine ${node.name}?`}
-        action={asking === "remove" ? "Remove node" : "Quarantine"}
+        action={asking === "remove" ? "Remove machine" : "Quarantine"}
         run={async () => {
           await read(
             api.nodes[":id"].steps.$post({ param: { id: node.id }, json: { step: asking! } }),
@@ -450,5 +496,44 @@ function NodeRow({
           : "It takes no work until you resume it."}
       </Confirm>
     </li>
+  );
+}
+
+function FailedDeliveries() {
+  const { data, error, refetch } = useQuery({
+    queryKey: ["deliveries"],
+    queryFn: () => read(api.deliveries.$get()),
+    refetchInterval: 15000,
+  });
+  if (error) return <Failed error={error} retry={refetch} />;
+  if (!data?.failed.length) return null;
+  return (
+    <Panel title="Failed deliveries">
+      <ul>
+        {data.failed.map((row) => (
+          <li
+            key={row.id}
+            className="flex items-center justify-between gap-3 border-b px-4 py-3 last:border-b-0"
+          >
+            <div className="min-w-0">
+              <strong className="break-all font-medium">{row.kind}</strong>
+              <p className="text-muted-foreground">
+                <Time at={row.failedAt} /> · {plural(row.attempts, "attempt")}
+              </p>
+            </div>
+            <Button
+              onClick={() =>
+                act(async () => {
+                  await read(api.deliveries[":id"].retry.$post({ param: { id: row.id } }));
+                  await refetch();
+                }, "Delivery queued")
+              }
+            >
+              Retry
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </Panel>
   );
 }

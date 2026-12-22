@@ -1,5 +1,4 @@
 import type { LiveEvent } from "@lictory/shift-contracts/api";
-import { and, eq } from "drizzle-orm";
 import { streamSSE } from "hono/streaming";
 import { principalOf } from "../auth/principal.ts";
 import { project } from "../db/schema.ts";
@@ -8,28 +7,39 @@ import { router } from "./kit.ts";
 
 const topics = new Set<string>([
   "job",
+  "log",
+  "usage",
   "request",
   "node",
   "project",
   "settings",
 ] satisfies LiveEvent["topic"][]);
 
-/** Tells a client what to fetch again. Carries ids only, and only for what the person may read. */
+/** One frame per flush. A console watches only the transcript it has open. */
 export const live = router().get("/live", (c) =>
   streamSSE(c, async (stream) => {
     const { hub, auth } = c.var;
     let { principal } = c.var;
+    const log = c.req.query("log");
     const pending = new Map<string, LiveEvent>();
     let wake = () => {};
     let checked = Date.now();
+    let readable: Set<string> | undefined;
     const stop = hub.bus.subscribe((n) => {
       if (n.organizationId !== principal.organizationId || !topics.has(n.topic)) return;
-      // Members, roles and tokens change under these.
+      if (n.topic === "log" && log !== undefined && log !== n.id) return;
       if (n.topic === "settings" || n.topic === "project") checked = 0;
-      pending.set(`${n.topic}:${n.id}`, {
+      const key = `${n.topic}:${n.id}`;
+      const before = pending.get(key);
+      const states =
+        n.states && (!before || before.states)
+          ? [...new Set([...(before?.states ?? []), ...n.states])]
+          : undefined;
+      pending.set(key, {
         topic: n.topic as LiveEvent["topic"],
         id: n.id,
-        ...(n.projectId && { projectId: n.projectId }),
+        projectId: n.projectId,
+        states,
       });
       wake();
     });
@@ -37,48 +47,45 @@ export const live = router().get("/live", (c) =>
       stop();
       wake();
     });
-    await stream.writeSSE({ event: "ready", data: "" });
-    let readable = new Map<string, boolean>();
-    while (!stream.aborted) {
-      if (!pending.size)
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, 20_000);
-          wake = () => (clearTimeout(timer), resolve());
-        });
-      if (stream.aborted) break;
-      // A stream outlives a session or a role, so both are read again now and then.
-      if (Date.now() - checked > 15_000) {
-        checked = Date.now();
-        const now = await principalOf(hub, auth, c.req.raw.headers, "GET").catch(() => null);
-        if (!now) break;
-        principal = now;
-        readable = new Map();
-      }
-      const events = [...pending.values()];
-      pending.clear();
-      if (!events.length) {
-        await stream.writeSSE({ event: "ping", data: "" });
-        continue;
-      }
-      for (const event of events) {
-        if (event.projectId) {
-          if (!readable.has(event.projectId))
-            readable.set(
-              event.projectId,
-              (
-                await hub.db
-                  .select({ id: project.id })
-                  .from(project)
-                  .where(and(eq(project.id, event.projectId), readableProjects(principal)))
-              ).length > 0,
-            );
-          if (!readable.get(event.projectId)) continue;
+    try {
+      await stream.writeSSE({ event: "ready", data: "" });
+      while (!stream.aborted) {
+        if (!pending.size)
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 20_000);
+            wake = () => (clearTimeout(timer), resolve());
+          });
+        if (stream.aborted) break;
+        if (pending.size) await stream.sleep(250);
+        const events = [...pending.values()];
+        pending.clear();
+        // A stream outlives a session. Membership and visibility changes force an immediate recheck.
+        if (Date.now() - checked > 15_000) {
+          checked = Date.now();
+          const now = await principalOf(hub, auth, c.req.raw.headers, "GET").catch(() => null);
+          if (!now) break;
+          principal = now;
+          readable = undefined;
         }
-        await stream.writeSSE({ event: "change", data: JSON.stringify(event) });
+        if (!readable && events.some((e) => e.projectId)) {
+          readable = new Set(
+            (
+              await hub.db
+                .select({ id: project.id })
+                .from(project)
+                .where(readableProjects(principal))
+            ).map((p) => p.id),
+          );
+        }
+        const visible = events.filter((e) => !e.projectId || readable?.has(e.projectId));
+        await stream.writeSSE(
+          visible.length
+            ? { event: "change", data: JSON.stringify(visible) }
+            : { event: "ping", data: "" },
+        );
       }
-      // A busy log would otherwise make clients fetch many times a second.
-      await stream.sleep(250);
+    } finally {
+      stop();
     }
-    stop();
   }),
 );
