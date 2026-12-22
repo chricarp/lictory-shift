@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { NodeEventType, Usage } from "@lictory/shift-contracts/events";
-import type { Assignment, JobInput } from "@lictory/shift-contracts/node-protocol";
+import type { AssignedAgent, Assignment, JobInput } from "@lictory/shift-contracts/node-protocol";
 import type { Redactor } from "../redact.ts";
 import type { Exit } from "../sandbox/leash.ts";
 import type { Sandbox } from "../sandbox/sandbox.ts";
 import { EngineClient, EngineRefused } from "./client.ts";
-import { harnessSetup } from "./harness.ts";
-import type { StreamItem, TurnItem } from "./protocol.ts";
-import { Transcript } from "./transcript.ts";
+import { harnessSetup, type Setup } from "./harness.ts";
+import { busy } from "./leftovers.ts";
+import type { ShellItem, StreamItem, ThreadShell, TurnItem } from "./protocol.ts";
+import { shortId, Transcript, type OpenRequest } from "./transcript.ts";
+import { preload } from "./upstream.ts";
 
 type Answer = Extract<JobInput, { kind: "answer" }>;
 export type Result = {
@@ -17,9 +19,11 @@ export type Result = {
 };
 
 const READY_MS = 90_000;
-/** An agent that stays quiet this long between turns is done, also when it left a server running. */
+/** An agent that stays quiet this long between turns is done. */
 const SETTLE_MS = 700;
-const BACKGROUND_MS = 10 * 60_000;
+/** How often to look at commands the agent left running, and how long they may keep the job at most. */
+const LEFTOVERS_MS = 10_000;
+const MAX_LEFTOVERS_MS = 30 * 60_000;
 
 /** The end of the engine's log. Its start prints a pairing code, large and secret, that helps nobody here. */
 const said = (output: string) =>
@@ -34,22 +38,32 @@ const ended = (exit: Exit, output: string) =>
       `The engine ended (${exit.signal ?? `exit ${exit.code}`})${exit.signal === "SIGKILL" ? ". The job may need more memory" : ""}. ${said(output)}`.trim(),
   );
 
+/** One conversation: the job's own agent, or a subagent or helper of it. */
+type Thread = { id: string; transcript: Transcript; metered: boolean };
+
 /** One attempt's T3 Code server, driven only through its public interface. */
 export class Engine {
   readonly #sandbox: Sandbox;
   readonly #redact: Redactor;
   readonly #threadId: string = randomUUID();
   readonly #projectId: string = randomUUID();
-  readonly #transcript: Transcript;
+  readonly #emit: (type: NodeEventType, data: Record<string, unknown>) => void;
+  /** Every conversation of the job. An engine serves one job, so all of its threads are the job's. */
+  readonly #threads = new Map<string, Thread>();
+  #helpers: Setup["helpers"] = new Map();
   #client: EngineClient | null = null;
   #token = "";
   #url = "";
   #stopped = false;
   #idle = false;
+  /** A person interrupted it. What it left running wakes nobody up. */
+  #cut = false;
   #idleSince = 0;
   /** A message was sent to a quiet agent: its turn is coming although no run shows it yet. */
   #expecting: { after: number; until: number } | null = null;
   #timer: NodeJS.Timeout | null = null;
+  /** Commands the agent left running: since when the job waits for them, and what they did so far. */
+  #leftovers: { since: number; watch: ReturnType<typeof busy> } | null = null;
   /** Answers collected for a request that asks several questions. */
   readonly #answers = new Map<string, Record<string, unknown>>();
   /** The agent's turn ended and nothing else is about to start. */
@@ -65,29 +79,66 @@ export class Engine {
   }) {
     this.#sandbox = input.sandbox;
     this.#redact = input.redact;
-    this.#transcript = new Transcript({
-      emit: input.emit,
-      partial: (text) => input.redact.partial(text),
+    this.#emit = input.emit;
+    this.#open(this.#threadId, null, true);
+  }
+
+  #open(id: string, shell: ThreadShell | null, metered: boolean): Thread {
+    const helper = shell && this.#helpers.get(shell.providerInstanceId);
+    const agent = shell && {
+      id: shortId(id),
+      name: (helper?.name ?? (shell.title || "Subagent")).slice(0, 80),
+    };
+    const transcript = new Transcript({
+      emit: (type, data) => this.#emit(type, agent ? { ...data, agent } : data),
+      partial: (text) => this.#redact.partial(text),
       item: async (itemId) =>
         (
-          (await this.#client!.call("orchestration.getTurnItem", {
-            threadId: this.#threadId,
-            itemId,
-          })) as { item: TurnItem | null }
+          (await this.#client!.call("orchestration.getTurnItem", { threadId: id, itemId })) as {
+            item: TurnItem | null;
+          }
         ).item,
+      helper: (instanceId) => this.#helpers.get(instanceId ?? "")?.name,
+      refuse: (requestId, feedback) =>
+        void this.#command(id, {
+          type: "runtime-request.respond",
+          commandId: randomUUID(),
+          requestId,
+          decision: "decline",
+          feedback,
+        }).catch(() => {}),
       changed: () => this.#look(),
-      workspace: input.sandbox.paths.workspace,
+      workspace: this.#sandbox.paths.workspace,
     });
+    const thread = { id, transcript, metered };
+    this.#threads.set(id, thread);
+    return thread;
+  }
+  get #lead(): Transcript {
+    return this.#threads.get(this.#threadId)!.transcript;
+  }
+  get #transcripts(): Transcript[] {
+    return [...this.#threads.values()].map((t) => t.transcript);
   }
 
   get summary(): string | null {
-    return this.#transcript.summary;
+    return this.#lead.summary;
   }
+  /** What the agents say they used, without those whose calls the hub's gateway counts. */
   get usage(): Usage | null {
-    return this.#transcript.usage;
+    let total: Usage | null = null;
+    for (const { transcript, metered } of this.#threads.values()) {
+      const used = metered ? null : transcript.usage;
+      if (!used) continue;
+      total ??= { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
+      total.inputTokens += used.inputTokens;
+      total.cachedInputTokens += used.cachedInputTokens;
+      total.outputTokens += used.outputTokens;
+    }
+    return total;
   }
-  written(): Promise<void> {
-    return this.#transcript.written();
+  async written(): Promise<void> {
+    await Promise.all(this.#transcripts.map((t) => t.written()));
   }
 
   // For the live workspace tunnel: where this engine listens, and how a person's browser signs in to it.
@@ -132,14 +183,26 @@ export class Engine {
     signal: AbortSignal,
   ) {
     const { paths, engine } = this.#sandbox;
-    const { gateway } = work.profile;
-    const setup = harnessSetup({
-      ...work.profile,
-      gateway: gateway && { ...gateway, baseUrl: this.#sandbox.hubUrl(gateway.baseUrl) },
+    const reach = <A extends AssignedAgent>(agent: A): A => ({
+      ...agent,
+      gateway: agent.gateway && {
+        ...agent.gateway,
+        baseUrl: this.#sandbox.hubUrl(agent.gateway.baseUrl),
+      },
     });
-    this.#redact.add(work.profile.gateway?.key, ...Object.values(work.profile.environment));
+    const agents = [work.profile, ...work.profile.helpers];
+    for (const { gateway, environment } of agents)
+      this.#redact.add(gateway?.key, ...Object.values(environment));
+    const setup = harnessSetup(
+      { ...reach(work.profile), helpers: work.profile.helpers.map(reach) },
+      work.environment,
+    );
+    this.#helpers = setup.helpers;
+    this.#threads.get(this.#threadId)!.metered = work.profile.gateway !== null;
     await this.#write(`${paths.data}/userdata/settings.json`, JSON.stringify(setup.settings));
     for (const file of setup.files) await this.#write(`${paths.home}/${file.path}`, file.text);
+    const changes = `${paths.data}/shift.mjs`;
+    await this.#write(changes, preload());
 
     this.#url = await this.#sandbox.start(
       (port, host) => [
@@ -155,11 +218,14 @@ export class Engine {
       ],
       {
         ...shared,
-        ...setup.environment,
+        ...Object.fromEntries(
+          work.environment.secrets.filter((s) => s.scope === "agent").map((s) => [s.name, s.value]),
+        ),
         T3CODE_TELEMETRY_ENABLED: "false",
         DO_NOT_TRACK: "1",
         NO_UPDATE_NOTIFIER: "1",
       },
+      changes,
     );
     void this.#sandbox.ended.then((exit) => {
       if (!this.#stopped) this.onLost(ended(exit, this.#sandbox.output()));
@@ -204,7 +270,10 @@ export class Engine {
       runtimeMode: work.profile.runtimeMode,
       interactionMode: "default",
       workspaceStrategy: { type: "root" },
-      initialMessage: { text: prompt, attachments: [] },
+      initialMessage: {
+        text: [prompt, setup.briefing].filter(Boolean).join("\n\n"),
+        attachments: [],
+      },
     });
     this.#follow();
   }
@@ -240,10 +309,32 @@ export class Engine {
     this.#client = client;
   }
   #follow() {
+    for (const { id } of this.#threads.values()) this.#read(id);
+    this.#subscribe("orchestration.subscribeShell", {}, (item) => {
+      const said = item as ShellItem;
+      if (said.kind === "thread.updated") this.#meet(said.thread);
+      else if (said.kind === "snapshot")
+        for (const shell of [...said.snapshot.threads, ...(said.snapshot.archivedThreads ?? [])])
+          this.#meet(shell);
+    });
+  }
+  /** A subagent or helper began: its log is the job's, too. */
+  #meet(shell: ThreadShell) {
+    if (this.#threads.has(shell.id)) return;
+    const helper = this.#helpers.get(shell.providerInstanceId);
+    const metered = helper?.metered ?? this.#threads.get(this.#threadId)!.metered;
+    this.#open(shell.id, shell, metered);
+    this.#read(shell.id);
+  }
+  #read(threadId: string) {
     // Every subscription starts with the whole thread, and the transcript knows what it wrote already.
-    this.#client!.call("orchestration.subscribeThread", { threadId: this.#threadId }, (item) =>
-      this.#transcript.read(item as StreamItem),
-    ).catch((error: Error) => {
+    const { transcript } = this.#threads.get(threadId)!;
+    this.#subscribe("orchestration.subscribeThread", { threadId }, (item) =>
+      transcript.read(item as StreamItem),
+    );
+  }
+  #subscribe(tag: string, input: object, read: (item: unknown) => void) {
+    this.#client!.call(tag, input, read).catch((error: Error) => {
       // A lost connection is taken up again by `onClose`.
       if (!this.#stopped && error instanceof EngineRefused) this.onLost(error);
     });
@@ -260,16 +351,22 @@ export class Engine {
     if (!this.#stopped) this.onLost(new Error("The connection to the engine was lost."));
   }
 
-  /** Looks whether the turn ended. The engine starts a queued turn a moment after the one before. */
+  /** The turn of any of the job's agents. */
+  get #active(): boolean {
+    return this.#transcripts.some((t) => t.activeRun !== null);
+  }
+  /** Looks whether the job's turn ended. The engine starts a queued turn a moment after the one before. */
   #look() {
-    const { activeRun, lastRun, background } = this.#transcript;
+    const { lastRun } = this.#lead;
     if (this.#timer) clearTimeout(this.#timer);
     this.#timer = null;
+    if (this.#stopped) return;
     if (this.#expecting && lastRun && lastRun.ordinal > this.#expecting.after)
       this.#expecting = null;
-    if (activeRun || !lastRun) {
+    if (this.#active || !lastRun) {
       this.#idleSince = 0;
-      if (this.#idle && activeRun) {
+      this.#leftovers = null;
+      if (this.#idle && this.#active) {
         this.#idle = false;
         this.onWorking();
       }
@@ -277,29 +374,49 @@ export class Engine {
     }
     if (this.#idle) return;
     this.#idleSince ||= performance.now();
-    // An interrupted agent's leftovers wake nobody up.
-    const waits = background && lastRun.status === "completed" ? BACKGROUND_MS : SETTLE_MS;
-    const until = Math.max(this.#idleSince + waits, this.#expecting?.until ?? 0);
+    const until = Math.max(this.#idleSince + SETTLE_MS, this.#expecting?.until ?? 0);
     this.#timer = setTimeout(() => void this.#settle(), Math.max(0, until - performance.now()));
   }
   async #settle() {
-    await this.#transcript.written();
-    const { activeRun, lastRun } = this.#transcript;
-    if (activeRun || !lastRun || this.#stopped || this.#idle) return;
+    await this.written();
+    const { lastRun, lastError } = this.#lead;
+    if (this.#active || !lastRun || this.#stopped || this.#idle) return;
+    // An interrupted agent's leftovers wake nobody up.
+    if (lastRun.status === "completed" && !this.#cut && (await this.#leftRunning())) {
+      if (this.#timer) clearTimeout(this.#timer);
+      this.#timer = setTimeout(() => void this.#settle(), LEFTOVERS_MS);
+      return;
+    }
+    if (this.#active || this.#stopped || this.#idle) return;
     this.#idle = true;
+    this.#leftovers = null;
     const { status } = lastRun;
     this.onIdle(
       status === "completed"
         ? { outcome: "completed", error: null }
         : status === "failed"
-          ? { outcome: "failed", error: this.#transcript.lastError ?? "The agent's turn failed." }
+          ? { outcome: "failed", error: lastError ?? "The agent's turn failed." }
           : { outcome: "interrupted", error: null },
     );
   }
+  /**
+   * Whether something is still at work that will wake the agent. T3 Code's own rule: subagents, and
+   * whatever the agent said it waits for. It cannot tell a test suite from a development server when
+   * the agent said nothing, so then what they do decides.
+   */
+  async #leftRunning(): Promise<boolean> {
+    const tasks = this.#transcripts.flatMap((t) => t.background);
+    if (!tasks.length) return false;
+    if (tasks.some((t) => t.awaited || t.kind === "subagent" || t.kind === "background_task"))
+      return true;
+    const left = (this.#leftovers ??= { since: performance.now(), watch: busy(this.#sandbox) });
+    if (performance.now() - left.since > MAX_LEFTOVERS_MS) return false;
+    return left.watch(tasks.every((t) => t.kind === "monitor"));
+  }
 
-  #command(command: Record<string, unknown>) {
+  #command(threadId: string, command: Record<string, unknown>) {
     return this.#retry(() =>
-      this.#client!.call("orchestration.dispatchCommand", { threadId: this.#threadId, ...command }),
+      this.#client!.call("orchestration.dispatchCommand", { threadId, ...command }),
     );
   }
   /** Command ids make a repeat harmless, so only the engine's own refusal is final. */
@@ -315,14 +432,15 @@ export class Engine {
   }
 
   /** Reaches a working agent in its turn when the harness can, and starts the next turn otherwise. */
-  async message(text: string): Promise<void> {
-    const { activeRun, lastRun } = this.#transcript;
+  async message(text: string, id: string = randomUUID()): Promise<void> {
+    this.#cut = false;
+    const { activeRun, lastRun } = this.#lead;
     if (!activeRun)
       this.#expecting = { after: lastRun?.ordinal ?? 0, until: performance.now() + 15_000 };
-    await this.#command({
+    await this.#command(this.#threadId, {
       type: "message.dispatch",
-      commandId: randomUUID(),
-      messageId: randomUUID(),
+      commandId: id,
+      messageId: `${id}:message`,
       text,
       attachments: [],
       dispatchMode: { type: "queue_after_active" },
@@ -338,23 +456,46 @@ export class Engine {
     this.#look();
   }
 
-  async interrupt(): Promise<void> {
-    const run = this.#transcript.activeRun;
-    if (run) await this.#command({ type: "run.interrupt", commandId: randomUUID(), runId: run.id });
+  /** Ends the turn that runs. True when nothing is left to interrupt. */
+  async interrupt(): Promise<boolean> {
+    this.#cut = true;
+    await Promise.all(
+      [...this.#threads.values()].map(async ({ id, transcript }) => {
+        const run = transcript.activeRun;
+        if (run)
+          await this.#command(id, {
+            type: "run.interrupt",
+            commandId: randomUUID(),
+            runId: run.id,
+          });
+      }),
+    );
+    this.#look();
+    return this.#idle;
   }
 
-  async answer(input: Answer): Promise<void> {
-    const open = this.#transcript.request(input.requestId);
+  async answer(input: Answer, id: string = randomUUID()): Promise<void> {
+    let asked: { thread: Thread; open: OpenRequest } | null = null;
+    for (const thread of this.#threads.values()) {
+      const open = thread.transcript.request(input.requestId);
+      if (open) asked = { thread, open };
+    }
     // Answered elsewhere, or the turn it belonged to is over.
-    if (!open) return;
-    const respond = (body: Record<string, unknown>) => {
-      this.#transcript.answered(open.engineId);
-      return this.#command({
-        type: "runtime-request.respond",
-        commandId: randomUUID(),
-        requestId: open.engineId,
-        ...body,
-      });
+    if (!asked) return;
+    const { thread, open } = asked;
+    const respond = async (body: Record<string, unknown>) => {
+      thread.transcript.answered(open.engineId);
+      try {
+        await this.#command(thread.id, {
+          type: "runtime-request.respond",
+          commandId: id,
+          requestId: open.engineId,
+          ...body,
+        });
+      } catch (error) {
+        thread.transcript.unanswered(open.engineId);
+        throw error;
+      }
     };
     if (open.kind === "permission") {
       const decision =

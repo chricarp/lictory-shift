@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { eventLimits, type NodeEventType, type Usage } from "@lictory/shift-contracts/events";
 import { readPatch } from "./patch.ts";
 import type {
+  BackgroundTask,
   Projection,
   ProviderThread,
   ProviderTurn,
@@ -20,11 +21,15 @@ const active = new Set<Run["status"]>(["preparing", "queued", "starting", "runni
 const ended = new Set<TurnItem["status"]>(["completed", "failed", "cancelled", "interrupted"]);
 const settled = (status: TurnItem["status"]) =>
   status === "completed" ? "completed" : ended.has(status) ? "failed" : "running";
+const named = (name: string | undefined) => (name ? { name } : {});
 const words = (value: unknown): string =>
   typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value, null, 2);
 
 /** Room for a diff beside the list of files in one event. A file whose diff does not fit has only its counts. */
 const MAX_DIFF = 10_000;
+const MAX_OPTIONS = 20;
+/** A person decides about a whole action or about none. Leaves room for the rest of the event. */
+const MAX_ACTION = eventLimits.requestBytes / 2;
 
 export type OpenRequest =
   | { kind: "permission"; engineId: string; options: Set<string> }
@@ -36,6 +41,10 @@ export type TranscriptPort = {
   partial(text: string): string;
   /** An item with everything the stream left out. Null: the engine no longer has it. */
   item(id: string): Promise<TurnItem | null>;
+  /** The name of the helper that runs on this instance, if it is one. */
+  helper(instanceId: string | undefined): string | undefined;
+  /** Answers no to a request nobody can decide about. */
+  refuse(engineId: string, why: string): void;
   /** Something changed that may start or end the agent's turn. */
   changed(): void;
   workspace: string;
@@ -47,7 +56,7 @@ export class Transcript {
   readonly #runs = new Map<string, Run>();
   readonly #requests = new Map<string, RuntimeRequest["status"]>();
   readonly #usage = new Map<string, ProviderTurn>();
-  readonly #background = new Map<string, number>();
+  readonly #background = new Map<string, BackgroundTask[]>();
   readonly #written = new Map<string, string>();
   readonly #changed = new Set<string>();
   /** When a growing text was last written, and how long to wait before the next time. */
@@ -107,7 +116,7 @@ export class Transcript {
   }
 
   #thread(thread: ProviderThread) {
-    this.#background.set(thread.id, thread.pendingBackgroundTasks?.length ?? 0);
+    this.#background.set(thread.id, thread.pendingBackgroundTasks ?? []);
   }
 
   /** The turn that runs, waits or will start next. */
@@ -117,9 +126,9 @@ export class Transcript {
   get lastRun(): Run | null {
     return [...this.#runs.values()].toSorted((a, b) => b.ordinal - a.ordinal)[0] ?? null;
   }
-  /** Work the agent left running that will wake it again. */
-  get background(): number {
-    return [...this.#background.values()].reduce((a, b) => a + b, 0);
+  /** What the agent left running. */
+  get background(): BackgroundTask[] {
+    return [...this.#background.values()].flat();
   }
   get usage(): Usage | null {
     const total = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
@@ -143,6 +152,10 @@ export class Transcript {
   }
   answered(engineId: string): void {
     this.#answered.add(engineId);
+  }
+  /** The engine did not take the answer. */
+  unanswered(engineId: string): void {
+    this.#answered.delete(engineId);
   }
   #pending(engineId: string) {
     return (this.#requests.get(engineId) ?? "pending") === "pending";
@@ -234,6 +247,7 @@ export class Transcript {
       case "subagent":
         return this.#write(id, "subagent", {
           itemId: id,
+          ...named(this.#port.helper(item.providerInstanceId)),
           title: (item.title || item.prompt.split("\n")[0] || "Subagent").slice(0, 400),
           harness: item.driver,
           status: item.status,
@@ -336,6 +350,18 @@ export class Transcript {
     const what =
       item.prompt?.trim() || item.title?.trim() || item.requestKind.replaceAll(/[-_]/g, " ");
     const options = (item.options ?? []).slice(0, 20);
+    if (Buffer.byteLength(JSON.stringify(what)) > MAX_ACTION) {
+      if (this.#answered.has(item.requestId)) return;
+      this.#answered.add(item.requestId);
+      this.#write(id, "error", {
+        message: `The agent asked for something too long for a person to check (${what.length} characters). It was told to use smaller steps.`,
+        retryable: false,
+      });
+      return this.#port.refuse(
+        item.requestId,
+        "Refused without asking: this action is too long for a person to check. Take smaller steps, or write a script to a file and ask to run that.",
+      );
+    }
     this.#open.set(id, {
       kind: "permission",
       engineId: item.requestId,
@@ -364,6 +390,7 @@ export class Transcript {
         question,
         all: item.questions,
       });
+      const more = question.options.length - MAX_OPTIONS;
       const notes = question.options
         .filter((o) => o.description && o.description !== o.label)
         .map((o) => `- ${o.label}: ${o.description}`)
@@ -372,13 +399,18 @@ export class Transcript {
         requestId,
         kind: "question",
         title: question.question.slice(0, 400),
-        ...((notes || question.question.length > 400) && {
-          detail: [question.question.length > 400 && question.question, notes]
+        ...((notes || more > 0 || question.question.length > 400) && {
+          detail: [
+            question.question.length > 400 && question.question,
+            notes,
+            more > 0 &&
+              `${more} more options are not shown. Write your answer if it is one of them.`,
+          ]
             .filter(Boolean)
             .join("\n\n"),
         }),
         options: question.options
-          .slice(0, 20)
+          .slice(0, MAX_OPTIONS)
           .map((o, n) => ({ id: String(n), label: o.label.slice(0, 400) })),
       });
     });

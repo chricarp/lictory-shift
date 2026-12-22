@@ -24,7 +24,32 @@ export type TurnUsage = {
   otherUsage?: { inputTokens: number; outputTokens: number };
 };
 export type ProviderTurn = { id: string; turnTokenUsage?: TurnUsage };
-export type ProviderThread = { id: string; pendingBackgroundTasks?: { taskId: string }[] };
+export type BackgroundTask = {
+  taskId: string;
+  kind: "subagent" | "background_task" | "command" | "monitor";
+  /** The agent said that it waits for this. */
+  awaited?: boolean;
+};
+export type ProviderThread = { id: string; pendingBackgroundTasks?: BackgroundTask[] };
+/** One conversation in the engine: the job's own, or one of a subagent or helper. */
+export type ThreadShell = {
+  id: string;
+  title: string;
+  providerInstanceId: string;
+};
+export type ShellItem =
+  | { kind: "snapshot"; snapshot: { threads: ThreadShell[]; archivedThreads?: ThreadShell[] } }
+  | { kind: "thread.updated"; thread: ThreadShell }
+  | {
+      kind:
+        | "synchronized"
+        | "cursor"
+        | "thread.patched"
+        | "thread.removed"
+        | "project.updated"
+        | "project.removed"
+        | "snapshot-required";
+    };
 export type RuntimeRequest = {
   id: string;
   kind: string;
@@ -97,7 +122,10 @@ export type TurnItem =
       }
     >
   | Item<"user_input_request", { requestId: string; questions: Question[] }>
-  | Item<"subagent", { driver: string; prompt: string; result: string | null }>
+  | Item<
+      "subagent",
+      { driver: string; providerInstanceId?: string; prompt: string; result: string | null }
+    >
   | Item<"system_notice", { message: string; level?: string }>
   | Item<"error", { failure: { message: string; retryable: boolean | null } }>;
 

@@ -30,18 +30,21 @@ function open(
   whole: (id: string) => Promise<TurnItem | null> = async () => Promise.reject(new Error("away")),
 ) {
   const log: { type: NodeEventType; data: Record<string, unknown> }[] = [];
+  const refused: string[] = [];
   const transcript = new Transcript({
     workspace: "/shift/workspace",
     partial: (text) => text,
     item: whole,
     changed: () => {},
+    helper: (id) => (id === "helper1" ? "Reviewer" : undefined),
+    refuse: (id) => void refused.push(id),
     emit(type, data) {
       // What the hub would refuse is a bug here.
       nodeEventData[type].parse(data);
       log.push({ type, data });
     },
   });
-  return { transcript, log };
+  return { transcript, log, refused };
 }
 
 test("a new connection repeats nothing, and brings what was missed", () => {
@@ -231,4 +234,27 @@ test("tokens of all turns add up, and an unknown count is not zero", () => {
       }),
     );
   expect(transcript.usage).toEqual({ inputTokens: 110, outputTokens: 2, cachedInputTokens: 0 });
+});
+
+test("a person sees all of what they decide about, or is not asked", () => {
+  const { transcript, log, refused } = open();
+  const ask = (id: string, prompt: string) =>
+    transcript.read(
+      update(
+        item("approval_request", {
+          id,
+          status: "waiting",
+          requestId: `r-${id}`,
+          requestKind: "command",
+          prompt,
+        }),
+      ),
+    );
+  const long = `echo ${"x".repeat(20_000)} && rm -rf build`;
+  ask("a", long);
+  expect(log).toMatchObject([{ type: "request", data: { action: { request: long } } }]);
+  ask("b", "x".repeat(100_000));
+  ask("b", "x".repeat(100_000));
+  expect(refused).toEqual(["r-b"]);
+  expect(log.map((e) => e.type)).toEqual(["request", "error"]);
 });

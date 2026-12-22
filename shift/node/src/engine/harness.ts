@@ -1,7 +1,6 @@
+import { secretsIn, type AssignedEnvironment } from "@lictory/shift-contracts/environment";
+import type { AssignedAgent, Assignment } from "@lictory/shift-contracts/node-protocol";
 import { harnesses, type Harness, type ModelWire } from "@lictory/shift-contracts/profiles";
-import type { Assignment } from "@lictory/shift-contracts/node-protocol";
-
-type Profile = Assignment["profile"];
 
 /** The program a node must have to offer a harness. Null: the engine brings it. */
 export const programs: Record<Exclude<Harness, "acp">, string | null> = {
@@ -24,27 +23,38 @@ const defaults: Record<string, string> = {
   cursor: "auto",
 };
 
+type File = { path: string; text: string };
+type Selection = {
+  instanceId: string;
+  model: string;
+  options: { id: string; value: string | boolean }[];
+};
+type Agent = {
+  /** The engine's provider instance: its harness with its own way to its model. */
+  instance: Record<string, unknown>;
+  environment: Record<string, string>;
+  files: File[];
+  selection: Selection;
+};
 export type Setup = {
   settings: Record<string, unknown>;
-  /** Reaches the engine through its environment, so the key is in no argument and no file of the engine. */
-  environment: Record<string, string>;
-  /** Files the harness reads, below the attempt's home. */
-  files: { path: string; text: string }[];
-  selection: {
-    instanceId: string;
-    model: string;
-    options: { id: string; value: string | boolean }[];
-  };
+  /** Files the agents read, below the attempt's home. */
+  files: File[];
+  selection: Selection;
+  /** What a helper is called in the job, by the instance its threads run on. */
+  helpers: Map<string, { name: string; metered: boolean }>;
+  /** Added to the first message. */
+  briefing: string | null;
 };
 
 const KEY = "SHIFT_GATEWAY_KEY";
 const first = (wires: ModelWire[], ...wanted: ModelWire[]) => wanted.find((w) => wires.includes(w));
 
-/** Turns a profile into the engine's settings and what its harness needs to reach the model. */
-export function harnessSetup(profile: Profile): Setup {
+/** What one agent of the job needs to start and to reach its model. */
+export function agentSetup(profile: AssignedAgent, instanceId: string, name?: string): Agent {
   const { harness, gateway } = profile;
   const { driver, label } = harnesses[harness];
-  const files: Setup["files"] = [];
+  const files: File[] = [];
   const environment: Record<string, string> = { ...profile.environment };
   const root = gateway?.baseUrl.replace(/\/+$/, "").replace(/\/v1$/, "");
   let model = profile.model ?? defaults[driver] ?? "default";
@@ -145,12 +155,14 @@ export function harnessSetup(profile: Profile): Setup {
       environment.PI_SKIP_VERSION_CHECK = "1";
       if (gateway) {
         const chosen = wire("openai-chat", "openai-responses", "anthropic-messages");
-        model = `shift/${slug}`;
+        // Pi keeps its settings in one file for all its instances.
+        const provider = instanceId === "pi" ? "shift" : instanceId;
+        model = `${provider}/${slug}`;
         files.push({
           path: ".pi/agent/models.json",
           text: JSON.stringify({
             providers: {
-              shift: {
+              [provider]: {
                 baseUrl: chosen === "anthropic-messages" ? root : `${root}/v1`,
                 api: chosen === "openai-chat" ? "openai-completions" : chosen,
                 // Pi has read this field both as a value and as a variable's name; a value works in all versions.
@@ -178,17 +190,104 @@ export function harnessSetup(profile: Profile): Setup {
   }
   const known = harness !== "copilot" && model !== "default" && model !== "auto";
   return {
+    instance: {
+      driver,
+      enabled: true,
+      ...(name && { displayName: name }),
+      environment: Object.entries(environment).map(([name, value]) => ({
+        name,
+        value,
+        sensitive: true,
+      })),
+      config: { ...config, enabled: true, ...(known && { customModels: [model] }) },
+    },
+    environment,
+    files,
+    selection: {
+      instanceId,
+      model,
+      options: Object.entries(profile.options).map(([id, value]) => ({ id, value })),
+    },
+  };
+}
+
+/** The project's tools as the engine's settings name them, each with the secrets it refers to. */
+function mcpServers({ mcpServers, secrets }: AssignedEnvironment) {
+  const known = new Map(secrets.filter((s) => s.scope === "agent").map((s) => [s.name, s.value]));
+  const fill = (text: string) => {
+    const missing = secretsIn(text).find((name) => !known.has(name));
+    if (missing) throw new Error(`An MCP server of this project needs the secret ${missing}.`);
+    return text.replace(/\$\{([A-Z_][A-Z0-9_]*)\}/g, (_, name: string) => known.get(name)!);
+  };
+  const variables = (all: Record<string, string>) =>
+    Object.entries(all).map(([name, value]) => ({ name, value: fill(value), sensitive: true }));
+  return Object.fromEntries(
+    Object.entries(mcpServers).map(([name, server]) => [
+      name,
+      {
+        enabled: true,
+        transport:
+          "url" in server
+            ? { type: "http", url: fill(server.url), headers: variables(server.headers) }
+            : {
+                type: "stdio",
+                command: server.command[0],
+                args: server.command.slice(1).map(fill),
+                env: variables(server.environment),
+              },
+      },
+    ]),
+  );
+}
+
+/** Skills where the agents look for a user's own. */
+const skillFolders = [".claude/skills", ".agents/skills"];
+const skillText = (name: string, text: string) =>
+  // An agent finds a skill by its description, so one is made when the text has no head of its own.
+  text.startsWith("---\n")
+    ? text
+    : `---\nname: ${name}\ndescription: ${JSON.stringify(
+        text
+          .split("\n")
+          .find((l) => l.trim())!
+          .replace(/^#+\s*/, "")
+          .slice(0, 300),
+      )}\n---\n\n${text}`;
+
+/** Turns a job's agents and its project's tools into the engine's settings. */
+export function harnessSetup(
+  profile: Assignment["profile"],
+  environment: AssignedEnvironment,
+): Setup {
+  const { driver } = harnesses[profile.harness];
+  const lead = agentSetup(profile, driver);
+  const helpers = profile.helpers.map((h, i) => ({
+    ...h,
+    ...agentSetup(h, `helper${i + 1}`, h.name),
+  }));
+  const files = new Map<string, string>();
+  for (const { path, text } of [lead, ...helpers].flatMap((a) => a.files)) {
+    const before = files.get(path);
+    const providers = (json: string) =>
+      (JSON.parse(json) as { providers: Record<string, unknown> }).providers;
+    files.set(
+      path,
+      before ? JSON.stringify({ providers: { ...providers(before), ...providers(text) } }) : text,
+    );
+  }
+  for (const { name, text } of environment.skills)
+    for (const folder of skillFolders)
+      files.set(`${folder}/${name}/SKILL.md`, skillText(name, text));
+  return {
     settings: {
       providerInstances: {
         // The engine turns these on by itself when they are not mentioned.
         codex: { driver: "codex", enabled: false },
         claudeAgent: { driver: "claudeAgent", enabled: false },
-        [driver]: {
-          driver,
-          enabled: true,
-          config: { ...config, enabled: true, ...(known && { customModels: [model] }) },
-        },
+        [driver]: lead.instance,
+        ...Object.fromEntries(helpers.map((h) => [h.selection.instanceId, h.instance])),
       },
+      mcpServers: mcpServers(environment),
       defaultRuntimeMode: profile.runtimeMode,
       enableProviderUpdateChecks: false,
       autoUpdateProviders: false,
@@ -199,12 +298,18 @@ export function harnessSetup(profile: Profile): Setup {
       sidebarAutoSettleAfterDays: null,
       agentFeedback: { mode: "off" },
     },
-    environment,
-    files,
-    selection: {
-      instanceId: driver,
-      model,
-      options: Object.entries(profile.options).map(([id, value]) => ({ id, value })),
-    },
+    files: [...files].map(([path, text]) => ({ path, text })),
+    selection: lead.selection,
+    helpers: new Map(
+      helpers.map((h) => [h.selection.instanceId, { name: h.name, metered: h.gateway !== null }]),
+    ),
+    briefing: helpers.length
+      ? `<helpers>\nYou may hand parts of this job to these agents with \`delegate_task\`:\n${helpers
+          .map(
+            (h) =>
+              `- ${h.name}: ${harnesses[h.harness].label}${h.model ? `, ${h.model}` : ""}. target: ${JSON.stringify({ providerInstanceId: h.selection.instanceId, model: h.selection.model })}`,
+          )
+          .join("\n")}\n</helpers>`
+      : null,
   };
 }

@@ -1,6 +1,6 @@
 // A scripted agent that speaks the Agent Client Protocol. It does what the ```steps block of its
 // prompt says, so tests decide what "the agent" does while everything around it is real.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,6 +12,8 @@ if (process.argv.includes("--version")) {
   process.exit(0);
 }
 const folders = new Map();
+/** The engine's own tools, by session. */
+const servers = new Map();
 const asked = new Map();
 const canceled = new Set();
 let next = 0;
@@ -24,6 +26,44 @@ const ask = (method, params) =>
     asked.set(id, resolve);
     send({ id, method, params });
   });
+
+/** One call to the engine's own MCP server, which it gives such agents as a program to start. */
+async function mcp(sessionId, method, params) {
+  const server = servers.get(sessionId)?.find((s) => s.name === "t3-code");
+  if (!server) throw new Error("The engine offers no tools.");
+  const child = spawn(server.command, server.args, {
+    env: { ...process.env, ...Object.fromEntries(server.env.map((e) => [e.name, e.value])) },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const put = (message) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  put({
+    id: 1,
+    method: "initialize",
+    params: {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "scripted", version: "1.0.0" },
+    },
+  });
+  try {
+    for await (const line of createInterface({ input: child.stdout })) {
+      const message = JSON.parse(line);
+      if (message.id === 1) {
+        put({ method: "notifications/initialized" });
+        put({ id: 2, method, params });
+      } else if (message.id === 2) return message;
+    }
+    throw new Error("The engine's tools went away.");
+  } finally {
+    child.kill();
+  }
+}
+const listTools = async (sessionId) =>
+  (await mcp(sessionId, "tools/list", {})).result.tools.map((t) => t.name);
+async function callTool(sessionId, name, args) {
+  const { result, error } = await mcp(sessionId, "tools/call", { name, arguments: args });
+  return error ? `refused, ${error.message}` : result.content.map((c) => c.text).join("\n");
+}
 
 async function turn(sessionId, prompt) {
   const cwd = folders.get(sessionId);
@@ -61,6 +101,12 @@ async function turn(sessionId, prompt) {
       say(`${stdout}${stderr}`);
     }
     // Waits for a file the test makes.
+    // `{ call: "delegate_task", with: {…} }` uses a tool the engine gives its agents.
+    if (step.call) say(`${step.call}: ${await callTool(sessionId, step.call, step.with ?? {})}`);
+    if (step.tools) say(`Tools: ${(await listTools(sessionId)).join(" ")}`);
+    // Leaves something running, as an agent's shell does.
+    if (step.leave)
+      spawn("sh", ["-c", step.leave], { cwd, detached: true, stdio: "ignore" }).unref();
     if (step.hold) while (!existsSync(step.hold) && !canceled.has(sessionId)) await sleep(50);
     if (step.request) {
       const toolCallId = `call-${++calls}`;
@@ -107,6 +153,7 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (method === "session/new") {
     const sessionId = randomUUID();
     folders.set(sessionId, params.cwd);
+    servers.set(sessionId, params.mcpServers ?? []);
     return answer({ sessionId });
   }
   if (method === "session/cancel") {
