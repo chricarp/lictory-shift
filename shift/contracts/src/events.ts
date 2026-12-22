@@ -35,6 +35,8 @@ export const eventLimits = {
   batchBytes: 512 * 1024,
   eventBytes: 16 * 1024,
   text: 12_000,
+  /** A request goes whole or not at all: a person decides about all of it. */
+  requestBytes: 64 * 1024,
 } as const;
 const text = z.string().max(eventLimits.text * 2);
 
@@ -44,6 +46,13 @@ const growing = z.object({
   text,
   partial: z.literal(true).optional(),
 });
+
+/**
+ * Any event may name in `agent` who it comes from, when that is not the job's own agent: a helper by
+ * its profile's name. The id tells two of the same name apart.
+ */
+export const eventAgent = z.object({ id: z.string().max(300), name: z.string().max(400) });
+export type EventAgent = z.infer<typeof eventAgent>;
 
 export const nodeEventData = {
   message: growing,
@@ -81,6 +90,8 @@ export const nodeEventData = {
   subagent: z.object({
     itemId: z.string().max(300),
     title: z.string().max(400),
+    /** The profile it works with, when it is not the job's own. */
+    name: z.string().max(80).optional(),
     harness: z.string().max(80).optional(),
     status: z.string().max(40),
   }),
@@ -88,7 +99,7 @@ export const nodeEventData = {
     requestId: z.string().min(1).max(300),
     kind: z.enum(["permission", "question"]),
     title: z.string().min(1).max(400),
-    detail: text.optional(),
+    detail: z.string().optional(),
     action: z.unknown().optional(),
     options: z
       .array(z.object({ id: z.string().max(200), label: z.string().max(400) }))
@@ -134,6 +145,16 @@ const cut = (value: string, max: number) =>
       ? `${value.slice(0, max)}\n… (${value.length - max} more characters)`
       : value,
   );
+
+/** A request as a person will read it, whole. Null: nobody could decide about it here. */
+export function wholeRequest(data: Record<string, unknown>): Record<string, unknown> | null {
+  const json = JSON.stringify(data, (_, value: unknown) =>
+    typeof value === "string" ? storable(value) : value,
+  );
+  return new TextEncoder().encode(json).length <= eventLimits.requestBytes
+    ? (JSON.parse(json) as Record<string, unknown>)
+    : null;
+}
 
 /** Bounds every string and the payload as a whole, so one runaway output never bloats the log. */
 export function boundEvent(data: Record<string, unknown>): Record<string, unknown> {

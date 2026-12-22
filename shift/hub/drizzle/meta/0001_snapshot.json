@@ -1,6 +1,6 @@
 {
-  "id": "29910069-6af2-4495-bfdd-181619fbe5d1",
-  "prevId": "471071f4-497f-4e1f-bc37-9c1da763dc79",
+  "id": "ac9ff723-30ea-4c30-8252-ff4461d13eb3",
+  "prevId": "27f34c15-f77c-4f1b-98ce-1b23c7ef2682",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1006,6 +1006,28 @@
           "isUnique": true,
           "with": {},
           "method": "btree",
+          "concurrently": false
+        },
+        "attempt_kept": {
+          "name": "attempt_kept",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "job_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "with": {},
+          "method": "btree",
+          "where": "\"attempt\".\"publication\"='kept'",
           "concurrently": false
         },
         "attempt_live": {
@@ -3438,6 +3460,81 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.job_session": {
+      "name": "job_session",
+      "schema": "",
+      "columns": {
+        "job_id": {
+          "name": "job_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attempt_id": {
+          "name": "attempt_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "profile_id": {
+          "name": "profile_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "input_seq": {
+          "name": "input_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "archive": {
+          "name": "archive",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "job_session_job_id_job_id_fk": {
+          "name": "job_session_job_id_job_id_fk",
+          "tableFrom": "job_session",
+          "columnsFrom": ["job_id"],
+          "tableTo": "job",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "job_session_organization_id_organization_id_fk": {
+          "name": "job_session_organization_id_organization_id_fk",
+          "tableFrom": "job_session",
+          "columnsFrom": ["organization_id"],
+          "tableTo": "organization",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.job_work": {
       "name": "job_work",
       "schema": "",
@@ -3469,18 +3566,6 @@
         "head": {
           "name": "head",
           "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "finished": {
-          "name": "finished",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "input_seq": {
-          "name": "input_seq",
-          "type": "integer",
           "primaryKey": false,
           "notNull": true
         },
@@ -4342,8 +4427,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "additional_models": {
-          "name": "additional_models",
+        "helpers": {
+          "name": "helpers",
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true,
@@ -4530,6 +4615,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "environment": {
+          "name": "environment",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
         },
         "policy": {
           "name": "policy",
@@ -4720,6 +4812,89 @@
         "project_member_project_id_user_id_pk": {
           "name": "project_member_project_id_user_id_pk",
           "columns": ["project_id", "user_id"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.project_secret": {
+      "name": "project_secret",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "secret_id": {
+          "name": "secret_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "project_secret_project_id_project_id_fk": {
+          "name": "project_secret_project_id_project_id_fk",
+          "tableFrom": "project_secret",
+          "columnsFrom": ["project_id"],
+          "tableTo": "project",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "project_secret_organization_id_organization_id_fk": {
+          "name": "project_secret_organization_id_organization_id_fk",
+          "tableFrom": "project_secret",
+          "columnsFrom": ["organization_id"],
+          "tableTo": "organization",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "cascade"
+        },
+        "project_secret_secret_id_secret_id_fk": {
+          "name": "project_secret_secret_id_secret_id_fk",
+          "tableFrom": "project_secret",
+          "columnsFrom": ["secret_id"],
+          "tableTo": "secret",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "project_secret_project_id_name_pk": {
+          "name": "project_secret_project_id_name_pk",
+          "columns": ["project_id", "name"]
         }
       },
       "uniqueConstraints": {},

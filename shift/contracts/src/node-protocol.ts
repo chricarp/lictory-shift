@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { harness, modelWires, runtimeModes } from "./profiles.ts";
 import { causes } from "./causes.ts";
+import { assignedEnvironment } from "./environment.ts";
 import { nodeEvent, eventLimits, storable, usage } from "./events.ts";
 import { jobDiff, publications } from "./work.ts";
 
@@ -81,6 +82,20 @@ export const claimRequest = z.object({
   freeSlots: z.number().int().min(0).max(128),
 });
 
+const assignedAgent = z.object({
+  harness,
+  model: z.string().nullable(),
+  options: z.record(z.string(), z.union([z.string(), z.boolean()])),
+  command: z.array(z.string()).nullable(),
+  /** The hub's model gateway for this attempt. Null: the harness signs in by itself. */
+  gateway: z
+    .object({ baseUrl: z.string(), key: z.string(), wires: z.array(z.enum(modelWires)) })
+    .nullable(),
+  /** What the harness itself needs to sign in without the gateway. Reaches the engine, so never anything else. */
+  environment: z.record(z.string(), z.string()),
+});
+export type AssignedAgent = z.infer<typeof assignedAgent>;
+
 export const assignment = z.object({
   attemptId: z.string(),
   leaseToken: z.string(),
@@ -95,7 +110,10 @@ export const assignment = z.object({
     title: z.string(),
     /** The first message of the engine's thread, complete: project instructions, task, handoff. */
     prompt: z.string(),
-    /** What is new since the last attempt, for a harness that resumes its own conversation. */
+    /**
+     * What is new since the hub kept the agents' conversations (`sessionRequest`). Set: the node may
+     * restore them and send only this. Without them it sends `prompt`.
+     */
     continuation: z.string().nullable().default(null),
     /** The agent has nothing left to do: take what was saved and publish it. No engine starts. */
     publishOnly: z.boolean().optional(),
@@ -117,19 +135,13 @@ export const assignment = z.object({
     resumeSha: z.string().nullable().optional(),
     setupCommand: z.string().nullable(),
   }),
-  profile: z.object({
-    harness,
-    model: z.string().nullable(),
-    options: z.record(z.string(), z.union([z.string(), z.boolean()])),
+  profile: assignedAgent.extend({
     runtimeMode: z.enum(runtimeModes),
-    command: z.array(z.string()).nullable(),
-    /** The hub's model gateway for this attempt. Null: the harness signs in by itself. */
-    gateway: z
-      .object({ baseUrl: z.string(), key: z.string(), wires: z.array(z.enum(modelWires)) })
-      .nullable(),
-    /** What the harness itself needs to sign in without the gateway. Reaches the engine, so never anything else. */
-    environment: z.record(z.string(), z.string()),
+    /** Agents it may hand parts of the job to, each with its own way to its model. */
+    helpers: z.array(assignedAgent.extend({ id: z.string(), name: z.string() })).default([]),
   }),
+  /** What the project puts around its repository. Its secrets reach the setup command or the agent, never a log. */
+  environment: assignedEnvironment.prefault({}),
   /** The project's own list of reachable hosts, inside what the node allows. Null: no list of its own. */
   allowedHosts: z.array(z.string()).nullable().default(null),
   /** Steering after this sequence belongs to this attempt. */
@@ -228,15 +240,18 @@ export const diffRequest = leased.extend({
 export const workRequest = leased.extend({
   base: commit,
   head: commit,
-  /** The agent is done: what is left is to publish it. */
-  finished: z.boolean(),
-  summary: said(eventLimits.text).nullable(),
 });
 export const workReadRequest = leased;
+/** The agents' own files of their conversations: this as one line of JSON, then the archive. */
+export const sessionRequest = leased;
+/** A longer conversation is not kept: the next attempt starts from the job's log. */
+export const MAX_SESSION = 32 * 2 ** 20;
 export const releaseRequest = leased.extend({
   reason: said(400),
   /** What this node knows about the reason. Absent: nobody knows, and the job counts it as a loss. */
   cause: z.enum(causes).optional(),
+  /** The agent was done, and this is what it said: only publishing is left. */
+  done: z.object({ summary: said(eventLimits.text).nullable() }).optional(),
   /** Nothing happens until a person says something. The job keeps its question and waits without a node. */
   parked: z.boolean().optional(),
   lastSeq: z.number().int().nonnegative(),

@@ -5,6 +5,8 @@ import type {
   Wait,
   OidcSettings,
   OrganizationSettings,
+  ProjectEnvironment,
+  secretScopes,
   OrganizationRole,
   ChangeState,
   Harness,
@@ -273,7 +275,8 @@ export const profile = pgTable(
     harness: text("harness").$type<Harness>().notNull(),
     connectionId: text("connection_id").references(() => modelConnection.id),
     model: text("model"),
-    additionalModels: jsonb("additional_models").$type<string[]>().notNull().default([]),
+    /** Profiles it may hand parts of a job to. */
+    helpers: jsonb("helpers").$type<string[]>().notNull().default([]),
     options: jsonb("options").$type<Record<string, string | boolean>>().notNull().default({}),
     runtimeMode: text("runtime_mode").$type<RuntimeMode>().notNull(),
     command: jsonb("command").$type<string[] | null>(),
@@ -416,6 +419,8 @@ export const project = pgTable(
     defaultProfileId: text("default_profile_id").references(() => profile.id),
     instructions: text("instructions").notNull().default(""),
     setupCommand: text("setup_command"),
+    /** Read through `projectEnvironment`, which knows the defaults. */
+    environment: jsonb("environment").$type<Partial<ProjectEnvironment>>().notNull().default({}),
     policy: jsonb("policy").$type<ProjectPolicy>().notNull(),
     /** Every policy change adds one. A merge names the version and the person it acted under. */
     policyVersion: integer("policy_version").notNull().default(1),
@@ -431,6 +436,23 @@ export const project = pgTable(
     createdAt: created(),
   },
   (t) => [uniqueIndex("project_key").on(t.organizationId, t.key)],
+);
+
+export const projectSecret = pgTable(
+  "project_secret",
+  {
+    projectId: text("project_id")
+      .notNull()
+      .references(() => project.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    organizationId: org(),
+    scope: text("scope").$type<(typeof secretScopes)[number]>().notNull(),
+    secretId: text("secret_id")
+      .notNull()
+      .references(() => secret.id),
+    updatedAt: at("updated_at").notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.projectId, t.name] })],
 );
 
 export const projectMember = pgTable(
@@ -647,6 +669,9 @@ export const attempt = pgTable(
   },
   (t) => [
     uniqueIndex("attempt_generation").on(t.jobId, t.generation),
+    index("attempt_kept")
+      .on(t.organizationId, t.jobId)
+      .where(sql`${t.publication}='kept'`),
     uniqueIndex("attempt_live")
       .on(t.jobId)
       .where(sql`${t.state} in ('assigned','running','waiting')`),
@@ -681,10 +706,22 @@ export const jobWork = pgTable("job_work", {
   attemptId: text("attempt_id").notNull(),
   base: text("base").notNull(),
   head: text("head").notNull(),
-  /** The agent was done, having read people's input up to `inputSeq`: only publishing is left. */
-  finished: boolean("finished").notNull(),
-  inputSeq: integer("input_seq").notNull(),
   bundle: bytea("bundle").notNull(),
+  createdAt: created(),
+});
+
+/** The agents' own files of their conversations at the last checkpoint, encrypted. Gone when the job is closed. */
+export const jobSession = pgTable("job_session", {
+  jobId: text("job_id")
+    .primaryKey()
+    .references(() => job.id, { onDelete: "cascade" }),
+  organizationId: org(),
+  attemptId: text("attempt_id").notNull(),
+  /** Only the same agent can take it up. */
+  profileId: text("profile_id").notNull(),
+  /** People's input up to here is in it. */
+  inputSeq: integer("input_seq").notNull(),
+  archive: bytea("archive").notNull(),
   createdAt: created(),
 });
 

@@ -69,6 +69,14 @@ export const harnesses = {
 export type Harness = keyof typeof harnesses;
 export const harnessIds = Object.keys(harnesses) as [Harness, ...Harness[]];
 export const harness = z.enum(harnessIds);
+/** What Shift's image has and its tests drive. The others work on a node whose own image has them. */
+export const offeredHarnesses = [
+  "claude",
+  "codex",
+  "copilot",
+  "opencode",
+  "pi",
+] as const satisfies readonly Harness[];
 
 /** `values: null` is on or off. Which values a model accepts is the harness's to say; these are the usual ones. */
 export type HarnessOption = { id: string; label: string; values: readonly string[] | null };
@@ -255,7 +263,7 @@ export const modelConnectionInput = z.object({
   credentialKind: z.enum(credentialKinds),
   /** For `harness-login`: the harness this sign-in belongs to. */
   harness: harness.nullable().default(null),
-  /** Which protocols the endpoint itself speaks. The gateway never translates between them. Empty: all the provider has. */
+  /** Which protocols the endpoint itself speaks. The gateway never translates between them. Empty: all the provider has, or for a server of one's own, what it turns out to speak. */
   wires: z.array(z.enum(modelWires)).max(3).default([]),
   baseUrl: z
     .url({ protocol: /^https?$/ })
@@ -264,6 +272,7 @@ export const modelConnectionInput = z.object({
     .default(null),
   /** Write-only. Omitted on update keeps the stored one. */
   secret: z.string().trim().min(1).max(8000).optional(),
+  /** The first is what a new agent uses. Empty: the best of those the provider lists. */
   models: z.array(modelEntry).max(200).default([]),
 });
 export type ModelConnectionInput = z.input<typeof modelConnectionInput>;
@@ -292,25 +301,12 @@ export type ModelConnectionView = {
     models: ModelEntry[];
   } | null;
 };
-/** What `POST /model-connections/discover` asks, before a connection is saved. */
-export const discoverModelsInput = modelConnectionInput
-  .pick({ provider: true, credentialKind: true, wires: true, baseUrl: true, secret: true })
-  .extend({ harness: harness.nullable().default(null) });
-export const testConnectionInput = z.object({
-  /** Also asks this model for one word over every protocol, which the provider bills. */
-  model: z.string().max(200).nullable().default(null),
-});
-export type ConnectionTest = {
-  ok: boolean;
-  checks: { name: string; ok: boolean; detail: string; ms: number }[];
-};
 
-export const runtimeModes = [
-  "approval-required",
-  "auto-accept-edits",
-  "auto",
-  "full-access",
-] as const;
+/**
+ * `full-access`: works on its own; its container is the limit. `auto-accept-edits`: asks a person
+ * before it runs a command. Questions of the agent reach a person either way.
+ */
+export const runtimeModes = ["full-access", "auto-accept-edits"] as const;
 export type RuntimeMode = (typeof runtimeModes)[number];
 
 export const profileInput = z.object({
@@ -319,11 +315,11 @@ export const profileInput = z.object({
   /** Null: the harness signs in by itself (a person's profile, or a native cloud identity on the node). */
   connectionId: z.string().nullable(),
   model: z.string().min(1).max(200).nullable(),
-  /** Models of the same connection the harness may also use, such as a small one for subagents. */
-  additionalModels: z.array(z.string().min(1).max(200)).max(20).default([]),
+  /** Other profiles this one may hand parts of a job to, each on its own model and connection. */
+  helpers: z.array(z.string().max(100)).max(8).default([]),
   /** Harness options by the engine's option id, such as `effort`. */
   options: z.record(z.string().max(80), z.union([z.string().max(200), z.boolean()])).default({}),
-  runtimeMode: z.enum(runtimeModes).default("auto-accept-edits"),
+  runtimeMode: z.enum(runtimeModes).default("full-access"),
   /** For `acp`: the command the node runs. */
   command: z.array(z.string().max(500)).max(40).nullable().default(null),
   poolId: z.string().nullable().default(null),
@@ -340,5 +336,6 @@ export type ProfileView = z.output<typeof profileInput> & {
   archived: boolean;
   /** Why work cannot start with it now, for whoever asks. */
   problem: string | null;
+  wait?: import("./causes.ts").Wait | null;
   steps: ("update" | "archive" | "restore")[];
 };
