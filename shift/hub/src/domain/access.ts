@@ -13,7 +13,7 @@ import {
 import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
 import { member, user } from "../db/auth-schema.ts";
-import { project, projectMember } from "../db/schema.ts";
+import { apiToken, project, projectMember } from "../db/schema.ts";
 import { notFound, ShiftError, type Actor } from "./core.ts";
 
 type TokenLimit = {
@@ -28,6 +28,7 @@ export type Person = {
   name: string;
   role: OrganizationRole;
   token: TokenLimit | null;
+  federated?: boolean;
 };
 export type Service = { kind: "service"; organizationId: string; name: string; token: TokenLimit };
 /** Who acts, read from the database for the verified session or token of this request. */
@@ -171,8 +172,24 @@ export async function loadPerson(
     : null;
 }
 export async function refresh(tx: Executor, p: Principal): Promise<Principal> {
-  if (p.kind === "service") return p;
-  const now = await loadPerson(tx, p.organizationId, p.userId, true);
-  if (!now) throw new ShiftError("forbidden", "You are no longer a member of this organization.");
-  return { ...now, token: p.token };
+  if (p.kind === "person") {
+    const now = await loadPerson(tx, p.organizationId, p.userId, true);
+    if (!now) throw new ShiftError("forbidden", "You are no longer a member of this organization.");
+    p = { ...p, ...now, token: p.token };
+  }
+  if (p.token) {
+    const [active] = await tx
+      .select({ id: apiToken.id })
+      .from(apiToken)
+      .where(
+        and(
+          eq(apiToken.organizationId, p.organizationId),
+          eq(apiToken.id, p.token.id),
+          sql`${apiToken.revokedAt} is null and (${apiToken.expiresAt} is null or ${apiToken.expiresAt} > now())`,
+        ),
+      )
+      .for("share");
+    if (!active) throw new ShiftError("unauthenticated", "Use a current API token.");
+  }
+  return p;
 }

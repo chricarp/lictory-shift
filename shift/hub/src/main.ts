@@ -5,12 +5,18 @@ import { readConfig } from "./config.ts";
 import { connect } from "./db/client.ts";
 import { migrateDatabase } from "./db/migrate.ts";
 import { openBus } from "./live/bus.ts";
+import { closeGateway } from "./gateway/calls.ts";
+import { setupLink } from "./domain/organizations.ts";
 import { startWorker } from "./worker/worker.ts";
 
 const config = readConfig();
 await migrateDatabase(config.SHIFT_DATABASE_URL);
 const connection = connect(config.SHIFT_DATABASE_URL, 20);
 const hub = { db: connection.db, config, bus: await openBus(connection.sql) };
+if (config.SHIFT_ROLE !== "worker") {
+  const link = await setupLink(hub);
+  if (link) console.log(`Set up Lictory Shift at ${link}`);
+}
 const stopWorker = config.SHIFT_ROLE === "api" ? null : startWorker(hub);
 const app = createApp(hub, createAuth(config, connection.db));
 const server =
@@ -42,6 +48,8 @@ async function stop() {
         "closeAllConnections" in server && server.closeAllConnections()
       ),
     );
+  // Calls cut off here still have their use recorded.
+  await closeGateway(hub);
   await hub.bus.close();
   await connection.close();
   process.exit(0);

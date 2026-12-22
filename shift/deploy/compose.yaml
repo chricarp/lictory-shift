@@ -12,6 +12,8 @@ services:
       SHIFT_SECRET: ${SHIFT_SECRET:?Run setup.sh first}
       SHIFT_ENCRYPTION_KEY: ${SHIFT_ENCRYPTION_KEY:?Run setup.sh first}
       SHIFT_WORKSPACE_DOMAIN: ${SHIFT_WORKSPACE_DOMAIN:-}
+      # Set 0 if you publish the hub's port without a proxy.
+      SHIFT_PROXY_HOPS: ${SHIFT_PROXY_HOPS:-1}
     # Behind your own proxy, which ends TLS. The proxy profile below brings one.
     ports: ["${SHIFT_BIND:-127.0.0.1:4800}:4800"]
     read_only: true

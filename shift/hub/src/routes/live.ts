@@ -21,8 +21,11 @@ export const live = router().get("/live", (c) =>
     let { principal } = c.var;
     const pending = new Map<string, LiveEvent>();
     let wake = () => {};
+    let checked = Date.now();
     const stop = hub.bus.subscribe((n) => {
       if (n.organizationId !== principal.organizationId || !topics.has(n.topic)) return;
+      // Members, roles and tokens change under these.
+      if (n.topic === "settings" || n.topic === "project") checked = 0;
       pending.set(`${n.topic}:${n.id}`, {
         topic: n.topic as LiveEvent["topic"],
         id: n.id,
@@ -35,7 +38,6 @@ export const live = router().get("/live", (c) =>
       wake();
     });
     await stream.writeSSE({ event: "ready", data: "" });
-    let checked = Date.now();
     let readable = new Map<string, boolean>();
     while (!stream.aborted) {
       if (!pending.size)
@@ -46,11 +48,11 @@ export const live = router().get("/live", (c) =>
       if (stream.aborted) break;
       // A stream outlives a session or a role, so both are read again now and then.
       if (Date.now() - checked > 15_000) {
+        checked = Date.now();
         const now = await principalOf(hub, auth, c.req.raw.headers, "GET").catch(() => null);
         if (!now) break;
         principal = now;
         readable = new Map();
-        checked = Date.now();
       }
       const events = [...pending.values()];
       pending.clear();

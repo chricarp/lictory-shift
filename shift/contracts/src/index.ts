@@ -5,3 +5,5 @@ export * from "./machines.ts";
 export * from "./node-protocol.ts";
 export * from "./profiles.ts";
 export * from "./projects.ts";
+export * from "./organization.ts";
+export * from "./usage.ts";

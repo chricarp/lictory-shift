@@ -1,9 +1,9 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { ApiErrorKind, LiveEvent, Machine } from "@lictory/shift-contracts";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import type { Config } from "../config.ts";
 import type { Database, Executor, Transaction } from "../db/client.ts";
-import { auditEntry, outbox } from "../db/schema.ts";
+import { auditEntry, auditWebhook, outbox } from "../db/schema.ts";
 import type { Bus } from "../live/bus.ts";
 
 export type Hub = { db: Database; config: Config; bus: Bus };
@@ -72,7 +72,19 @@ export const writer = (tx: Transaction, organizationId: string): Write => ({
   tx,
   organizationId,
   audit: async (actor, action, target, data = {}) => {
-    await tx.insert(auditEntry).values({ organizationId, actor, action, target, data });
+    const [entry] = await tx
+      .insert(auditEntry)
+      .values({ organizationId, actor, action, target, data })
+      .returning({ id: auditEntry.id });
+    const [hook] = await tx
+      .select({ secretId: auditWebhook.secretId })
+      .from(auditWebhook)
+      .where(eq(auditWebhook.organizationId, organizationId));
+    if (hook)
+      await writer(tx, organizationId).enqueue("audit.deliver", `audit:${entry!.id}`, {
+        entryId: entry!.id,
+        secretId: hook.secretId,
+      });
   },
   enqueue: async (kind, key, payload, runAt) => {
     await tx
@@ -94,4 +106,16 @@ export const writer = (tx: Transaction, organizationId: string): Write => ({
 export async function databaseNow(tx: Executor): Promise<Date> {
   const [row] = await tx.execute<{ now: string }>(sql`select clock_timestamp()::text as now`);
   return new Date(row!.now);
+}
+
+/** The message of a failed query repeats its parameters, credentials among them. Its cause does not. */
+export function rootCause(error: unknown): Error {
+  let cause = error;
+  while (cause instanceof Error && cause.cause instanceof Error) cause = cause.cause;
+  return cause instanceof Error ? cause : new Error(String(cause));
+}
+/** Logs a failure we did not expect. */
+export function logError(error: unknown, facts: Record<string, unknown>): void {
+  const { message, stack } = rootCause(error);
+  console.error(JSON.stringify({ level: "error", message, ...facts, stack }));
 }

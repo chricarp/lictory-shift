@@ -3,12 +3,6 @@ import type { TestProject } from "vitest/node";
 import { migrateDatabase } from "../db/migrate.ts";
 import { adminUrl, databaseUrl } from "./database.ts";
 
-declare module "vitest" {
-  export interface ProvidedContext {
-    template: string;
-  }
-}
-
 /** One migrated template per run; every test file clones it. Runs at the same time never meet. */
 export default async function setup(project: TestProject) {
   const template = `shift_test_${Date.now()}_${process.pid}`;

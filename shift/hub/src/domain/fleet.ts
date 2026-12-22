@@ -5,7 +5,7 @@ import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
 import { organization } from "../db/auth-schema.ts";
 import { attempt, enrollmentToken, node, pool, profile, project } from "../db/schema.ts";
-import { actor, refresh, requireCan, type Principal } from "./access.ts";
+import { actor, can, loadPerson, refresh, requireCan, type Principal } from "./access.ts";
 import {
   hash,
   newId,
@@ -118,16 +118,14 @@ export const createEnrollment = (hub: Hub, principal: Principal, poolId: string)
     const row = await requirePool(w.tx, w.organizationId, poolId);
     const token = newSecret("shiftjoin");
     const expiresAt = new Date(Date.now() + 3600_000);
-    await w.tx
-      .insert(enrollmentToken)
-      .values({
-        id: newId("enr"),
-        organizationId: w.organizationId,
-        poolId,
-        hash: hash(token),
-        createdBy: by.id,
-        expiresAt,
-      });
+    await w.tx.insert(enrollmentToken).values({
+      id: newId("enr"),
+      organizationId: w.organizationId,
+      poolId,
+      hash: hash(token),
+      createdBy: by.id,
+      expiresAt,
+    });
     await w.audit(by, "node.invite", { kind: "pool", id: poolId, name: row.name });
     return { token, expiresAt };
   });
@@ -159,19 +157,19 @@ export async function enroll(
       )
       .returning();
     if (!used) throw refused();
+    const by = used.createdBy && (await loadPerson(w.tx, w.organizationId, used.createdBy, true));
+    if (!by || !can(by, "manageFleet")) throw refused();
     const credential = newSecret("shiftnode");
     const nodeId = newId("node");
-    await w.tx
-      .insert(node)
-      .values({
-        id: nodeId,
-        organizationId: w.organizationId,
-        poolId: used.poolId,
-        name: input.name,
-        credentialHash: hash(credential),
-        machine: input.machine,
-        lastSeenAt: new Date(),
-      });
+    await w.tx.insert(node).values({
+      id: nodeId,
+      organizationId: w.organizationId,
+      poolId: used.poolId,
+      name: input.name,
+      credentialHash: hash(credential),
+      machine: input.machine,
+      lastSeenAt: new Date(),
+    });
     await w.audit(
       { kind: "node", id: nodeId, name: input.name },
       "node.join",

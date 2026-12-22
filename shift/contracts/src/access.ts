@@ -14,6 +14,7 @@ export const projectRole = z.enum(projectRoles);
 export const organizationCapabilities = [
   "manageOrganization",
   "manageMembers",
+  "manageOwners",
   "manageSignIn",
   "manageApiTokens",
   "readAudit",
@@ -42,7 +43,8 @@ export type ProjectCapability = (typeof projectCapabilities)[number];
 const allOrganization = organizationCapabilities;
 export const organizationGrants: Record<OrganizationRole, readonly OrganizationCapability[]> = {
   owner: allOrganization,
-  admin: allOrganization,
+  // Whoever chooses the identity provider can sign in as anyone it vouches for, owners included.
+  admin: allOrganization.filter((grant) => grant !== "manageOwners" && grant !== "manageSignIn"),
   // Runs the machines without being able to read code or answer for a project.
   operator: ["readFleet", "manageFleet", "readUsage"],
   member: ["readFleet", "createProject"],

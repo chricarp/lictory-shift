@@ -26,9 +26,36 @@ export const configSchema = z.object({
     .string()
     .optional()
     .describe("Wildcard domain for live workspaces, one origin per job: `<job>.<domain>`."),
+  SHIFT_LEASE_SECONDS: z.coerce
+    .number()
+    .int()
+    .min(3)
+    .default(90)
+    .describe("How long a job stays with a node that went silent."),
   SHIFT_LOCAL_REPOSITORIES: flag.describe(
     "Accepts `file://` repositories. For development and tests.",
   ),
+  SHIFT_SETUP_TOKEN: z
+    .string()
+    .min(16)
+    .max(512)
+    .optional()
+    .describe("First owner setup token. If unset, the hub prints a one-time link."),
+  SHIFT_IDENTITY_PRIVATE_HOSTS: z
+    .string()
+    .optional()
+    .describe(
+      "Comma-separated HTTPS hostnames allowed to use private addresses for OIDC and audit delivery.",
+    ),
+  SHIFT_PROXY_HOPS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .max(10)
+    .default(0)
+    .describe(
+      "Reverse proxies in front of the hub. Above 0, rate limits read the caller from X-Forwarded-For, so the hub must be reachable only through them.",
+    ),
   SHIFT_SIGNUP: flag.describe(
     "Lets anyone with the address create an account. Off: accounts come from invitations and single sign-on.",
   ),

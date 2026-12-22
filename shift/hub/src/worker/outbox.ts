@@ -1,6 +1,6 @@
 import { and, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
 import { outbox } from "../db/schema.ts";
-import type { Hub } from "../domain/core.ts";
+import { logError, rootCause, type Hub } from "../domain/core.ts";
 
 export type Effect = typeof outbox.$inferSelect;
 /** Runs one effect. May run again after a crash, so it first looks whether it already happened. */
@@ -54,25 +54,25 @@ export async function drainOutbox(hub: Hub, effects: Effects, limit = 8): Promis
           .set({ state: "done", error: null, leaseUntil: null })
           .where(mine);
       } catch (error) {
-        const message = (error instanceof Error ? error.message : String(error)).slice(0, 2000);
-        const over = error instanceof PermanentError || effect.attempts >= MAX_ATTEMPTS;
-        console.error(
-          JSON.stringify({
-            level: "error",
-            message,
-            effect: effect.kind,
-            id: effect.id,
-            attempts: effect.attempts,
-            final: over,
-          }),
+        const message = rootCause(error).message.slice(0, 2000);
+        const wait = Math.max(
+          backoff(effect.attempts),
+          (error as { retryAfter?: number } | null)?.retryAfter ?? 0,
         );
+        const over = error instanceof PermanentError || effect.attempts >= MAX_ATTEMPTS;
+        logError(error, {
+          effect: effect.kind,
+          id: effect.id,
+          attempts: effect.attempts,
+          final: over,
+        });
         await hub.db
           .update(outbox)
           .set({
             state: over ? "failed" : "queued",
             error: message,
             leaseUntil: null,
-            runAt: sql`now() + make_interval(secs => ${backoff(effect.attempts)})`,
+            runAt: sql`now() + make_interval(secs => ${wait})`,
           })
           .where(mine);
       }

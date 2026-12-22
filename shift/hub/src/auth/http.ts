@@ -1,5 +1,6 @@
 import { and, eq, lt, sql } from "drizzle-orm";
 import type { Context, MiddlewareHandler } from "hono";
+import ip from "ipaddr.js";
 import { z } from "zod";
 import { session } from "../db/auth-schema.ts";
 import { sessionPerson } from "./principal.ts";
@@ -17,17 +18,30 @@ function checkOrigin(c: Context<Env>) {
     throw new ShiftError("forbidden", "Open Shift and try again.");
 }
 
+// Every proxy adds its caller at the right, so only as many entries as we have proxies are true.
+// An IPv6 customer holds a whole /64 and counts as one caller.
+function caller(c: Context<Env>) {
+  const peer =
+    (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming?.socket
+      ?.remoteAddress ?? "local";
+  const hops = c.var.hub.config.SHIFT_PROXY_HOPS;
+  const forwarded = hops
+    ? c.req.header("x-forwarded-for")?.split(",").at(-hops)?.trim()
+    : undefined;
+  const address = forwarded && ip.isValid(forwarded) ? forwarded : peer;
+  if (!ip.isValid(address)) return address;
+  const value = ip.process(address);
+  return value instanceof ip.IPv6 ? value.parts.slice(0, 4).join(":") : value.toString();
+}
+
 // Reserve the attempt before doing expensive work. Replicas share a window and successes return
-// their slot. Never take the peer address from a client-controlled forwarding header.
+// their slot.
 export function limited(action: string, maximum = 20): MiddlewareHandler<Env> {
   return async (c, next) => {
     if (action === "token" && !c.req.header("authorization")) return next();
     if (action !== "token" && c.req.method !== "GET") checkOrigin(c);
     const { db } = c.var.hub;
-    const peer =
-      (c.env as { incoming?: { socket?: { remoteAddress?: string } } } | undefined)?.incoming
-        ?.socket?.remoteAddress ?? "local";
-    const key = hash(action + ":" + peer);
+    const key = hash(action + ":" + caller(c));
     const expired = sql`${authLimit.expiresAt} <= now()`;
     const end = sql`date_trunc('milliseconds', now()) + interval '1 minute'`;
     const [window] = await db

@@ -1,11 +1,12 @@
-import type { Hub } from "../domain/core.ts";
+import { logError, type Hub } from "../domain/core.ts";
+import { auditEffects } from "../auth/audit.ts";
 import { recoverLost } from "../domain/leases.ts";
 import { hostEffects } from "../hosts/effects.ts";
-import { lictoryEffects } from "../lictory/effects.ts";
+import { lictoryEffects, runLictory } from "../lictory/effects.ts";
 import { drainOutbox, type Effects } from "./outbox.ts";
 import { periodic } from "./periodic.ts";
 
-const effects: Effects = { ...hostEffects, ...lictoryEffects };
+const effects: Effects = { ...auditEffects, ...hostEffects, ...lictoryEffects };
 
 /** Runs a task now, when woken, and at least every `everyMs`. A failure is logged and tried again. */
 function repeat(name: string, everyMs: number, task: () => Promise<unknown>) {
@@ -15,9 +16,7 @@ function repeat(name: string, everyMs: number, task: () => Promise<unknown>) {
   const loop = (async () => {
     while (!stopped) {
       woken = false;
-      await task().catch((error: Error) =>
-        console.error(JSON.stringify({ level: "error", message: error.message, task: name })),
-      );
+      await task().catch((error: unknown) => logError(error, { task: name }));
       if (!woken && !stopped)
         await new Promise<void>((resolve) => {
           const timer = setTimeout(resolve, everyMs);
@@ -30,6 +29,7 @@ function repeat(name: string, everyMs: number, task: () => Promise<unknown>) {
 
 /** Several workers may run at once: rows are leased and every task is safe to repeat. */
 export function startWorker(hub: Hub) {
+  const bridge = repeat("lictory", 2000, () => runLictory(hub));
   const recovery = repeat("recover", 5000, () => recoverLost(hub));
   const deliveries = repeat("outbox", 2000, async () => {
     while (await drainOutbox(hub, effects));
@@ -40,6 +40,6 @@ export function startWorker(hub: Hub) {
   );
   return async () => {
     stopListening();
-    await Promise.all([recovery, deliveries, ...others].map((t) => t.stop()));
+    await Promise.all([bridge, recovery, deliveries, ...others].map((t) => t.stop()));
   };
 }

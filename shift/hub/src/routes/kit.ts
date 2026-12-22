@@ -5,7 +5,7 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 import type { Auth } from "../auth/auth.ts";
 import type { Principal } from "../domain/access.ts";
-import { ShiftError, type Hub } from "../domain/core.ts";
+import { logError, ShiftError, type Hub } from "../domain/core.ts";
 import { ProtocolError, type NodeRow } from "../domain/leases.ts";
 
 export type Env = { Variables: { hub: Hub; auth: Auth; principal: Principal; node: NodeRow } };
@@ -38,15 +38,7 @@ export function failed(error: Error, c: Context) {
     );
   if (error instanceof z.ZodError)
     return c.json({ error: { kind: "invalid" as const, message: issueText(error) } }, 400);
-  console.error(
-    JSON.stringify({
-      level: "error",
-      message: error.message,
-      stack: error.stack,
-      method: c.req.method,
-      path: c.req.path,
-    }),
-  );
+  logError(error, { method: c.req.method, path: c.req.path });
   return c.json(
     {
       error: {
