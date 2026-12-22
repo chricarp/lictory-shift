@@ -15,7 +15,7 @@ export async function inspect(
     const result = await host.probe(argv).catch(() => null);
     if (!result || result.code !== 0) return null;
     const text = `${result.stdout}\n${result.stderr}`;
-    return (text.match(/\d+\.\d+[\w.+-]*/)?.[0] ?? "unknown").slice(0, 80);
+    return (text.match(/\d+\.\d+(?:[\w.+-]*\w)?/)?.[0] ?? "unknown").slice(0, 80);
   };
   const engineVersion = await version([...engine, "--version"]);
   if (!engineVersion) throw new Error("The engine does not start.");
