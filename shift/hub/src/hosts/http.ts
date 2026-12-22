@@ -1,0 +1,154 @@
+import { lookup } from "node:dns";
+import { BlockList, isIP } from "node:net";
+import { Agent, fetch, type RequestInit } from "undici";
+import { z } from "zod";
+import { ShiftError } from "../domain/core.ts";
+
+const blocked = new BlockList();
+blocked.addSubnet("169.254.0.0", 16);
+blocked.addAddress("100.100.100.200");
+blocked.addAddress("168.63.129.16");
+blocked.addSubnet("fe80::", 10, "ipv6");
+blocked.addAddress("fd00:ec2::254", "ipv6");
+blocked.addSubnet("64:ff9b::", 96, "ipv6");
+const denied = (address: string) => blocked.check(address, isIP(address) === 6 ? "ipv6" : "ipv4");
+const badAddress = () =>
+  new ShiftError(
+    "invalid",
+    "Use the code host’s HTTPS address, without credentials or a metadata endpoint.",
+  );
+export function webBase(value: string) {
+  const url = URL.parse(value);
+  if (
+    !url ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    (url.protocol !== "https:" &&
+      !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
+  )
+    throw badAddress();
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (
+    (isIP(host) && denied(host)) ||
+    /^(metadata|metadata.google.internal|instance-data.ec2.internal)\.?$/i.test(host)
+  )
+    throw badAddress();
+  return url.href.replace(/\/+$/, "");
+}
+// Validate at connection time, including on reconnect. No second DNS lookup after validation.
+const dispatcher = new Agent({
+  connect: {
+    autoSelectFamily: false,
+    lookup(name, _, callback) {
+      lookup(name, (error, address, family) => {
+        if (error || denied(address)) callback(error ?? badAddress(), "", 0);
+        else callback(null, address, family);
+      });
+    },
+  },
+});
+export class HostError extends ShiftError {
+  readonly status: number;
+  constructor(status = 0) {
+    super(
+      "unavailable",
+      status === 401 || status === 403
+        ? "Code host denied access. Check the connection and repository permissions."
+        : status === 404
+          ? "Repository or resource unavailable. Check its address and installation."
+          : status === 409 || status === 405 || status === 422
+            ? "Code host refused the change. Check the head, branch protection and merge queue."
+            : status
+              ? "Code host returned HTTP " + status + ". Check the host and retry."
+              : "Could not reach the code host. Check the address and retry.",
+    );
+    this.status = status;
+  }
+}
+export async function send(url: string, options: RequestInit = {}) {
+  webBase(new URL(url).origin);
+  try {
+    const response = await fetch(url, {
+      signal: AbortSignal.timeout(20000),
+      ...options,
+      dispatcher,
+      redirect: "error",
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new HostError(response.status);
+    }
+    return response;
+  } catch (error) {
+    throw error instanceof HostError ? error : new HostError();
+  }
+}
+export const invalidResponse = () =>
+  new ShiftError(
+    "unavailable",
+    "Incomplete response from the code host. Check the API version and retry.",
+  );
+export function parse<T>(schema: z.ZodType<T>, data: unknown): T {
+  const result = schema.safeParse(data);
+  if (!result.success) throw invalidResponse();
+  return result.data;
+}
+export async function boundedText(res: Awaited<ReturnType<typeof send>>, limit = 16000000) {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  try {
+    if (res.body)
+      for await (const chunk of res.body) {
+        length += chunk.byteLength;
+        if (length > limit) throw invalidResponse();
+        chunks.push(Buffer.from(chunk));
+      }
+    return Buffer.concat(chunks).toString();
+  } catch {
+    throw invalidResponse();
+  }
+}
+export function client(base: string, headers: Record<string, string>) {
+  async function request<T>(path: string, schema: z.ZodType<T>, method = "GET", body?: unknown) {
+    const res = await send(base + path, {
+      method,
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+    const text = await boundedText(res);
+    let data: unknown;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      throw invalidResponse();
+    }
+    return {
+      value: parse(schema, data),
+      more: /rel="next"/.test(res.headers.get("link") ?? "") || !!res.headers.get("x-next-page"),
+    };
+  }
+  async function pages<T>(path: string, schema: z.ZodType<T[]>, limit = 100) {
+    const items: T[] = [];
+    for (let page = 1; page <= limit; page++) {
+      const { value, more } = await request(
+        path + (path.includes("?") ? "&" : "?") + "per_page=100&page=" + page,
+        schema,
+      );
+      items.push(...value);
+      if (!more) return items;
+    }
+    throw invalidResponse();
+  }
+  return {
+    api: async <T>(...args: [string, z.ZodType<T>, string?, unknown?]) =>
+      (await request(...args)).value,
+    pages,
+  };
+}
+export type Client = ReturnType<typeof client>;
+export const sha = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
+export const link = z.url({ protocol: /^https?$/ }).max(2048);
+export const encode = encodeURIComponent;
+export const excerpt = (s?: string | null) => s?.replaceAll("\0", "").slice(0, 2000) || null;

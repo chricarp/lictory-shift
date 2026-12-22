@@ -1,5 +1,10 @@
+import { runSchedules } from "../domain/schedules.ts";
+import { collectCheckpoints, pollHosts } from "../hosts/effects.ts";
 import type { Hub } from "../domain/core.ts";
 
 /** Work done by the clock: schedules, reconciling with code hosts, cleaning up. Each takes its own rows and may run on several workers. */
-export const periodic: { name: string; everyMs: number; run: (hub: Hub) => Promise<unknown> }[] =
-  [];
+export const periodic: { name: string; everyMs: number; run: (hub: Hub) => Promise<unknown> }[] = [
+  { name: "schedules", everyMs: 15000, run: runSchedules },
+  { name: "hosts", everyMs: 120000, run: pollHosts },
+  { name: "checkpoints", everyMs: 3600000, run: collectCheckpoints },
+];

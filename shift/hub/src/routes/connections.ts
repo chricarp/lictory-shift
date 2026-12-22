@@ -1,3 +1,117 @@
-import { router } from "./kit.ts";
+import { scheduleInput } from "@lictory/shift-contracts";
+import { hostInput, manifestInput, changeInput } from "@lictory/shift-contracts/hosts";
+import { z } from "zod";
+import { decideChange } from "../domain/changes.ts";
+import {
+  finishManifest,
+  listConnections,
+  readConnection,
+  listRepositories,
+  removeConnection,
+  saveConnection,
+  startManifest,
+} from "../domain/connections.ts";
+import {
+  deleteSchedule,
+  listSchedules,
+  readSchedule,
+  nextRuns,
+  runNow,
+  saveSchedule,
+} from "../domain/schedules.ts";
+import { body, done, query, router } from "./kit.ts";
 
-export const connections = router();
+const state = z.string().min(20).max(200);
+export const connections = router()
+  .get("/connections", async (c) =>
+    c.json({ connections: await listConnections(c.var.hub, c.var.principal) }),
+  )
+  .post("/connections", body(hostInput), async (c) =>
+    c.json(await saveConnection(c.var.hub, c.var.principal, c.req.valid("json")), 201),
+  )
+  .get("/connections/:id", async (c) =>
+    c.json(await readConnection(c.var.hub, c.var.principal, c.req.param("id"))),
+  )
+  .put("/connections/:id", body(hostInput), async (c) =>
+    c.json(
+      await saveConnection(c.var.hub, c.var.principal, c.req.valid("json"), c.req.param("id")),
+    ),
+  )
+  .delete("/connections/:id", async (c) => {
+    await removeConnection(c.var.hub, c.var.principal, c.req.param("id"));
+    return c.json(done);
+  })
+  .post("/connections/:id/test", async (c) => {
+    const rows = await listRepositories(c.var.hub, c.var.principal, c.req.param("id"));
+    return c.json({ ok: true, count: rows.length });
+  })
+  .get("/connections/:id/repositories", async (c) =>
+    c.json({ repositories: await listRepositories(c.var.hub, c.var.principal, c.req.param("id")) }),
+  )
+  .post("/connections/github/manifest", body(manifestInput), async (c) =>
+    c.json(await startManifest(c.var.hub, c.var.principal, c.req.valid("json"))),
+  )
+  .get(
+    "/connections/github/callback",
+    query(z.object({ state, code: z.string().regex(/^[\w-]{1,300}$/) })),
+    async (c) => {
+      const { state, code } = c.req.valid("query");
+      return c.redirect(await finishManifest(c.var.hub, c.var.principal, state, { code }));
+    },
+  )
+  .get(
+    "/connections/github/installed",
+    query(z.object({ state, installation_id: z.string().regex(/^[1-9]\d*$/) })),
+    async (c) => {
+      const { state, installation_id } = c.req.valid("query");
+      return c.redirect(
+        await finishManifest(c.var.hub, c.var.principal, state, {
+          installationId: installation_id,
+        }),
+      );
+    },
+  )
+  .post("/jobs/:id/approve", body(changeInput), async (c) => {
+    await decideChange(
+      c.var.hub,
+      c.var.principal,
+      c.req.param("id"),
+      c.req.valid("json").headSha,
+      "approve",
+    );
+    return c.json(done);
+  })
+  .post("/jobs/:id/merge", body(changeInput), async (c) => {
+    await decideChange(
+      c.var.hub,
+      c.var.principal,
+      c.req.param("id"),
+      c.req.valid("json").headSha,
+      "merge",
+    );
+    return c.json(done, 202);
+  })
+  .get("/schedules", query(z.object({ projectId: z.string().optional() })), async (c) =>
+    c.json({
+      schedules: await listSchedules(c.var.hub, c.var.principal, c.req.valid("query").projectId),
+    }),
+  )
+  .post("/schedules", body(scheduleInput), async (c) =>
+    c.json(await saveSchedule(c.var.hub, c.var.principal, c.req.valid("json")), 201),
+  )
+  .post("/schedules/preview", body(scheduleInput.pick({ cron: true, timeZone: true })), (c) =>
+    c.json({ runs: nextRuns(c.req.valid("json")) }),
+  )
+  .get("/schedules/:id", async (c) =>
+    c.json(await readSchedule(c.var.hub, c.var.principal, c.req.param("id"))),
+  )
+  .put("/schedules/:id", body(scheduleInput), async (c) =>
+    c.json(await saveSchedule(c.var.hub, c.var.principal, c.req.valid("json"), c.req.param("id"))),
+  )
+  .delete("/schedules/:id", async (c) => {
+    await deleteSchedule(c.var.hub, c.var.principal, c.req.param("id"));
+    return c.json(done);
+  })
+  .post("/schedules/:id/run", async (c) =>
+    c.json({ jobId: await runNow(c.var.hub, c.var.principal, c.req.param("id")) }, 201),
+  );
