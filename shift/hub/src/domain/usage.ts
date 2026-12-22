@@ -5,9 +5,9 @@ import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import type { Transaction } from "../db/client.ts";
 import { user } from "../db/auth-schema.ts";
-import { job, profile, project, usageDay, usageRecord } from "../db/schema.ts";
+import { change, job, profile, project, usageDay, usageTotal } from "../db/schema.ts";
 import { can, readableProjects, type Principal } from "./access.ts";
-import { ShiftError, type Hub } from "./core.ts";
+import { writer, ShiftError, type Hub } from "./core.ts";
 
 export type Spent = {
   /** All input, with what was read from and written to a cache. */
@@ -39,6 +39,7 @@ export async function addUsage(
       costMicroUsd: cost === null ? null : sql`${job.costMicroUsd} + ${cost}`,
     })
     .where(and(eq(job.id, of.jobId), eq(job.organizationId, of.organizationId)));
+  await writer(tx, of.organizationId).notify("usage", of.jobId, of.projectId);
   const tokens = spent.inputTokens + spent.outputTokens;
   const microUsd = cost ?? atMostMicroUsd;
   await tx
@@ -90,11 +91,11 @@ export async function readUsage(
   if (query.projectId && !everyone && !names.has(query.projectId))
     return report(from, to, query.group, []);
   const keys: Record<UsageGroup, SQL<string | null>> = {
-    day: sql`to_char(${usageRecord.at} at time zone 'utc', 'YYYY-MM-DD')`,
-    project: sql`${usageRecord.projectId}`,
-    profile: sql`${job.profileId}`,
-    person: sql`${job.requestedBy}`,
-    model: sql`${usageRecord.model}`,
+    day: sql`${usageTotal.day}::text`,
+    project: sql`${usageTotal.projectId}`,
+    profile: sql`${usageTotal.profileId}`,
+    person: sql`${usageTotal.requestedBy}`,
+    model: sql`${usageTotal.model}`,
   };
   const labels: Record<UsageGroup, SQL<string | null>> = {
     day: sql`null::text`,
@@ -108,36 +109,37 @@ export async function readUsage(
     .select({
       key: keys[query.group],
       label: labels[query.group],
-      inputTokens: sum(usageRecord.inputTokens),
-      cachedInputTokens: sum(usageRecord.cachedInputTokens),
-      cacheWriteTokens: sum(usageRecord.cacheWriteTokens),
-      outputTokens: sum(usageRecord.outputTokens),
-      costMicroUsd: sql<string | null>`sum(${usageRecord.costMicroUsd})`,
-      calls: sql<number>`count(*)::int`,
-      unpriced: sql<number>`(count(*) filter (where ${usageRecord.costMicroUsd} is null))::int`,
-      estimated: sql<number>`(count(*) filter (where ${usageRecord.estimated}))::int`,
+      inputTokens: sum(usageTotal.inputTokens),
+      cachedInputTokens: sum(usageTotal.cachedInputTokens),
+      cacheWriteTokens: sum(usageTotal.cacheWriteTokens),
+      outputTokens: sum(usageTotal.outputTokens),
+      costMicroUsd: sql<
+        string | null
+      >`case when sum(${usageTotal.calls})>sum(${usageTotal.unpriced}) then sum(${usageTotal.costMicroUsd}) end`,
+      calls: sum(usageTotal.calls),
+      unpriced: sum(usageTotal.unpriced),
+      estimated: sum(usageTotal.estimated),
     })
-    .from(usageRecord)
-    .leftJoin(
-      job,
-      and(eq(job.id, usageRecord.jobId), eq(job.organizationId, principal.organizationId)),
-    )
+    .from(usageTotal)
     .leftJoin(
       profile,
-      and(eq(profile.id, job.profileId), eq(profile.organizationId, principal.organizationId)),
+      and(
+        eq(profile.id, usageTotal.profileId),
+        eq(profile.organizationId, principal.organizationId),
+      ),
     )
-    .leftJoin(user, eq(user.id, job.requestedBy))
+    .leftJoin(user, eq(user.id, usageTotal.requestedBy))
     .where(
       and(
-        eq(usageRecord.organizationId, principal.organizationId),
-        sql`${usageRecord.at} >= (${from}::date)::timestamp at time zone 'utc'`,
-        sql`${usageRecord.at} < (${to}::date + 1)::timestamp at time zone 'utc'`,
-        query.projectId ? eq(usageRecord.projectId, query.projectId) : undefined,
+        eq(usageTotal.organizationId, principal.organizationId),
+        sql`${usageTotal.day} between ${from}::date and ${to}::date and ${usageTotal.calls} > 0`,
+        inArray(usageTotal.projectId, [...names.keys()]),
+        query.projectId ? eq(usageTotal.projectId, query.projectId) : undefined,
         everyone
           ? undefined
-          : eq(job.requestedBy, principal.kind === "person" ? principal.userId : ""),
+          : eq(usageTotal.requestedBy, principal.kind === "person" ? principal.userId : ""),
         principal.token?.projectIds
-          ? inArray(usageRecord.projectId, ["", ...principal.token.projectIds])
+          ? inArray(usageTotal.projectId, ["", ...principal.token.projectIds])
           : undefined,
       ),
     )
@@ -191,4 +193,39 @@ function report(
       total.costMicroUsd = (total.costMicroUsd ?? 0) + row.costMicroUsd;
   }
   return { from, to, group, groups, total };
+}
+
+/** Starts, observed merges and spend are independent events in the same UTC window. */
+export async function outcomes(hub: Hub, p: Principal, query: z.input<typeof usageQuery>) {
+  const { from, to, groups } = await readUsage(hub, p, { ...query, group: "project" });
+  const mine = !can(p, "readUsage") || usageQuery.parse(query).mine;
+  const within = (time: AnyPgColumn) =>
+    sql`${time} >= ${from}::date::timestamp at time zone 'utc' and ${time} < (${to}::date+1)::timestamp at time zone 'utc'`;
+  const rows = await hub.db
+    .select({
+      projectId: project.id,
+      name: project.name,
+      jobs: sql<number>`count(*) filter (where ${within(job.createdAt)})::int`,
+      merged: sql<number>`count(*) filter (where ${within(change.mergedAt)})::int`,
+    })
+    .from(project)
+    .leftJoin(
+      job,
+      and(
+        eq(job.organizationId, p.organizationId),
+        eq(job.projectId, project.id),
+        mine ? eq(job.requestedBy, p.kind === "person" ? p.userId : "") : undefined,
+      ),
+    )
+    .leftJoin(change, and(eq(change.organizationId, p.organizationId), eq(change.jobId, job.id)))
+    .where(and(readableProjects(p), query.projectId ? eq(project.id, query.projectId) : undefined))
+    .groupBy(project.id);
+  return {
+    from,
+    to,
+    projects: rows.map((r) => {
+      const spent = groups.find((g) => g.key === r.projectId);
+      return { ...r, costMicroUsd: spent ? spent.costMicroUsd : 0, unpriced: spent?.unpriced ?? 0 };
+    }),
+  };
 }

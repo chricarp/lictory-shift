@@ -1,9 +1,13 @@
 import { budgetInput, usageQuery } from "@lictory/shift-contracts";
 import { createBudget, listBudgets, removeBudget, updateBudget } from "../domain/budgets.ts";
-import { readUsage } from "../domain/usage.ts";
+import { outcomes, readUsage } from "../domain/usage.ts";
 import { body, done, query, router } from "./kit.ts";
 
 export const usage = router()
+  .get("/usage/outcomes", query(usageQuery), async (c) => {
+    const { mine, ...rest } = c.req.valid("query");
+    return c.json(await outcomes(c.var.hub, c.var.principal, { ...rest, mine: String(mine) }));
+  })
   .get("/usage", query(usageQuery), async (c) => {
     // The parsed flag is a boolean; the domain takes what a client sends.
     const { mine, ...rest } = c.req.valid("query");

@@ -179,7 +179,13 @@ CREATE TABLE "change" (
 	"files" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"number" integer,
 	"url" text,
+	"merged_at" timestamp with time zone,
 	"merged_sha" text,
+	"published_head_sha" text,
+	"base_sha" text,
+	"merge_issue" text,
+	"review_job_id" text,
+	"queued_head_sha" text,
 	"merge_requested_by" jsonb,
 	"problem" text,
 	"observed_at" timestamp with time zone,
@@ -201,6 +207,7 @@ CREATE TABLE "connection" (
 	"runner_until" timestamp with time zone,
 	"webhook_secret_id" text,
 	"problem" text,
+	"checked_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
@@ -218,6 +225,7 @@ CREATE TABLE "enrollment_token" (
 --> statement-breakpoint
 CREATE TABLE "evidence" (
 	"id" text PRIMARY KEY NOT NULL,
+	"sequence" bigint GENERATED ALWAYS AS IDENTITY (sequence name "evidence_sequence_seq" INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1),
 	"organization_id" text NOT NULL,
 	"job_id" text NOT NULL,
 	"head_sha" text NOT NULL,
@@ -280,6 +288,8 @@ CREATE TABLE "job" (
 	"checkpoint_ref" text,
 	"checkpoint_sha" text,
 	"not_before" timestamp with time zone,
+	"dismissed_generation" integer,
+	"state_since" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_event_seq" integer DEFAULT 0 NOT NULL,
 	"last_input_seq" integer DEFAULT 0 NOT NULL,
 	"summary" text,
@@ -373,6 +383,8 @@ CREATE TABLE "model_connection" (
 	"harness" text,
 	"models" jsonb NOT NULL,
 	"enabled" boolean DEFAULT true NOT NULL,
+	"problem" text,
+	"checked_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"removed_at" timestamp with time zone
 );
@@ -386,6 +398,7 @@ CREATE TABLE "node" (
 	"credential_hash" text NOT NULL,
 	"machine" jsonb NOT NULL,
 	"last_seen_at" timestamp with time zone NOT NULL,
+	"refusing" boolean DEFAULT false NOT NULL,
 	"last_error" jsonb,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "node_credential_hash_unique" UNIQUE("credential_hash")
@@ -525,12 +538,34 @@ CREATE TABLE "usage_record" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "usage_total" (
+	"organization_id" text NOT NULL,
+	"project_id" text NOT NULL,
+	"day" date NOT NULL,
+	"profile_id" text NOT NULL,
+	"requested_by" text,
+	"model" text,
+	"input_tokens" bigint NOT NULL,
+	"cached_input_tokens" bigint NOT NULL,
+	"cache_write_tokens" bigint NOT NULL,
+	"output_tokens" bigint NOT NULL,
+	"cost_micro_usd" bigint NOT NULL,
+	"calls" integer NOT NULL,
+	"unpriced" integer NOT NULL,
+	"estimated" integer NOT NULL
+);
+--> statement-breakpoint
 CREATE TABLE "webhook_delivery" (
 	"organization_id" text NOT NULL,
 	"connection_id" text NOT NULL,
 	"delivery_id" text NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "webhook_delivery_connection_id_delivery_id_pk" PRIMARY KEY("connection_id","delivery_id")
+);
+--> statement-breakpoint
+CREATE TABLE "worker_pass" (
+	"id" text PRIMARY KEY NOT NULL,
+	"at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
 ALTER TABLE "account" ADD CONSTRAINT "account_user_id_user_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -615,6 +650,7 @@ ALTER TABLE "sign_in_provider" ADD CONSTRAINT "sign_in_provider_organization_id_
 ALTER TABLE "sign_in_provider" ADD CONSTRAINT "sign_in_provider_secret_id_secret_id_fk" FOREIGN KEY ("secret_id") REFERENCES "public"."secret"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "usage_day" ADD CONSTRAINT "usage_day_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "usage_record" ADD CONSTRAINT "usage_record_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "usage_total" ADD CONSTRAINT "usage_total_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "webhook_delivery" ADD CONSTRAINT "webhook_delivery_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "webhook_delivery" ADD CONSTRAINT "webhook_delivery_connection_id_connection_id_fk" FOREIGN KEY ("connection_id") REFERENCES "public"."connection"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "account_userId_idx" ON "account" USING btree ("user_id");--> statement-breakpoint
@@ -631,13 +667,21 @@ CREATE INDEX "attempt_node_live" ON "attempt" USING btree ("node_id") WHERE "att
 CREATE INDEX "audit_org" ON "audit_entry" USING btree ("organization_id","id");--> statement-breakpoint
 CREATE INDEX "auth_limit_expiry" ON "auth_limit" USING btree ("expires_at");--> statement-breakpoint
 CREATE INDEX "budget_org" ON "budget" USING btree ("organization_id");--> statement-breakpoint
+CREATE INDEX "change_open" ON "change" USING btree ("organization_id","job_id") WHERE "change"."state" = 'open';--> statement-breakpoint
+CREATE INDEX "change_problem" ON "change" USING btree ("organization_id","job_id") WHERE "change"."problem" is not null;--> statement-breakpoint
+CREATE INDEX "change_pr" ON "change" USING btree ("organization_id","number") WHERE "change"."number" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX "change_number" ON "change" USING btree ("project_id","number") WHERE "change"."number" is not null;--> statement-breakpoint
 CREATE UNIQUE INDEX "connection_name" ON "connection" USING btree ("organization_id","name");--> statement-breakpoint
 CREATE INDEX "evidence_head" ON "evidence" USING btree ("job_id","head_sha");--> statement-breakpoint
 CREATE UNIQUE INDEX "federated_subject" ON "federated_identity" USING btree ("organization_id","issuer","subject");--> statement-breakpoint
+CREATE INDEX "gateway_attempt" ON "gateway_key" USING btree ("attempt_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "job_number" ON "job" USING btree ("project_id","number");--> statement-breakpoint
 CREATE UNIQUE INDEX "job_source" ON "job" USING btree ("project_id","source_kind","source_key") WHERE "job"."source_key" is not null;--> statement-breakpoint
 CREATE INDEX "job_queue" ON "job" USING btree ("organization_id","created_at") WHERE "job"."state" = 'queued';--> statement-breakpoint
+CREATE INDEX "job_created" ON "job" USING btree ("organization_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "job_project_created" ON "job" USING btree ("organization_id","project_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "job_live" ON "job" USING btree ("organization_id","project_id") WHERE "job"."state" in ('assigned','running','waiting');--> statement-breakpoint
+CREATE INDEX "job_attention" ON "job" USING btree ("organization_id","requested_by") WHERE "job"."state" in ('failed','waiting');--> statement-breakpoint
 CREATE INDEX "job_recent" ON "job" USING btree ("organization_id","updated_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "job_request_external" ON "job_request" USING btree ("job_id","generation","external_id");--> statement-breakpoint
 CREATE INDEX "job_request_open" ON "job_request" USING btree ("organization_id") WHERE "job_request"."state" = 'open';--> statement-breakpoint

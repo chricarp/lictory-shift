@@ -191,6 +191,7 @@ export const node = pgTable(
     credentialHash: text("credential_hash").notNull().unique(),
     machine: jsonb("machine").$type<MachineReport>().notNull(),
     lastSeenAt: at("last_seen_at").notNull(),
+    refusing: boolean("refusing").notNull().default(false),
     lastError: jsonb("last_error").$type<{ message: string; at: string } | null>(),
     createdAt: created(),
   },
@@ -216,6 +217,9 @@ export const modelConnection = pgTable(
     harness: text("harness").$type<Harness>(),
     models: jsonb("models").$type<ModelEntry[]>().notNull(),
     enabled: boolean("enabled").notNull().default(true),
+    /** Why the provider did not answer when it was last asked, at `checkedAt`. */
+    problem: text("problem"),
+    checkedAt: at("checked_at"),
     createdAt: created(),
     /** Its secret is gone. The row stays for the archived profiles that name it. */
     removedAt: at("removed_at"),
@@ -253,19 +257,23 @@ export const profile = pgTable(
 );
 
 /** One virtual key per attempt. The gateway accepts it only while the attempt is live. */
-export const gatewayKey = pgTable("gateway_key", {
-  hash: text("hash").primaryKey(),
-  organizationId: org(),
-  attemptId: text("attempt_id")
-    .notNull()
-    .references(() => attempt.id, { onDelete: "cascade" }),
-  connectionId: text("connection_id")
-    .notNull()
-    .references(() => modelConnection.id, { onDelete: "cascade" }),
-  /** The only models it may ask for, as the profile named them when the attempt began. */
-  models: jsonb("models").$type<string[]>().notNull(),
-  createdAt: created(),
-});
+export const gatewayKey = pgTable(
+  "gateway_key",
+  {
+    hash: text("hash").primaryKey(),
+    organizationId: org(),
+    attemptId: text("attempt_id")
+      .notNull()
+      .references(() => attempt.id, { onDelete: "cascade" }),
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => modelConnection.id, { onDelete: "cascade" }),
+    /** The only models it may ask for, as the profile named them when the attempt began. */
+    models: jsonb("models").$type<string[]>().notNull(),
+    createdAt: created(),
+  },
+  (t) => [index("gateway_attempt").on(t.attemptId)],
+);
 
 /** What calls in flight may still cost, counted against a budget until they are settled. */
 export const modelCall = pgTable(
@@ -352,7 +360,9 @@ export const connection = pgTable(
     webhookSecretId: text("webhook_secret_id").references(() => secret.id, {
       onDelete: "set null",
     }),
+    /** Why the host did not answer when it was last asked, at `checkedAt`. */
     problem: text("problem"),
+    checkedAt: at("checked_at"),
     createdAt: created(),
   },
   (t) => [uniqueIndex("connection_name").on(t.organizationId, t.name)],
@@ -478,6 +488,8 @@ export const job = pgTable(
     checkpointRef: text("checkpoint_ref"),
     checkpointSha: text("checkpoint_sha"),
     notBefore: at("not_before"),
+    dismissedGeneration: integer("dismissed_generation"),
+    stateSince: at("state_since").notNull().defaultNow(),
     lastEventSeq: integer("last_event_seq").notNull().default(0),
     lastInputSeq: integer("last_input_seq").notNull().default(0),
     summary: text("summary"),
@@ -499,6 +511,14 @@ export const job = pgTable(
     index("job_queue")
       .on(t.organizationId, t.createdAt)
       .where(sql`${t.state} = 'queued'`),
+    index("job_created").on(t.organizationId, t.createdAt.desc(), t.id.desc()),
+    index("job_project_created").on(t.organizationId, t.projectId, t.createdAt.desc(), t.id.desc()),
+    index("job_live")
+      .on(t.organizationId, t.projectId)
+      .where(sql`${t.state} in ('assigned','running','waiting')`),
+    index("job_attention")
+      .on(t.organizationId, t.requestedBy)
+      .where(sql`${t.state} in ('failed','waiting')`),
     index("job_recent").on(t.organizationId, t.updatedAt),
   ],
 );
@@ -651,7 +671,13 @@ export const change = pgTable(
     files: jsonb("files").$type<string[]>().notNull().default([]),
     number: integer("number"),
     url: text("url"),
+    mergedAt: at("merged_at"),
     mergedSha: text("merged_sha"),
+    publishedHeadSha: text("published_head_sha"),
+    baseSha: text("base_sha"),
+    mergeIssue: text("merge_issue"),
+    reviewJobId: text("review_job_id"),
+    queuedHeadSha: text("queued_head_sha"),
     /** The person or policy version a merge was asked under. */
     mergeRequestedBy: jsonb("merge_requested_by").$type<
       | { kind: "person"; userId: string }
@@ -667,6 +693,15 @@ export const change = pgTable(
     updatedAt: at("updated_at").notNull().defaultNow(),
   },
   (t) => [
+    index("change_open")
+      .on(t.organizationId, t.jobId)
+      .where(sql`${t.state} = 'open'`),
+    index("change_problem")
+      .on(t.organizationId, t.jobId)
+      .where(sql`${t.problem} is not null`),
+    index("change_pr")
+      .on(t.organizationId, t.number)
+      .where(sql`${t.number} is not null`),
     uniqueIndex("change_number")
       .on(t.projectId, t.number)
       .where(sql`${t.number} is not null`),
@@ -678,6 +713,7 @@ export const evidence = pgTable(
   "evidence",
   {
     id: text("id").primaryKey(),
+    sequence: bigint("sequence", { mode: "number" }).generatedAlwaysAsIdentity(),
     organizationId: org(),
     jobId: text("job_id")
       .notNull()
@@ -758,3 +794,25 @@ export const auditEntry = pgTable(
   },
   (t) => [index("audit_org").on(t.organizationId, t.id)],
 );
+
+export const workerPass = pgTable("worker_pass", {
+  id: text("id").primaryKey(),
+  at: at("at").notNull().defaultNow(),
+});
+
+export const usageTotal = pgTable("usage_total", {
+  organizationId: org(),
+  projectId: text("project_id").notNull(),
+  day: date("day", { mode: "string" }).notNull(),
+  profileId: text("profile_id").notNull(),
+  requestedBy: text("requested_by"),
+  model: text("model"),
+  inputTokens: bigint("input_tokens", { mode: "number" }).notNull(),
+  cachedInputTokens: bigint("cached_input_tokens", { mode: "number" }).notNull(),
+  cacheWriteTokens: bigint("cache_write_tokens", { mode: "number" }).notNull(),
+  outputTokens: bigint("output_tokens", { mode: "number" }).notNull(),
+  costMicroUsd: bigint("cost_micro_usd", { mode: "number" }).notNull(),
+  calls: integer("calls").notNull(),
+  unpriced: integer("unpriced").notNull(),
+  estimated: integer("estimated").notNull(),
+});
