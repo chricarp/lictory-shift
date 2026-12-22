@@ -1,28 +1,126 @@
 #!/bin/sh
-# Prepares and starts Lictory Shift on this machine: sh setup.sh https://shift.example.com [--proxy]
+# Prepares and starts Lictory Shift on this machine. Run it again after every change.
 set -eu
 cd "$(dirname "$0")"
-url=${1:-}
+
+usage() {
+  cat <<TEXT
+Usage: sh setup.sh [address] [options]
+  address      Where people open Shift, such as https://shift.example.com. Needed the first time.
+  --proxy      Start a proxy that gets its own certificate. Needs ports 80 and 443. Remembered.
+  --no-proxy   Use your own proxy, which sends traffic to 127.0.0.1:4800.
+TEXT
+}
+say() { echo "$*"; }
+fail() { echo "$*" >&2; exit 1; }
+value() { [ ! -e .env ] || sed -n "s/^$1=//p" .env | tail -1; }
+# Sets one value in .env and keeps the rest. Says so, unless it is a secret or new.
+put() {
+  before=$(value "$1")
+  if [ "$before" = "$2" ] && [ -n "$before" ]; then return; fi
+  (umask 077; { grep -v "^$1=" .env 2>/dev/null || true; echo "$1=$2"; } > .env.next)
+  mv .env.next .env
+  if [ -n "$before" ]; then say "$1: $before -> ${2:-none}"; changed=1; fi
+}
+key() { [ -n "$(value "$1")" ] || put "$1" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; }
+
+url= proxy= changed=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --proxy) proxy=proxy ;;
+    --no-proxy) proxy=none ;;
+    -h|--help) usage; exit ;;
+    -*) usage >&2; exit 64 ;;
+    *) [ -z "$url" ] || { usage >&2; exit 64; }; url=${1%/} ;;
+  esac
+  shift
+done
+old=$(value SHIFT_URL)
+url=${url:-$old}
+[ -n "$url" ] || { usage >&2; exit 64; }
+[ -n "$proxy" ] || proxy=$(value COMPOSE_PROFILES)
+[ "$proxy" = proxy ] || proxy=
+
+command -v docker >/dev/null || fail "Docker is missing. Install it first: https://docs.docker.com/engine/install/"
+docker compose version >/dev/null 2>&1 || fail "The Docker Compose plugin is missing. Install it first: https://docs.docker.com/compose/install/"
+
+# What an address means for the hub's port: where it listens and how many proxies stand before it.
+host_of() { h=${1#*://}; h=${h%%/*}; echo "${h%%:*}"; }
+port_of() { p=${1#*://}; case "$p" in *:*) echo "${p##*:}" ;; *) echo 80 ;; esac; }
+bind_of() {
+  case "$1" in
+    https://*) echo 127.0.0.1:4800 ;;
+    http://localhost*|http://127.0.0.1*) echo "127.0.0.1:$(port_of "$1")" ;;
+    *) echo "0.0.0.0:$(port_of "$1")" ;;
+  esac
+}
+host=$(host_of "$url")
+case "${url#*://}" in */*|*[!A-Za-z0-9.:-]*|'') fail "Use the address alone, such as https://shift.example.com." ;; esac
 case "$url" in
-  https://*|http://localhost*|http://127.0.0.1*) ;;
-  *) echo "Usage: sh setup.sh https://shift.example.com [--proxy]" >&2; exit 64 ;;
+  https://*) hops=1 ;;
+  http://localhost|http://localhost:*|http://127.0.0.1|http://127.0.0.1:*) hops=0 ;;
+  http://*)
+    hops=0
+    case "$host" in
+      10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|100.*|*.local|*.lan|*.internal|*.home.arpa) ;;
+      *.*) fail "Plain HTTP would send passwords and keys over the internet. Use https://$host, with --proxy if nothing here ends TLS yet." ;;
+    esac ;;
+  *) fail "Start the address with https://, or http:// on a private network." ;;
 esac
-command -v docker >/dev/null || { echo "Install Docker first: https://docs.docker.com/engine/install/" >&2; exit 1; }
-docker compose version >/dev/null 2>&1 || { echo "Install the Docker Compose plugin first." >&2; exit 1; }
-random() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
-if [ ! -e .env ]; then
-  domain=${url#*://}; domain=${domain%%[:/]*}
-  # Without these keys the database cannot be read. Back this file up.
-  (umask 077 && cat > .env <<ENV
-SHIFT_URL=${url%/}
-SHIFT_DOMAIN=$domain
-SHIFT_SECRET=$(random)
-SHIFT_ENCRYPTION_KEY=$(random)
-POSTGRES_PASSWORD=$(random)
-ENV
-  )
-  echo "Wrote $(pwd)/.env. Back it up: it holds the encryption key."
+if [ -n "$proxy" ]; then
+  case "$url" in
+    http://*) fail "The proxy is for an https address. Leave out --proxy, or say --no-proxy." ;;
+    https://*:*) fail "The proxy answers on port 443. Leave the port out of the address." ;;
+  esac
 fi
-[ "${2:-}" = "--proxy" ] && set -- --profile proxy || set --
-docker compose "$@" up --detach --wait
-docker compose logs hub --no-log-prefix 2>&1 | grep -o 'http[^" ]*/setup[^" ]*' | tail -1 || true
+
+fresh=; [ -e .env ] || fresh=1
+put SHIFT_URL "$url"
+put SHIFT_DOMAIN "$host"
+# Where the hub listens follows the address, unless somebody chose otherwise.
+if [ -z "$(value SHIFT_BIND)" ] || { [ -n "$old" ] && [ "$(value SHIFT_BIND)" = "$(bind_of "$old")" ]; }; then
+  put SHIFT_BIND "$(bind_of "$url")"
+  put SHIFT_PROXY_HOPS "$hops"
+fi
+[ "$proxy" = "$(value COMPOSE_PROFILES)" ] || put COMPOSE_PROFILES "$proxy"
+key SHIFT_SECRET
+key SHIFT_ENCRYPTION_KEY
+key POSTGRES_PASSWORD
+# These files belong to one version. An image of your own stays.
+if [ -e VERSION ]; then version=$(cat VERSION); else version=$(sed -n 's/.*"version": "\(.*\)".*/\1/p' ../hub/package.json); fi
+case "$(value SHIFT_IMAGE)" in
+  ''|ghcr.io/chricarp/lictory-shift:*) put SHIFT_IMAGE "ghcr.io/chricarp/lictory-shift:$version" ;;
+  *) say "Using your own image, $(value SHIFT_IMAGE)." ;;
+esac
+[ -e ca.pem ] || echo "# Certificates of your own authorities, one after another. Then run setup.sh again." > ca.pem
+[ -z "$fresh" ] || say "Wrote $(pwd)/.env. Back it up: without its encryption key stored credentials are lost."
+if [ -n "$old" ] && [ "$old" != "$url" ]; then
+  say "Machines still use $old. Run the install command again on each: curl -fsSL $url/install.sh | sudo sh"
+  say "Webhooks at your code hosts and your identity provider's redirect address need the new one too."
+fi
+if [ "$hops" = 0 ] && [ "$host" != localhost ] && [ "$host" != 127.0.0.1 ]; then
+  say "Note: over plain HTTP anyone on this network can read passwords. GitHub and GitLab cannot call back; Shift asks them instead."
+fi
+
+[ -n "$proxy" ] || docker compose --profile proxy rm --stop --force proxy >/dev/null 2>&1 || true
+say "Starting"
+# Compose starts the hub again when this changes, and it cannot see into the file.
+put SHIFT_CA "$(cksum < ca.pem | tr ' ' -)" >/dev/null
+if ! docker compose up --detach --wait --wait-timeout 300; then
+  docker compose logs --no-log-prefix --tail 20 hub >&2 || true
+  fail "Shift did not start. The lines above say why. All of it: cd $(pwd) && docker compose logs"
+fi
+
+instance() {
+  docker compose exec -T hub node -e "fetch('http://127.0.0.1:4800/api/v1/instance').then((r) => r.text()).then(console.log)" 2>/dev/null || true
+}
+case "$(instance)" in
+  *'"needsSetup":true'*)
+    link=$(docker compose logs hub --no-log-prefix 2>&1 | grep -o "http[^\" ]*/setup[^\" ]*" | tail -1 || true)
+    if [ -n "$link" ]; then say "Shift runs. Create the first owner: $link"
+    else say "Shift runs at $url. The link for the first owner is in its log: docker compose logs hub"; fi ;;
+  *) say "Shift runs at $url" ;;
+esac
+if [ -n "$proxy" ] && command -v curl >/dev/null && ! curl -fsS --max-time 20 --retry 3 --retry-connrefused -o /dev/null "$url/readyz" 2>/dev/null; then
+  say "But $url does not answer yet. Its name must point here and ports 80 and 443 must be open: docker compose logs proxy"
+fi

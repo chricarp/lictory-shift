@@ -1,91 +1,90 @@
 # Install
 
-You need a **hub** (the console, the queue and the model gateway) and one or more **nodes** (the machines agents
-work on). One Linux server can do both to begin with. In production keep them apart: a node runs code nobody has
-reviewed yet.
+## Try it
 
-|      | Needs                                                               |
-| ---- | ------------------------------------------------------------------- |
-| Hub  | Docker with Compose, 1 GB of memory, an address with HTTPS          |
-| Node | Linux with systemd, Docker, git, curl, about 2 GB of memory per job |
+On a machine with Docker, Docker Desktop on a Mac included:
 
-## 1. The hub
+```sh
+curl -fsSL https://github.com/chricarp/lictory-shift/releases/latest/download/try.sh | sh
+```
+
+It starts everything in containers and prints a link. Create the first account, give it a model key and start the job
+it suggests for a small sample repository. [Your first change](first-change.md) shows what you see.
+
+A trial is for trying: the container that runs the agents controls this machine's Docker, which on Linux is as good as
+root. The agents never see Docker. The console answers only on this machine.
+
+## On a server
+
+You need a **hub** (the console, the queue and the model gateway) and one or more **machines**, where agents work. One
+server can be both to begin with. In production keep them apart: a machine runs code nobody has reviewed yet.
+
+|         | Needs                                                      |
+| ------- | ---------------------------------------------------------- |
+| Hub     | Docker with Compose, 1 GB of memory, an address with HTTPS |
+| Machine | Linux with systemd, Docker, git, curl, 4 GB of memory      |
 
 Point a name such as `shift.example.com` at the server and open ports 80 and 443. Then:
 
 ```sh
-git clone --depth 1 https://github.com/chricarp/lictory-shift
-sh lictory-shift/shift/deploy/setup.sh https://shift.example.com --proxy
+curl -fsSL https://github.com/chricarp/lictory-shift/releases/latest/download/lictory-shift.tar.gz | tar xz
+cd lictory-shift
+sh setup.sh https://shift.example.com --proxy
 ```
 
-It writes `deploy/.env` with new keys, starts the hub, PostgreSQL and a proxy that gets its own certificate, and
-prints a link. Open the link to create the first owner.
+It writes `.env` with new keys, starts the hub, PostgreSQL and a proxy that gets its own certificate, and prints a link
+for the first owner.
 
-**Back up `deploy/.env` now.** It holds the key that decrypts stored credentials; a database backup is useless
-without it.
+**Back up `.env` now.** It holds the key that decrypts stored credentials.
 
 - **Your own proxy:** leave out `--proxy` and send traffic to `127.0.0.1:4800`. It must stream answers without
   buffering, allow WebSocket upgrades and set `X-Forwarded-For`.
-- **Just trying it:** `sh setup.sh http://localhost:4800`, on one machine.
+- **A private network without HTTPS:** `sh setup.sh http://192.168.1.20:4800`. Whoever is on that network can read
+  passwords, and code hosts cannot call back, so Shift asks them instead.
 
-## 2. The first job
+The console then lists four steps, in any order. A step is done when the other side has answered.
 
-The console lists the steps: connect a model, connect GitHub or GitLab, add a node, create a profile, create a
-project, start a job.
+1. **Connect a model.** A key, or [a server of your own](networks.md#model-servers-of-your-own). It makes an agent too.
+2. **Choose a repository.** Connect GitHub or GitLab, or name a public repository by its address.
+3. **Add a machine.** The console shows the command to run on it. [More about machines](../node/README.md).
+4. **Start the first job.**
 
-- **Models.** Cloud providers by API key, or your own server that speaks the OpenAI or Anthropic protocol, such as vLLM
-  or Ollama. Agents never see these keys. A person's own subscription serves only work that person starts.
-- **Node.** The console shows the command to run on the machine. [More about nodes](../node/README.md), such as slots,
-  network rules, rootless Docker and your own tools.
+## How many jobs at once
 
-## Live workspaces
+A machine keeps 1 GB for itself. Each job wants 4 GB of memory and two cores.
 
-They open a running job's engine in the browser, with its files and a terminal, each on an address of its own. They
-need a second domain that serves nothing else, such as `*.shift-jobs.example.net`, and a wildcard certificate for it.
-In `deploy/.env`:
+| Memory | Cores | Jobs at once |
+| ------ | ----- | ------------ |
+| 4 GB   | 2     | 1            |
+| 8 GB   | 4     | 1            |
+| 16 GB  | 8     | 3            |
+| 32 GB  | 16    | 7            |
+| 64 GB  | 32    | 15           |
 
-```sh
-SHIFT_WORKSPACE_DOMAIN=shift-jobs.example.net
-SHIFT_WORKSPACE_TLS=/etc/lictory-shift/tls   # holds fullchain.pem and privkey.pem
-```
+`SHIFT_NODE_SLOTS` in `/etc/lictory-shift/node.env` changes the number. The jobs then share the memory: a job never gets
+more than its part, nor more than 8 GB. `SHIFT_NODE_MEMORY_MB` sets the limit of one job by hand.
 
-Run `setup.sh` again with the same address. Without this, everything else works.
+## Hub capacity
 
-## Update
+On a shared 8-core ARM server with PostgreSQL 17, [the load driver](../scripts/scale.ts) measured these response
+times with 50,000 past jobs, 190 running, 1,000 queued, 200 machines and 300 signed-in live streams.
 
-```sh
-cd lictory-shift && git pull
-docker compose --project-directory shift/deploy pull
-sh shift/deploy/setup.sh https://shift.example.com --proxy
-```
+| Request        | Median | 95th percentile |
+| -------------- | -----: | --------------: |
+| Running        |  43 ms |           77 ms |
+| Waiting        |  65 ms |          127 ms |
+| Recent         |  65 ms |          108 ms |
+| Needs you      |  41 ms |          191 ms |
+| Search by name |  77 ms |          138 ms |
+| Append events  |  45 ms |          111 ms |
+| Check for work |  31 ms |           61 ms |
 
-Running jobs go on while the hub restarts. Nodes follow by themselves, one at a time. Take a backup first; the hub
-migrates its database when it starts.
+Run `node scripts/scale.ts 300 45` from `shift` against a disposable test server. It creates and drops its own database.
+Two processes shared machine traffic, one also ran the worker, one served live streams and transcripts, and one served
+lists. See [running several hubs](operate.md#several-hubs).
 
-## Back up and restore
+The 45-second sample covers steady traffic with 90 open transcripts and each list sampled every 1.5 seconds.
+The queue was at its project limit, so checks for work returned no assignment. The test excludes simultaneous
+page loads, real model traffic and builds.
 
-```sh
-cd shift/deploy
-docker compose exec -T postgres pg_dump -U shift -Fc shift > shift.dump
-```
-
-To restore, put the same `.env` in place, then:
-
-```sh
-docker compose up --detach --wait postgres
-docker compose stop hub
-docker compose exec -T postgres sh -c 'dropdb -U shift --if-exists shift && createdb -U shift shift'
-docker compose exec -T postgres pg_restore -U shift -d shift --no-owner < shift.dump
-docker compose up --detach --wait
-```
-
-Nothing else needs a backup: nodes keep only running work, whose checkpoints are in your repositories.
-
-## Several hubs
-
-Use your own PostgreSQL 17 and start the image with `SHIFT_ROLE=api` as often as you like and `SHIFT_ROLE=worker` at
-least once, all with the same keys. Nodes then need the direct address of every `api` process in
-`SHIFT_TUNNEL_HUBS`, for live workspaces only.
-
-All settings are described in [`hub/src/config.ts`](../hub/src/config.ts) and
-[`node/src/config.ts`](../node/src/config.ts).
+Next: [operate it](operate.md), [companies' networks](networks.md), [security](security.md).

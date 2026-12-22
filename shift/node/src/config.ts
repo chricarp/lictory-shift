@@ -19,6 +19,14 @@ const list = z
 const positive = z.coerce.number().positive();
 const built = (path: string) => fileURLToPath(new URL(`../../../${path}`, import.meta.url));
 
+/** A gigabyte stays for the machine itself. An agent and its builds want about four, and two cores. */
+const usable = (memoryMb: number) => memoryMb - 1024;
+export const jobsOn = (memoryMb: number, cores: number) =>
+  Math.max(1, Math.min(16, cores >> 1, Math.floor(usable(memoryMb) / 4096)));
+/** All jobs together never get more than the machine has. */
+export const memoryOf = (memoryMb: number, jobs: number) =>
+  Math.floor(Math.min(8192, usable(memoryMb) / jobs));
+
 export const configSchema = z.object({
   SHIFT_URL: z.url().describe("Address of the hub."),
   SHIFT_TUNNEL_HUBS: list
@@ -43,9 +51,10 @@ export const configSchema = z.object({
     .int()
     .min(1)
     .max(128)
-    // An agent and its builds want about two cores and four gigabytes.
-    .default(Math.max(1, Math.min(16, cpus().length >> 1, Math.floor(totalmem() / 2 ** 32))))
-    .describe("Jobs that run at the same time."),
+    .default(jobsOn(totalmem() / 2 ** 20, cpus().length))
+    .describe(
+      "Jobs that run at the same time. Default: as many as have 4 GB of memory and two cores each, 16 at most.",
+    ),
   SHIFT_NODE_ISOLATION: z
     .enum(isolations)
     .default("container")
@@ -67,7 +76,11 @@ export const configSchema = z.object({
     .describe(
       "Hosts, separated by commas: example.com, *.example.com, example.com:8443, or `registries` for the common package registries. A host on a private network must be here by its whole name. The hub is always reachable. Default with `allowlist`: `registries`.",
     ),
-  SHIFT_NODE_MEMORY_MB: positive.default(8192).describe("Memory limit of one job's container."),
+  SHIFT_NODE_MEMORY_MB: positive
+    .optional()
+    .describe(
+      "Memory limit of one job's container. Default: its share of the machine, 8 GB at most.",
+    ),
   SHIFT_NODE_CPUS: positive.default(4).describe("CPU limit of one job's container."),
   SHIFT_NODE_PIDS: positive.default(4096).describe("Process limit of one job's container."),
   SHIFT_ENGINE: z
@@ -99,14 +112,20 @@ export const configSchema = z.object({
     .default(30)
     .describe("Time limit of a project's setup command."),
 });
-export type Config = z.infer<typeof configSchema>;
+export type Config = z.infer<typeof configSchema> & { SHIFT_NODE_MEMORY_MB: number };
 
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // An empty variable means unset.
   const parsed = configSchema.safeParse(
     Object.fromEntries(Object.entries(env).filter(([, v]) => v !== "")),
   );
-  if (parsed.success) return parsed.data;
+  if (parsed.success)
+    return {
+      ...parsed.data,
+      SHIFT_NODE_MEMORY_MB:
+        parsed.data.SHIFT_NODE_MEMORY_MB ??
+        memoryOf(totalmem() / 2 ** 20, parsed.data.SHIFT_NODE_SLOTS),
+    };
   throw new Error(
     `Configuration is not valid:\n${parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n")}`,
   );

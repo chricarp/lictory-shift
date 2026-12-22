@@ -22,7 +22,7 @@ usage() {
   cat <<TEXT
 Usage: install.sh [token] [options]
   --token-file <file>     Read the token from a file.
-  --name <name>           Name in the fleet when it joins. Default: this machine's name.
+  --name <name>           Name in Shift when it joins. Default: this machine's name.
   --image <image>         Engine image of your own. Default: $IMAGE
   --rootless-user <user>  Use this user's rootless Docker and run as that user.
   --no-updates            Stay on this version when the hub gets a newer one.
@@ -75,7 +75,7 @@ uninstall() {
   rm -rf "$HOME_DIR" "$CONFIG_DIR" "$PROGRAM_DIR"
   # Only the user this script made.
   if [ "$(getent passwd "$SERVICE_USER" | cut -d: -f6)" = "$HOME_DIR" ]; then userdel "$SERVICE_USER"; fi
-  say "Removed. Remove the node under Fleet too: $HUB"
+  say "Removed. Remove it under Machines too: $HUB"
   say "Docker and the engine image are still here."
 }
 
@@ -100,7 +100,7 @@ main() {
   done
 
   [ "$(id -u)" = 0 ] || fail "Run this as root: … | sudo sh"
-  [ -d /run/systemd/system ] || fail "This needs Linux with systemd. For other machines see the node's README."
+  [ -d /run/systemd/system ] || fail "This needs Linux with systemd. To try Shift on this one, use try.sh."
   umask 022
   if [ -n "$remove" ]; then uninstall; return; fi
   if [ -n "$name" ]; then plain --name "$name"; fi
@@ -167,8 +167,8 @@ main() {
     (umask 077; cat "$token_file" > "$work/token")
   elif ! state_of; then
     # Asked for on the terminal, because standard input is this script.
-    if ! (: </dev/tty) 2>/dev/null; then fail "Create a node under Fleet and give its token: … | sudo sh -s -- <token>"; fi
-    printf 'Token of the new node (Fleet, Add node): ' >/dev/tty
+    if ! (: </dev/tty) 2>/dev/null; then fail "Add a machine in Shift and give its token: … | sudo sh -s -- <token>"; fi
+    printf 'Token of the new machine (Machines, Add): ' >/dev/tty
     trap 'stty echo </dev/tty; echo >/dev/tty; exit 130' INT TERM
     stty -echo </dev/tty; IFS= read -r token </dev/tty; stty echo </dev/tty; echo >/dev/tty
     trap 'exit 130' INT TERM

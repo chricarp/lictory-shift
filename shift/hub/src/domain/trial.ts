@@ -1,0 +1,40 @@
+import { sample } from "@lictory/shift-contracts/sample";
+import { and, eq } from "drizzle-orm";
+import { enrollmentToken, pool } from "../db/schema.ts";
+import type { Person } from "./access.ts";
+import { hash, newId, write, type Hub } from "./core.ts";
+import { createProject } from "./projects.ts";
+
+/**
+ * What the first organization of a trial (`deploy/try.sh`) starts with: the machine beside the hub
+ * may join, and the sample repository is a project.
+ */
+export async function prepareTrial(hub: Hub, owner: Person): Promise<void> {
+  const { SHIFT_SETUP_MACHINE_TOKEN: token, SHIFT_SETUP_REPOSITORY: cloneUrl } = hub.config;
+  if (token)
+    await write(hub, owner.organizationId, async (w) => {
+      const [first] = await w.tx
+        .select({ id: pool.id, name: pool.name })
+        .from(pool)
+        .where(and(eq(pool.organizationId, w.organizationId), eq(pool.isDefault, true)));
+      await w.tx.insert(enrollmentToken).values({
+        id: newId("enr"),
+        organizationId: w.organizationId,
+        poolId: first!.id,
+        hash: hash(token),
+        createdBy: owner.userId,
+        expiresAt: new Date(Date.now() + 86_400_000),
+      });
+      await w.audit({ kind: "person", id: owner.userId, name: owner.name }, "node.invite", {
+        kind: "pool",
+        id: first!.id,
+        name: first!.name,
+      });
+    });
+  if (cloneUrl)
+    await createProject(hub, owner, {
+      name: sample.name,
+      key: sample.key,
+      repository: { connectionId: null, fullName: sample.fullName, cloneUrl },
+    });
+}

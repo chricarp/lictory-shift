@@ -1,11 +1,11 @@
-# Node
+# Machines
 
-A node runs jobs. It takes them from the hub, gives each a T3 Code engine in a sandbox of its own, reports what
+The program on a machine is called the node. It runs jobs. It takes them from the hub, gives each a T3 Code engine in a sandbox of its own, reports what
 happens and pushes the result. It only calls out: the hub never needs to reach it.
 
 ## Add a machine
 
-It needs Linux with systemd, Docker, git and curl. In Shift, open **Fleet**, add a node and copy its token, which
+It needs Linux with systemd, Docker, git and curl. In Shift, open **Machines**, add one and copy its token, which
 works once. Then on the machine:
 
 ```sh
@@ -26,7 +26,8 @@ jobs away: before you make an image of a machine, uninstall the node.
 
 Settings are in `/etc/lictory-shift/node.env`; restart the service after a change. [`src/config.ts`](src/config.ts)
 says what each does. The usual ones: `SHIFT_NODE_SLOTS` (jobs at once), `SHIFT_NODE_MEMORY_MB` and `SHIFT_NODE_CPUS`
-(per job), `SHIFT_NODE_EGRESS`.
+(per job), `SHIFT_NODE_EGRESS`. [How many jobs a machine takes](../docs/install.md#how-many-jobs-at-once) and
+[proxies and certificates of a company](../docs/networks.md) have pages of their own.
 
 **Access to Docker is root.** The node's user may use the machine's Docker, and whoever can do that can become root on
 the machine. Agents cannot: they never see Docker. But treat the node, and the hub that supplies its code, as root
@@ -91,8 +92,7 @@ A container has no network. Its only way out is an HTTP proxy in the supervisor,
 - Only HTTP, HTTPS and what can use an HTTP proxy get out. Git over SSH and databases on the internet do not. npm, pnpm,
   pip, cargo, Go, git, curl, Node and Java find the proxy through the environment; other tools may need its address,
   `HTTPS_PROXY`.
-- If the machine itself needs a proxy, set `HTTPS_PROXY` in the node's settings (`HTTP_PROXY` too for a hub or
-  repository on plain HTTP). That proxy looks names up again, and for names this machine cannot look up it alone decides
+- With `HTTPS_PROXY` in the node's settings (`HTTP_PROXY` too for a hub or repository on plain HTTP), that proxy looks names up again, and for names this machine cannot look up it alone decides
   what is private. With `open`, jobs see its address, password included.
 - An allowed host is a way out for data. Name few.
 

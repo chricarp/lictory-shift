@@ -87,6 +87,9 @@ describe("a key", () => {
     expect(await agents()).toMatchObject([
       { harness: "claude", model: "claude-opus-5-6", runtimeMode: "full-access" },
     ]);
+    // The project that was made before it has an agent now.
+    const [waited] = await hub.db.select().from(project).where(eq(project.id, shop.project.id));
+    expect(waited!.defaultProfileId).toBe((await agents())[0]!.id);
     // Asking again, or a second key, makes no second agent.
     await api("POST", `/model-connections/${body.id}/test`);
     await save({ name: "Spare" });

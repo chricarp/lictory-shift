@@ -21,4 +21,6 @@ NO_PROXY="localhost,127.0.0.1,::1${given:+,$given}"
 export NODE_USE_ENV_PROXY=1 NO_PROXY no_proxy="$NO_PROXY"
 # Git reads this one in lower case only.
 if [ -n "${HTTP_PROXY:-}" ]; then export http_proxy="${http_proxy:-$HTTP_PROXY}"; fi
+# A company's own authority is trusted here once the system trusts it: update-ca-certificates.
+export NODE_USE_SYSTEM_CA=1
 exec runtime/node node/src/main.ts

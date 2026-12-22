@@ -1,0 +1,210 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { beforeEach, expect, test } from "vitest";
+
+// The scripts with a Docker that only writes down what it is asked. `deploy.test.ts` has a real one.
+const deploy = fileURLToPath(new URL("../deploy", import.meta.url));
+let root: string;
+let home: string;
+let bin: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), "shift-deploy-"));
+  bin = join(root, "bin");
+  mkdirSync(bin);
+  const program = (name: string, text: string) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${text}`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  program(
+    "docker",
+    `echo "$*" >> "${root}/asked"
+case "$*" in
+  *"up --detach --wait --wait-timeout"*) [ ! -e "${root}/broken" ] || ! grep -qx "$(cat "${root}/broken")" VERSION ;;
+  *pg_dump*) echo "dump of $(cat VERSION)" ;;
+  *pg_restore*) cat > "${root}/restored" ;;
+  *"exec -T hub node"*) if [ -e "${root}/owner" ]; then echo '{"needsSetup":false}'; else echo '{"needsSetup":true}'; fi ;;
+  *"logs hub"*) echo "Set up Lictory Shift at $(sed -n 's/^SHIFT_URL=//p' .env)/setup#token=t0k" ;;
+  *"ps --quiet"*) echo running ;;
+esac
+`,
+  );
+  program("curl", `case "$*" in *readyz*) exit 0 ;; esac; exit 22\n`);
+  home = release("1.0.0", root);
+});
+function release(version: string, to: string): string {
+  const folder = join(root, `made-${version}`);
+  execFileSync("sh", [join(deploy, "archive.sh"), version, folder], { stdio: "ignore" });
+  execFileSync("tar", ["-xzf", join(folder, "lictory-shift.tar.gz"), "-C", to]);
+  return join(to, "lictory-shift");
+}
+const sh = (script: string, ...args: string[]) => {
+  const { status, stdout, stderr } = spawnSync("sh", [join(home, script), ...args], {
+    env: { PATH: `${bin}:${process.env.PATH}`, HOME: root },
+    encoding: "utf8",
+    input: "",
+  });
+  return { status, said: stdout + stderr };
+};
+const env = () =>
+  Object.fromEntries(
+    readFileSync(join(home, ".env"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+  );
+const asked = () => readFileSync(join(root, "asked"), "utf8");
+
+test("the first start pins the version, makes keys only their owner reads, and ends with the link", () => {
+  const { status, said } = sh("setup.sh", "https://shift.example.com/", "--proxy");
+  expect(status).toBe(0);
+  expect(said).toContain("https://shift.example.com/setup#token=t0k");
+  expect(env()).toMatchObject({
+    SHIFT_URL: "https://shift.example.com",
+    SHIFT_DOMAIN: "shift.example.com",
+    SHIFT_IMAGE: "ghcr.io/chricarp/lictory-shift:1.0.0",
+    COMPOSE_PROFILES: "proxy",
+    SHIFT_BIND: "127.0.0.1:4800",
+    SHIFT_PROXY_HOPS: "1",
+    SHIFT_ENCRYPTION_KEY: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
+  expect(statSync(join(home, ".env")).mode & 0o077).toBe(0);
+  expect(said).not.toContain(env().SHIFT_ENCRYPTION_KEY);
+});
+test("a new address is taken, everything else stays, and both are said", () => {
+  sh("setup.sh", "https://shift.example.com", "--proxy");
+  const before = env();
+  writeFileSync(join(root, "owner"), "");
+  const { status, said } = sh("setup.sh", "https://work.example.com");
+  expect(status).toBe(0);
+  expect(env()).toEqual({
+    ...before,
+    SHIFT_URL: "https://work.example.com",
+    SHIFT_DOMAIN: "work.example.com",
+  });
+  expect(said).toContain("https://shift.example.com -> https://work.example.com");
+  // There is an owner: no link to make another, but never silence.
+  expect(said).not.toContain("token=");
+  expect(said.trim().split("\n").at(-1)).toContain("https://work.example.com");
+});
+test("without an address it starts what is there, and has nothing to start the first time", () => {
+  expect(sh("setup.sh").status).toBe(64);
+  sh("setup.sh", "http://localhost:4900");
+  const before = env();
+  expect(before).toMatchObject({ SHIFT_BIND: "127.0.0.1:4900", SHIFT_PROXY_HOPS: "0" });
+  expect(sh("setup.sh").status).toBe(0);
+  expect(env()).toEqual(before);
+});
+test("an address on a private network may be plain HTTP, one on the internet may not", () => {
+  for (const url of ["http://shift.example.com", "http://203.0.113.7:4800", "http://10.evil.com/x"])
+    expect(sh("setup.sh", url).status, url).toBe(1);
+  expect(existsSync(join(home, ".env"))).toBe(false);
+  expect(sh("setup.sh", "http://192.168.1.20:4800").status).toBe(0);
+  expect(env()).toMatchObject({ SHIFT_BIND: "0.0.0.0:4800", SHIFT_PROXY_HOPS: "0" });
+});
+test("what an operator chose survives: the port, an image of their own", () => {
+  sh("setup.sh", "https://shift.example.com");
+  const file = join(home, ".env");
+  writeFileSync(
+    file,
+    readFileSync(file, "utf8")
+      .replace(/SHIFT_BIND=.*/, "SHIFT_BIND=10.0.0.4:9000")
+      .replace(/SHIFT_IMAGE=.*/, "SHIFT_IMAGE=registry.example.com/shift:7"),
+  );
+  sh("setup.sh", "https://work.example.com");
+  expect(env()).toMatchObject({
+    SHIFT_BIND: "10.0.0.4:9000",
+    SHIFT_IMAGE: "registry.example.com/shift:7",
+  });
+});
+test("a start that fails shows the log and fails", () => {
+  writeFileSync(join(root, "broken"), "1.0.0");
+  const { status, said } = sh("setup.sh", "https://shift.example.com");
+  expect(status).toBe(1);
+  expect(asked()).toContain("logs --no-log-prefix --tail 20 hub");
+  expect(said).toContain("docker compose logs");
+});
+
+const backup = () => {
+  sh("setup.sh", "https://shift.example.com", "--proxy");
+  sh("backup.sh", join(root, "saved.tar"));
+  return { saved: join(root, "saved.tar"), before: env() };
+};
+test("a backup restores on a new machine with its keys and its proxy, and only its owner reads it", () => {
+  const { saved, before } = backup();
+  expect(statSync(saved).mode & 0o077).toBe(0);
+  home = join(root, "elsewhere");
+  cpSync(join(root, "lictory-shift"), home, {
+    recursive: true,
+    filter: (path) => !/\/(?:\.env|ca\.pem)$/.test(path),
+  });
+  expect(sh("restore.sh", saved).status).toBe(0);
+  expect(env()).toEqual(before);
+  expect(env().COMPOSE_PROFILES).toBe("proxy");
+  expect(readFileSync(join(root, "restored"), "utf8")).toBe("dump of 1.0.0\n");
+});
+test("a restore over something asks first, and saves it", () => {
+  const { saved } = backup();
+  sh("setup.sh", "https://work.example.com");
+  expect(sh("restore.sh", saved).status).toBe(1);
+  expect(env().SHIFT_URL).toBe("https://work.example.com");
+  expect(sh("restore.sh", saved, "--yes").status).toBe(0);
+  expect(env().SHIFT_URL).toBe("https://shift.example.com");
+  expect(readdirSync(join(home, "backups"))).toEqual([expect.stringMatching(/^before-restore-/)]);
+});
+test("a file that is no backup changes nothing", () => {
+  const { before } = backup();
+  const other = join(root, "other.tar");
+  execFileSync("tar", ["-cf", other, "-C", bin, "curl"]);
+  expect(sh("restore.sh", other, "--yes").status).toBe(1);
+  expect(sh("restore.sh", join(home, "setup.sh"), "--yes").status).toBe(1);
+  expect(env()).toEqual(before);
+  expect(asked()).not.toContain("drop database");
+});
+
+const next = (version: string) => {
+  release(version, mkdtempSync(join(root, "next-")));
+  return join(root, `made-${version}`, "lictory-shift.tar.gz");
+};
+test("an update saves first, then brings the new files and image, and keeps what is one's own", () => {
+  const { before } = backup();
+  writeFileSync(join(home, "ca.pem"), "a company's authority");
+  expect(sh("update.sh", next("1.1.0")).status).toBe(0);
+  const { SHIFT_IMAGE, SHIFT_CA: _, ...rest } = env();
+  expect(SHIFT_IMAGE).toBe("ghcr.io/chricarp/lictory-shift:1.1.0");
+  expect(before).toMatchObject(rest);
+  expect(readFileSync(join(home, "ca.pem"), "utf8")).toBe("a company's authority");
+  expect(readdirSync(join(home, "backups"))).toHaveLength(1);
+  // The long download comes while the hub still runs.
+  const order = ["pull --quiet", "stop hub", "pg_dump", "up --detach"].map((step) =>
+    asked().lastIndexOf(step),
+  );
+  expect(order).toEqual(order.toSorted((a, b) => a - b));
+  expect(sh("update.sh", next("1.1.0")).said).toContain("already");
+});
+test("a version that does not start goes back to the one before, data included", () => {
+  const { before } = backup();
+  writeFileSync(join(root, "broken"), "1.1.0");
+  expect(sh("update.sh", next("1.1.0")).status).toBe(1);
+  expect(readFileSync(join(home, "VERSION"), "utf8").trim()).toBe("1.0.0");
+  expect(env()).toEqual(before);
+  expect(readFileSync(join(root, "restored"), "utf8")).toBe("dump of 1.0.0\n");
+});
+test("an update that cannot be downloaded changes nothing", () => {
+  const { before } = backup();
+  expect(sh("update.sh", "9.9.9").status).toBe(1);
+  expect(env()).toEqual(before);
+  expect(asked()).not.toContain("stop hub");
+});

@@ -1,7 +1,7 @@
 import { harnesses, type Harness, type ModelEntry, type ModelWire } from "@lictory/shift-contracts";
 import { rank } from "@lictory/shift-contracts/prices";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { connection, modelConnection, profile } from "../db/schema.ts";
+import { connection, modelConnection, profile, project } from "../db/schema.ts";
 import {
   askOnce,
   checkOpenRouterKey,
@@ -149,7 +149,7 @@ async function ensureAgent(hub: Hub, principal: Principal, row: Models): Promise
     (n) => !others.some((o) => o.profile.name === n && !o.profile.archivedAt),
   );
   if (!name) return;
-  await createProfile(hub, principal, {
+  const made = await createProfile(hub, principal, {
     name: name.slice(0, 80),
     harness,
     connectionId: row.id,
@@ -159,7 +159,18 @@ async function ensureAgent(hub: Hub, principal: Principal, row: Models): Promise
   }).catch((error: unknown) => {
     // Someone else made it just now, or may not make one, or a budget needs a price first.
     if (!(error instanceof ShiftError)) throw error;
+    return null;
   });
+  // Projects made before there was an agent wait for one.
+  if (made && !own)
+    await write(hub, row.organizationId, async (w) => {
+      const waiting = await w.tx
+        .update(project)
+        .set({ defaultProfileId: made })
+        .where(and(eq(project.organizationId, w.organizationId), isNull(project.defaultProfileId)))
+        .returning({ id: project.id });
+      for (const { id } of waiting) await w.notify("project", id, id);
+    });
 }
 
 /** What follows when a person saves a connection or asks about it. */

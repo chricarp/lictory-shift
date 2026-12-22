@@ -1,9 +1,8 @@
-# Lictory Shift on one server. `sh deploy/setup.sh https://shift.example.com` writes .env and starts it.
+# Lictory Shift on one server. `sh setup.sh https://shift.example.com` writes .env and starts it.
 name: lictory-shift
 services:
   hub:
-    image: ${SHIFT_IMAGE:-ghcr.io/chricarp/lictory-shift:latest}
-    build: { context: .., dockerfile: deploy/hub/Dockerfile }
+    image: ${SHIFT_IMAGE:?Run setup.sh first}
     restart: unless-stopped
     depends_on: { postgres: { condition: service_healthy } }
     environment:
@@ -11,11 +10,19 @@ services:
       SHIFT_DATABASE_URL: postgres://shift:${POSTGRES_PASSWORD}@postgres:5432/shift
       SHIFT_SECRET: ${SHIFT_SECRET:?Run setup.sh first}
       SHIFT_ENCRYPTION_KEY: ${SHIFT_ENCRYPTION_KEY:?Run setup.sh first}
+      # The key before this one, while `rotate-key` has not run yet.
+      SHIFT_ENCRYPTION_KEY_OLD: ${SHIFT_ENCRYPTION_KEY_OLD:-}
       SHIFT_WORKSPACE_DOMAIN: ${SHIFT_WORKSPACE_DOMAIN:-}
-      # Set 0 if you publish the hub's port without a proxy.
+      SHIFT_METRICS_TOKEN: ${SHIFT_METRICS_TOKEN:-}
       SHIFT_PROXY_HOPS: ${SHIFT_PROXY_HOPS:-1}
+      # Model servers on this machine: entered as localhost, asked under this name.
+      SHIFT_LOCALHOST: host.docker.internal
+      NODE_EXTRA_CA_CERTS: /etc/lictory-shift/ca.pem
+      SHIFT_CA: ${SHIFT_CA:-}
     # Behind your own proxy, which ends TLS. The proxy profile below brings one.
     ports: ["${SHIFT_BIND:-127.0.0.1:4800}:4800"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["./ca.pem:/etc/lictory-shift/ca.pem:ro"]
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -38,7 +45,7 @@ services:
     shm_size: 256m
     logging: *logging
 
-  # `--profile proxy`: HTTPS with certificates from Let's Encrypt.
+  # `setup.sh --proxy`: HTTPS with certificates from Let's Encrypt.
   proxy:
     profiles: [proxy]
     image: caddy:2-alpine
