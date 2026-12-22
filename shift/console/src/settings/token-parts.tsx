@@ -1,4 +1,4 @@
-import type { TokenScope } from "@lictory/shift-contracts";
+import { TOKEN_DAYS, type TokenScope } from "@lictory/shift-contracts";
 import { X } from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
@@ -15,18 +15,20 @@ import { CopyText, Row } from "../ui/rows.tsx";
 import { Select } from "../ui/select.tsx";
 import { clientConfig, mcpAddress } from "./mcp.ts";
 
-type Token = Awaited<ReturnType<NonNullable<ReturnType<typeof queries.tokens>["queryFn"]>>>[number];
-const lifetimes = [
-  { value: "30", label: "30 days" },
-  { value: "90", label: "90 days" },
-  { value: "365", label: "1 year" },
-  { value: "never", label: "Never" },
-] as const;
+type Token = Awaited<
+  ReturnType<NonNullable<ReturnType<typeof queries.tokens>["queryFn"]>>
+>["tokens"][number];
+const lifetimes = (max: number) => [
+  ...[7, 30, 90].filter((days) => days < max).map((days) => ({ days, label: `${days} days` })),
+  { days: max, label: max === 365 ? "1 year" : plural(max, "day") },
+];
 
 export function TokenRow({ token }: { token: Token }) {
   const projects = useProjects();
   const [revoking, setRevoking] = useState(false);
-  const expired = token.expiresAt !== null && Date.parse(token.expiresAt) <= Date.now();
+  const { me } = useMe();
+  const expired = Date.parse(token.expiresAt) <= Date.now();
+  const theirs = token.userId !== null && token.userId !== me?.person.id;
   const where = token.projectIds
     ? token.projectIds.map((id) => projects.byId(id)?.name ?? "a project you cannot see").join(", ")
     : "All projects";
@@ -36,12 +38,13 @@ export function TokenRow({ token }: { token: Token }) {
       faded={expired}
       meta={
         <>
+          {theirs && `${token.owner ?? "Former member"} · `}
           {token.scopes.map((s) => tokenScopeLabel[s]).join(", ")} · {where}
           <br />
           {token.lastUsedAt
             ? `Last used ${ago(token.lastUsedAt) === "now" ? "just now" : ago(token.lastUsedAt)}`
             : "Never used"}
-          {token.expiresAt && !expired && ` · expires ${fullTime(token.expiresAt)}`}
+          {!expired && ` · expires ${fullTime(token.expiresAt)}`}
         </>
       }
     >
@@ -66,14 +69,22 @@ export function TokenRow({ token }: { token: Token }) {
 }
 
 /** Makes a token and shows it the only time it can be shown. */
-export function NewToken({ service, onClose }: { service: boolean; onClose: () => void }) {
+export function NewToken({
+  service,
+  maxDays,
+  onClose,
+}: {
+  service: boolean;
+  maxDays: number;
+  onClose: () => void;
+}) {
   const { can } = useMe();
   const projects = useProjects();
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<readonly TokenScope[]>(["jobs:read", "jobs:write"]);
   // A service account always names its projects: nobody's rights stand behind it.
   const [projectIds, setProjectIds] = useState<readonly string[] | null>(service ? [] : null);
-  const [lifetime, setLifetime] = useState<(typeof lifetimes)[number]["value"]>("90");
+  const [lifetime, setLifetime] = useState(String(Math.min(TOKEN_DAYS, maxDays)));
   const [made, setMade] = useState<string | null>(null);
   const offered = (Object.keys(tokenScopeLabel) as TokenScope[]).filter(
     (s) => (s !== "audit:read" || can("readAudit")) && (s !== "fleet:read" || can("readFleet")),
@@ -123,10 +134,7 @@ export function NewToken({ service, onClose }: { service: boolean; onClose: () =
               service,
               scopes: [...scopes],
               projectIds: projectIds && [...projectIds],
-              expiresAt:
-                lifetime === "never"
-                  ? null
-                  : new Date(Date.now() + Number(lifetime) * 86_400_000).toISOString(),
+              expiresAt: new Date(Date.now() + Number(lifetime) * 86_400_000).toISOString(),
             },
           }),
         );
@@ -168,7 +176,14 @@ export function NewToken({ service, onClose }: { service: boolean; onClose: () =
         />
       )}
       <Field label="Expires">
-        {({ id }) => <Select id={id} value={lifetime} onChange={setLifetime} options={lifetimes} />}
+        {({ id }) => (
+          <Select
+            id={id}
+            value={lifetime}
+            onChange={setLifetime}
+            options={lifetimes(maxDays).map(({ days, label }) => ({ value: String(days), label }))}
+          />
+        )}
       </Field>
     </FormDialog>
   );

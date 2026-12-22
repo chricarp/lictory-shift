@@ -17,7 +17,7 @@ import {
 import dark from "../../../docs/brand/lictory-shift-dark.svg";
 import light from "../../../docs/brand/lictory-shift-light.svg";
 import { useProjects } from "../lib/queries.ts";
-import { signOut, switchOrganization, useMe } from "../lib/session.ts";
+import { signOut, useMe } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
 import { theme } from "../lib/theme.ts";
 import { Avatar, Kbd } from "../ui/bits.tsx";
@@ -161,7 +161,7 @@ function PersonMenu() {
   const { me } = useMe();
   const chosen = useStore(theme);
   if (!me) return null;
-  const { person, organization, memberships } = me;
+  const { person, organization } = me;
   return (
     <Menu
       align="start"
@@ -181,17 +181,6 @@ function PersonMenu() {
     >
       <p className="max-w-64 truncate px-2 py-1.5 text-xs text-muted-foreground">{person.email}</p>
       <MenuLine />
-      {memberships.length > 1 && (
-        <>
-          <MenuChoice
-            label="Organization"
-            value={organization.id}
-            onChange={(id) => act(() => switchOrganization(id))}
-            options={memberships.map((m) => ({ value: m.id, label: m.name }))}
-          />
-          <MenuLine />
-        </>
-      )}
       <MenuChoice label="Theme" value={chosen} onChange={theme.set} options={themes} />
       <MenuLine />
       <MenuItem icon={<LogOut aria-hidden />} onSelect={() => act(signOut)}>

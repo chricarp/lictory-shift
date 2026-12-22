@@ -60,19 +60,29 @@ export const auditWebhookInput = z.object({
 });
 
 export const TOKEN_DAYS = 90;
-export const organizationSettings = z.object({
+const settings = {
   /** Everybody signs in again after this. */
-  sessionHours: z.number().int().min(1).max(720).default(168),
+  sessionHours: z.number().int().min(1).max(720),
   /** The longest any API token lives. */
-  tokenMaxDays: z.number().int().min(1).max(366).default(365),
+  tokenMaxDays: z.number().int().min(1).max(366),
   /** With sign-on enforced: how long tokens and schedules go on without their owner signing in. */
-  signOnDays: z.number().int().min(1).max(90).default(14),
+  signOnDays: z.number().int().min(1).max(90),
   /** Owners and administrators who sign in with a password also need a second factor. */
-  requireSecondFactor: z.boolean().default(false),
+  requireSecondFactor: z.boolean(),
   /** How long transcripts, instructions, diffs and single model calls are kept after a job ended. */
-  retentionDays: z.number().int().min(1).max(3650).default(180),
-  floor: policyFloor.default(policyFloor.parse({})),
+  retentionDays: z.number().int().min(1).max(3650),
+  floor: policyFloor,
+};
+export const organizationSettings = z.object({
+  sessionHours: settings.sessionHours.default(168),
+  tokenMaxDays: settings.tokenMaxDays.default(365),
+  signOnDays: settings.signOnDays.default(14),
+  requireSecondFactor: settings.requireSecondFactor.default(false),
+  retentionDays: settings.retentionDays.default(180),
+  floor: settings.floor.default(policyFloor.parse({})),
 });
+/** What is left out stays as it is, so nothing here has a default. */
+export const organizationSettingsInput = z.object(settings).partial();
 export type OrganizationSettings = z.infer<typeof organizationSettings>;
 
 const assignedRole = organizationRole.exclude(["owner"]);

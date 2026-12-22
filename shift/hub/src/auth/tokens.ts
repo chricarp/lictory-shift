@@ -53,7 +53,10 @@ export async function listTokens(hub: Hub, p: Principal) {
     .leftJoin(user, eq(user.id, apiToken.userId))
     .where(visible(p))
     .orderBy(asc(apiToken.createdAt));
-  return rows.map((row) => ({ ...row, expiresAt: tokenEnd(row, tokenMaxDays) }));
+  return {
+    maxDays: tokenMaxDays,
+    tokens: rows.map((row) => ({ ...row, expiresAt: tokenEnd(row, tokenMaxDays) })),
+  };
 }
 
 export function createToken(hub: Hub, p: Principal, input: z.infer<typeof apiTokenInput>) {

@@ -1,4 +1,9 @@
-import type { ChangeState, JobState, ProjectCapability } from "@lictory/shift-contracts";
+import type {
+  ChangeState,
+  JobState,
+  OrganizationSettings,
+  ProjectCapability,
+} from "@lictory/shift-contracts";
 import type { UsageGroup } from "@lictory/shift-contracts/usage";
 import type { LiveEvent } from "@lictory/shift-contracts/api";
 import {
@@ -83,6 +88,12 @@ export const queries = {
       queryKey: ["job", id],
       queryFn: ({ signal }) => read(api.jobs[":id"].$get({ param: { id } }, { init: { signal } })),
     }),
+  diff: (id: string) =>
+    queryOptions({
+      queryKey: ["diff", id],
+      queryFn: ({ signal }) =>
+        read(api.jobs[":id"].diff.$get({ param: { id } }, { init: { signal } })),
+    }),
   requests: (jobId?: string) =>
     queryOptions({
       queryKey: ["requests", jobId ?? "all"],
@@ -94,12 +105,15 @@ export const queries = {
           ),
         ).then((r) => r.requests),
     }),
-  profiles: (archived = false) =>
+  profiles: (archived = false, projectId?: string, scheduled = false) =>
     queryOptions({
-      queryKey: ["settings", "profiles", { archived }],
+      queryKey: ["settings", "profiles", { archived, projectId, scheduled }],
       queryFn: ({ signal }) =>
         read(
-          api.profiles.$get({ query: archived ? { archived: "true" } : {} }, { init: { signal } }),
+          api.profiles.$get(
+            { query: { archived: String(archived), projectId, scheduled: String(scheduled) } },
+            { init: { signal } },
+          ),
         ).then((r) => r.profiles),
     }),
   models: () =>
@@ -171,8 +185,18 @@ export const queries = {
   tokens: () =>
     queryOptions({
       queryKey: ["settings", "tokens"],
+      queryFn: ({ signal }) => read(api.tokens.$get({}, { init: { signal } })),
+    }),
+  organizationSettings: () =>
+    queryOptions({
+      queryKey: ["settings", "organization"],
+      queryFn: ({ signal }) => read(api.organization.settings.$get({}, { init: { signal } })),
+    }),
+  formerMembers: () =>
+    queryOptions({
+      queryKey: ["settings", "former-members"],
       queryFn: ({ signal }) =>
-        read(api.tokens.$get({}, { init: { signal } })).then((r) => r.tokens),
+        read(api["former-members"].$get({}, { init: { signal } })).then((r) => r.members),
     }),
   sso: () =>
     queryOptions({
@@ -214,16 +238,54 @@ export function useProjects() {
 
 // ---------------------------------------------------------------- live updates
 
-const refetch = throttleByKey(
-  1500,
-  (key) => void client.invalidateQueries({ queryKey: JSON.parse(key) as QueryKey }),
-);
-/** Counted with every model call, and read over many days: a slower pace is enough. */
-const refetchUsage = throttleByKey(
-  15_000,
-  () => void client.invalidateQueries({ queryKey: ["usage"] }),
-);
+// An in-flight read may predate the notice. Let it finish and coalesce all
+// notices during that read into one follow-up, including on the first load.
+const pending = new WeakMap<Promise<unknown>, Promise<void>>();
+async function invalidate(queryKey?: QueryKey) {
+  const trailing: Promise<void>[] = [];
+  for (const query of client.getQueryCache().findAll({ queryKey })) {
+    const current = query.promise;
+    if (!current || query.state.fetchStatus !== "fetching" || !query.isActive()) continue;
+    if (!pending.has(current)) {
+      const follow = () =>
+        client.invalidateQueries(
+          { queryKey: query.queryKey, exact: true },
+          { cancelRefetch: false },
+        );
+      pending.set(current, current.then(follow, follow));
+    }
+    trailing.push(pending.get(current)!);
+  }
+  await Promise.all([
+    client.invalidateQueries({ queryKey }, { cancelRefetch: false }),
+    ...trailing,
+  ]);
+}
+const refetch = throttleByKey(1500, (key) => {
+  if (!document.hidden) void invalidate(JSON.parse(key) as QueryKey);
+});
+const refetchUsage = throttleByKey(15_000, () => {
+  if (!document.hidden) void invalidate(["usage"]);
+});
 const stale = (...key: QueryKey) => refetch(JSON.stringify(key));
+
+function changedLists(event: LiveEvent) {
+  for (const query of client.getQueryCache().findAll({ queryKey: ["jobs"] })) {
+    const filter = query.queryKey.at(-1) as JobFilter;
+    if (event.projectId && filter.projectId && filter.projectId !== event.projectId) continue;
+    if (event.states && filter.states && !event.states.some((s) => filter.states!.includes(s)))
+      continue;
+    if (event.topic === "node" || event.topic === "usage") {
+      type Page = { jobs: { id: string; state: string }[] };
+      const data = query.state.data as Page | { pages: Page[] } | undefined;
+      if (!data) continue;
+      const pages = "pages" in data ? data.pages : [data];
+      if (!pages.some((page) => page.jobs.some((j) => j.state === "queued" || j.id === event.id)))
+        continue;
+    }
+    stale(...query.queryKey);
+  }
+}
 
 const watchers = new Map<string, Set<() => void>>();
 /** Calls back whenever this job's log or state may have changed. */
@@ -237,23 +299,41 @@ export function watchJob(id: string, run: () => void): () => void {
 }
 
 /** A running job writes several times a second, so lists follow at a calmer pace than its own page. */
-export function applyLive({ topic, id }: LiveEvent): void {
+export function applyLive(event: LiveEvent): void {
+  if (document.hidden) return;
+  const { topic, id, states } = event;
   switch (topic) {
+    case "log":
+      watchers.get(id)?.forEach((run) => run());
+      return;
+    case "usage":
+      refetchUsage("usage");
+      stale("job", id);
+      stale("settings", "profiles");
+      changedLists(event);
+      return;
     case "job":
       watchers.get(id)?.forEach((run) => run());
       stale("job", id);
-      stale("jobs");
-      refetchUsage("usage");
+      stale("diff", id);
+      changedLists(event);
+      if (!states || states.some((s) => ["failed", "waiting", "completed", "canceled"].includes(s)))
+        stale("attention");
+      stale("settings", "profiles");
+      stale("fleet");
       return;
     case "request":
+      stale("attention");
       stale("requests");
       return;
     case "node":
       stale("fleet");
-      // Why a job waits depends on the nodes.
-      stale("jobs");
+      stale("settings", "profiles");
+      changedLists(event);
       return;
     case "project":
+      stale("attention");
+      stale("settings", "profiles");
       stale("projects");
       stale("project", id);
       stale("requests");
@@ -261,6 +341,7 @@ export function applyLive({ topic, id }: LiveEvent): void {
       stale("jobs");
       return;
     case "settings":
+      stale("attention");
       stale("me");
       stale("requests");
       stale("jobs");
@@ -274,15 +355,22 @@ export function applyLive({ topic, id }: LiveEvent): void {
 /** After the stream was down anything may have changed. */
 export function refetchAll(): void {
   watchers.forEach((set) => set.forEach((run) => run()));
-  void client.invalidateQueries();
+  void invalidate();
 }
-export const refreshSettings = () => client.invalidateQueries({ queryKey: ["settings"] });
+export const refreshSettings = () => invalidate(["settings"]);
+/** Changes what is named and leaves the rest as it is. */
+export async function saveOrganizationSettings(json: Partial<OrganizationSettings>): Promise<void> {
+  await read(api.organization.settings.$patch({ json }));
+  await Promise.all([refreshSettings(), invalidate(["project"])]);
+}
 /** After a person's own act: what they see next must already include it. */
 export const refreshJob = (id: string) => {
   watchers.get(id)?.forEach((run) => run());
   return Promise.all([
-    client.invalidateQueries({ queryKey: ["job", id] }),
-    client.invalidateQueries({ queryKey: ["requests"] }),
-    client.invalidateQueries({ queryKey: ["jobs"] }),
+    invalidate(["job", id]),
+    invalidate(["diff", id]),
+    invalidate(["requests"]),
+    invalidate(["attention"]),
+    invalidate(["jobs"]),
   ]);
 };

@@ -1,13 +1,24 @@
 import type { AutonomyLevel, ProjectPolicy as Policy } from "@lictory/shift-contracts";
-import { useId, useState } from "react";
+import { useId } from "react";
 import { Failure } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { autonomyLabel, autonomyMeaning } from "../lib/labels.ts";
 import { Column } from "../shell/page.tsx";
-import { Field, lines, Panel, SettingsForm, TextArea, TextInput, Toggle } from "../ui/form.tsx";
+import {
+  Checks,
+  Field,
+  flip,
+  lines,
+  Panel,
+  SettingsForm,
+  TextArea,
+  TextInput,
+  Toggle,
+} from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
 import { Problem } from "../ui/states.tsx";
 import { inputOf } from "./form.ts";
+import { Hosts } from "./hosts-field.tsx";
 import { hostProblem } from "./hosts.ts";
 import { useProject } from "./project.tsx";
 import { ProfileField } from "./repository-fields.tsx";
@@ -43,6 +54,15 @@ const policyOf = ({ checks, paths, labels, hosts, ...rest }: Draft): Policy => (
 export function ProjectPolicy() {
   const { project, managed, save } = useProject();
   const lictory = project.managedBy === "lictory";
+  /** What holds here although the project does not say so itself. */
+  const fixed = project.effectivePolicy;
+  const extra = (all: readonly string[], own: string) =>
+    all.filter((one) => !lines(own).includes(one));
+  const floor = {
+    requireHumanReview: fixed.requireHumanReview && !project.policy.requireHumanReview,
+    fourEyes: fixed.fourEyes === true && project.policy.fourEyes !== true,
+  };
+  const allowed = project.modelConnections.map(({ id, name }) => ({ id, label: name }));
   return (
     <Column>
       {lictory && (
@@ -90,7 +110,15 @@ export function ProjectPolicy() {
             </Panel>
             <Panel title="Before a merge">
               <div className="space-y-4 p-4">
-                <Field label="Required checks" hint="Exact names on the code host, one per line.">
+                <Field
+                  label="Required checks"
+                  hint={
+                    <>
+                      Exact names on the code host, one per line.
+                      <Also names={extra(fixed.requiredChecks, draft.checks)} />
+                    </>
+                  }
+                >
                   {(wiring) => (
                     <TextArea
                       wiring={wiring}
@@ -105,8 +133,9 @@ export function ProjectPolicy() {
                 </Field>
                 <Toggle
                   label="Require a person's approval"
-                  checked={draft.requireHumanReview}
-                  disabled={!managed}
+                  hint={floor.requireHumanReview ? byOrganization : null}
+                  checked={draft.requireHumanReview || floor.requireHumanReview}
+                  disabled={!managed || floor.requireHumanReview}
                   onChange={(requireHumanReview) => change({ requireHumanReview })}
                 />
                 <ProfileField
@@ -117,7 +146,12 @@ export function ProjectPolicy() {
                 />
                 <Field
                   label="Protected paths"
-                  hint="Changes here always need a person. One glob per line."
+                  hint={
+                    <>
+                      Changes here always need a person. One glob per line.
+                      <Also names={extra(fixed.protectedPaths, draft.paths)} />
+                    </>
+                  }
                 >
                   {(wiring) => (
                     <TextArea
@@ -147,11 +181,46 @@ export function ProjectPolicy() {
                 </Field>
               </div>
             </Panel>
-            <Panel title="Network">
+            <Panel title="Where code may go">
               <div className="space-y-4 p-4">
                 <Toggle
+                  label="Only chosen model connections"
+                  checked={draft.modelConnections !== null}
+                  disabled={!managed}
+                  onChange={(only) =>
+                    change({ modelConnections: only ? allowed.map((c) => c.id) : null })
+                  }
+                />
+                {draft.modelConnections && (
+                  <Checks
+                    legend="Model connections"
+                    options={allowed}
+                    chosen={draft.modelConnections}
+                    onChange={(id, on) =>
+                      change({ modelConnections: flip(draft.modelConnections!, id, on) })
+                    }
+                  />
+                )}
+                <Toggle
+                  label="People may use their own subscriptions and keys"
+                  hint={
+                    project.policy.personalConnections && !fixed.personalConnections
+                      ? "Turned off for the organization."
+                      : "Only for jobs they start themselves."
+                  }
+                  checked={draft.personalConnections}
+                  disabled={!managed}
+                  onChange={(personalConnections) => change({ personalConnections })}
+                />
+                <Toggle
                   label="Only chosen hosts"
-                  hint={draft.hosts === null ? "Jobs reach what their node allows." : null}
+                  hint={
+                    draft.hosts === null
+                      ? fixed.allowedHosts && !project.policy.allowedHosts
+                        ? `The organization allows ${fixed.allowedHosts.join(", ") || "none"}.`
+                        : "Jobs reach what their machine allows."
+                      : null
+                  }
                   checked={draft.hosts !== null}
                   disabled={!managed}
                   onChange={(only) => change({ hosts: only ? "registries" : null })}
@@ -197,39 +266,13 @@ export function ProjectPolicy() {
   );
 }
 
-function Hosts({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  // A host that is still being typed is not a mistake yet.
-  const [typing, setTyping] = useState(false);
-  return (
-    <Field
-      label="Hosts"
-      hint={
-        <>
-          One per line, such as <code className="font-mono">*.example.com</code>.{" "}
-          <code className="font-mono">registries</code> stands for the common package registries.
-          The hub is always reachable. Needs nodes that run jobs in containers.
-        </>
-      }
-      error={typing ? null : hostProblem(value)}
-    >
-      {(wiring) => (
-        <TextArea
-          wiring={wiring}
-          rows={3}
-          spellCheck={false}
-          autoCapitalize="none"
-          className="font-mono text-xs!"
-          value={value}
-          onChange={(e) => {
-            setTyping(true);
-            onChange(e.target.value);
-          }}
-          onBlur={() => setTyping(false)}
-        />
-      )}
-    </Field>
+const byOrganization = "Required by the organization.";
+const Also = ({ names }: { names: readonly string[] }) =>
+  names.length > 0 && (
+    <span className="block">
+      The organization adds <code className="font-mono">{names.join(", ")}</code>.
+    </span>
   );
-}
 function NumberInput({
   value,
   onChange,

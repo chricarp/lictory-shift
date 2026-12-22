@@ -1,7 +1,6 @@
 import type { ApiErrorKind } from "@lictory/shift-contracts";
 import type { Api } from "@lictory/shift-hub/app";
 import { hc } from "hono/client";
-import { createStore, storage } from "./store.ts";
 
 /** A refused or failed request, with a message a person can act on. */
 export class Failure extends Error {
@@ -13,10 +12,6 @@ export class Failure extends Error {
 }
 export const messageOf = (error: unknown) =>
   error instanceof Failure ? error.message : "Something went wrong in this page. Reload it.";
-
-/** Which organization requests are about. Null: the first one the person joined. */
-export const organization = createStore(storage.read<string | null>("organization", null));
-organization.subscribe(() => storage.write("organization", organization.get()));
 
 /** Set by the app: a session that ended anywhere brings back the sign-in page. */
 export const onSignedOut = { run: () => {} };
@@ -34,13 +29,9 @@ async function failureOf(response: Response): Promise<Failure> {
 }
 
 export async function send(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const headers = new Headers(init?.headers);
-  const organizationId = organization.get();
-  if (organizationId && !headers.has("x-shift-organization"))
-    headers.set("x-shift-organization", organizationId);
   let response: Response;
   try {
-    response = await fetch(input, { ...init, headers });
+    response = await fetch(input, init);
   } catch (error) {
     if (init?.signal?.aborted) throw error;
     throw new Failure("offline", "The hub cannot be reached. Check your connection and try again.");

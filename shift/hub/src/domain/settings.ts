@@ -6,7 +6,7 @@ import {
   type PolicyFloor,
   type ProjectPolicy,
 } from "@lictory/shift-contracts";
-import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { member, organization } from "../db/auth-schema.ts";
 import type { Executor } from "../db/client.ts";
 import { modelConnection, organizationSetting, signInProvider } from "../db/schema.ts";
@@ -35,6 +35,32 @@ export async function organizationRules(tx: Executor, organizationId: string): P
   const enforced = row?.enforced ?? false;
   const personalConnections = settings.floor.personalConnections ?? !enforced;
   return { ...settings, enforced, floor: { ...settings.floor, personalConnections } };
+}
+
+/** The model connections that belong to the organization and not to one person. */
+export const sharedConnections = (tx: Executor, organizationId: string) =>
+  tx
+    .select({ id: modelConnection.id, name: modelConnection.name })
+    .from(modelConnection)
+    .where(
+      and(
+        eq(modelConnection.organizationId, organizationId),
+        ne(modelConnection.credentialKind, "person"),
+        isNull(modelConnection.removedAt),
+      ),
+    )
+    .orderBy(modelConnection.name);
+/** Refuses a list that adds something else. One that was removed since may stay on it. */
+export async function requireShared(
+  tx: Executor,
+  organizationId: string,
+  ids: readonly string[] | null | undefined,
+  before: readonly string[] | null | undefined,
+) {
+  const added = ids?.filter((id) => !before?.includes(id)) ?? [];
+  if (!added.length) return;
+  const known = new Set((await sharedConnections(tx, organizationId)).map((c) => c.id));
+  if (added.some((id) => !known.has(id))) throw notFound("model connection");
 }
 
 /** The policy this project runs under, with the organization's floor. */
@@ -96,21 +122,12 @@ export function updateSettings(
       .where(eq(organizationSetting.organizationId, w.organizationId));
     const before = organizationSettings.parse(row?.settings ?? {});
     const settings = organizationSettings.parse({ ...before, ...change });
-    const ids = settings.floor.modelConnections;
-    if (ids?.length) {
-      const found = await w.tx
-        .select({ id: modelConnection.id })
-        .from(modelConnection)
-        .where(
-          and(
-            eq(modelConnection.organizationId, w.organizationId),
-            inArray(modelConnection.id, ids),
-            ne(modelConnection.credentialKind, "person"),
-            isNull(modelConnection.removedAt),
-          ),
-        );
-      if (found.length !== new Set(ids).size) throw notFound("model connection");
-    }
+    await requireShared(
+      w.tx,
+      w.organizationId,
+      settings.floor.modelConnections,
+      before.floor.modelConnections,
+    );
     const changed = (Object.keys(settings) as (keyof OrganizationSettings)[]).filter(
       (key) => !isDeepStrictEqual(before[key], settings[key]),
     );

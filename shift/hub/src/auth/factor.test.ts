@@ -103,6 +103,13 @@ test("required for administrators, it lets them only set it up; an administrator
   const me = await (await call("v1/me", cookie)).json();
   expect(me.person.secondFactor).toBe(true);
 
+  const change = await app.request("/api/v1/organization/settings", {
+    method: "PATCH",
+    headers: { origin, "content-type": "application/json", cookie },
+    body: JSON.stringify({ sessionHours: 24 }),
+  });
+  expect(change.status).toBe(200);
+  // What the request does not name stays: the requirement still holds.
   await clearSecondFactor(hub, owner, me.person.id);
   expect((await call("v1/me", cookie)).status).toBe(403);
   await updateSettings(hub, owner, { requireSecondFactor: false });

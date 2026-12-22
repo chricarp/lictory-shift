@@ -1,6 +1,15 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { getRouteApi, Link, Outlet } from "@tanstack/react-router";
-import { Archive, ArchiveRestore, Ellipsis, ListPlus, Pause, Play, Plus } from "lucide-react";
+import { getRouteApi, Link, Outlet, useNavigate } from "@tanstack/react-router";
+import {
+  Archive,
+  ArchiveRestore,
+  Ellipsis,
+  ListPlus,
+  Pause,
+  Play,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import { useState } from "react";
 import type { ProjectInput } from "@lictory/shift-contracts";
 import { api, read } from "../lib/api.ts";
@@ -56,6 +65,8 @@ export function ProjectPage() {
   const { projectId } = route.useParams();
   const { data: project, error, refetch } = useQuery(queries.project(projectId));
   const [archiving, setArchiving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const navigate = useNavigate();
   const back = <BackLink to="/projects" label="Back to projects" />;
   if (!project)
     return error ? (
@@ -112,12 +123,17 @@ export function ProjectPage() {
               }
             >
               {project.archived ? (
-                <MenuItem
-                  icon={<ArchiveRestore aria-hidden />}
-                  onSelect={() => take("restore", "Restored")}
-                >
-                  Restore
-                </MenuItem>
+                <>
+                  <MenuItem
+                    icon={<ArchiveRestore aria-hidden />}
+                    onSelect={() => take("restore", "Restored")}
+                  >
+                    Restore
+                  </MenuItem>
+                  <MenuItem danger icon={<Trash2 aria-hidden />} onSelect={() => setDeleting(true)}>
+                    Delete
+                  </MenuItem>
+                </>
               ) : (
                 <>
                   {!project.paused && (
@@ -169,6 +185,22 @@ export function ProjectPage() {
         run={() => take("archive", "Archived")}
       >
         No new jobs start here. Its history stays, and you can restore it.
+      </Confirm>
+      <Confirm
+        open={deleting}
+        onClose={() => setDeleting(false)}
+        title={`Delete ${project.name}?`}
+        action="Delete project"
+        typed={project.key}
+        run={async () => {
+          await read(api.projects[":id"].$delete({ param: { id: projectId } }));
+          await navigate({ to: "/projects" });
+          client.removeQueries({ queryKey: ["project", projectId] });
+          await client.invalidateQueries({ queryKey: ["projects"] });
+        }}
+      >
+        Its jobs, transcripts, diffs, evidence and schedules go with it. Branches and pull requests
+        on the code host stay. This cannot be undone.
       </Confirm>
     </Page>
   );

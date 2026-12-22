@@ -1,21 +1,27 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { ChevronRight, Download, X } from "lucide-react";
-import { useDeferredValue, useId, useState } from "react";
+import { useDeferredValue, useState } from "react";
 import { api, read, send } from "../lib/api.ts";
-import { fullTime } from "../lib/format.ts";
+import { ago, fullTime, plural } from "../lib/format.ts";
 import { client, queries } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
-import { Time } from "../ui/bits.tsx";
+import { Chip, Time } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm, Dialog } from "../ui/dialog.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
 import { Field, Panel, TextInput } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
-import { Failed, RowsLoading } from "../ui/states.tsx";
+import { Failed, Problem, RowsLoading } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
 import { More } from "../work/work.tsx";
 import { auditQuery, type AuditFilter } from "./audit-query.ts";
 import { SettingsActions } from "./settings.tsx";
+
+const outcomes = [
+  { value: "all", label: "Every outcome" },
+  { value: "refused", label: "Refused" },
+  { value: "failed", label: "Failed" },
+] as const;
 
 export default function Audit() {
   const { can } = useMe();
@@ -23,7 +29,11 @@ export default function Audit() {
   const [filter, setFilter] = useState<AuditFilter>({});
   const change = (patch: AuditFilter) => setFilter({ ...filter, ...patch });
   const wanted = useDeferredValue(filter);
-  const actions = useId();
+  const { data: actions = [] } = useQuery({
+    queryKey: ["audit", "actions"],
+    queryFn: ({ signal }) =>
+      read(api.audit.actions.$get({}, { init: { signal } })).then((r) => r.actions),
+  });
   const query = useInfiniteQuery({
     queryKey: ["audit", auditQuery(wanted)],
     queryFn: ({ pageParam, signal }) =>
@@ -43,7 +53,6 @@ export default function Audit() {
     getNextPageParam: (page) => page.cursor,
   });
   const entries = query.data?.pages.flatMap((p) => p.entries) ?? [];
-  const known = [...new Set(entries.map((e) => e.action))].toSorted();
   const filtered = Object.keys(auditQuery(filter)).length > 0;
   const actorName =
     filter.actor &&
@@ -51,7 +60,7 @@ export default function Audit() {
       entries.find((e) => e.actor.id === filter.actor)?.actor.name ??
       filter.actor);
   const save = async () => {
-    // Fetched, not linked: only a request of our own says which organization it is about.
+    // Fetched, not linked: a refusal is then told here and not on a page of its own.
     const response = await send(`/api/v1/audit/export?${new URLSearchParams(auditQuery(filter))}`);
     const url = URL.createObjectURL(await response.blob());
     const link = Object.assign(document.createElement("a"), {
@@ -90,20 +99,23 @@ export default function Audit() {
             ]}
           />
         )}
-        <input
-          aria-label="Action"
-          placeholder="Action"
-          list={actions}
-          spellCheck={false}
-          className="field h-7 w-40! font-mono text-xs touch:h-10"
-          value={filter.action ?? ""}
-          onChange={(e) => change({ action: e.target.value || undefined })}
+        <Select
+          look="pill"
+          label="Action"
+          value={filter.action ?? "all"}
+          onChange={(action) => change({ action: action === "all" ? undefined : action })}
+          options={[
+            { value: "all", label: "Every action" },
+            ...actions.map((a) => ({ value: a, label: a })),
+          ]}
         />
-        <datalist id={actions}>
-          {known.map((a) => (
-            <option key={a} value={a} />
-          ))}
-        </datalist>
+        <Select
+          look="pill"
+          label="Outcome"
+          value={filter.outcome ?? "all"}
+          onChange={(outcome) => change({ outcome: outcome === "all" ? undefined : outcome })}
+          options={outcomes}
+        />
         <input
           type="date"
           aria-label="From"
@@ -172,6 +184,11 @@ export default function Audit() {
                         · {e.target.name ?? e.target.kind}
                       </span>
                     </span>
+                    {e.outcome !== "done" && (
+                      <Chip tone={e.outcome === "failed" ? "danger" : "attention"}>
+                        {e.outcome === "failed" ? "Failed" : "Refused"}
+                      </Chip>
+                    )}
                     <Time at={e.at} className="text-xs" />
                   </summary>
                   <div className="space-y-2 bg-muted/50 px-4 pt-1 pb-3 pl-10">
@@ -222,7 +239,7 @@ function WebhookSettings({ close }: { close: () => void }) {
     staleTime: 0,
   });
   return hook.data ? (
-    <WebhookForm initial={hook.data.webhook?.url} close={close} />
+    <WebhookForm hook={hook.data.webhook} refetch={hook.refetch} close={close} />
   ) : (
     <Dialog open title="Audit webhook" onClose={close}>
       {hook.error ? <Failed error={hook.error} retry={hook.refetch} /> : <RowsLoading rows={2} />}
@@ -230,8 +247,21 @@ function WebhookSettings({ close }: { close: () => void }) {
   );
 }
 
-function WebhookForm({ initial, close }: { initial: string | undefined; close: () => void }) {
-  const [url, setUrl] = useState(initial ?? "");
+type Hook = Awaited<
+  ReturnType<Awaited<ReturnType<typeof api.audit.webhook.$get>>["json"]>
+>["webhook"];
+
+function WebhookForm({
+  hook,
+  refetch,
+  close,
+}: {
+  hook: Hook;
+  refetch: () => unknown;
+  close: () => void;
+}) {
+  const [url, setUrl] = useState(hook?.url ?? "");
+  const [header, setHeader] = useState({ name: "", value: "" });
   const [secret, setSecret] = useState("");
   const [removing, setRemoving] = useState(false);
   async function saved(message: string) {
@@ -248,11 +278,14 @@ function WebhookForm({ initial, close }: { initial: string | undefined; close: (
       action="Save"
       onClose={close}
       run={async () => {
-        await api.audit.webhook.$put({ json: { url, secret } });
+        await api.audit.webhook.$put({
+          json: { url, secret, header: header.name.trim() ? header : null },
+        });
         await saved("Audit webhook saved");
       }}
     >
-      <Field label="Delivery URL" hint="Shift sends each audit entry here.">
+      {hook && <DeliveryState hook={hook} refetch={refetch} />}
+      <Field label="Delivery URL" hint="Shift sends each audit entry here, in order.">
         {(wiring) => (
           <TextInput
             wiring={wiring}
@@ -267,7 +300,7 @@ function WebhookForm({ initial, close }: { initial: string | undefined; close: (
         )}
       </Field>
       <Field
-        label={initial ? "New signing secret" : "Signing secret"}
+        label={hook ? "New signing secret" : "Signing secret"}
         hint="At least 32 characters. Verify X-Shift-Signature with HMAC-SHA256."
       >
         {(wiring) => (
@@ -283,7 +316,35 @@ function WebhookForm({ initial, close }: { initial: string | undefined; close: (
           />
         )}
       </Field>
-      {initial && (
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field label="Header" hint="If the receiver asks for one.">
+          {(wiring) => (
+            <TextInput
+              wiring={wiring}
+              placeholder="Authorization"
+              pattern="[A-Za-z][A-Za-z0-9\-]*"
+              maxLength={100}
+              spellCheck={false}
+              value={header.name}
+              onChange={(e) => setHeader({ ...header, name: e.target.value })}
+            />
+          )}
+        </Field>
+        <Field label="Its value">
+          {(wiring) => (
+            <TextInput
+              wiring={wiring}
+              type="password"
+              autoComplete="off"
+              required={header.name.trim() !== ""}
+              maxLength={4096}
+              value={header.value}
+              onChange={(e) => setHeader({ ...header, value: e.target.value })}
+            />
+          )}
+        </Field>
+      </div>
+      {hook && (
         <Button variant="ghost" className="text-destructive!" onClick={() => setRemoving(true)}>
           Remove webhook
         </Button>
@@ -301,5 +362,34 @@ function WebhookForm({ initial, close }: { initial: string | undefined; close: (
         The audit log stays in Shift.
       </Confirm>
     </FormDialog>
+  );
+}
+
+function DeliveryState({ hook, refetch }: { hook: NonNullable<Hook>; refetch: () => unknown }) {
+  if (!hook.problem)
+    return (
+      <p className="text-muted-foreground">
+        {hook.waiting ? `${plural(hook.waiting, "entry", "entries")} on the way.` : "Up to date."}
+        {hook.deliveredAt && ` Last delivery ${ago(hook.deliveredAt)}.`}
+      </p>
+    );
+  return (
+    <div className="space-y-2">
+      <Problem>
+        {hook.problem} {plural(hook.waiting, "entry", "entries")} waiting
+        {hook.failingSince && `, since ${fullTime(hook.failingSince)}`}.
+      </Problem>
+      <Button
+        size="sm"
+        onClick={() =>
+          act(async () => {
+            await read(api.audit.webhook.retry.$post());
+            await refetch();
+          }, "Trying again")
+        }
+      >
+        Try now
+      </Button>
+    </div>
   );
 }

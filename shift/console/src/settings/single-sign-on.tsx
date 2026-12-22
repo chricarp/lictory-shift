@@ -1,10 +1,11 @@
 import type { OidcSettings, OrganizationRole } from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
-import { CircleCheck, Plus, X } from "lucide-react";
+import { CircleCheck, CircleX, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { api, Failure, read } from "../lib/api.ts";
 import { organizationRoleLabel } from "../lib/labels.ts";
 import { queries, refreshSettings } from "../lib/queries.ts";
+import { Time } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
 import { Field, lines, Panel, SettingsForm, TextArea, TextInput, Toggle } from "../ui/form.tsx";
@@ -37,20 +38,21 @@ const inputOf = ({ clientSecret, domains, ...rest }: Draft) => ({
   domains: lines(domains),
   ...(clientSecret && { clientSecret }),
 });
-type Tested = { verified: boolean; missing: { name: string; value: string }[] };
+type Checked = { verified: boolean; missing: { name: string; value: string }[] };
+type Sso = Awaited<ReturnType<NonNullable<ReturnType<typeof queries.sso>["queryFn"]>>>;
 
 export default function SingleSignOn() {
   const { data, error, refetch } = useQuery(queries.sso());
-  const [tested, setTested] = useState<Tested | null>(null);
+  const [checked, setChecked] = useState<Checked | null>(null);
   const [removing, setRemoving] = useState(false);
   if (!data) return error ? <Failed error={error} retry={refetch} /> : <RowsLoading rows={4} />;
   const { settings } = data;
   const value: Draft = settings
     ? { ...settings, domains: settings.domains.join("\n"), clientSecret: "" }
     : blank;
-  const test = async (draft: Draft) => {
-    const result = await read(api.sso.test.$post({ json: inputOf(draft) }));
-    setTested(result);
+  const check = async (draft: Draft) => {
+    const result = await read(api.sso.check.$post({ json: inputOf(draft) }));
+    setChecked(result);
     return result;
   };
   return (
@@ -58,16 +60,16 @@ export default function SingleSignOn() {
       <SettingsForm
         value={value}
         save={async (draft) => {
-          if (!(await test(draft)).verified)
+          if (!(await check(draft)).verified)
             throw new Failure("invalid", "Publish the DNS records above, then save again.");
           await read(api.sso.$put({ json: inputOf(draft) }));
-          setTested(null);
+          setChecked(null);
           await refreshSettings();
         }}
       >
         {(draft, change) => {
           const edit = (patch: Partial<Draft>) => {
-            setTested(null);
+            setChecked(null);
             change(patch);
           };
           const mapping = (i: number, patch: Partial<Draft["mappings"][number]>) =>
@@ -139,21 +141,21 @@ export default function SingleSignOn() {
                   </Field>
                   <Button
                     disabled={!draft.issuer || !draft.clientId || !lines(draft.domains).length}
-                    onClick={() => act(() => test(draft))}
+                    onClick={() => act(() => check(draft))}
                   >
-                    Test
+                    Check
                   </Button>
                   <div aria-live="polite">
-                    {tested?.verified && (
+                    {checked?.verified && (
                       <p className="flex items-center gap-2">
                         <CircleCheck className="size-4 text-success" aria-hidden />
                         The provider answers and every domain is yours.
                       </p>
                     )}
-                    {tested && !tested.verified && (
+                    {checked && !checked.verified && (
                       <div className="space-y-3">
                         <p>Publish these TXT records to prove the domains are yours.</p>
-                        {tested.missing.map((record) => (
+                        {checked.missing.map((record) => (
                           <div key={record.name} className="space-y-1.5">
                             <CopyText text={record.name} label="Copy record name" />
                             <CopyText text={record.value} label="Copy record value" />
@@ -228,8 +230,13 @@ export default function SingleSignOn() {
                   </fieldset>
                   <Toggle
                     label="Require single sign-on"
-                    hint="Owners can still sign in with a password."
+                    hint={
+                      data.test?.ok
+                        ? "Owners can still sign in with a password."
+                        : "Test the sign-in first."
+                    }
                     checked={draft.enforce}
+                    disabled={!draft.enforce && !data.test?.ok}
                     onChange={(enforce) => change({ enforce })}
                   />
                 </div>
@@ -249,6 +256,8 @@ export default function SingleSignOn() {
           );
         }}
       </SettingsForm>
+      {settings && <SignInTest sso={data} />}
+      {settings && <Directory scim={data.scim} />}
       <Confirm
         open={removing}
         onClose={() => setRemoving(false)}
@@ -262,5 +271,117 @@ export default function SingleSignOn() {
         Everyone who signed in through it is signed out, and needs a password to come back.
       </Confirm>
     </>
+  );
+}
+
+/** Signs in for real, in this window, and comes back here with what happened. */
+function SignInTest({ sso: { test, problems } }: { sso: Sso }) {
+  return (
+    <Panel
+      title="Test"
+      action={
+        <Button
+          size="sm"
+          onClick={() => act(async () => location.assign((await read(api.sso.test.$post())).url))}
+        >
+          Test sign-in
+        </Button>
+      }
+    >
+      <p className="flex items-start gap-2 p-4">
+        {test ? (
+          <>
+            {test.ok ? (
+              <CircleCheck className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />
+            ) : (
+              <CircleX className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />
+            )}
+            <span className="min-w-0 wrap-anywhere">
+              {test.ok
+                ? `${test.email} signs in as ${organizationRoleLabel[test.role!].toLowerCase()}.`
+                : test.reason}{" "}
+              {test.ok && test.reason} <Time at={test.at} className="text-muted-foreground" />
+            </span>
+          </>
+        ) : (
+          <span className="text-muted-foreground">Not tested since the last change.</span>
+        )}
+      </p>
+      {problems.length > 0 && (
+        <div className="border-t">
+          <p className="px-4 pt-3 text-xs font-medium">Problems of the last 30 days</p>
+          <ul className="px-4 py-2">
+            {problems.map((p) => (
+              <li key={p.at} className="flex gap-3 py-1">
+                <span className="min-w-0 flex-1 wrap-anywhere">
+                  {p.who && <span className="font-medium">{p.who}: </span>}
+                  {p.reason}
+                </span>
+                <Time at={p.at} className="text-xs text-muted-foreground" />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+/** Accounts end in Shift when they end in the directory, not with the next sign-in. */
+function Directory({ scim }: { scim: Sso["scim"] }) {
+  const [token, setToken] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const turnOn = () =>
+    act(async () => {
+      setToken((await read(api.sso.scim.$post())).token);
+      await refreshSettings();
+    });
+  return (
+    <Panel
+      title="Accounts from the directory"
+      action={
+        <>
+          <Button size="sm" onClick={turnOn}>
+            {scim.enabled ? "New token" : "Turn on"}
+          </Button>
+          {scim.enabled && (
+            <Button size="sm" variant="ghost" onClick={() => setStopping(true)}>
+              Turn off
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="space-y-4 p-4">
+        <p className="text-muted-foreground">
+          SCIM. Who is disabled in the directory loses access within its next sync.
+        </p>
+        {scim.enabled && (
+          <div>
+            <p className="mb-1.5 text-xs font-medium">Address</p>
+            <CopyText text={scim.address} label="Copy address" />
+          </div>
+        )}
+        {token && (
+          <div>
+            <p className="mb-1.5 text-xs font-medium">Token, shown once</p>
+            <CopyText text={token} label="Copy token" />
+          </div>
+        )}
+      </div>
+      <Confirm
+        open={stopping}
+        onClose={() => setStopping(false)}
+        title="Stop taking accounts from the directory?"
+        action="Turn off"
+        run={async () => {
+          await read(api.sso.scim.$delete());
+          setToken(null);
+          await refreshSettings();
+        }}
+      >
+        Everyone keeps their access. Single sign-on stays.
+      </Confirm>
+    </Panel>
   );
 }

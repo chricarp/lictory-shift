@@ -14,6 +14,7 @@ import { BottomBar, Sidebar } from "./sidebar.tsx";
 import { useGlobalShortcuts } from "./shortcuts.ts";
 
 const SignIn = lazy(() => import("../auth/sign-in.tsx"));
+const SecondFactorGate = lazy(() => import("../auth/second-factor.tsx"));
 const LinkPage = lazy(() => import("../auth/links.tsx"));
 const NewJob = lazy(() => import("../work/new-job.tsx"));
 const Palette = lazy(() => import("./palette.tsx"));
@@ -33,10 +34,14 @@ export function Root() {
       ) : isPending ? (
         <Splash />
       ) : me ? (
-        <Shell key={`${me.person.id} ${me.organization.id}`} />
+        <Shell key={me.person.id} />
       ) : me === null ? (
         <Suspense fallback={<Splash />}>
           <SignIn />
+        </Suspense>
+      ) : error instanceof Failure && error.kind === "second_factor" ? (
+        <Suspense fallback={<Splash />}>
+          <SecondFactorGate />
         </Suspense>
       ) : (
         <div className="grid h-full place-items-center">

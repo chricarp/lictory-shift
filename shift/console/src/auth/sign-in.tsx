@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { messageOf } from "../lib/api.ts";
-import { instanceQuery, signIn } from "../lib/session.ts";
+import { instanceQuery, sendCode, signIn } from "../lib/session.ts";
 import { Logo } from "../shell/sidebar.tsx";
 import { useTitle } from "../shell/page.tsx";
 import { Button, buttonClass } from "../ui/button.tsx";
@@ -21,11 +21,39 @@ export const AuthFrame = ({ title, children }: { title: string; children: ReactN
   </main>
 );
 
+export const CodeInput = ({
+  value,
+  onChange,
+  hint,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  hint?: string;
+}) => (
+  <Field label="Code" hint={hint}>
+    {(wiring) => (
+      <TextInput
+        wiring={wiring}
+        required
+        autoFocus
+        autoComplete="one-time-code"
+        autoCapitalize="none"
+        spellCheck={false}
+        className="font-mono"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    )}
+  </Field>
+);
+
 export default function SignIn() {
   useTitle("Sign in");
   const { data: instance } = useQuery(instanceQuery);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  /** Null until the password was right and a second factor is asked for. */
+  const [code, setCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const submit = async (event: FormEvent) => {
@@ -34,7 +62,11 @@ export default function SignIn() {
     setBusy(true);
     setProblem(null);
     try {
-      await signIn(email.trim(), password);
+      if (code !== null) await sendCode(code.trim());
+      else if ((await signIn(email.trim(), password)) === "code") {
+        setCode("");
+        setBusy(false);
+      }
     } catch (error) {
       setProblem(messageOf(error));
       setBusy(false);
@@ -46,6 +78,32 @@ export default function SignIn() {
         <p className="leading-5 text-muted-foreground">
           Open the setup link the hub printed in its log. It creates the first owner.
         </p>
+      </AuthFrame>
+    );
+  if (code !== null)
+    return (
+      <AuthFrame title="Second factor">
+        <form onSubmit={submit} className="space-y-4">
+          <CodeInput
+            value={code}
+            onChange={setCode}
+            hint="From your authenticator app, or one of your backup codes."
+          />
+          {problem && <Problem>{problem}</Problem>}
+          <Button type="submit" variant="primary" size="lg" busy={busy} className="w-full">
+            Sign in
+          </Button>
+        </form>
+        <Button
+          variant="ghost"
+          className="mt-3 w-full"
+          onClick={() => {
+            setCode(null);
+            setProblem(null);
+          }}
+        >
+          Back
+        </Button>
       </AuthFrame>
     );
   const providers = instance?.signIn.oidc ?? [];

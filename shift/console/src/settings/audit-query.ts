@@ -2,6 +2,7 @@ export type AuditFilter = {
   actor?: string | undefined;
   action?: string | undefined;
   target?: string | undefined;
+  outcome?: "refused" | "failed" | undefined;
   /** Days as the person means them, `2026-12-22` in their own time zone, both included. */
   from?: string | undefined;
   to?: string | undefined;
@@ -22,6 +23,7 @@ export function auditQuery(filter: AuditFilter): Record<string, string> {
     actor: filter.actor,
     action: filter.action?.trim(),
     target: filter.target,
+    outcome: filter.outcome,
     from: day(filter.from, false),
     to: day(filter.to, true),
   };

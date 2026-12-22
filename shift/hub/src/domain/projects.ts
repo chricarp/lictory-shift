@@ -21,7 +21,7 @@ import {
   type ProjectRow,
 } from "./access.ts";
 import { newId, notFound, ShiftError, write, type Hub, type Write, own } from "./core.ts";
-import { policyOf } from "./settings.ts";
+import { policyOf, requireShared, sharedConnections } from "./settings.ts";
 
 function checkRepository(hub: Hub, url: string): void {
   // Git runs other transports as commands, so only these ever reach a node.
@@ -40,7 +40,13 @@ function checkRepository(hub: Hub, url: string): void {
   if (!["https:", "http:"].includes(parsed.protocol) && !local)
     throw new ShiftError("invalid", "Use the repository's https address.");
 }
-async function checkReferences(w: Write, input: z.output<typeof projectInput>): Promise<void> {
+async function checkReferences(
+  w: Write,
+  input: z.output<typeof projectInput>,
+  before?: ProjectRow,
+): Promise<void> {
+  const { modelConnections } = input.policy;
+  await requireShared(w.tx, w.organizationId, modelConnections, before?.policy.modelConnections);
   const profiles = [input.defaultProfileId, input.policy.reviewProfileId].filter(
     (id) => id !== null,
   );
@@ -173,7 +179,7 @@ export function updateProject(
           );
       }
     }
-    await checkReferences(w, input);
+    await checkReferences(w, input, row);
     if (row.lictoryConnectionId && row.cloneUrl !== input.repository.cloneUrl)
       throw new ShiftError(
         "conflict",
@@ -336,6 +342,10 @@ export async function readProject(hub: Hub, principal: Principal, id: string) {
     ...projectView(row, capabilities),
     /** The policy with what the organization requires of every project. */
     effectivePolicy: await policyOf(hub.db, row),
+    /** What a maintainer can choose from. */
+    modelConnections: capabilities.includes("manageProject")
+      ? await sharedConnections(hub.db, principal.organizationId)
+      : [],
     members,
   };
 }

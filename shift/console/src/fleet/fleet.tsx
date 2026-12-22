@@ -1,4 +1,9 @@
-import { nodeReaches, nodeReachOf, type NodeState } from "@lictory/shift-contracts";
+import {
+  nodeReaches,
+  nodeReachOf,
+  type NodeState,
+  type OrganizationRole,
+} from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
 import {
   Ban,
@@ -287,7 +292,7 @@ function NodeRow({
   const [asking, setAsking] = useState<"quarantine" | "remove" | null>(null);
   const [editing, setEditing] = useState(false);
   const { me } = useMe();
-  const mine = me ? nodeReachOf(me.organization.role) : "none";
+  const mine = me ? nodeReachOf(me.organization.role as OrganizationRole) : "none";
   const { machine } = node;
   const state: NodeState = node.state;
   const take = (step: "drain" | "resume" | "quarantine" | "remove", done?: string) =>

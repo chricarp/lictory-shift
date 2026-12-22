@@ -1,41 +1,27 @@
 import type { OrganizationCapability } from "@lictory/shift-contracts";
 import { queryOptions, useQuery } from "@tanstack/react-query";
-import { api, Failure, onSignedOut, organization, read, send } from "./api.ts";
+import { api, Failure, onSignedOut, read, send } from "./api.ts";
 import { client } from "./queries.ts";
 
 const current = (signal: AbortSignal) => read(api.me.$get({}, { init: { signal } }));
 export type Me = Awaited<ReturnType<typeof current>>;
-const fetchMe = async (signal: AbortSignal) => {
-  const me = await current(signal);
-  signal.throwIfAborted();
-  const previous = client.getQueryData<Me>(["me"]);
-  if (
-    previous &&
-    (previous.person.id !== me.person.id || previous.organization.id !== me.organization.id)
-  )
-    forget();
-  // Pin even the default membership. Its removal must never redirect writes to a different tenant.
-  organization.set(me.organization.id);
-  return me;
-};
-
-/** Who is signed in, in which organization, with which rights. Null: nobody. */
+/** Who is signed in, with which rights. Null: nobody. */
 export const meQuery = queryOptions({
   queryKey: ["me"],
   queryFn: async ({ signal }): Promise<Me | null> => {
+    const previous = client.getQueryData<Me>(["me"]);
     try {
-      return await fetchMe(signal);
+      const me = await current(signal);
+      signal.throwIfAborted();
+      if (previous && previous.person.id !== me.person.id) forget();
+      return me;
     } catch (error) {
       if (!(error instanceof Failure)) throw error;
       if (error.kind === "unauthenticated") return null;
-      // The organization this browser remembers may be one the person has left.
-      if (error.kind !== "forbidden" || !organization.get()) throw error;
-      if (client.getQueryData(["me"])) {
+      // Their membership ended, or their way in is no longer enough: start over from what is true now.
+      if (previous && (error.kind === "forbidden" || error.kind === "second_factor"))
         location.reload();
-        throw error;
-      }
-      organization.set(null);
-      return fetchMe(signal);
+      throw error;
     }
   },
 });
@@ -60,41 +46,62 @@ onSignedOut.run = () => {
   if (client.getQueryData(meQuery.queryKey)) client.setQueryData(meQuery.queryKey, null);
 };
 
-export async function signIn(email: string, password: string): Promise<void> {
+async function authenticate(path: string, body: object): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch("/api/auth/sign-in/email", {
+    response = await fetch(`/api/auth/${path}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify(body),
     });
   } catch {
     throw new Failure("offline", "The hub cannot be reached. Check your connection and try again.");
   }
-  if (response.status === 401) throw new Failure("unauthenticated", "Email or password is wrong.");
-  if (!response.ok) {
-    const body = (await response.json().catch(() => null)) as {
-      error?: { message?: string };
-    } | null;
-    throw new Failure(
-      "unavailable",
-      body?.error?.message ?? `Signing in failed (${response.status}). Try again.`,
-    );
-  }
+  const answer = (await response.json().catch(() => null)) as {
+    error?: { message?: string };
+  } | null;
+  if (response.ok) return answer;
+  throw new Failure(
+    response.status === 401 ? "unauthenticated" : "unavailable",
+    answer?.error?.message ??
+      (response.status === 401
+        ? "Email or password is wrong."
+        : `Signing in failed (${response.status}). Try again.`),
+  );
+}
+async function enter() {
   // Nothing an earlier person loaded may show up in this session.
   forget();
-  await client.fetchQuery({ ...meQuery, staleTime: 0 });
+  // Whoever still has to set up their second factor is asked to by the root.
+  await client.fetchQuery({ ...meQuery, staleTime: 0 }).catch((error: unknown) => {
+    if (!(error instanceof Failure && error.kind === "second_factor")) throw error;
+  });
 }
+/** Signs in, or answers `code` when the second factor is still to come. */
+export async function signIn(email: string, password: string): Promise<"code" | "done"> {
+  const answer = await authenticate("sign-in/email", { email, password });
+  if ((answer as { secondFactor?: boolean }).secondFactor) return "code";
+  await enter();
+  return "done";
+}
+export async function sendCode(code: string): Promise<void> {
+  await authenticate("second-factor", { code });
+  await enter();
+}
+/** Changes one's own second factor. */
+export const secondFactor = async <T>(
+  step: "set-up" | "confirm" | "remove",
+  body: { password: string } | { code: string },
+): Promise<T> =>
+  (
+    await send(`/api/auth/second-factor/${step}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    })
+  ).json() as Promise<T>;
 export async function signOut(): Promise<void> {
   await send("/api/auth/sign-out", { method: "POST" });
   client.setQueryData(meQuery.queryKey, null);
   forget();
-}
-export async function switchOrganization(id: string): Promise<void> {
-  // Until the switch succeeds, every control still belongs to the organization on screen.
-  const next = await read(api.me.$get({}, { headers: { "x-shift-organization": id } }));
-  await client.cancelQueries({ queryKey: ["me"] });
-  forget();
-  organization.set(next.organization.id);
-  client.setQueryData(meQuery.queryKey, next);
 }

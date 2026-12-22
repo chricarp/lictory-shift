@@ -5,7 +5,7 @@ import {
   inviteInput,
   oidcInput,
   organizationRole,
-  organizationSettings,
+  organizationSettingsInput,
 } from "@lictory/shift-contracts";
 import { z } from "zod";
 import {
@@ -61,7 +61,7 @@ export const organization = router()
   .get("/organization/settings", async (c) =>
     c.json(await readSettings(c.var.hub, c.var.principal)),
   )
-  .patch("/organization/settings", body(organizationSettings.partial()), async (c) => {
+  .patch("/organization/settings", body(organizationSettingsInput), async (c) => {
     await updateSettings(c.var.hub, c.var.principal, c.req.valid("json"));
     return c.json(done);
   })
@@ -75,7 +75,7 @@ export const organization = router()
     await cancelInvitation(c.var.hub, c.var.principal, c.req.param("id"));
     return c.json(done);
   })
-  .get("/tokens", async (c) => c.json({ tokens: await listTokens(c.var.hub, c.var.principal) }))
+  .get("/tokens", async (c) => c.json(await listTokens(c.var.hub, c.var.principal)))
   .post("/tokens", body(apiTokenInput), async (c) =>
     c.json(await createToken(c.var.hub, c.var.principal, c.req.valid("json")), 201),
   )

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { api, read } from "../lib/api.ts";
-import { instanceQuery, meQuery, signIn, signOut, switchOrganization } from "../lib/session.ts";
+import { instanceQuery, meQuery, signIn, signOut } from "../lib/session.ts";
 import { client } from "../lib/queries.ts";
 import { useTitle } from "../shell/page.tsx";
 import { Button } from "../ui/button.tsx";
@@ -177,13 +177,13 @@ export function Invitation() {
   });
   const { submit, busy, problem } = useSubmit(async () => {
     const address = me ? me.person.email : email.trim();
-    const { organizationId } = await read(
+    await read(
       api.invitations.accept.$post({
         json: { token: token!, email: address, ...(!me && { password, ...(!known && { name }) }) },
       }),
     );
     if (!me) await signIn(address, password);
-    await switchOrganization(organizationId);
+    else await client.invalidateQueries({ queryKey: meQuery.queryKey });
     await navigate({ to: "/", replace: true });
   });
   if (!token)

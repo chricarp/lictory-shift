@@ -1,9 +1,9 @@
 import type { OrganizationRole } from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
-import { Ellipsis, KeyRound, UserMinus, UserPlus, X } from "lucide-react";
+import { Ellipsis, KeyRound, ShieldOff, UserMinus, UserPlus, X } from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
-import { fullTime } from "../lib/format.ts";
+import { ago, fullTime } from "../lib/format.ts";
 import { organizationRoleLabel } from "../lib/labels.ts";
 import { client, queries, refreshSettings } from "../lib/queries.ts";
 import { meQuery, useMe } from "../lib/session.ts";
@@ -31,6 +31,8 @@ export default function Members() {
   const { me, can } = useMe();
   const members = useQuery(queries.members());
   const invitations = useQuery(queries.invitations());
+  const former = useQuery(queries.formerMembers());
+  const [erasing, setErasing] = useState<{ id: string; name: string } | null>(null);
   const [inviting, setInviting] = useState(false);
   const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const [link, setLink] = useState<Link | null>(null);
@@ -59,7 +61,13 @@ export default function Members() {
                 key={m.id}
                 icon={<Avatar name={m.name} size="md" />}
                 title={m.id === me?.person.id ? `${m.name} (you)` : m.name}
-                meta={m.email}
+                meta={
+                  <>
+                    {m.email}
+                    {m.signedInAt && ` · signed in ${ago(m.signedInAt)}`}
+                    {m.secondFactor && " · second factor"}
+                  </>
+                }
               >
                 {mayEdit ? (
                   <Select
@@ -105,6 +113,23 @@ export default function Members() {
                     >
                       Reset password
                     </MenuItem>
+                    {m.secondFactor && (
+                      <MenuItem
+                        icon={<ShieldOff aria-hidden />}
+                        onSelect={() =>
+                          act(async () => {
+                            await read(
+                              api.members[":userId"]["second-factor"].$delete({
+                                param: { userId: m.id },
+                              }),
+                            );
+                            await refresh();
+                          }, `${m.name} signs in with a password alone until they set up a new one`)
+                        }
+                      >
+                        Remove second factor
+                      </MenuItem>
+                    )}
                     <MenuLine />
                     <MenuItem
                       danger
@@ -145,6 +170,19 @@ export default function Members() {
           )}
         </Rows>
       </Panel>
+      {(former.data?.length ?? 0) > 0 && (
+        <Panel title="Former members">
+          <Rows query={former} empty="">
+            {(m) => (
+              <Row key={m.id} title={m.name} meta={m.email}>
+                <Button size="sm" onClick={() => setErasing(m)}>
+                  Erase
+                </Button>
+              </Row>
+            )}
+          </Rows>
+        </Panel>
+      )}
       {inviting && (
         <Invite
           roles={roles}
@@ -185,6 +223,18 @@ export default function Members() {
         }}
       >
         Their access, API tokens and schedules stop now. Their jobs stay.
+      </Confirm>
+      <Confirm
+        open={erasing !== null}
+        onClose={() => setErasing(null)}
+        title={`Erase ${erasing?.name}?`}
+        action="Erase"
+        run={async () => {
+          await read(api["former-members"][":userId"].$delete({ param: { userId: erasing!.id } }));
+          await client.invalidateQueries();
+        }}
+      >
+        Jobs, decisions and the audit log stay and say “Former member”. This cannot be undone.
       </Confirm>
     </>
   );
