@@ -32,6 +32,7 @@ import {
   type Principal,
 } from "./access.ts";
 import { availability } from "./eligibility.ts";
+import { closeBreaker } from "./breaker.ts";
 import { lockModelSettings, requirePrices } from "./budgets.ts";
 import { newId, notFound, ShiftError, write, type Hub, type Write } from "./core.ts";
 import { checkHelpers } from "./helpers.ts";
@@ -257,6 +258,8 @@ export function updateConnection(
       ...audited(input),
       credentialChanged: secret !== undefined,
     });
+    // Whatever failed before was said about the old settings.
+    await closeBreaker(w, "model", id);
     await changed(w, id);
   }).catch(unique("model connection"));
 }

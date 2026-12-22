@@ -8,6 +8,7 @@ import { appClient, exchangeManifest, manifestForm, verifyInstallation } from ".
 import { webBase } from "../hosts/http.ts";
 import { actor, refresh, requireCan, type Principal } from "./access.ts";
 import { askHost } from "./checks.ts";
+import { closeBreaker } from "./breaker.ts";
 import {
   hash,
   newId,
@@ -137,6 +138,7 @@ export function saveConnection(hub: Hub, p: Principal, input: Input, id?: string
       id: key,
       name: input.name,
     });
+    await closeBreaker(w, "host", key);
     await w.notify("settings", key);
     return view(hub, row!);
   }).catch(unique);

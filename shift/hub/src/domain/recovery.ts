@@ -8,7 +8,7 @@ import {
 import type { heartbeatRequest } from "@lictory/shift-contracts/node-protocol";
 import { and, asc, eq, gt, inArray, lt, notInArray, or, sql } from "drizzle-orm";
 import type { z } from "zod";
-import { attempt, job, jobInput, node, project, workerPass } from "../db/schema.ts";
+import { attempt, jobInput, node, project, workerPass } from "../db/schema.ts";
 import { backoffMs, hostKey, reportFailure } from "./breaker.ts";
 import { hash, sameHash, write, type Hub, type Write } from "./core.ts";
 import { endAttempt, lockJob, log, moveJob, saveJob, wakeParked, type JobRow } from "./jobs.ts";

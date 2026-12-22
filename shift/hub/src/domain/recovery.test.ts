@@ -6,7 +6,6 @@ import {
   attempt,
   breaker,
   job,
-  jobRequest,
   modelConnection,
   profile,
   project,
