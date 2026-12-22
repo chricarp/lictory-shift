@@ -1,3 +1,5 @@
+import type { Cause } from "./causes.ts";
+
 // What the machines did lately, as a picture: one bar for each attempt, with the waits in it.
 
 export const barOutcomes = ["running", "merged", "done", "failed", "stopped"] as const;
@@ -13,6 +15,8 @@ export type Bar = {
   /** Null: it still runs. */
   to: string | null;
   outcome: BarOutcome;
+  /** Why it did not end with a result. */
+  cause: Cause | null;
   /** While it waited for a person, also after it gave its place back. Null: it waits now. */
   waits: { from: string; to: string | null }[];
 };

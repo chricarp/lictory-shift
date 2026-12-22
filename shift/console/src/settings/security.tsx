@@ -1,7 +1,7 @@
 import { TOKEN_DAYS, type OrganizationSettings } from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
 import { queries, saveOrganizationSettings } from "../lib/queries.ts";
-import { Field, Panel, SettingsForm, TextInput, Toggle } from "../ui/form.tsx";
+import { Days, Field, Panel, SettingsForm, Toggle } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
 
@@ -15,9 +15,9 @@ const choices = (value: number, usual: Record<number, string>, unit: string) =>
 export default function Security() {
   const { data, error, refetch } = useQuery(queries.organizationSettings());
   if (!data) return error ? <Failed error={error} retry={refetch} /> : <RowsLoading rows={4} />;
-  const { floor: _, ...value } = data.settings;
+  const { floor: _, retentionDays: __, ...value } = data.settings;
   return (
-    <SettingsForm<Omit<OrganizationSettings, "floor">>
+    <SettingsForm<Omit<OrganizationSettings, "floor" | "retentionDays">>
       value={value}
       save={saveOrganizationSettings}
     >
@@ -47,7 +47,7 @@ export default function Security() {
               />
             </div>
           </Panel>
-          <Panel title="API tokens">
+          <Panel title="Access tokens">
             <div className="space-y-4 p-4">
               <Field label="Longest life">
                 {({ id }) => (
@@ -74,52 +74,8 @@ export default function Security() {
               )}
             </div>
           </Panel>
-          <Panel title="Retention">
-            <div className="p-4">
-              <Days
-                label="Delete transcripts after"
-                hint="Counted from the end of a job, with its instructions, diffs and single model calls. Results, evidence and the audit log stay."
-                max={3650}
-                value={draft.retentionDays}
-                onChange={(retentionDays) => change({ retentionDays })}
-              />
-            </div>
-          </Panel>
         </>
       )}
     </SettingsForm>
   );
 }
-
-const Days = ({
-  label,
-  hint,
-  max,
-  value,
-  onChange,
-}: {
-  label: string;
-  hint: string;
-  max: number;
-  value: number;
-  onChange: (value: number) => void;
-}) => (
-  <Field label={label} hint={hint}>
-    {(wiring) => (
-      <div className="flex items-center gap-2">
-        <TextInput
-          wiring={wiring}
-          type="number"
-          inputMode="numeric"
-          required
-          min={1}
-          max={max}
-          className="w-24!"
-          value={Number.isNaN(value) ? "" : value}
-          onChange={(e) => onChange(e.target.valueAsNumber)}
-        />
-        days
-      </div>
-    )}
-  </Field>
-);

@@ -719,7 +719,7 @@ for (let day = 44; day >= 0; day--) {
   const weekend = [0, 6].includes(minutes(day * 1440).getUTCDay());
   for (const [i, h] of history.entries()) {
     if ((day * 7 + i * 5) % (weekend ? 6 : 3)) continue;
-    const size = 180_000 + ((day * 7919 + i * 104_729) % 900_000);
+    const size = 900_000 + ((day * 7919 + i * 104_729) % 4_100_000);
     await spend(
       h,
       h.project,
@@ -855,6 +855,7 @@ const wrong = await begin(priya, storefront, "Rewrite the search page", "Rewrite
 });
 await emit(wrong, [...preparing, say("Starting with the query parser.")], 500, 498);
 await cancelJob(hub, priya, wrong.jobId);
+await end(wrong, "", null, "Canceled.");
 await age(wrong, 501, 497);
 
 // The same task for two agents, waiting for a person to keep one result.

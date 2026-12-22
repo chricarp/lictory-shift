@@ -34,7 +34,7 @@ type Connection = Awaited<
   ReturnType<NonNullable<ReturnType<typeof queries.models>["queryFn"]>>
 >[number];
 
-export default function Profiles() {
+export default function Agents() {
   const { can } = useMe();
   const [archived, setArchived] = useState(false);
   const query = useQuery(queries.profiles(archived));
@@ -46,7 +46,7 @@ export default function Profiles() {
   const add = may && (
     <Button onClick={() => setEditing("new")}>
       <Plus aria-hidden />
-      New profile
+      New agent
     </Button>
   );
   const take = (p: Profile, step: "archive" | "restore") =>
@@ -78,8 +78,8 @@ export default function Profiles() {
             archived ? (
               "Nothing is archived."
             ) : (
-              <Empty icon={<Bot />} title="No agent profiles yet" action={add || undefined}>
-                An agent, its model and what it may do alone.
+              <Empty icon={<Bot />} title="No agents yet" action={add || undefined}>
+                A coding agent, its model and how it works.
               </Empty>
             )
           }
@@ -155,7 +155,7 @@ const modes = runtimeModes.map((value) => ({
   value,
   label: runtimeModeLabel[value],
   note: {
-    "full-access": "Its sandbox is the limit",
+    "full-access": "Its container is the limit",
     "auto-accept-edits": "Each command waits for a person",
   }[value],
 }));
@@ -224,7 +224,7 @@ function EditProfile({
   };
   return (
     <FormDialog
-      title={profile ? `Edit ${profile.name}` : "New agent profile"}
+      title={profile ? `Edit ${profile.name}` : "New agent"}
       action={profile ? "Save" : "Create"}
       width="max-w-xl"
       onClose={onClose}
@@ -262,7 +262,7 @@ function EditProfile({
         )}
       </Field>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Agent">
+        <Field label="Coding agent">
           {({ id }) => (
             <Select
               id={id}
@@ -289,7 +289,13 @@ function EditProfile({
                   ...(c.owner && { note: "Only for your own work" }),
                 })),
                 ...(shared && !profile?.owner
-                  ? [{ value: SELF, label: "The node", note: "The agent signs in there by itself" }]
+                  ? [
+                      {
+                        value: SELF,
+                        label: "The machine",
+                        note: "The agent signs in there by itself",
+                      },
+                    ]
                   : []),
               ]}
             />

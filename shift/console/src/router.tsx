@@ -56,30 +56,35 @@ const projectJobs = createRoute({
   path: "/",
   component: lazyRouteComponent(() => import("./projects/project.tsx"), "ProjectJobs"),
 });
-const projectSettings = createRoute({
+const projectRules = createRoute({
   getParentRoute: () => project,
-  path: "/settings",
-  component: lazyRouteComponent(() => import("./projects/project.tsx"), "ProjectSettings"),
+  path: "/rules",
+  component: lazyRouteComponent(() => import("./projects/rules.tsx"), "ProjectRules"),
 });
-const projectPolicy = createRoute({
+const projectEnvironment = createRoute({
   getParentRoute: () => project,
-  path: "/policy",
-  component: lazyRouteComponent(() => import("./projects/policy.tsx"), "ProjectPolicy"),
+  path: "/environment",
+  component: lazyRouteComponent(() => import("./projects/environment.tsx"), "ProjectEnvironment"),
 });
 const projectSchedules = createRoute({
   getParentRoute: () => project,
   path: "/schedules",
   component: lazyRouteComponent(() => import("./projects/schedules.tsx"), "ProjectSchedules"),
 });
-const projectMembers = createRoute({
+const projectAccess = createRoute({
   getParentRoute: () => project,
-  path: "/members",
-  component: lazyRouteComponent(() => import("./projects/members.tsx"), "ProjectMembers"),
+  path: "/access",
+  component: lazyRouteComponent(() => import("./projects/access.tsx"), "ProjectAccess"),
 });
 const fleet = createRoute({
   getParentRoute: () => root,
   path: "/machines",
   component: lazyRouteComponent(() => import("./fleet/fleet.tsx"), "FleetPage"),
+});
+const machine = createRoute({
+  getParentRoute: () => root,
+  path: "/machines/$nodeId",
+  component: lazyRouteComponent(() => import("./fleet/machine.tsx"), "MachinePage"),
 });
 /** Shown by the root in place of the app. */
 const links = ["/setup", "/invite", "/reset-password"].map((path) =>
@@ -109,11 +114,12 @@ export const router = createRouter({
     project.addChildren([
       projectJobs,
       projectSchedules,
-      projectSettings,
-      projectPolicy,
-      projectMembers,
+      projectRules,
+      projectEnvironment,
+      projectAccess,
     ]),
     fleet,
+    machine,
     ...links,
     settings.addChildren([settingsIndex, settingsSection]),
   ]),

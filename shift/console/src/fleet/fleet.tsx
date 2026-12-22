@@ -1,85 +1,89 @@
-import {
-  nodeReaches,
-  nodeReachOf,
-  type NodeState,
-  type OrganizationRole,
-} from "@lictory/shift-contracts";
+import type { Band, Bar } from "@lictory/shift-contracts/band";
 import { useQuery } from "@tanstack/react-query";
-import {
-  Ban,
-  CirclePause,
-  CirclePlay,
-  Copy,
-  Ellipsis,
-  LoaderCircle,
-  OctagonX,
-  Pencil,
-  Plus,
-  Server,
-  ShieldCheck,
-  Trash2,
-} from "lucide-react";
-import { useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { Ellipsis, OctagonX, Pencil, Play, Plus, Search, Server, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
 import { api, read } from "../lib/api.ts";
-import { cn } from "../lib/cn.ts";
-import { gigabytes, plural } from "../lib/format.ts";
-import { harnessLabel, nodeStateLabel } from "../lib/labels.ts";
+import { plural } from "../lib/format.ts";
+import { useWide } from "../lib/media.ts";
 import { client, queries, useProjects, type Fleet } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { useNewOnArrival } from "../shell/arrival.ts";
 import { Column, Page } from "../shell/page.tsx";
-import { Chip, Time, Tooltip } from "../ui/bits.tsx";
+import { Chip, Tooltip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
-import { Panel } from "../ui/form.tsx";
+import { Panel, TextInput } from "../ui/form.tsx";
 import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
-import { act, copy, toast } from "../ui/toast.tsx";
-import { AddNode, EditNode, EditPool } from "./dialogs.tsx";
-import { repairCommand, versionState, type VersionState } from "./versions.ts";
+import { act, toast } from "../ui/toast.tsx";
+import { Axis, Lanes } from "../work/band.tsx";
+import { AddNode, EditPool } from "./dialogs.tsx";
+import { Dot, MachineChips, MachineMenu, Slots, Troubles } from "./parts.tsx";
+import { troubles } from "./trouble.ts";
+import { versionState } from "./versions.ts";
 
 export type Node = Fleet["nodes"][number];
 export type Pool = Fleet["pools"][number];
 export const refreshFleet = () => client.invalidateQueries({ queryKey: ["fleet"] });
 
+export const useFleet = () =>
+  useQuery({ ...queries.fleet(), refetchInterval: 15_000, refetchOnWindowFocus: "always" });
+
+/** Above this many a person looks for a machine by its name. */
+const MANY = 12;
 export function FleetPage() {
   const { can } = useMe();
   const manage = can("manageFleet");
-  const { data, error, refetch } = useQuery({
-    ...queries.fleet(),
-    refetchInterval: 15000,
-    refetchOnWindowFocus: "always",
-  });
+  const { data, error, refetch } = useFleet();
+  const { data: band } = useQuery(queries.band({}));
   const [adding, setAdding] = useState<string | null>(null);
   const [pool, setPool] = useState<Pool | "new" | null>(null);
   const [stopping, setStopping] = useState(false);
-  const online = data?.nodes.filter((n) => n.online) ?? [];
-  const slots = online
-    .filter((n) => n.state === "active" && !n.refusing)
-    .reduce((sum, n) => sum + n.machine.slots, 0);
-  const running = online.filter((n) => n.state === "active").reduce((sum, n) => sum + n.running, 0);
-  const behind = data?.nodes.filter((n) => versionState(n, data.release)).length ?? 0;
+  const [term, setTerm] = useState("");
   const defaultPool = data?.pools.find((p) => p.isDefault);
   useNewOnArrival(() => setAdding(defaultPool!.id), manage && defaultPool !== undefined);
+  const bars = useMemo(() => Map.groupBy(band?.bars ?? [], (b) => b.machineId), [band]);
+  const online = data?.nodes.filter((n) => n.online) ?? [];
+  const working = online.filter((n) => n.state === "active" && !n.refusing);
+  const slots = working.reduce((sum, n) => sum + n.machine.slots, 0);
+  const running = working.reduce((sum, n) => sum + n.running, 0);
+  const behind = data?.nodes.filter((n) => versionState(n, data.release)).length ?? 0;
+  const wanted = term.trim().toLowerCase();
+  const found = (data?.nodes ?? []).filter(
+    (n) => !wanted || `${n.name} ${n.machine.hostname}`.toLowerCase().includes(wanted),
+  );
   return (
     <Page
-      title="Fleet"
+      title="Machines"
       actions={
         <>
-          {can("manageOrganization") && (
-            <Button
-              variant="ghost"
-              className="text-destructive! max-sm:px-2.5"
-              onClick={() => setStopping(true)}
+          {(manage || can("manageOrganization")) && (
+            <Menu
+              trigger={
+                <IconButton label="More actions">
+                  <Ellipsis aria-hidden />
+                </IconButton>
+              }
             >
-              <OctagonX aria-hidden />
-              <span className="max-sm:sr-only">Stop everything</span>
-            </Button>
-          )}
-          {manage && (
-            <Button className="max-sm:hidden" onClick={() => setPool("new")}>
-              New pool
-            </Button>
+              {manage && (
+                <MenuItem icon={<Plus aria-hidden />} onSelect={() => setPool("new")}>
+                  New pool
+                </MenuItem>
+              )}
+              {can("manageOrganization") && (
+                <>
+                  <MenuLine />
+                  <MenuItem
+                    danger
+                    icon={<OctagonX aria-hidden />}
+                    onSelect={() => setStopping(true)}
+                  >
+                    Stop everything
+                  </MenuItem>
+                </>
+              )}
+            </Menu>
           )}
           {manage && defaultPool && (
             <Button variant="primary" onClick={() => setAdding(defaultPool.id)}>
@@ -94,32 +98,59 @@ export function FleetPage() {
         error ? (
           <Failed error={error} retry={refetch} />
         ) : (
-          <RowsLoading label="Loading the fleet" />
+          <RowsLoading label="Loading machines" />
         )
       ) : (
         <Column wide>
-          <p className="text-muted-foreground empty:hidden">
+          <Stopped />
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-3 empty:hidden">
             {data.nodes.length > 0 && (
-              <strong className="font-medium text-foreground">
-                {online.length} of {plural(data.nodes.length, "machine")} online
-              </strong>
+              <p className="flex-1 text-muted-foreground">
+                <strong className="font-medium text-foreground">
+                  {online.length} of {plural(data.nodes.length, "machine")} online
+                </strong>
+                {slots > 0 && ` · ${running} of ${plural(slots, "slot")} in use`}
+                {behind > 0 && ` · ${behind} not on version ${data.release}`}
+              </p>
             )}
-            {slots > 0 && ` · ${running} of ${plural(slots, "slot")} in use`}
-            {behind > 0 && ` · ${behind} not on version ${data.release}`}
-          </p>
-          {can("manageOrganization") && <FailedDeliveries />}
-          {data.pools.map((p) => (
-            <PoolPanel
-              key={p.id}
-              pool={p}
-              nodes={data.nodes.filter((n) => n.poolId === p.id)}
-              pools={data.pools}
-              release={data.release}
-              manage={manage}
-              onAdd={() => setAdding(p.id)}
-              onEdit={() => setPool(p)}
-            />
-          ))}
+            {data.nodes.length > MANY && (
+              <div className="relative w-full sm:w-60">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden
+                />
+                <TextInput
+                  type="search"
+                  aria-label="Find a machine"
+                  placeholder="Find a machine"
+                  className="h-8 pl-8 touch:h-10"
+                  value={term}
+                  onChange={(e) => setTerm(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+          {data.pools.map((p) => {
+            const nodes = found.filter((n) => n.poolId === p.id);
+            if (wanted && !nodes.length) return null;
+            return (
+              <PoolPanel
+                key={p.id}
+                pool={p}
+                nodes={nodes}
+                pools={data.pools}
+                release={data.release}
+                band={band}
+                bars={bars}
+                manage={manage}
+                onAdd={() => setAdding(p.id)}
+                onEdit={() => setPool(p)}
+              />
+            );
+          })}
+          {wanted && !found.length && (
+            <p className="py-8 text-center text-muted-foreground">No machine has this name.</p>
+          )}
         </Column>
       )}
       {adding && data && (
@@ -141,23 +172,58 @@ export function FleetPage() {
         run={async () => {
           const { projects, jobs } = await read(api.stop.$post());
           await client.invalidateQueries();
-          toast(
-            `Stopped ${plural(jobs, "job")} and paused ${plural(projects, "project")}. Resume from Projects.`,
-          );
+          toast(`Stopped ${plural(jobs, "job")} and paused ${plural(projects, "project")}`);
         }}
       >
-        Running jobs are canceled. Resume each paused project from Projects. Queued jobs will start
-        again.
+        Every running job stops and keeps its work. Nothing new starts until you resume everything
+        here.
       </Confirm>
     </Page>
   );
 }
 
+/** After an emergency stop: what waits, and the one way back. */
+function Stopped() {
+  const { can } = useMe();
+  const { data } = useQuery({ ...queries.stop(), refetchInterval: 30_000 });
+  if (!data) return null;
+  return (
+    <div
+      role="status"
+      className="tone flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl px-4 py-3 [--tone:var(--warning)]"
+    >
+      <p className="min-w-48 flex-1">
+        <strong className="font-semibold">Everything is stopped.</strong>{" "}
+        {plural(data.projects, "project")} paused, {plural(data.jobs, "job")} on hold.
+      </p>
+      {can("manageOrganization") && (
+        <Button
+          variant="solid"
+          onClick={() =>
+            act(async () => {
+              await read(api.stop.$delete());
+              await client.invalidateQueries();
+            }, "Everything goes on")
+          }
+        >
+          <Play aria-hidden />
+          Resume everything
+        </Button>
+      )}
+    </div>
+  );
+}
+
+const PAGE = 25;
+const columns =
+  "lg:grid-cols-[11rem_minmax(0,1fr)_16rem_1.75rem] xl:grid-cols-[13rem_minmax(0,1fr)_20rem_1.75rem]";
 function PoolPanel({
   pool,
   nodes,
   pools,
   release,
+  band,
+  bars,
   manage,
   onAdd,
   onEdit,
@@ -166,13 +232,23 @@ function PoolPanel({
   nodes: readonly Node[];
   pools: readonly Pool[];
   release: string | null;
+  band: Band | undefined;
+  bars: ReadonlyMap<string, readonly Bar[]>;
   manage: boolean;
   onAdd: () => void;
   onEdit: () => void;
 }) {
   const projects = useProjects();
+  const wide = useWide();
   const [removing, setRemoving] = useState(false);
+  const [most, setMost] = useState(PAGE);
   const names = pool.projectIds?.map((id) => projects.byId(id)?.name ?? "a project you cannot see");
+  // What needs a person stands above what works.
+  const sorted = nodes.toSorted(
+    (a, b) =>
+      Number(troubles(b, release).length > 0) - Number(troubles(a, release).length > 0) ||
+      a.name.localeCompare(b.name, undefined, { numeric: true }),
+  );
   return (
     <Panel
       title={pool.name}
@@ -216,11 +292,62 @@ function PoolPanel({
       }
     >
       {nodes.length ? (
-        <ul>
-          {nodes.map((n) => (
-            <NodeRow key={n.id} node={n} pools={pools} release={release} manage={manage} />
-          ))}
-        </ul>
+        <>
+          {wide && band && (
+            <div aria-hidden className={`grid gap-x-4 px-4 pt-2 text-xs ${columns}`}>
+              <span className="text-muted-foreground">Last 24 hours</span>
+              <Axis from={Date.parse(band.from)} to={Date.parse(band.to)} />
+              <span className="text-muted-foreground">Slots</span>
+            </div>
+          )}
+          <ul>
+            {sorted.slice(0, most).map((n) => (
+              <li key={n.id} className="border-b px-4 py-2.5 last:border-b-0">
+                <div
+                  className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 ${columns}`}
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                    <Dot node={n} />
+                    <Link
+                      to="/machines/$nodeId"
+                      params={{ nodeId: n.id }}
+                      className="min-w-0 rounded-sm font-medium wrap-anywhere hover:underline"
+                    >
+                      {n.name}
+                    </Link>
+                    <MachineChips node={n} release={release} />
+                  </div>
+                  {wide && (
+                    <div className="min-w-0">
+                      {band && (
+                        <Lanes
+                          data={band}
+                          lanes={[{ id: n.id, name: n.name, bars: bars.get(n.id) ?? [] }]}
+                          axis={false}
+                          label={`Runs on ${n.name}`}
+                        />
+                      )}
+                    </div>
+                  )}
+                  <div className="max-lg:order-1 max-lg:col-span-2">
+                    <Slots node={n} bars={bars.get(n.id) ?? []} />
+                  </div>
+                  <div className="flex justify-end">
+                    <MachineMenu node={n} pools={pools} release={release} />
+                  </div>
+                </div>
+                <Troubles node={n} release={release} className="mt-2" />
+              </li>
+            ))}
+          </ul>
+          {sorted.length > most && (
+            <div className="flex justify-center border-t py-2.5">
+              <Button size="sm" onClick={() => setMost(most + PAGE)}>
+                Show {Math.min(PAGE, sorted.length - most)} of {sorted.length - most} more
+              </Button>
+            </div>
+          )}
+        </>
       ) : pool.isDefault && manage ? (
         <Empty
           icon={<Server />}
@@ -242,303 +369,6 @@ function PoolPanel({
           await refreshFleet();
         }}
       />
-    </Panel>
-  );
-}
-
-const stateTone = {
-  active: "success",
-  draining: "attention",
-  quarantined: "danger",
-  removed: "neutral",
-} as const;
-/** A machine gets only code that whoever let it in may read. */
-const reachChip = {
-  none: { label: "Waits for an administrator", about: "It gets no code before one allows it." },
-  organization: { label: "No private projects", about: "Only an owner can allow them." },
-} as const;
-const versionChip: Record<
-  NonNullable<VersionState>,
-  { label: string; tone: "neutral" | "attention" | "danger"; about: string }
-> = {
-  updating: {
-    label: "Updating",
-    tone: "neutral",
-    about: "It gets the new version ready, finishes or hands over its jobs, and starts again.",
-  },
-  pending: {
-    label: "Update waiting",
-    tone: "neutral",
-    about: "Nodes of a pool update one after another.",
-  },
-  outdated: {
-    label: "Outdated",
-    tone: "attention",
-    about: "It does not update by itself now. Run the update command on the machine.",
-  },
-  failed: { label: "Update failed", tone: "danger", about: "It went back to the version before." },
-};
-function NodeRow({
-  node,
-  pools,
-  release,
-  manage,
-}: {
-  node: Node;
-  pools: readonly Pool[];
-  release: string | null;
-  manage: boolean;
-}) {
-  const [asking, setAsking] = useState<"quarantine" | "remove" | null>(null);
-  const [editing, setEditing] = useState(false);
-  const { me } = useMe();
-  const mine = me ? nodeReachOf(me.organization.role as OrganizationRole) : "none";
-  const { machine } = node;
-  const state: NodeState = node.state;
-  const take = (step: "drain" | "resume" | "quarantine" | "remove", done?: string) =>
-    act(async () => {
-      await read(api.nodes[":id"].steps.$post({ param: { id: node.id }, json: { step } }));
-      await refreshFleet();
-    }, done);
-  const behind = versionState(node, release);
-  const share = Math.min(1, node.running / machine.slots);
-  const has = (step: Node["steps"][number]) => manage && node.steps.includes(step);
-  return (
-    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 border-b px-4 py-3 last:border-b-0 xl:grid-cols-[minmax(0,1.3fr)_8.5rem_minmax(0,1.4fr)_9.5rem_5rem]">
-      <div className="min-w-0">
-        <p className="flex flex-wrap items-center gap-2 pl-4">
-          <span
-            className={cn(
-              "-ml-4 size-2 shrink-0 rounded-full",
-              node.online && node.refusing ? "bg-warning" : node.online ? "bg-success" : "bg-input",
-            )}
-            aria-hidden
-          />
-          <span className="min-w-0 wrap-anywhere font-medium">{node.name}</span>
-          {node.online && node.refusing ? (
-            <Chip>Refusing work</Chip>
-          ) : node.online ? (
-            <span className="sr-only">Online</span>
-          ) : (
-            <Chip>Offline</Chip>
-          )}
-          {node.reach !== "private" && (
-            <Tooltip label={reachChip[node.reach].about}>
-              <button
-                aria-description={reachChip[node.reach].about}
-                type="button"
-                className="rounded-sm"
-              >
-                <Chip tone={node.reach === "none" ? "attention" : "neutral"}>
-                  {reachChip[node.reach].label}
-                </Chip>
-              </button>
-            </Tooltip>
-          )}
-          {state !== "active" && <Chip tone={stateTone[state]}>{nodeStateLabel[state]}</Chip>}
-          {behind && (
-            <Tooltip label={versionChip[behind].about}>
-              <button
-                aria-description={versionChip[behind].about}
-                type="button"
-                className="rounded-sm"
-              >
-                <Chip
-                  tone={versionChip[behind].tone}
-                  icon={
-                    behind === "updating" && <LoaderCircle className="animate-spin" aria-hidden />
-                  }
-                >
-                  {versionChip[behind].label}
-                </Chip>
-              </button>
-            </Tooltip>
-          )}
-        </p>
-        <p className="mt-0.5 truncate pl-4 text-xs text-muted-foreground">
-          {machine.hostname !== node.name && `${machine.hostname} · `}
-          {machine.os} {machine.arch} · {machine.version}
-        </p>
-      </div>
-      <div className="max-xl:order-4 max-xl:col-span-2 max-xl:pl-4">
-        <div
-          role="meter"
-          aria-label={`Load of ${node.name}`}
-          aria-valuemin={0}
-          aria-valuemax={machine.slots}
-          aria-valuenow={node.running}
-          className="h-1.5 max-w-40 overflow-hidden rounded-full bg-muted"
-        >
-          <div
-            className={cn("h-full rounded-full", share === 1 ? "bg-warning" : "bg-ring")}
-            style={{ width: `${share * 100}%` }}
-          />
-        </div>
-        <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-          {node.running} of {plural(machine.slots, "slot")}
-        </p>
-      </div>
-      <p className="min-w-0 text-xs text-muted-foreground max-xl:order-5 max-xl:col-span-2 max-xl:pl-4">
-        {machine.harnesses.length
-          ? machine.harnesses
-              .map((h) => `${harnessLabel[h.id]}${h.version ? ` ${h.version}` : ""}`)
-              .join(", ")
-          : "No agents installed"}
-      </p>
-      <p className="text-xs text-muted-foreground tabular-nums max-xl:order-6 max-xl:col-span-2 max-xl:pl-4">
-        {node.online && (
-          <>
-            <span className="xl:block">{gigabytes(machine.freeMemoryMb)} memory free</span>
-            <span className="xl:hidden"> · </span>
-            <span className="xl:block">{gigabytes(machine.freeDiskMb)} disk free</span>
-          </>
-        )}
-      </p>
-      <div className="flex items-center justify-end gap-1.5 max-xl:order-2">
-        {!node.online && <Time at={node.lastSeenAt} className="text-xs" />}
-        {manage && (
-          <Menu
-            trigger={
-              <IconButton label={`Actions for ${node.name}`} className="-mr-2">
-                <Ellipsis aria-hidden />
-              </IconButton>
-            }
-          >
-            {nodeReaches.indexOf(mine) > nodeReaches.indexOf(node.reach) && (
-              <MenuItem
-                icon={<ShieldCheck aria-hidden />}
-                onSelect={() =>
-                  act(
-                    async () => {
-                      await read(api.nodes[":id"].admit.$post({ param: { id: node.id } }));
-                      await refreshFleet();
-                    },
-                    mine === "private"
-                      ? `${node.name} may run every project`
-                      : `${node.name} may run every project that is not private`,
-                  )
-                }
-              >
-                {mine === "private" ? "Allow every project" : "Allow projects"}
-              </MenuItem>
-            )}
-            {has("resume") && (
-              <MenuItem
-                icon={<CirclePlay aria-hidden />}
-                onSelect={() => take("resume", `${node.name} can take work when online`)}
-              >
-                Resume
-              </MenuItem>
-            )}
-            {has("drain") && (
-              <MenuItem
-                icon={<CirclePause aria-hidden />}
-                onSelect={() => take("drain", `${node.name} finishes its jobs and takes no more`)}
-              >
-                Drain
-              </MenuItem>
-            )}
-            {(behind === "outdated" || behind === "failed") && (
-              <MenuItem
-                icon={<Copy aria-hidden />}
-                onSelect={() =>
-                  copy(
-                    repairCommand(location.origin),
-                    `Copied. Run it on ${machine.hostname} to update the machine.`,
-                  )
-                }
-              >
-                Copy update command
-              </MenuItem>
-            )}
-            <MenuItem icon={<Pencil aria-hidden />} onSelect={() => setEditing(true)}>
-              Edit
-            </MenuItem>
-            <MenuLine />
-            {has("quarantine") && (
-              <MenuItem danger icon={<Ban aria-hidden />} onSelect={() => setAsking("quarantine")}>
-                Quarantine
-              </MenuItem>
-            )}
-            {has("remove") && (
-              <MenuItem danger icon={<Trash2 aria-hidden />} onSelect={() => setAsking("remove")}>
-                Remove
-              </MenuItem>
-            )}
-          </Menu>
-        )}
-      </div>
-      {behind === "failed" && (
-        <p className="col-span-full pl-4 text-xs text-destructive max-xl:order-7">
-          Version {release} did not come up here, so the one before runs again. The other machines
-          of the pool stay on theirs until you update this one by hand, quarantine or remove it.
-        </p>
-      )}
-      {node.lastError && (
-        <p className="col-span-full flex gap-2 pl-4 text-xs text-destructive max-xl:order-7">
-          <span className="min-w-0 break-words">{node.lastError.message}</span>
-          <Time at={node.lastError.at} />
-        </p>
-      )}
-      {editing && <EditNode node={node} pools={pools} onClose={() => setEditing(false)} />}
-      <Confirm
-        open={asking !== null}
-        onClose={() => setAsking(null)}
-        title={asking === "remove" ? `Remove ${node.name}?` : `Quarantine ${node.name}?`}
-        action={asking === "remove" ? "Remove machine" : "Quarantine"}
-        run={async () => {
-          await read(
-            api.nodes[":id"].steps.$post({ param: { id: node.id }, json: { step: asking! } }),
-          );
-          await refreshFleet();
-        }}
-      >
-        {node.running > 0
-          ? `Its ${plural(node.running, "job")} ${node.running === 1 ? "stops" : "stop"} now and ${node.running === 1 ? "continues" : "continue"} on another node. `
-          : ""}
-        {asking === "remove"
-          ? "It must join again to come back."
-          : "It takes no work until you resume it."}
-      </Confirm>
-    </li>
-  );
-}
-
-function FailedDeliveries() {
-  const { data, error, refetch } = useQuery({
-    queryKey: ["deliveries"],
-    queryFn: () => read(api.deliveries.$get()),
-    refetchInterval: 15000,
-  });
-  if (error) return <Failed error={error} retry={refetch} />;
-  if (!data?.failed.length) return null;
-  return (
-    <Panel title="Failed deliveries">
-      <ul>
-        {data.failed.map((row) => (
-          <li
-            key={row.id}
-            className="flex items-center justify-between gap-3 border-b px-4 py-3 last:border-b-0"
-          >
-            <div className="min-w-0">
-              <strong className="break-all font-medium">{row.kind}</strong>
-              <p className="text-muted-foreground">
-                <Time at={row.failedAt} /> · {plural(row.attempts, "attempt")}
-              </p>
-            </div>
-            <Button
-              onClick={() =>
-                act(async () => {
-                  await read(api.deliveries[":id"].retry.$post({ param: { id: row.id } }));
-                  await refetch();
-                }, "Delivery queued")
-              }
-            >
-              Retry
-            </Button>
-          </li>
-        ))}
-      </ul>
     </Panel>
   );
 }

@@ -27,7 +27,7 @@ const nameOf = (b: BudgetView) =>
   b.projectId ? (b.project?.name ?? "A project you cannot see") : "Organization";
 const periodLabel = { day: "daily", month: "monthly" } as const;
 
-export function Budgets() {
+export default function Budgets() {
   const { can } = useMe();
   const manage = can("manageBudgets");
   const query = useQuery(queries.budgets());
@@ -35,7 +35,7 @@ export function Budgets() {
   const [removing, setRemoving] = useState<BudgetView | null>(null);
   return (
     <Panel
-      title="Budgets"
+      title="Limits"
       action={
         manage && (
           <Button size="sm" onClick={() => setEditing("new")}>

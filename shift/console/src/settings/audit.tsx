@@ -1,4 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { ChevronRight, Download, X } from "lucide-react";
 import { useDeferredValue, useState } from "react";
 import { api, read, send } from "../lib/api.ts";
@@ -14,6 +15,7 @@ import { Select } from "../ui/select.tsx";
 import { Failed, Problem, RowsLoading } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
 import { More } from "../ui/more.tsx";
+import { actionLabel, deedOf } from "./audit-words.ts";
 import { auditQuery, type AuditFilter } from "./audit-query.ts";
 import { SettingsActions } from "./settings.tsx";
 
@@ -106,7 +108,7 @@ export default function Audit() {
           onChange={(action) => change({ action: action === "all" ? undefined : action })}
           options={[
             { value: "all", label: "Every action" },
-            ...actions.map((a) => ({ value: a, label: a })),
+            ...actions.map((a) => ({ value: a, label: actionLabel(a) })),
           ]}
         />
         <Select
@@ -174,15 +176,7 @@ export default function Audit() {
                       className="size-3.5 shrink-0 text-muted-foreground transition-transform group-open:rotate-90"
                       aria-hidden
                     />
-                    <span className="w-44 shrink-0 truncate font-mono text-xs max-sm:flex-1">
-                      {e.action}
-                    </span>
-                    <span className="min-w-32 flex-1 truncate max-sm:order-last max-sm:basis-full max-sm:pl-6.5">
-                      {e.actor.name}
-                      <span className="text-muted-foreground">
-                        {e.target.id !== e.actor.id && ` · ${e.target.name ?? e.target.kind}`}
-                      </span>
-                    </span>
+                    <Deed entry={e} />
                     {e.outcome !== "done" && (
                       <Chip tone={e.outcome === "failed" ? "danger" : "attention"}>
                         {e.outcome === "failed" ? "Failed" : "Refused"}
@@ -191,7 +185,9 @@ export default function Audit() {
                     <Time at={e.at} className="text-xs" />
                   </summary>
                   <div className="space-y-2 bg-muted/50 px-4 pt-1 pb-3 pl-10">
-                    <p className="text-xs text-muted-foreground">{fullTime(e.at)}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {fullTime(e.at)} · <span className="font-mono">{e.action}</span>
+                    </p>
                     {Object.keys(e.data).length > 0 && (
                       <pre className="max-h-60 overflow-auto font-mono text-xs leading-5 break-all whitespace-pre-wrap">
                         {JSON.stringify(e.data, null, 2)}
@@ -202,7 +198,7 @@ export default function Audit() {
                         Only {e.actor.name}
                       </Button>
                       <Button size="sm" onClick={() => change({ action: e.action })}>
-                        Only {e.action}
+                        Only this action
                       </Button>
                       <Button size="sm" onClick={() => change({ target: e.target.id })}>
                         Only this {e.target.kind.replace("_", " ")}
@@ -217,6 +213,36 @@ export default function Audit() {
         </>
       )}
     </Panel>
+  );
+}
+
+type Entry = Awaited<
+  ReturnType<Awaited<ReturnType<typeof api.audit.$get>>["json"]>
+>["entries"][number];
+function Deed({ entry: { action, actor, target } }: { entry: Entry }) {
+  const { before, after } = deedOf(action);
+  const name = target.name ?? target.kind.replaceAll("_", " ");
+  return (
+    <span className="min-w-0 flex-1 wrap-anywhere">
+      <span className="font-medium">{actor.name}</span> {before}
+      {after !== null && (
+        <>
+          {" "}
+          {target.kind === "job" ? (
+            <Link
+              to="/jobs/$jobId"
+              params={{ jobId: target.id }}
+              className="rounded-sm underline decoration-input underline-offset-3 hover:decoration-current"
+            >
+              {name}
+            </Link>
+          ) : (
+            name
+          )}
+          {after}
+        </>
+      )}
+    </span>
   );
 }
 

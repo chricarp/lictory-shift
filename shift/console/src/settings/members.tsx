@@ -21,7 +21,7 @@ import { SettingsActions } from "./settings.tsx";
 const meaning: Record<OrganizationRole, string> = {
   owner: "Everything, and every private project",
   admin: "Everything except owners",
-  operator: "The fleet and usage. No code",
+  operator: "Machines and usage. No code",
   member: "Starts jobs, creates projects",
   viewer: "Reads projects and jobs",
 };

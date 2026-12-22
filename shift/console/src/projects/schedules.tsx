@@ -19,6 +19,7 @@ import { Select } from "../ui/select.tsx";
 import { describeCron, presets } from "./cron.ts";
 import { useProject } from "./project.tsx";
 import { ProfileField } from "./repository-fields.tsx";
+import { Triggers } from "./triggers.tsx";
 
 type ScheduleInput = (typeof scheduleInput)["_output"];
 type Schedule = Awaited<
@@ -103,6 +104,7 @@ export function ProjectSchedules() {
           )}
         </Rows>
       </Panel>
+      {editable && <Triggers projectId={project.id} />}
       {editing && (
         <EditSchedule
           projectId={project.id}
@@ -204,8 +206,8 @@ function EditSchedule({
       </Field>
       <ProfileField
         scheduleProject={projectId}
-        label="Profile"
-        none="Project default"
+        label="Agent"
+        none="The project's agent"
         value={draft.profileId}
         onChange={(profileId) => change({ profileId })}
       />

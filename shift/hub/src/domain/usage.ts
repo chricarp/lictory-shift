@@ -201,25 +201,34 @@ export async function outcomes(hub: Hub, p: Principal, query: z.input<typeof usa
   const mine = !can(p, "readUsage") || usageQuery.parse(query).mine;
   const within = (time: AnyPgColumn) =>
     sql`${time} >= ${from}::date::timestamp at time zone 'utc' and ${time} < (${to}::date+1)::timestamp at time zone 'utc'`;
-  const rows = await hub.db
-    .select({
-      projectId: project.id,
-      name: project.name,
-      jobs: sql<number>`count(*) filter (where ${within(job.createdAt)})::int`,
-      merged: sql<number>`count(*) filter (where ${within(change.mergedAt)})::int`,
-    })
-    .from(project)
-    .leftJoin(
-      job,
-      and(
-        eq(job.organizationId, p.organizationId),
-        eq(job.projectId, project.id),
-        mine ? eq(job.requestedBy, p.kind === "person" ? p.userId : "") : undefined,
-      ),
-    )
-    .leftJoin(change, and(eq(change.organizationId, p.organizationId), eq(change.jobId, job.id)))
-    .where(and(readableProjects(p), query.projectId ? eq(project.id, query.projectId) : undefined))
-    .groupBy(project.id);
+  const jobs = sql<number>`count(*) filter (where ${within(job.createdAt)})::int`;
+  const merged = sql<number>`count(*) filter (where ${within(change.mergedAt)})::int`;
+  const its = and(
+    eq(job.organizationId, p.organizationId),
+    eq(job.projectId, project.id),
+    mine ? eq(job.requestedBy, p.kind === "person" ? p.userId : "") : undefined,
+  );
+  const theirs = and(eq(change.organizationId, p.organizationId), eq(change.jobId, job.id));
+  const where = and(
+    readableProjects(p),
+    query.projectId ? eq(project.id, query.projectId) : undefined,
+  );
+  const [rows, people] = await Promise.all([
+    hub.db
+      .select({ projectId: project.id, name: project.name, jobs, merged })
+      .from(project)
+      .leftJoin(job, its)
+      .leftJoin(change, theirs)
+      .where(where)
+      .groupBy(project.id),
+    hub.db
+      .select({ userId: job.requestedBy, jobs, merged })
+      .from(project)
+      .innerJoin(job, its)
+      .leftJoin(change, theirs)
+      .where(where)
+      .groupBy(job.requestedBy),
+  ]);
   return {
     from,
     to,
@@ -227,5 +236,7 @@ export async function outcomes(hub: Hub, p: Principal, query: z.input<typeof usa
       const spent = groups.find((g) => g.key === r.projectId);
       return { ...r, costMicroUsd: spent ? spent.costMicroUsd : 0, unpriced: spent?.unpriced ?? 0 };
     }),
+    /** Null: started by a system, not a person. */
+    people,
   };
 }

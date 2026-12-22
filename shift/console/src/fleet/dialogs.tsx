@@ -43,7 +43,7 @@ export function AddNode({
     <Dialog
       open
       onClose={onClose}
-      title="Add node"
+      title="Add machine"
       width="max-w-xl"
       footer={
         <Button variant={joined.length ? "primary" : "secondary"} onClick={onClose}>
@@ -151,7 +151,7 @@ export function EditNode({
     onClose();
   };
   return (
-    <FormDialog title="Edit node" action="Save" run={run} onClose={onClose}>
+    <FormDialog title="Edit machine" action="Save" run={run} onClose={onClose}>
       <Field label="Name">
         {(wiring) => (
           <TextInput

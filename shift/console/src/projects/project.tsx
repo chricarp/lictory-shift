@@ -1,11 +1,12 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { getRouteApi, Link, Outlet, useNavigate } from "@tanstack/react-router";
+import { getRouteApi, Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Archive,
   ArchiveRestore,
   Ellipsis,
   ListPlus,
   Pause,
+  Pencil,
   Play,
   Plus,
   Trash2,
@@ -13,23 +14,26 @@ import {
 import { useState } from "react";
 import type { ProjectInput } from "@lictory/shift-contracts";
 import { api, read } from "../lib/api.ts";
-import { cn } from "../lib/cn.ts";
+import { cost, plural } from "../lib/format.ts";
 import { client, queries } from "../lib/queries.ts";
 import { newJob } from "../shell/new-job-state.ts";
-import { BackLink, Column, Page, PageLoading } from "../shell/page.tsx";
+import { BackLink, Page, PageLoading } from "../shell/page.tsx";
 import { KeyTile } from "../shell/sidebar.tsx";
 import { Chip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
-import { Field, Panel, SettingsForm, TextArea, TextInput } from "../ui/form.tsx";
+import { Field, TextInput } from "../ui/form.tsx";
+import { FormDialog } from "../ui/form-dialog.tsx";
+import { tabClass } from "../ui/tabs.ts";
+import { WorkBand } from "../work/band.tsx";
+import { lastDays } from "../settings/usage-days.ts";
 import { Menu, MenuItem } from "../ui/menu.tsx";
-import { Select } from "../ui/select.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
 import { act } from "../ui/toast.tsx";
 import { JobRow, rowKeys } from "../work/job-row.tsx";
 import { More } from "../ui/more.tsx";
 import { inputOf } from "./form.ts";
-import { ProfileField, RepositoryFields } from "./repository-fields.tsx";
+import { RepositoryFields } from "./repository-fields.tsx";
 
 const route = getRouteApi("/projects/$projectId");
 
@@ -56,9 +60,9 @@ export function useProject() {
 const tabs = [
   { to: "/projects/$projectId", label: "Jobs" },
   { to: "/projects/$projectId/schedules", label: "Schedules" },
-  { to: "/projects/$projectId/settings", label: "Settings" },
-  { to: "/projects/$projectId/policy", label: "Policy" },
-  { to: "/projects/$projectId/members", label: "Members" },
+  { to: "/projects/$projectId/rules", label: "Rules" },
+  { to: "/projects/$projectId/environment", label: "Environment" },
+  { to: "/projects/$projectId/access", label: "Access" },
 ] as const;
 
 export function ProjectPage() {
@@ -66,6 +70,8 @@ export function ProjectPage() {
   const { data: project, error, refetch } = useQuery(queries.project(projectId));
   const [archiving, setArchiving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const pathname = useRouterState({ select: (s) => s.location.pathname.replace(/\/$/, "") });
   const navigate = useNavigate();
   const back = <BackLink to="/projects" label="Back to projects" />;
   if (!project)
@@ -136,6 +142,9 @@ export function ProjectPage() {
                 </>
               ) : (
                 <>
+                  <MenuItem icon={<Pencil aria-hidden />} onSelect={() => setEditing(true)}>
+                    Edit
+                  </MenuItem>
                   {!project.paused && (
                     <MenuItem
                       icon={<Pause aria-hidden />}
@@ -161,14 +170,8 @@ export function ProjectPage() {
               to={to}
               params={{ projectId }}
               activeOptions={{ exact: true }}
-              className={cn(
-                "relative flex h-9 items-center rounded-md px-2 font-medium text-muted-foreground hover:text-foreground focus-inset",
-              )}
-              activeProps={{
-                className:
-                  "text-foreground! after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-ink",
-                "aria-current": "page",
-              }}
+              className={tabClass(pathname === to.replace("$projectId", projectId))}
+              activeProps={{ "aria-current": "page" }}
             >
               {label}
             </Link>
@@ -177,6 +180,7 @@ export function ProjectPage() {
       }
     >
       <Outlet />
+      {editing && <EditProject project={project} onClose={() => setEditing(false)} />}
       <Confirm
         open={archiving}
         onClose={() => setArchiving(false)}
@@ -212,10 +216,18 @@ export function ProjectJobs() {
   if (jobs.isError && !jobs.data) return <Failed error={jobs.error} retry={jobs.refetch} />;
   if (!jobs.data) return <RowsLoading label="Loading jobs" />;
   const all = jobs.data.pages.flatMap((p) => p.jobs);
-  if (!all.length) return <Empty icon={<ListPlus />} title="No jobs yet" />;
+  if (!all.length)
+    return (
+      <>
+        <Health />
+        <Empty icon={<ListPlus />} title="No jobs yet" />
+      </>
+    );
   return (
     <div onKeyDown={rowKeys}>
-      <ul className="border-b">
+      <WorkBand projectId={projectId} />
+      <Health />
+      <ul className="border-y">
         {all.map((job) => (
           <JobRow key={job.id} job={job} />
         ))}
@@ -225,102 +237,102 @@ export function ProjectJobs() {
   );
 }
 
-export function ProjectSettings() {
-  const { project, managed, save } = useProject();
+/** What would keep a job here from starting or merging, and what a month of work came to. */
+function Health() {
+  const { project, managed } = useProject();
+  const { data: agents } = useQuery(queries.profiles(false));
+  const { data: got } = useQuery(queries.outcomes({ ...lastDays(30), projectId: project.id }));
+  const agent = agents?.find((a) => a.id === project.defaultProfileId);
+  const month = got?.projects[0];
+  const wrong = [
+    managed &&
+      agents &&
+      !agent &&
+      ({ text: "No agent is chosen for jobs here.", to: "rules" } as const),
+    agent?.problem && ({ text: `${agent.name}: ${agent.problem}`, to: "rules" } as const),
+    managed &&
+      project.policy.autonomy === "autopilot" &&
+      !project.effectivePolicy.requiredChecks.length &&
+      ({ text: "Autopilot merges nothing until a check is required.", to: "rules" } as const),
+  ].filter((w) => !!w);
   return (
-    <Column>
-      <SettingsForm value={inputOf(project)} save={save} readOnly={!managed}>
-        {(draft, change) => (
+    <div className="space-y-2 px-4 py-3 md:px-5">
+      {wrong.map((w) => (
+        <p
+          key={w.text}
+          className="tone flex items-center gap-3 rounded-md px-3 py-1.5 text-xs [--tone:var(--warning)]"
+        >
+          <span className="min-w-0 flex-1 wrap-anywhere">{w.text}</span>
+          {managed && (
+            <Link
+              to={`/projects/$projectId/${w.to}`}
+              params={{ projectId: project.id }}
+              className="font-medium underline"
+            >
+              Open
+            </Link>
+          )}
+        </p>
+      ))}
+      <p className="text-muted-foreground">
+        <span className="font-mono text-xs">{project.repository.fullName}</span>
+        {month && month.jobs > 0 && (
           <>
-            <Panel title="General">
-              <div className="space-y-4 p-4">
-                <div className="flex gap-3">
-                  <Field label="Name" className="flex-1">
-                    {(wiring) => (
-                      <TextInput
-                        wiring={wiring}
-                        required
-                        maxLength={80}
-                        value={draft.name}
-                        onChange={(e) => change({ name: e.target.value })}
-                      />
-                    )}
-                  </Field>
-                  <Field label="Key" className="w-28">
-                    {(wiring) => (
-                      <TextInput
-                        wiring={wiring}
-                        required
-                        className="font-mono"
-                        pattern="[A-Z][A-Z0-9]{1,9}"
-                        title="2 to 10 capital letters or digits, starting with a letter"
-                        value={draft.key}
-                        onChange={(e) => change({ key: e.target.value.toUpperCase() })}
-                      />
-                    )}
-                  </Field>
-                </div>
-                <Field label="Visible to">
-                  {({ id }) => (
-                    <Select
-                      id={id}
-                      disabled={!managed}
-                      value={draft.visibility}
-                      onChange={(visibility) => change({ visibility })}
-                      options={[
-                        { value: "organization", label: "Everyone in the organization" },
-                        { value: "private", label: "Project members and owners" },
-                      ]}
-                    />
-                  )}
-                </Field>
-              </div>
-            </Panel>
-            <Panel title="Repository">
-              <div className="space-y-4 p-4">
-                <RepositoryFields
-                  value={draft.repository}
-                  onChange={(repository) => change({ repository })}
-                />
-              </div>
-            </Panel>
-            <Panel title="Agent">
-              <div className="space-y-4 p-4">
-                <ProfileField
-                  label="Default profile"
-                  none="None"
-                  value={draft.defaultProfileId}
-                  onChange={(defaultProfileId) => change({ defaultProfileId })}
-                />
-                <Field label="Instructions" optional hint="Every job starts with these.">
-                  {(wiring) => (
-                    <TextArea
-                      wiring={wiring}
-                      rows={6}
-                      maxLength={20_000}
-                      value={draft.instructions}
-                      onChange={(e) => change({ instructions: e.target.value })}
-                    />
-                  )}
-                </Field>
-                <Field label="Setup command" optional hint="Runs in the sandbox before the agent.">
-                  {(wiring) => (
-                    <TextArea
-                      wiring={wiring}
-                      rows={2}
-                      className="min-h-9! font-mono text-xs!"
-                      spellCheck={false}
-                      placeholder="pnpm install"
-                      value={draft.setupCommand ?? ""}
-                      onChange={(e) => change({ setupCommand: e.target.value || null })}
-                    />
-                  )}
-                </Field>
-              </div>
-            </Panel>
+            {" · "}
+            {plural(month.merged, "change")} merged from {plural(month.jobs, "job")} in 30 days
+            {month.costMicroUsd ? `, ${cost(month.costMicroUsd)}` : ""}
           </>
         )}
-      </SettingsForm>
-    </Column>
+      </p>
+    </div>
   );
 }
+
+function EditProject({ project, onClose }: { project: ProjectDetail; onClose: () => void }) {
+  const [draft, setDraft] = useState(() => inputOf(project));
+  const change = (patch: Partial<ProjectInput>) => setDraft({ ...draft, ...patch });
+  return (
+    <FormDialog
+      title={`Edit ${project.name}`}
+      action="Save"
+      onClose={onClose}
+      run={async () => {
+        await read(api.projects[":id"].$put({ param: { id: project.id }, json: draft }));
+        await refreshProject(project.id);
+        onClose();
+      }}
+    >
+      <div className="flex gap-3">
+        <Field label="Name" className="flex-1">
+          {(wiring) => (
+            <TextInput
+              wiring={wiring}
+              required
+              maxLength={80}
+              value={draft.name}
+              onChange={(e) => change({ name: e.target.value })}
+            />
+          )}
+        </Field>
+        <Field label="Key" className="w-28">
+          {(wiring) => (
+            <TextInput
+              wiring={wiring}
+              required
+              className="font-mono"
+              pattern="[A-Z][A-Z0-9]{1,9}"
+              title="2 to 10 capital letters or digits, starting with a letter"
+              value={draft.key}
+              onChange={(e) => change({ key: e.target.value.toUpperCase() })}
+            />
+          )}
+        </Field>
+      </div>
+      <RepositoryFields
+        value={draft.repository}
+        onChange={(repository) => change({ repository })}
+      />
+    </FormDialog>
+  );
+}
+type ProjectDetail = ReturnType<typeof useProject>["project"];

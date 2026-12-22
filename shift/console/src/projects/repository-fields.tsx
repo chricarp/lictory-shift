@@ -172,7 +172,10 @@ export function ProfileField({
   onChange,
   none,
   hint,
+  bare = false,
 }: {
+  /** Its label is not shown: what stands beside it says it. */
+  bare?: boolean;
   label: string;
   value: string | null;
   onChange: (value: string | null) => void;
@@ -183,25 +186,26 @@ export function ProfileField({
   const { data: profiles = [] } = useQuery(
     queries.profiles(false, scheduleProject, !!scheduleProject),
   );
+  const select = (names: { id: string; describedBy?: string } | { label: string }) => (
+    <Select
+      {...names}
+      value={value ?? "none"}
+      onChange={(next) => onChange(next === "none" ? null : next)}
+      options={[
+        { value: "none", label: none },
+        ...profiles.map((p) => ({
+          value: p.id,
+          label: p.name,
+          disabled: !!scheduleProject && !!p.problem,
+          note: p.problem ?? p.wait?.text,
+        })),
+      ]}
+    />
+  );
+  if (bare) return select({ label });
   return (
     <Field label={label} hint={hint}>
-      {({ id, describedBy }) => (
-        <Select
-          id={id}
-          {...(describedBy && { describedBy })}
-          value={value ?? "none"}
-          onChange={(next) => onChange(next === "none" ? null : next)}
-          options={[
-            { value: "none", label: none },
-            ...profiles.map((p) => ({
-              value: p.id,
-              label: p.name,
-              disabled: !!scheduleProject && !!p.problem,
-              note: p.problem ?? p.wait?.text,
-            })),
-          ]}
-        />
-      )}
+      {({ id, describedBy }) => select({ id, ...(describedBy && { describedBy }) })}
     </Field>
   );
 }

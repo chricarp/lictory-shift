@@ -16,7 +16,7 @@ const HOUR = 3600_000;
 /** On Work, where the decisions must stay in view. */
 const MOST_LANES = 3;
 const ms = (iso: string) => Date.parse(iso);
-const words: Record<Bar["outcome"], string> = {
+export const barWords: Record<Bar["outcome"], string> = {
   running: "Running",
   merged: "Merged",
   done: "Finished",
@@ -72,7 +72,7 @@ function place(bars: readonly Bar[], from: number, now: number) {
       const ends = [bar.to, ...bar.waits.map((w) => w.to)].map((t) => (t ? ms(t) : now));
       return { bar, from: Math.max(from, ms(bar.from)), to: Math.max(...ends) };
     })
-    .sort((a, b) => a.from - b.from)
+    .toSorted((a, b) => a.from - b.from)
     .map((p): Placed => {
       let track = free.findIndex((until) => until <= p.from);
       if (track < 0) track = free.length;
@@ -93,7 +93,7 @@ function pieces(p: Placed, now: number) {
   const waits = p.bar.waits
     .map((w) => [Math.max(p.from, ms(w.from)), w.to ? ms(w.to) : now] as const)
     .filter(([a, b]) => b > a)
-    .sort((a, b) => a[0] - b[0]);
+    .toSorted((a, b) => a[0] - b[0]);
   const all: { from: number; to: number; wait: boolean }[] = [];
   let at = p.from;
   for (const [a, b] of waits) {
@@ -104,15 +104,16 @@ function pieces(p: Placed, now: number) {
   if (end > at) all.push({ from: at, to: end, wait: false });
   return all;
 }
+export const waitsNow = ({ waits }: Bar) => waits.some((w) => !w.to);
 const waited = ({ waits }: Bar, now: number) =>
   waits.reduce((sum, w) => sum + (w.to ? ms(w.to) : now) - ms(w.from), 0);
 function says(bar: Bar, now: number): [string, string] {
-  const open = bar.waits.some((w) => !w.to);
+  const open = waitsNow(bar);
   const wait = waited(bar, now);
   return [
     `${bar.name} ${visibleText(bar.title)}`,
     [
-      open ? "Waits for you" : words[bar.outcome],
+      open ? "Waits for you" : barWords[bar.outcome],
       duration((bar.to ? ms(bar.to) : now) - ms(bar.from)),
       wait > 60_000 && `${duration(wait)} waiting`,
     ]
@@ -120,6 +121,20 @@ function says(bar: Bar, now: number): [string, string] {
       .join(" · "),
   ];
 }
+
+export const Axis = ({ from, to, every = 4 }: { from: number; to: number; every?: number }) => (
+  <div
+    aria-hidden
+    className="relative h-5 font-mono text-[11px] leading-5 text-muted-foreground tabular-nums"
+  >
+    {ticks(from, to, every).map((t) => (
+      <span key={t.x} className="absolute -translate-x-1/2" style={{ left: `${t.x * 100}%` }}>
+        {t.label}
+      </span>
+    ))}
+    <span className="absolute right-0">Now</span>
+  </div>
+);
 
 export function Lanes({
   data,
@@ -238,19 +253,7 @@ export function Lanes({
           );
         })}
       </div>
-      {axis && (
-        <div
-          aria-hidden
-          className="relative h-5 font-mono text-[11px] leading-5 text-muted-foreground"
-        >
-          {ticks(from, now, every).map((t) => (
-            <span key={t.x} className="absolute -translate-x-1/2" style={{ left: `${t.x * 100}%` }}>
-              {t.label}
-            </span>
-          ))}
-          <span className="absolute right-0">Now</span>
-        </div>
-      )}
+      {axis && <Axis from={from} to={now} every={every} />}
       {tip && (
         <div
           aria-hidden
@@ -281,9 +284,9 @@ export function WorkBand({ projectId, mine }: JobFilter) {
     const byMachine = Map.groupBy(data.bars, (b) => b.machineId);
     return data.machines
       .map(({ id, name }) => ({ id, name, bars: byMachine.get(id) ?? [] }))
-      .sort((a, b) => b.bars.length - a.bars.length)
+      .toSorted((a, b) => b.bars.length - a.bars.length)
       .slice(0, MOST_LANES)
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .toSorted((a, b) => a.name.localeCompare(b.name));
   }, [data, phone]);
   if (!data?.bars.length) return null;
   const others = phone ? 0 : data.machines.length - lanes.length;

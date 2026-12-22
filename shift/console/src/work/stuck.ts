@@ -22,7 +22,7 @@ export function byCause(jobs: readonly JobView[]): { queued: JobView[]; stuck: H
     if (group) group.jobs.push(job);
     else stuck.set(key, { on: wait.on, wait, jobs: [job] });
   }
-  return { queued, stuck: [...stuck.values()].sort((a, b) => b.jobs.length - a.jobs.length) };
+  return { queued, stuck: [...stuck.values()].toSorted((a, b) => b.jobs.length - a.jobs.length) };
 }
 
 /** Where a person who may goes to end the wait. */

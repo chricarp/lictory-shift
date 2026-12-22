@@ -50,7 +50,13 @@ export function Page({
     </div>
   );
 }
-export const BackLink = ({ to, label }: { to: "/" | "/projects"; label: string }) => (
+export const BackLink = ({
+  to,
+  label,
+}: {
+  to: "/" | "/projects" | "/machines" | "/settings";
+  label: string;
+}) => (
   <Link
     to={to}
     aria-label={label}

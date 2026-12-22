@@ -123,6 +123,7 @@ export async function readBand(
         from: r.from.toISOString(),
         to: r.to && r.to.toISOString(),
         outcome: outcome(r),
+        cause: r.cause,
         waits: here,
       };
     }),

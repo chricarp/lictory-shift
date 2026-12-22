@@ -101,7 +101,10 @@ test("attention counts each job once before paging and only the requester can di
     merged: 0,
     waiting: 0,
   });
-  expect((await outcomes(hub, owner, {})).projects[0]).toMatchObject({ jobs: 3, merged: 1 });
+  const got = await outcomes(hub, owner, {});
+  expect(got.projects[0]).toMatchObject({ jobs: 3, merged: 1 });
+  expect(got.people.reduce((sum, r) => sum + r.jobs, 0)).toBe(3);
+  expect(got.people.reduce((sum, r) => sum + r.merged, 0)).toBe(1);
 });
 
 test("a machine refusing work agrees with the picker and queue, then recovers", async () => {

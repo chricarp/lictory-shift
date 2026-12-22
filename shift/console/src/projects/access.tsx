@@ -11,6 +11,7 @@ import { Button, IconButton } from "../ui/button.tsx";
 import { Panel } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
 import { act } from "../ui/toast.tsx";
+import { inputOf } from "./form.ts";
 import { refreshProject, useProject } from "./project.tsx";
 
 const roles = (["maintainer", "developer", "viewer"] as const).map((value) => ({
@@ -18,8 +19,8 @@ const roles = (["maintainer", "developer", "viewer"] as const).map((value) => ({
   label: projectRoleLabel[value],
 }));
 
-export function ProjectMembers() {
-  const { project, managed } = useProject();
+export function ProjectAccess() {
+  const { project, managed, save } = useProject();
   const { data: people = [] } = useQuery({ ...queries.candidates(project.id), enabled: managed });
   const [person, setPerson] = useState<string | null>(null);
   const [role, setRole] = useState<ProjectRole>("developer");
@@ -36,6 +37,32 @@ export function ProjectMembers() {
   const candidates = people.filter((p) => !project.members.some((m) => m.id === p.id));
   return (
     <Column>
+      <Panel title="Who sees it">
+        <div className="p-4">
+          <Select
+            label="Who sees it"
+            disabled={!managed}
+            value={project.visibility}
+            onChange={(visibility) =>
+              void act(
+                () => save({ ...inputOf(project), visibility }),
+                visibility === "private"
+                  ? "Only members and owners see it now"
+                  : "Everyone in the organization sees it now",
+              )
+            }
+            options={[
+              { value: "organization", label: "Everyone in the organization" },
+              { value: "private", label: "Its members and the organization's owners" },
+            ]}
+          />
+          {project.visibility === "organization" && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              Whoever is not a member below has the access of their role.
+            </p>
+          )}
+        </div>
+      </Panel>
       <Panel title="Members">
         {managed && candidates.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
@@ -94,11 +121,6 @@ export function ProjectMembers() {
           )}
         </ul>
       </Panel>
-      {project.visibility === "organization" && (
-        <p className="px-1 text-muted-foreground">
-          Everyone else in the organization has the access of their role.
-        </p>
-      )}
     </Column>
   );
 }

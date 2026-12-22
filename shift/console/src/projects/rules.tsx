@@ -1,9 +1,15 @@
-import type { AutonomyLevel, ProjectPolicy as Policy } from "@lictory/shift-contracts";
+import type {
+  AutonomyLevel,
+  ProjectInput,
+  ProjectPolicy as Policy,
+} from "@lictory/shift-contracts";
+import { Plus, X } from "lucide-react";
 import { useId } from "react";
 import { Failure } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { autonomyLabel, autonomyMeaning } from "../lib/labels.ts";
 import { Column } from "../shell/page.tsx";
+import { Button, IconButton } from "../ui/button.tsx";
 import {
   Checks,
   Field,
@@ -26,32 +32,59 @@ import { ProfileField } from "./repository-fields.tsx";
 type Draft = Omit<Policy, "requiredChecks" | "protectedPaths" | "intake" | "allowedHosts"> & {
   checks: string;
   paths: string;
-  labels: string;
+  /** Which label starts a job, and for which agent. Null: the project's own. */
+  labels: { name: string; agent: string | null }[];
+  instructions: string;
+  defaultProfileId: string | null;
   /** Null: no list of its own. */
   hosts: string | null;
 };
 const draftOf = ({
-  requiredChecks,
-  protectedPaths,
-  intake,
-  allowedHosts,
-  ...rest
-}: Policy): Draft => ({
+  policy: { requiredChecks, protectedPaths, intake, allowedHosts, ...rest },
+  instructions,
+  defaultProfileId,
+}: Pick<ProjectInput, "policy" | "instructions" | "defaultProfileId">): Draft => ({
   ...rest,
+  instructions,
+  defaultProfileId,
   checks: requiredChecks.join("\n"),
   paths: protectedPaths.join("\n"),
-  labels: intake.labels.join("\n"),
+  labels: intake.labels.map((name) => ({ name, agent: intake.agents?.[name] ?? null })),
   hosts: allowedHosts && allowedHosts.join("\n"),
 });
-const policyOf = ({ checks, paths, labels, hosts, ...rest }: Draft): Policy => ({
+const inputFrom = ({
+  checks,
+  paths,
+  labels,
+  hosts,
+  instructions,
+  defaultProfileId,
+  ...rest
+}: Draft): Pick<ProjectInput, "policy" | "instructions" | "defaultProfileId"> => ({
+  instructions,
+  defaultProfileId,
+  policy: policyOf({ checks, paths, labels, hosts, ...rest }),
+});
+const policyOf = ({
+  checks,
+  paths,
+  labels,
+  hosts,
+  ...rest
+}: Omit<Draft, "instructions" | "defaultProfileId">): Policy => ({
   ...rest,
   requiredChecks: lines(checks),
   protectedPaths: lines(paths),
-  intake: { labels: lines(labels) },
+  intake: {
+    labels: [...new Set(labels.map((l) => l.name.trim()).filter(Boolean))],
+    agents: Object.fromEntries(
+      labels.flatMap((l) => (l.name.trim() && l.agent ? [[l.name.trim(), l.agent]] : [])),
+    ),
+  },
   allowedHosts: hosts === null ? null : lines(hosts),
 });
 
-export function ProjectPolicy() {
+export function ProjectRules() {
   const { project, managed, save } = useProject();
   const lictory = project.managedBy === "lictory";
   /** What holds here although the project does not say so itself. */
@@ -76,16 +109,37 @@ export function ProjectPolicy() {
         </p>
       )}
       <SettingsForm
-        value={draftOf(project.policy)}
+        value={draftOf(project)}
         save={async (draft) => {
           const problem = draft.hosts && hostProblem(draft.hosts);
           if (problem) throw new Failure("invalid", problem);
-          await save({ ...inputOf(project), policy: policyOf(draft) });
+          await save({ ...inputOf(project), ...inputFrom(draft) });
         }}
         readOnly={!managed}
       >
         {(draft, change) => (
           <>
+            <Panel title="Agent">
+              <div className="space-y-4 p-4">
+                <ProfileField
+                  label="Agent for jobs here"
+                  none="Asked for each job"
+                  value={draft.defaultProfileId}
+                  onChange={(defaultProfileId) => change({ defaultProfileId })}
+                />
+                <Field label="Instructions" optional hint="Every job starts with these.">
+                  {(wiring) => (
+                    <TextArea
+                      wiring={wiring}
+                      rows={5}
+                      maxLength={20_000}
+                      value={draft.instructions}
+                      onChange={(e) => change({ instructions: e.target.value })}
+                    />
+                  )}
+                </Field>
+              </div>
+            </Panel>
             <Panel title="Autonomy">
               <Autonomy
                 value={draft.autonomy}
@@ -99,17 +153,7 @@ export function ProjectPolicy() {
               )}
               {draft.autonomy !== "assist" && (
                 <div className="border-t p-4">
-                  <Field label="Issue labels that start a job" hint="One per line.">
-                    {(wiring) => (
-                      <TextArea
-                        wiring={wiring}
-                        rows={2}
-                        className="min-h-9!"
-                        value={draft.labels}
-                        onChange={(e) => change({ labels: e.target.value })}
-                      />
-                    )}
-                  </Field>
+                  <Labels value={draft.labels} onChange={(labels) => change({ labels })} />
                 </div>
               )}
             </Panel>
@@ -287,6 +331,55 @@ export function ProjectPolicy() {
         )}
       </SettingsForm>
     </Column>
+  );
+}
+
+function Labels({
+  value,
+  onChange,
+}: {
+  value: Draft["labels"];
+  onChange: (value: Draft["labels"]) => void;
+}) {
+  const edit = (i: number, patch: Partial<Draft["labels"][number]>) =>
+    onChange(value.map((l, n) => (n === i ? { ...l, ...patch } : l)));
+  return (
+    <div role="group" aria-label="Issue labels that start a job" className="space-y-2">
+      <p className="text-xs font-medium">Issue labels that start a job</p>
+      {value.map((label, i) => (
+        <div key={i} className="flex items-end gap-2">
+          <div className="min-w-0 flex-1">
+            <TextInput
+              aria-label={`Label ${i + 1}`}
+              placeholder="agent"
+              maxLength={100}
+              value={label.name}
+              onChange={(e) => edit(i, { name: e.target.value })}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <ProfileField
+              bare
+              label={`Agent for label ${i + 1}`}
+              none="The project's agent"
+              value={label.agent}
+              onChange={(agent) => edit(i, { agent })}
+            />
+          </div>
+          <IconButton
+            label={`Remove label ${label.name || i + 1}`}
+            className="size-9!"
+            onClick={() => onChange(value.filter((_, n) => n !== i))}
+          >
+            <X aria-hidden />
+          </IconButton>
+        </div>
+      ))}
+      <Button size="sm" onClick={() => onChange([...value, { name: "", agent: null }])}>
+        <Plus aria-hidden />
+        Add label
+      </Button>
+    </div>
   );
 }
 

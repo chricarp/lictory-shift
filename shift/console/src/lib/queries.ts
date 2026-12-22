@@ -140,6 +140,28 @@ export const queries = {
       queryFn: ({ signal }) => read(api.usage.$get({ query }, { init: { signal } })),
       placeholderData: (before) => before,
     }),
+  triggers: (projectId: string) =>
+    queryOptions({
+      queryKey: ["project", projectId, "triggers"],
+      queryFn: ({ signal }) =>
+        read(
+          api.projects[":id"].triggers.$get({ param: { id: projectId } }, { init: { signal } }),
+        ).then((r) => r.triggers),
+    }),
+  environment: (projectId: string) =>
+    queryOptions({
+      queryKey: ["project", projectId, "environment"],
+      queryFn: ({ signal }) =>
+        read(
+          api.projects[":id"].environment.$get({ param: { id: projectId } }, { init: { signal } }),
+        ),
+    }),
+  outcomes: (query: { from: string; to: string; projectId?: string; mine?: "true" }) =>
+    queryOptions({
+      queryKey: ["usage", "outcomes", query],
+      queryFn: ({ signal }) => read(api.usage.outcomes.$get({ query }, { init: { signal } })),
+      placeholderData: (before) => before,
+    }),
   connections: () =>
     queryOptions({
       queryKey: ["settings", "connections"],
@@ -211,7 +233,9 @@ export const queries = {
           api.projects[":id"].candidates.$get({ param: { id: projectId } }, { init: { signal } }),
         ).then((r) => r.people),
     }),
-  band: (query: { projectId?: string; mine?: "true"; machineId?: string } = {}) =>
+  band: (
+    query: { projectId?: string; mine?: "true"; machineId?: string; hours?: "24" | "168" } = {},
+  ) =>
     queryOptions({
       queryKey: ["band", query],
       queryFn: ({ signal }) => read(api.band.$get({ query }, { init: { signal } })),

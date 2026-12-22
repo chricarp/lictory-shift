@@ -247,3 +247,37 @@ export const lines = (text: string) => [
       .filter(Boolean),
   ),
 ];
+
+/** A number of days. */
+export const Days = ({
+  label,
+  hint,
+  max,
+  value,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  max: number;
+  value: number;
+  onChange: (value: number) => void;
+}) => (
+  <Field label={label} hint={hint}>
+    {(wiring) => (
+      <div className="flex items-center gap-2">
+        <TextInput
+          wiring={wiring}
+          type="number"
+          inputMode="numeric"
+          required
+          min={1}
+          max={max}
+          className="w-24!"
+          value={Number.isNaN(value) ? "" : value}
+          onChange={(e) => onChange(e.target.valueAsNumber)}
+        />
+        days
+      </div>
+    )}
+  </Field>
+);
