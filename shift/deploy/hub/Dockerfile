@@ -1,0 +1,36 @@
+# syntax=docker/dockerfile:1
+# Build from shift/: docker build -f deploy/hub/Dockerfile -t lictory-shift .
+FROM node:26.14-trixie-slim AS base
+WORKDIR /app
+RUN npm install --global pnpm@12.26.0
+
+FROM base AS manifests
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
+COPY contracts/package.json contracts/
+COPY hub/package.json hub/
+COPY console/package.json console/
+
+FROM manifests AS console
+RUN pnpm install --frozen-lockfile --filter "@lictory/shift-console..."
+COPY tsconfig.base.json ./
+COPY contracts contracts
+COPY hub hub
+COPY console console
+RUN pnpm --filter @lictory/shift-console build
+
+FROM manifests AS packages
+RUN pnpm install --frozen-lockfile --prod --filter "@lictory/shift-hub..."
+
+FROM node:26.14-trixie-slim
+WORKDIR /app
+ENV NODE_ENV=production SHIFT_HOST=0.0.0.0
+COPY --from=packages /app ./
+COPY contracts/src contracts/src
+COPY hub/src hub/src
+COPY hub/drizzle hub/drizzle
+COPY --from=console /app/console/dist console/dist
+COPY LICENSE ./
+USER node
+EXPOSE 4800
+HEALTHCHECK --interval=15s --timeout=3s --start-period=30s CMD ["node", "-e", "fetch('http://127.0.0.1:4800/readyz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+CMD ["node", "hub/src/main.ts"]

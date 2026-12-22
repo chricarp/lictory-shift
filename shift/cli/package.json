@@ -1,0 +1,22 @@
+{
+  "name": "@lictory/shift",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Command line for Lictory Shift",
+  "license": "MIT",
+  "bin": {
+    "lictory-shift": "./src/main.ts"
+  },
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@lictory/shift-contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@hono/node-server": "^2.1.13",
+    "@lictory/shift-hub": "workspace:*",
+    "hono": "^5.0.4"
+  }
+}

@@ -1,0 +1,7 @@
+{$SHIFT_DOMAIN} {
+	encode zstd gzip
+	# Long polls, live streams and model answers must arrive as they are sent.
+	reverse_proxy hub:4800 {
+		flush_interval -1
+	}
+}

@@ -30,21 +30,40 @@ export type Gates = {
 
 /** `*` stays within a folder, `**` crosses folders. */
 export function matchesPath(pattern: string, path: string): boolean {
-  const source = pattern
-    .split(/(\*\*\/|\*\*|\*|\?)/)
-    .map((part) =>
-      part === "**/"
-        ? "(?:.*/)?"
-        : part === "**"
-          ? ".*"
-          : part === "*"
-            ? "[^/]*"
-            : part === "?"
-              ? "[^/]"
-              : part.replace(/[.+^${}()|[\]\\]/g, "\\$&"),
-    )
-    .join("");
-  return new RegExp(`^${source}$`).test(path);
+  // Track reachable offsets instead of backtracking through a pattern supplied by a project.
+  const [prefix = "", ...parts] = pattern.split(/(\*\*\/|\*\*|\*|\?)/);
+  if (!path.startsWith(prefix)) return false;
+  if (!parts.length) return prefix === path;
+  let offsets = new Set([prefix.length]);
+  for (const part of parts) {
+    if (!part) continue;
+    const next = new Set<number>();
+    if (part === "**" || part === "**/") {
+      let start = path.length;
+      for (const i of offsets) {
+        next.add(i);
+        start = Math.min(i, start);
+      }
+      for (let i = start; i < path.length; i++)
+        if (part === "**" || path[i] === "/") next.add(i + 1);
+    } else if (part === "*") {
+      for (let i of offsets) {
+        while (!next.has(i)) {
+          next.add(i);
+          if (i === path.length || path[i] === "/") break;
+          i++;
+        }
+      }
+    } else {
+      for (const i of offsets) {
+        if (part === "?" ? i < path.length && path[i] !== "/" : path.startsWith(part, i))
+          next.add(i + part.length);
+      }
+    }
+    if (!next.size) return false;
+    offsets = next;
+  }
+  return offsets.has(path.length);
 }
 
 export function gates({ state, headSha, files, evidence, policy }: GateInput): Gates {
@@ -68,7 +87,7 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
   const people = of("review", "approval");
   const objections = people.filter((r) => r.conclusion === "failure");
   const approved = people.some((r) => r.conclusion === "success");
-  const agent = of("agent_review")[0];
+  const agent = of("agent_review").find((e) => e.name === policy.reviewProfileId);
   const guarded = files.filter((f) => policy.protectedPaths.some((p) => matchesPath(p, f)));
 
   const blockers: string[] = [];
@@ -101,7 +120,7 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
       ? "failed"
       : !checks.length && !missing.length
         ? "none"
-        : pending
+        : pending || unproven.length > 0
           ? "pending"
           : "passed",
     review: objections.length ? "changes_requested" : approved ? "approved" : "none",

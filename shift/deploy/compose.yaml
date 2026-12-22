@@ -1,0 +1,51 @@
+# Lictory Shift on one server. `sh deploy/setup.sh https://shift.example.com` writes .env and starts it.
+name: lictory-shift
+services:
+  hub:
+    image: ${SHIFT_IMAGE:-ghcr.io/chricarp/lictory-shift:latest}
+    build: { context: .., dockerfile: deploy/hub/Dockerfile }
+    restart: unless-stopped
+    depends_on: { postgres: { condition: service_healthy } }
+    environment:
+      SHIFT_URL: ${SHIFT_URL:?Run setup.sh first}
+      SHIFT_DATABASE_URL: postgres://shift:${POSTGRES_PASSWORD}@postgres:5432/shift
+      SHIFT_SECRET: ${SHIFT_SECRET:?Run setup.sh first}
+      SHIFT_ENCRYPTION_KEY: ${SHIFT_ENCRYPTION_KEY:?Run setup.sh first}
+      SHIFT_WORKSPACE_DOMAIN: ${SHIFT_WORKSPACE_DOMAIN:-}
+    # Behind your own proxy, which ends TLS. The proxy profile below brings one.
+    ports: ["${SHIFT_BIND:-127.0.0.1:4800}:4800"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 20s
+    logging: &logging { driver: local, options: { max-size: 20m, max-file: "5" } }
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      {
+        POSTGRES_USER: shift,
+        POSTGRES_DB: shift,
+        POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Run setup.sh first}",
+      }
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      { test: ["CMD", "pg_isready", "-U", "shift"], interval: 5s, timeout: 3s, retries: 20 }
+    shm_size: 256m
+    logging: *logging
+
+  # `--profile proxy`: HTTPS with certificates from Let's Encrypt.
+  proxy:
+    profiles: [proxy]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment: { SHIFT_DOMAIN: "${SHIFT_DOMAIN:-}" }
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+    logging: *logging
+
+volumes:
+  postgres:
+  caddy:
