@@ -69,3 +69,9 @@ test("the log of a job comes without the runner's times and folding marks", asyn
     "$ sh ci/unit.sh\nrefund: expected 42, got 41\nCleaning up project directory\nERROR: Job failed: exit status 1",
   );
 });
+
+test("a check of GitLab's own leads to its pipeline", async () => {
+  const t = await open();
+  t.world.checks = [{ name: "unit", conclusion: "failure", id: 11, run: 7 }];
+  expect((await t.look()).checks[0]!.url).toMatch(/^http.+\/acme\/demo\/-\/pipelines\/7$/);
+});

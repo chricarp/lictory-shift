@@ -132,7 +132,7 @@ const once = <T>(read: () => Promise<T>) => {
   let answer: Promise<T> | undefined;
   return () => (answer ??= read());
 };
-export function gitlab({ api, pages, log }: Client, repo: string): Host {
+export function gitlab({ base, api, pages, log }: Client, repo: string): Host {
   const path = "/projects/" + encode(repo);
   const pulls = path + "/merge_requests";
   const ours = (pr: z.infer<typeof identity>) => pr.source_project_id === pr.target_project_id;
@@ -498,7 +498,12 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
           name: r.name,
           tolerated: !!r.allow_failure || ["manual", "skipped"].includes(r.status),
           conclusion,
-          url: r.target_url ?? null,
+          // GitLab names no address for its own jobs, and has a page of a job only for those.
+          url:
+            r.target_url ??
+            (r.pipeline_id
+              ? `${base.replace(/\/api\/v4$/, "")}/${repo}/-/pipelines/${r.pipeline_id}`
+              : null),
           detail:
             [
               excerpt(r.description || r.failure_reason),

@@ -223,6 +223,7 @@ export function client(base: string, headers: Record<string, string>) {
     throw invalidResponse();
   }
   return {
+    base,
     api: async <T>(...args: [string, z.ZodType<T>, string?, unknown?]) =>
       (await request(...args)).value,
     pages,
