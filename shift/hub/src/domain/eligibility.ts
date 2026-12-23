@@ -83,7 +83,7 @@ export function queued(tx: Executor, org: string, where: SQL | undefined) {
       nextReason: job.nextReason,
     })
     .from(alike)
-    .innerJoin(job, own(job, org, alike.id))
+    .innerJoin(job, and(eq(job.organizationId, org), eq(job.id, alike.id)))
     .innerJoin(project, own(project, org, job.projectId))
     .innerJoin(agent, own(agent, org, job.agentId))
     .leftJoin(modelConnection, own(modelConnection, org, agent.connectionId))

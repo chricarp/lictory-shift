@@ -21,7 +21,7 @@ const answered = ({ title, detail, decision, text, from }: Answered) =>
     ? `You asked: ${title}${detail ? `\n${cut(detail, 2000)}` : ""}\n${from} answered: ${text ?? "Yes."}`
     : `You asked for permission: ${title}${detail ? `\n${cut(detail, 2000)}` : ""}\n${from} ${decision === "approve" ? "allowed it. Ask again when you do it: the same request is granted once" : "did not allow it"}.${text ? ` ${text}` : ""}`;
 const section = (name: string, parts: string[], max: number) =>
-  parts.length > 0 && `<${name}>\n${cut(parts.join("\n\n"), max)}\n</${name}>`;
+  parts.length ? `<${name}>\n${cut(parts.join("\n\n"), max)}\n</${name}>` : null;
 const said = (messages: Said[]) => messages.map((m) => `${m.from}: ${m.text}`);
 
 /** What is new for an agent whose own conversation goes on. */
