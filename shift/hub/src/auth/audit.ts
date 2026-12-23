@@ -1,6 +1,6 @@
 import type { auditFilter, auditWebhookInput } from "@lictory/shift-contracts";
 import { setTimeout as sleep } from "node:timers/promises";
-import { and, asc, desc, eq, gt, gte, lt, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, lt, lte, notInArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Database, Executor } from "../db/client.ts";
 import { auditEntry, auditSeal, auditWebhook, authLimit } from "../db/schema.ts";
@@ -35,6 +35,8 @@ function view({ entry, seq, hash }: Sealed) {
   };
 }
 
+/** Written each time somebody opens a job. They bury what was done. */
+const reads = ["transcript.read", "diff.read"];
 export async function listAudit(hub: Hub, p: Principal, f: Filter) {
   requireCan(p, "readAudit");
   const rows = await hub.db
@@ -48,6 +50,7 @@ export async function listAudit(hub: Hub, p: Principal, f: Filter) {
         f.action ? eq(auditEntry.action, f.action) : undefined,
         f.target ? sql`${auditEntry.target}->>'id' = ${f.target}` : undefined,
         f.outcome ? eq(auditEntry.outcome, f.outcome) : undefined,
+        f.reads === "false" ? notInArray(auditEntry.action, reads) : undefined,
         f.from ? gte(auditEntry.at, new Date(f.from)) : undefined,
         f.to ? lte(auditEntry.at, new Date(f.to)) : undefined,
         f.cursor ? lt(auditEntry.id, f.cursor) : undefined,
@@ -125,6 +128,10 @@ export async function auditOnce(
     if (first.length) await w.audit(by, action, target, { ...data }, outcome);
   });
 }
+
+/** Reading an agent's work counts once an hour, whichever way it is read. */
+export const auditRead = (hub: Hub, p: Principal, what: "transcript" | "diff", jobId: string) =>
+  auditOnce(hub, p, `${what}.read`, { kind: "job", id: jobId }, { minutes: 60 });
 
 export type AuditCheck = {
   organizationId: string;

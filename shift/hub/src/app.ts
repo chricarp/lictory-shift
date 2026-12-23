@@ -7,7 +7,7 @@ import type { Auth } from "./auth/auth.ts";
 import { authRoutes, limited } from "./auth/http.ts";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
-import { auditOnce } from "./auth/audit.ts";
+import { auditOnce, auditRead } from "./auth/audit.ts";
 import { principalOf } from "./auth/principal.ts";
 import { scim } from "./auth/scim.ts";
 import { ShiftError, type Hub } from "./domain/core.ts";
@@ -56,15 +56,10 @@ const api = router()
         );
       return;
     }
-    const [, id, what] = path.match(/^\/jobs\/([^/]+)\/(events|diff|patch)$/) ?? [];
+    const [, id, what] =
+      path.match(/^\/jobs\/([^/]+)\/(events|diff|patch|files)(?:\/[^/]+)?$/) ?? [];
     if (id && c.res.ok)
-      await auditOnce(
-        hub,
-        by,
-        what === "events" ? "transcript.read" : "diff.read",
-        { kind: "job", id },
-        { minutes: 60 },
-      );
+      await auditRead(hub, by, what === "diff" || what === "patch" ? "diff" : "transcript", id);
   })
   .route("/", triggers)
   .route("/", deliveries)

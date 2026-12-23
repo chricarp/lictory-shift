@@ -1,5 +1,6 @@
 import type { TokenScope } from "@lictory/shift-contracts";
 import { expect, test } from "vitest";
+import { listAudit } from "../auth/audit.ts";
 import { apiToken } from "../db/schema.ts";
 import { hash, newId, newSecret } from "../domain/core.ts";
 import { addOrganization, openWorld } from "../test/world.ts";
@@ -106,6 +107,10 @@ test("the orchestrator can use names, resume a listing and inspect the change", 
     change: { state: expect.any(String), review: "none", blockers: expect.any(Array) },
   });
   expect(await call("diff_job", { jobId: job.name })).toMatchObject({ files: [] });
+  const { entries } = await listAudit(hub, org.owner, { target: job.id, limit: 50 });
+  expect(entries.map((e) => e.action)).toEqual(
+    expect.arrayContaining(["transcript.read", "diff.read"]),
+  );
   const listing = await call("list_jobs", { running: false, projectId: "PAY", cursor: job.id });
   expect(listing.jobs.map((j: { id: string }) => j.id)).not.toContain(job.id);
   expect(listing).toHaveProperty("next");

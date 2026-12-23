@@ -1,7 +1,7 @@
 import { fieldProblem } from "@lictory/shift-contracts/automation";
 import { startJobInput } from "@lictory/shift-contracts/api";
 import { z } from "zod";
-import { auditOnce } from "../auth/audit.ts";
+import { auditOnce, auditRead } from "../auth/audit.ts";
 import { principalOf } from "../auth/principal.ts";
 import { tokenAllows, type Principal } from "../domain/access.ts";
 import { ShiftError, type Hub } from "../domain/core.ts";
@@ -72,7 +72,12 @@ const tools: Record<string, Tool> = {
     "The job's diff, including its latest checkpoint.",
     jobId,
     true,
-    async (hub, by, input) => readDiff(hub, by, (await readJob(hub, by, input.jobId)).id),
+    async (hub, by, input) => {
+      const { id } = await readJob(hub, by, input.jobId);
+      const diff = await readDiff(hub, by, id);
+      await auditRead(hub, by, "diff", id);
+      return diff;
+    },
   ),
   start_job: tool(
     "Start a job by project key or id and optional agent name or id (agentId). Follow with read_job. Reuse idempotencyKey after a lost response.",
@@ -133,6 +138,7 @@ const tools: Record<string, Tool> = {
     async (hub, by, { jobId: id }) => {
       const job = await readJob(hub, by, id);
       const events = await readJobEvents(hub, by, job.id, { limit: 100 });
+      await auditRead(hub, by, "transcript", job.id);
       return {
         ...brief(job),
         change: job.change,
