@@ -147,6 +147,15 @@ export const jobView = z.object({
   updatedAt: z.string(),
 });
 export type JobView = z.infer<typeof jobView>;
+export const jobStep = z.enum([
+  "hold",
+  "resume",
+  "cancel",
+  "retry",
+  "interrupt",
+  "finish",
+  "publish",
+]);
 export const jobDetail = jobView.extend({
   task: z.string(),
   /** When task, transcript and diffs were deleted because the organization keeps them no longer. */
@@ -154,8 +163,9 @@ export const jobDetail = jobView.extend({
   baseBranch: z.string(),
   summary: z.string().nullable(),
   error: z.string().nullable(),
-  /** What this person can do with it now. */
-  steps: z.array(z.string()),
+  /** Accepted by POST /steps. Other actions have their own routes. */
+  steps: z.array(jobStep),
+  actions: z.array(z.enum(["runNext", "keepOpen", "message", "followUp", "openWorkspace"])),
   attempts: z.array(
     z.object({
       id: z.string(),

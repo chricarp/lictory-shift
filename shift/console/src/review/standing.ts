@@ -99,7 +99,8 @@ export function standingOf(
   job: JobDetail,
   { hosted, mayMerge }: { hosted: boolean; mayMerge: boolean },
 ): Standing {
-  const has = (step: string) => job.steps.includes(step);
+  const has = (step: JobDetail["steps"][number] | "followUp") =>
+    step === "followUp" ? job.actions.includes(step) : job.steps.includes(step);
   const say = (text: string, action: Action | null = null, second: Action | null = null) => ({
     text: sentence(text),
     action,

@@ -112,6 +112,20 @@ test("project automation keys survive replacing a service token and stay separat
   expect((await start("other/42", next)).status).toBe(201);
   expect((await start("ci/42")).status).toBe(201);
 });
+test("every advertised step is accepted by the steps endpoint", async () => {
+  const { projectId, request } = await setup();
+  const start = async (title: string) =>
+    (await (await request("/jobs", { projectId, title, task: title })).json()) as {
+      id: string;
+      steps: string[];
+    };
+  const job = await start("First");
+  expect(job.steps).toContain("cancel");
+  for (const step of job.steps) {
+    const { id } = await start(step);
+    expect((await request("/jobs/" + id + "/steps", { step })).status, step).toBe(200);
+  }
+});
 test("start and steer keys bind the input, even across a lost response and a state change", async () => {
   const { projectId, request, organizationId } = await setup();
   const body = { title: "title", task: "task", projectId };
@@ -186,7 +200,7 @@ test("a trigger authenticates, deduplicates and never takes settings from the ev
   const manage = (method: string, data?: object) =>
     app.request("/api/v1" + path + (method === "DELETE" ? "/ci" : ""), {
       method,
-      headers: headers,
+      headers,
       ...(data && { body: JSON.stringify(data) }),
     });
   const { address } = (await (await manage("PUT", { ...config, secret })).json()) as {

@@ -339,7 +339,7 @@ function Header({ job, offered }: { job: JobDetail; offered: readonly Action[] }
         <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
           <Elapsed job={job} />
           {(job.usage.costMicroUsd ?? 0) > 0 && <span>{cost(job.usage.costMicroUsd)}</span>}
-          {job.interactive && job.steps.includes("keepOpen") && (
+          {job.interactive && job.actions.includes("keepOpen") && (
             <span title="It ends when someone finishes it">Kept open</span>
           )}
           <StatusChip job={job} />
@@ -447,7 +447,7 @@ function JobMenu({ job, offered }: { job: JobDetail; offered: readonly Action[] 
   const [asking, setAsking] = useState(false);
   const [details, setDetails] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
-  const has = (step: string) => job.steps.includes(step);
+  const has = (step: JobDetail["steps"][number]) => job.steps.includes(step);
   const active = has("cancel");
   const steps = [
     ["hold", "Hold", <CirclePause key="i" aria-hidden />],
@@ -475,7 +475,7 @@ function JobMenu({ job, offered }: { job: JobDetail; offered: readonly Action[] 
             Check out…
           </MenuItem>
         )}
-        {has("openWorkspace") && (
+        {job.actions.includes("openWorkspace") && (
           <MenuItem
             icon={<SquareArrowOutUpRight aria-hidden />}
             onSelect={() => openWorkspace(job.id)}
@@ -483,7 +483,7 @@ function JobMenu({ job, offered }: { job: JobDetail; offered: readonly Action[] 
             Open workspace
           </MenuItem>
         )}
-        {has("runNext") && (
+        {job.actions.includes("runNext") && (
           <MenuItem
             icon={<CirclePlay aria-hidden />}
             onSelect={() => runNext(job.id, !job.runNext)}
@@ -491,7 +491,7 @@ function JobMenu({ job, offered }: { job: JobDetail; offered: readonly Action[] 
             {job.runNext ? "Undo run next" : "Run next"}
           </MenuItem>
         )}
-        {has("keepOpen") && (
+        {job.actions.includes("keepOpen") && (
           <MenuItem
             icon={job.interactive ? <LockOpen aria-hidden /> : <Forever aria-hidden />}
             onSelect={() => keepOpen(job.id, !job.interactive)}

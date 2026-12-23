@@ -15,7 +15,8 @@ const job = ({ change, ...over }: Over = {}) =>
     source: { kind: "person", url: null, label: null },
     baseBranch: "main",
     openRequests: 0,
-    steps: ["followUp"],
+    steps: [],
+    actions: ["followUp"],
     attempts: [{ publication: "updated" }],
     ...over,
     change: {
@@ -64,7 +65,7 @@ test("one status and one action for every place a job can stand in", () => {
     "review",
     "take",
   ]);
-  expect(at({ steps: ["followUp", "publish"], change: { problem: "Refused." } })).toEqual([
+  expect(at({ steps: ["publish"], change: { problem: "Refused." } })).toEqual([
     "Merge issue",
     "publish",
     "sendBack",

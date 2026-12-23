@@ -22,9 +22,9 @@ const MOST = 50_000;
 export type Mode = "message" | "back" | "retry";
 /** What a message does to the job now. Null: this person cannot send one. */
 export const modeOf = (job: JobDetail): Mode | null =>
-  job.steps.includes("followUp")
+  job.actions.includes("followUp")
     ? "back"
-    : job.steps.includes("message")
+    : job.actions.includes("message")
       ? "message"
       : job.steps.includes("retry")
         ? "retry"

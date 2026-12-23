@@ -1,4 +1,4 @@
-import type { JobDetail } from "@lictory/shift-contracts/api";
+import type { ChangeDecision, JobDetail } from "@lictory/shift-contracts/api";
 import {
   Check,
   Ellipsis,
@@ -22,7 +22,7 @@ import { toast } from "../ui/toast.tsx";
 import { openOf } from "./standing.ts";
 
 export const short = (sha: string | null) => sha?.slice(0, 7) ?? "";
-const may = (job: JobDetail, decision: string) => job.steps.includes(decision);
+const may = (job: JobDetail, decision: ChangeDecision) => job.change.decisions?.includes(decision);
 const methodLabel = { merge: "Merge commit", squash: "Squash", rebase: "Rebase" };
 
 /** What goes where, on one line. */

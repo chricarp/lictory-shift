@@ -1,5 +1,11 @@
 import { changeStates, jobStates } from "@lictory/shift-contracts";
-import { answerInput, messageInput, retryInput, startJobInput } from "@lictory/shift-contracts/api";
+import {
+  jobStep,
+  answerInput,
+  messageInput,
+  retryInput,
+  startJobInput,
+} from "@lictory/shift-contracts/api";
 import { MAX_FILE, MAX_START_FILES } from "@lictory/shift-contracts/files";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -174,14 +180,10 @@ export const jobs = router()
     );
     return c.json(done);
   })
-  .post(
-    "/jobs/:id/steps",
-    body(z.object({ step: z.enum(Object.keys(steps) as [keyof typeof steps]) })),
-    async (c) => {
-      await steps[c.req.valid("json").step](c.var.hub, c.var.principal, c.req.param("id"));
-      return c.json(done);
-    },
-  )
+  .post("/jobs/:id/steps", body(z.object({ step: jobStep })), async (c) => {
+    await steps[c.req.valid("json").step](c.var.hub, c.var.principal, c.req.param("id"));
+    return c.json(done);
+  })
   .post("/jobs/:id/retry", body(retryInput), async (c) => {
     await retryJob(
       c.var.hub,

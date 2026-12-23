@@ -31,7 +31,7 @@ export function local(job: JobDetail, url: string, push: boolean) {
     (push && !matches(url, remote(true)))
   )
     throw new UserError("Use a checkout whose origin matches the project and a Shift job branch.");
-  if (push && !job.steps.includes("followUp"))
+  if (push && !job.actions.includes("followUp"))
     throw new UserError("Wait for a completed job that accepts follow-ups.");
   if (job.attempts.at(-1)?.publication === "kept")
     throw new UserError("The branch is missing work. Publish again or download the patch first.");

@@ -124,7 +124,11 @@ const supported: Record<string, [z.ZodType, string, string]> = {
     write,
     "Steer a live job or continue a completed one. With a pending question this answers it. With a permission this denies it.",
   ],
-  "POST /jobs/{id}/steps": [ok, write, "Choose an action returned by the job in steps."],
+  "POST /jobs/{id}/steps": [
+    ok,
+    write,
+    "Send one of the returned steps. Use /messages for message or followUp, /run-next for runNext and /keep-open for keepOpen.",
+  ],
   "POST /jobs/{id}/retry": [ok, write, "Retry a failed or canceled job."],
   "PUT /jobs/{id}/run-next": [
     ok,

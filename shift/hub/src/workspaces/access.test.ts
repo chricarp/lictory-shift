@@ -236,7 +236,7 @@ test("two API replicas reach the same attempt, isolate headers and make progress
 test("a retried workspace message is kept once and never fed back to the same engine", async () => {
   const { job, given, node, person, enter } = await setup();
   const view = await readJob(hub, person, job.id);
-  expect(view.steps).toContain("openWorkspace");
+  expect(view.actions).toContain("openWorkspace");
   expect(view.steps).not.toContain("finish");
   const cookie = await exchange(hub, job.id, await enter(), "entry");
   const reached: string[] = [];

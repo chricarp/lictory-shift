@@ -82,7 +82,7 @@ export default function Palette() {
     const words = term.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const matches = (label: string) => words.every((w) => label.toLowerCase().includes(w));
     const go = (to: "/" | "/projects" | "/machines" | "/settings") => () => navigate({ to });
-    const here = (job?.steps ?? []).flatMap((step): Command[] => {
+    const here = (job ? [...job.steps, ...job.actions] : []).flatMap((step): Command[] => {
       if (step === "openWorkspace")
         return [
           {
