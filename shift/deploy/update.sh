@@ -71,7 +71,7 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
       case "$name" in VERSION.next|update.sh.next) continue ;; esac
       mv "$part" "${name%.next}"
     done
-    sh setup.sh
+    sh setup.sh || [ $? = 3 ]
     [ ! -e "$stage/update.sh.next" ] || mv "$stage/update.sh.next" update.sh
     mv "$stage/VERSION.next" VERSION
     at=

@@ -117,10 +117,11 @@ if ! docker compose up --detach --wait --wait-timeout 300; then
   fail "Shift did not start. The lines above say why. All of it: cd $(pwd) && docker compose logs"
 fi
 
-# Link the units beside the scripts so a move followed by setup updates both.
-if [ "$(id -u)" = 0 ] && systemctl show -p Version >/dev/null 2>&1; then
-  unit=$(pwd)/lictory-shift-backup
-  cat > "$unit.service" <<UNIT
+# Copies, not links: systemd reads them at boot, before other disks are there.
+nightly() {
+  [ "$(id -u)" = 0 ] && systemctl show -p Version >/dev/null 2>&1 || return 1
+  unit=/etc/systemd/system/lictory-shift-backup
+  tee "$unit.service" >/dev/null <<UNIT || return 1
 [Unit]
 Description=Back up Lictory Shift
 After=docker.service
@@ -130,7 +131,7 @@ Type=oneshot
 WorkingDirectory=$(pwd | sed 's/%/%%/g')
 ExecStart=/bin/sh backup.sh
 UNIT
-  cat > "$unit.timer" <<UNIT
+  tee "$unit.timer" >/dev/null <<UNIT || return 1
 [Unit]
 Description=Nightly Lictory Shift backup
 
@@ -141,18 +142,17 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 UNIT
-  systemctl link --force "$unit.service" "$unit.timer"
-  systemctl daemon-reload
-  systemctl enable --now lictory-shift-backup.timer
-else
-  say "No nightly timer installed. Run setup with sudo on a systemd server or schedule sh $(pwd)/backup.sh nightly."
-fi
+  systemctl daemon-reload && systemctl enable --now lictory-shift-backup.timer
+}
+nightly || say "No nightly timer installed. Run setup with sudo on a systemd server or schedule sh $(pwd)/backup.sh nightly."
 
+# From here on Shift runs. update.sh and restore.sh must not take it back because of a name or a route.
+unreached() { echo "$url is not ready. $1, then rerun sh setup.sh." >&2; exit 3; }
 if ! ready=$(curl -fsS --max-time 20 --retry 3 --retry-all-errors "$url/readyz") || [ "$ready" != '{"ok":true}' ]; then
   if [ -n "$proxy" ]; then
-    fail "$url is not ready. Check DNS, ports 80 and 443 and docker compose logs proxy, then rerun sh setup.sh."
+    unreached "Check DNS, ports 80 and 443 and docker compose logs proxy"
   fi
-  fail "$url is not ready. Check the route to $(value SHIFT_BIND), then rerun sh setup.sh."
+  unreached "Check the route to $(value SHIFT_BIND)"
 fi
 
 instance() {

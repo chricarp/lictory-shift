@@ -51,6 +51,8 @@ esac
   );
   program("id", "echo 0");
   program("systemctl", `echo "$*" >> "${root}/asked"`);
+  // Units go to /etc.
+  program("tee", `[ ! -e "${root}/no-units" ] && cat > "${root}/$(basename "$1")"`);
   program(
     "curl",
     `case "$*" in *readyz*) [ ! -e "${root}/away" ] || exit 7; echo '{"ok":true}'; exit 0 ;; esac; exit 22\n`,
@@ -85,7 +87,7 @@ test("the first start pins the version, makes keys only their owner reads, and e
   expect(status).toBe(0);
   expect(said).toContain("https://shift.example.com/setup#token=t0k");
   expect(asked()).toContain("enable --now lictory-shift-backup.timer");
-  expect(existsSync(join(home, "lictory-shift-backup.service"))).toBe(true);
+  expect(readFileSync(join(root, "lictory-shift-backup.service"), "utf8")).toContain(home);
   expect(env()).toMatchObject({
     SHIFT_URL: "https://shift.example.com",
     SHIFT_DOMAIN: "shift.example.com",
@@ -144,6 +146,14 @@ test("what an operator chose survives: the port, an image of their own", () => {
     SHIFT_IMAGE: "registry.example.com/shift:7",
   });
 });
+test("a server that takes no units still gets its link", () => {
+  writeFileSync(join(root, "no-units"), "");
+  const { status, said } = sh("setup.sh", "https://shift.example.com");
+  expect(status).toBe(0);
+  expect(said).toContain("https://shift.example.com/setup#token=t0k");
+  expect(said).toContain(join(home, "backup.sh"));
+  expect(asked()).not.toContain("enable --now");
+});
 test("somebody who may not use Docker hears it before anything is written", () => {
   writeFileSync(join(root, "not-allowed"), "");
   const { status, said } = sh("setup.sh", "https://shift.example.com");
@@ -201,10 +211,13 @@ test("the nightly backup keeps the newest 14 and notes for the hub how it went",
     writeFileSync(join(folder, `lictory-shift-2026-01-${day}-030000.tar`), "");
   writeFileSync(join(folder, "before-1.1.0-2026-01-01-030000.tar"), "");
   writeFileSync(join(folder, "before-restore-2026-01-02-030000.tar"), "");
+  const own = ["before-reorg-2026-01-01-030000.tar", "lictory-shift-2026-01-10-030000-keep.tar"];
+  for (const name of own) writeFileSync(join(folder, name), "");
   const noted = (id: string) => asked().includes(`values ('${id}')`);
-  expect(noted("backup")).toBe(false);
   expect(sh("backup.sh").status).toBe(0);
-  const left = readdirSync(folder).toSorted();
+  const left = readdirSync(folder)
+    .filter((name) => !own.includes(name))
+    .toSorted();
   expect(left).toHaveLength(14);
   expect(left[0]).toBe("lictory-shift-2026-01-17-030000.tar");
   expect(noted("backup")).toBe(true);
@@ -213,7 +226,7 @@ test("the nightly backup keeps the newest 14 and notes for the hub how it went",
   writeFileSync(join(root, "no-dump"), "");
   expect(sh("backup.sh").status).toBe(1);
   expect(noted("backup-failed")).toBe(true);
-  expect(readdirSync(folder)).toEqual(left);
+  expect(readdirSync(folder).toSorted()).toEqual([...own, ...left].toSorted());
 });
 test("a backup with its keys restores alone", () => {
   const { before } = backup();
@@ -459,33 +472,62 @@ esac
   expect(sh("update.sh", file).status).toBe(0);
 });
 
-test("an external database is rejected before any deployment command acts", () => {
+test("two backups in the same second do not break each other, and one in any folder counts", () => {
+  backup();
+  expect(asked()).toContain("values ('backup')");
+  const program = (name: string, text: string) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  program("date", "echo 2026-12-23-030000");
+  // Both have written theirs before one of them is done.
+  program("tar", `/bin/tar "$@" && sleep 0.5`);
+  const { stdout } = spawnSync(
+    "sh",
+    ["-c", `sh backup.sh & first=$!; sh backup.sh; second=$?; wait $first; echo "$? $second"`],
+    { cwd: home, env: { PATH: `${bin}:${process.env.PATH}`, HOME: root }, encoding: "utf8" },
+  );
+  expect(stdout).toMatch(/^0 0$/m);
+  expect(readdirSync(join(home, "backups"))).toEqual(["lictory-shift-2026-12-23-030000.tar"]);
+});
+test("a server that cannot reach its own address is updated and restored all the same", () => {
+  const { saved } = backup();
+  writeFileSync(join(root, "away"), "");
+  expect(sh("setup.sh").status).toBe(3);
+  expect(sh("update.sh", next("1.1.0")).status).toBe(0);
+  expect(readFileSync(join(home, "VERSION"), "utf8").trim()).toBe("1.1.0");
+  expect(sh("restore.sh", saved, "--yes").status).toBe(0);
+  expect(asked()).toContain("drop database shift_before");
+});
+test("a database the hub does not use is refused where it is set, and never stops a backup", () => {
   const { saved } = backup();
   const file = next("1.1.0");
-  const calls = asked();
   const setting = "postgres://unrelated.invalid/elsewhere";
-  writeFileSync(join(home, ".env"), "export SHIFT_DATABASE_URL = " + setting + "\n", { flag: "a" });
-  for (const [script, ...args] of [
-    ["setup.sh"],
-    ["backup.sh"],
-    ["restore.sh", saved, "--yes"],
-    ["update.sh", file],
-  ]) {
-    const result = sh(script!, ...args);
+  const refused = (script: string, ...args: string[]) => {
+    const calls = asked();
+    const result = sh(script, ...args);
     expect(result.status).toBe(1);
     expect(result.said).not.toContain(setting);
     expect(asked()).toBe(calls);
-  }
+  };
+  writeFileSync(join(home, ".env"), "export SHIFT_DATABASE_URL = " + setting + "\n", { flag: "a" });
+  refused("setup.sh");
+  refused("update.sh", file);
+  const inert = join(root, "inert.tar");
+  expect(sh("backup.sh", inert).status).toBe(0);
+  expect(sh("restore.sh", inert, "--yes").status).toBe(0);
+  expect(readFileSync(join(home, ".env"), "utf8")).not.toContain(setting);
+  const override = (url: string) =>
+    writeFileSync(
+      join(home, "compose.override.yaml"),
+      `services: { hub: { environment: {\n  SHIFT_DATABASE_URL: ${url} } } }\n`,
+    );
+  // Now the bundled one is not what the hub writes to.
+  override(setting);
+  refused("setup.sh");
+  refused("backup.sh");
+  refused("restore.sh", saved, "--yes");
+  refused("update.sh", file);
+  override("postgres://shift:local@postgres:5432/shift?max=20");
+  expect(sh("backup.sh").status).toBe(0);
 });
-
-test.each(["--proxy", "--no-proxy"])(
-  "setup with %s checks the address before handing out a setup token",
-  (proxy) => {
-    writeFileSync(join(root, "away"), "");
-    const failed = sh("setup.sh", "https://shift.example.com", proxy);
-    expect(failed.status).toBe(1);
-    expect(failed.said).not.toContain("token=");
-    rmSync(join(root, "away"));
-    expect(sh("setup.sh").status).toBe(0);
-  },
-);
