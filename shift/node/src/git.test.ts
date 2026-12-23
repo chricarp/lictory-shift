@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { Mirror, Mirrors } from "./git.ts";
+import { HostError, Mirror, Mirrors } from "./git.ts";
 import { folder, git, repository, serve } from "./test/host.ts";
 
 const signal = new AbortController().signal;
@@ -77,6 +77,31 @@ test("a push whose answer got lost counts, one the host refused does not", async
   git(repo.bare, "config", "http.receivepack", "false");
   await expect(mirror.push(host, base, "refs/heads/shift/pay-2", null, signal)).rejects.toThrow();
 });
+
+test("a host that takes a request and never answers is the host's failure, and soon", async () => {
+  const repo = repository();
+  let silent = false;
+  let pushes = 0;
+  const host = await serve(repo.dir, credential, undefined, (req) => {
+    if (req.url!.includes("receive-pack")) pushes++;
+    return silent;
+  });
+  const mirror = new Mirror(join(folder(), "copy.git"), { silenceSeconds: 1 });
+  const base = repo.has("refs/heads/main");
+  await mirror.fetch(host, main, base, signal);
+  silent = true;
+  const failed = { constructor: HostError, silent: true, refused: false };
+  await expect(mirror.look(host, [], signal)).rejects.toMatchObject(failed);
+  expect(mirror.silent).toBe(true);
+  await expect(mirror.fetch(host, main, base, signal)).rejects.toMatchObject(failed);
+  // Whether a push arrived is not asked of a host that says nothing.
+  const push = () => mirror.push(host, base, "refs/heads/shift/pay-1", null, signal);
+  await expect(push()).rejects.toMatchObject(failed);
+  expect(pushes).toBe(1);
+  silent = false;
+  await mirror.look(host, [], signal);
+  expect(mirror.silent).toBe(false);
+}, 15_000);
 
 test("a damaged copy is made again, and copies nobody uses give way", async () => {
   const repo = repository();
@@ -164,7 +189,7 @@ test("a sandbox cannot send more than the limit, and nothing half written stays"
   const mirrors = new Mirrors(folder());
   const command = ["git", "upload-pack", "--strict", join(agent.seed, ".git")];
   const dir = await mirrors.use("one", async ({ dir }) => {
-    const mirror = new Mirror(dir, 1_000_000);
+    const mirror = new Mirror(dir, { maxTake: 1_000_000 });
     await mirror.fetch(host, main, repo.has("refs/heads/main"), signal);
     await expect(mirror.take(command, "HEAD", "refs/shift/a/head", signal)).rejects.toThrow();
     return dir;

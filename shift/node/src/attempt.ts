@@ -67,6 +67,10 @@ const STALLED = 6;
 /** An agent's first work is saved this soon. After that the interval decides. */
 const FIRST_CHECKPOINT_SECONDS = 15;
 
+/** Once the agent is done, a checkpoint waits no longer than this for the code host. */
+const HOST_MS = 30_000;
+const tooLong = () => new Error("The code host took too long.");
+
 /** Saving what a killed run left takes no longer than this. Then it goes to a file on this machine. */
 const RESCUE_MS = 5 * 60_000;
 /** How long a job whose container ended waits for a container runtime that is away: a restart of it. */
@@ -131,8 +135,10 @@ export class Attempt {
   #quiet = false;
   /** Counts its turns, so that what follows one does not speak for the next. */
   #turns = 0;
-  /** This machine has to let go of the job soon. */
+  /** Ends the wait for the code host. */
   #hurry = new AbortController();
+  /** This machine has to let go of the job soon. */
+  #leaving = false;
   /** The same for conversations, which come after the work. */
   readonly #leave = new AbortController();
   #remembering: Promise<void> = Promise.resolve();
@@ -276,7 +282,8 @@ export class Attempt {
 
   /** Gives the job back after saving its work: this machine cannot keep it. */
   release(why: string): void {
-    setTimeout(() => this.#hurry.abort(new Error("The code host took too long.")), 30_000).unref();
+    this.#leaving = true;
+    setTimeout(() => this.#hurry.abort(tooLong()), HOST_MS).unref();
     setTimeout(() => this.#leave.abort(new Error("No time is left.")), 60_000).unref();
     // That is on its way already.
     if (this.#in.left) return;
@@ -380,7 +387,7 @@ export class Attempt {
           clearTimeout(every);
           this.#clock.end();
           // Stopping would cut off a checkpoint on its way. A lost lease already did.
-          await this.#saving;
+          await this.#promptly(() => this.#saving);
           // What stands still cannot be stopped in order.
           if (this.#away?.frozen) this.freeze(false);
           await this.#freezing;
@@ -951,7 +958,7 @@ export class Attempt {
     }
     if (result.outcome === "completed" && !this.#interrupted) {
       const turn = this.#turns;
-      await this.#save();
+      await this.#promptly(() => this.#save());
       if (turn !== this.#turns || this.#over.signal.aborted || (await this.#warn())) return;
     }
     const turn = this.#turns;
@@ -1088,6 +1095,20 @@ export class Attempt {
     this.#title = this.#words().title ?? this.#title;
     const usage = this.#engine?.usage;
     if (usage) this.#outbox.usage(usage);
+  }
+
+  /** Saves while nothing else is left to do: the code host gets little time, and then the hub has it. */
+  async #promptly<T>(save: () => Promise<T>): Promise<T> {
+    const timers = [
+      setTimeout(() => this.#outbox.add("status", { phase: "saving" }), 3000),
+      setTimeout(() => this.#hurry.abort(tooLong()), HOST_MS),
+    ];
+    try {
+      return await save();
+    } finally {
+      for (const timer of timers) clearTimeout(timer);
+      if (this.#hurry.signal.aborted && !this.#leaving) this.#hurry = new AbortController();
+    }
   }
 
   /** Checkpoints one after another. A failed one is tried again with the next. */
@@ -1343,7 +1364,6 @@ export class Attempt {
   async #publish(
     workspace: Workspace,
   ): Promise<{ ending: Verdict; outcome: Partial<Outcome>; held: string | null }> {
-    this.#outbox.add("status", { phase: "publishing" });
     await this.#compare(workspace);
     let kept = false;
     let problem: unknown = null;
@@ -1356,9 +1376,10 @@ export class Attempt {
       // Also when that fails: the rest of the work is still worth keeping.
       const clean = await workspace
         .commitRest(job.title.slice(0, 200) || "Work")
-        .finally(() => this.#save());
+        .finally(() => this.#promptly(() => this.#save()));
       if (!clean)
         throw new JobError("The agent stopped in the middle of a merge. Retry to let it finish.");
+      this.#outbox.add("status", { phase: "publishing" });
       for (let tries = 1; ; tries++)
         try {
           const outcome = await workspace.publish();
@@ -1382,7 +1403,8 @@ export class Attempt {
             },
           );
           const refused = error instanceof HostError && error.refused;
-          const retry = !refused && tries < 3;
+          const silent = error instanceof HostError && error.silent;
+          const retry = !refused && !(silent && kept) && tries < 3;
           this.#outbox.add("error", {
             message:
               `Could not publish (try ${tries}). ${kept ? "The work is saved. " : ""}${retry ? "Trying again." : ""}`.trim(),

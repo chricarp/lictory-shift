@@ -16,7 +16,7 @@ import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { Attempt } from "./attempt.ts";
 import { readConfig } from "./config.ts";
 import { Engine } from "./engine/engine.ts";
-import { MirrorError, Mirrors } from "./git.ts";
+import { Mirror, MirrorError, Mirrors } from "./git.ts";
 import { HubError, type AttemptHub } from "./hub.ts";
 import { Lease } from "./lease.ts";
 import { reason } from "./log.ts";
@@ -539,6 +539,41 @@ test("the machine tells which checks were about the files as they are at the end
     same: ["late"],
     changed: ["early", "parallel"],
   });
+});
+
+test("a checkpoint that hangs holds a finished job for half a minute, and the hub gets the work", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+  const start = quietAgent();
+  const push = vi.spyOn(Mirror.prototype, "push");
+  onTestFinished(() => push.mockRestore());
+  // The agent ends while its first checkpoint is on the way.
+  push.mockImplementationOnce((...[, , , , patience]) => {
+    (start.mock.contexts[0] as Engine).onIdle({ outcome: "completed", error: null });
+    return new Promise((_, reject) =>
+      patience.addEventListener("abort", () => reject(patience.reason as Error)),
+    );
+  });
+  const kept = vi.fn(async () => ({}));
+  const a = attempt({ hub: { keepWork: kept } });
+  const over = a.running.run();
+  const pass = async (until: () => boolean) => {
+    let seconds = 0;
+    for (; seconds < 100 && !until(); seconds++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      await sleep(30);
+    }
+    return seconds;
+  };
+  await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
+  writeFileSync(join(a.sandbox, "workspace/refund.ts"), "refund");
+  await pass(() => push.mock.calls.length > 0);
+  expect(await pass(() => kept.mock.calls.length > 0)).toBeLessThan(60);
+  vi.useRealTimers();
+  await over;
+  const phases = a.said.filter((e) => e.type === "status").map((e) => e.data.phase);
+  expect(phases.slice(-2)).toEqual(["saving", "publishing"]);
+  expect(a.ends).toMatchObject([["finish", { outcome: "completed", pushed: {} }]]);
 });
 
 test("the work carries the name its agent gave it, and the summary goes without it", async () => {

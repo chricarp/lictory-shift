@@ -28,6 +28,9 @@ export class RunError extends Error {
   }
 }
 
+/** It said nothing about why it had not ended in the time it had. */
+export class TooSlow extends Error {}
+
 /** Ends a process and everything in its group. */
 export function killGroup(child: ChildProcess | number, signal: NodeJS.Signals = "SIGKILL"): void {
   const pid = typeof child === "number" ? child : child.pid;
@@ -90,7 +93,7 @@ export async function run(argv: string[], options: RunOptions = {}): Promise<Run
     timeoutMs === undefined
       ? null
       : setTimeout(
-          () => stop(new Error(`${file} took longer than ${Math.round(timeoutMs / 1000)} s.`)),
+          () => stop(new TooSlow(`${file} took longer than ${Math.round(timeoutMs / 1000)} s.`)),
           timeoutMs,
         );
   const onAbort = () =>

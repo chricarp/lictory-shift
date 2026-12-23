@@ -729,6 +729,10 @@ export class Workspace {
           );
       } catch (error) {
         if (error instanceof NoLfs) throw new JobError(error.message);
+        this.#patience.throwIfAborted();
+        // What `fetch` says of a connection that never came, broke or stayed silent.
+        if (error instanceof TypeError || (error as Error).name === "TimeoutError")
+          throw new HostError("The host's Git LFS did not answer.", "", true);
         throw error;
       }
       for (const { oid } of fresh) await rm(this.#beside(oid), { force: true });
@@ -1097,7 +1101,8 @@ export class Workspace {
   }
   /** On the code host, or with the hub while the host does not take it, or never may. */
   async #save(sha: string): Promise<string> {
-    if (!this.#declined && !this.#work.job.readOnly && !this.#work.repository.patchOnly)
+    const { readOnly } = this.#work.job;
+    if (!this.#declined && !this.#mirror.silent && !readOnly && !this.#work.repository.patchOnly)
       try {
         await this.#sendLargeFiles(sha);
         // A number is never used twice: the push before may have arrived without us knowing.
@@ -1108,6 +1113,7 @@ export class Workspace {
         this.#signal.throwIfAborted();
         if (isHubError(error)) throw error;
         this.#declined = error instanceof HostError && error.refused;
+        if (this.#lease.hurry?.aborted) this.#mirror.silence();
       }
     await this.#keep(sha, "checkpoint");
     return "hub";

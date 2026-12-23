@@ -7,7 +7,7 @@ import { Readable, Transform, type TransformCallback } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isMetadata, reach } from "@lictory/shift-contracts/addresses";
 import { z } from "zod";
-import { authorization, type GitCredential } from "./git.ts";
+import { authorization, HostError, type GitCredential } from "./git.ts";
 import { INCOMING, OBJECTS, type Pointer } from "./pointer.ts";
 import { output } from "./proc.ts";
 
@@ -126,7 +126,7 @@ export class LfsHost {
       await res.body?.cancel();
       status = res.status;
       if (status >= 500 && status !== 501)
-        throw new Error(`The host's Git LFS answered ${status}.`);
+        throw new HostError(`The host's Git LFS answered ${status}.`);
     }
     throw new NoLfs(`The host offers no Git LFS for this repository (${status}).`);
   }
@@ -185,7 +185,7 @@ export class LfsHost {
       throw error;
     });
     await res.body?.cancel();
-    if (!res.ok) throw new Error(`The host's storage answered ${res.status}.`);
+    if (!res.ok) throw new HostError(`The host's storage answered ${res.status}.`);
     if (!actions.verify) return;
     const checked = await fetch(await this.#storage(actions.verify.href), {
       method: "POST",

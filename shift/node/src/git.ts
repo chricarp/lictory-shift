@@ -9,7 +9,7 @@ import { diffLimits, type DiffFile } from "@lictory/shift-contracts/work";
 import { plainEnvironment } from "./environment.ts";
 import { search, without, type Mark } from "./leaks.ts";
 import { INCOMING, MAX_POINTER, readPointer, type Pointer } from "./pointer.ts";
-import { killGroup, must, output, run, type RunOptions, type RunResult } from "./proc.ts";
+import { killGroup, must, output, run, TooSlow, type RunOptions, type RunResult } from "./proc.ts";
 
 export type GitCredential = { username: string; password: string } | null;
 /** The repository on its host, as one attempt reaches it. */
@@ -43,10 +43,13 @@ export class HostError extends Error {
   readonly refused: boolean;
   /** It has no such commit any more. */
   readonly gone: boolean;
-  constructor(message: string, said: string) {
+  /** It took the question and did not answer. Asking again at once costs the same time again. */
+  readonly silent: boolean;
+  constructor(message: string, said = "", silent = false) {
     const lines = said.split("\n").filter((line) => !line.startsWith("! ["));
     // Git's own line names commits and refs. It helps only when the host gave no reason.
     super([message, lines.join("\n").trim() || said].filter(Boolean).join(" "));
+    this.silent = silent;
     this.refused =
       /\[remote rejected\]|returned error: (?:40[134]|413)|terminal prompts disabled|could not read Username|Authentication failed|not found/i.test(
         said,
@@ -63,6 +66,7 @@ const saying = (stderr: string, max: number) =>
     .join("\n")
     .slice(-max);
 
+const SILENT_MS = 5 * 60_000;
 /** The base branches of earlier jobs. The next one downloads only what is new since then. */
 const KEEP = "refs/keep";
 
@@ -88,10 +92,21 @@ export class Mirror {
   /** Fetches wait for each other: the first may find the copy damaged and make it again. */
   #turn: Promise<unknown> = Promise.resolve();
   readonly #maxTake: number;
+  readonly #silenceSeconds: number;
+  /** Until then nobody has to wait for the host to find out that it is silent. */
+  #silentUntil = 0;
 
-  constructor(dir: string, maxTake = MAX_TAKE) {
+  constructor(dir: string, { maxTake = MAX_TAKE, silenceSeconds = 60 } = {}) {
     this.dir = dir;
     this.#maxTake = maxTake;
+    this.#silenceSeconds = silenceSeconds;
+  }
+  /** The host did not answer a while ago. What can go elsewhere does. */
+  get silent(): boolean {
+    return performance.now() < this.#silentUntil;
+  }
+  silence(): void {
+    this.#silentUntil = performance.now() + SILENT_MS;
   }
   #alone<T>(work: () => Promise<T>): Promise<T> {
     const mine = this.#turn.then(work);
@@ -117,6 +132,9 @@ export class Mirror {
       ["core.bigFileThreshold", "16m"],
       ["pack.windowMemory", "64m"],
       ["pack.threads", "2"],
+      // For a host that takes the request and says nothing. One at work says so every few seconds.
+      ["http.lowSpeedLimit", "1"],
+      ["http.lowSpeedTime", String(this.#silenceSeconds)],
       ...(host?.credential
         ? [
             [
@@ -156,16 +174,33 @@ export class Mirror {
   #git(args: string[], extra: RunOptions = {}): Promise<string> {
     return must(["git", ...args], this.#options(null, "", extra));
   }
-  #remote(args: string[], host: Host, signal: AbortSignal): Promise<RunResult> {
-    return run(["git", ...args], this.#options(host, "https:http:file", { signal }));
+  async #remote(args: string[], host: Host, extra: RunOptions): Promise<RunResult> {
+    const result = await run(["git", ...args], this.#options(host, "https:http:file", extra)).catch(
+      (error) => {
+        if (error instanceof TooSlow) return null;
+        throw error;
+      },
+    );
+    if (result?.code === 0) this.#silentUntil = 0;
+    // What the host itself says begins with `remote:`.
+    else if (
+      !result ||
+      /^(?!remote:).*(?:Operation too slow|onnection timed out)/m.test(result.stderr)
+    ) {
+      extra.signal?.throwIfAborted();
+      this.silence();
+      throw new HostError("The code host did not answer.", "", true);
+    }
+    return result;
   }
 
   /** What the host has now: the default branch and those of `names` that exist. */
   async look(host: Host, names: string[], signal: AbortSignal): Promise<Remote> {
-    const result = await run(["git", "ls-remote", "--symref", "--", host.url, "HEAD", ...names], {
-      ...this.#options(host, "https:http:file", { signal, timeoutMs: 120_000 }),
-      cwd: "/",
-    });
+    const result = await this.#remote(
+      ["ls-remote", "--symref", "--", host.url, "HEAD", ...names],
+      host,
+      { signal, timeoutMs: 120_000, cwd: "/" },
+    );
     if (result.code !== 0)
       throw new HostError("Cannot read the repository.", saying(result.stderr, 600));
     const refs = new Map<string, string>();
@@ -246,11 +281,11 @@ export class Mirror {
     ];
     signal.throwIfAborted();
     if (!this.#sample) await this.#make(sample);
-    let result = await this.#remote(args, host, signal);
+    let result = await this.#remote(args, host, { signal });
     if (result.code !== 0 && (await this.#damaged(result.stderr))) {
       signal.throwIfAborted();
       await this.#make(sample, true);
-      result = await this.#remote(args, host, signal);
+      result = await this.#remote(args, host, { signal });
     }
     if (result.code !== 0) {
       if (diskFailed(result.stderr)) throw new Error(result.stderr.trim().slice(-600));
@@ -879,7 +914,7 @@ export class Mirror {
         `${sha}:${ref}`,
       ],
       host,
-      signal,
+      { signal },
     );
     if (result.code === 0) return true;
     signal.throwIfAborted();

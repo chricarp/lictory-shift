@@ -78,7 +78,7 @@ export async function serve(
   credential: NonNullable<GitCredential>,
   /** True: this answer gets lost after the request was carried out. */
   lose: (req: IncomingMessage) => boolean = () => false,
-  /** Answers some requests in git's place. */
+  /** Answers some requests in git's place, or takes them and never answers. */
   before: (req: IncomingMessage, res: ServerResponse) => boolean = () => false,
 ): Promise<Host & { onRequest(look: () => void): void }> {
   let look = () => {};

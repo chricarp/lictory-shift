@@ -927,6 +927,25 @@ test("a checkpoint whose answer was lost does not stop the next ones", async () 
   expect(repo.has(second.ref)).toBe(second.sha);
 });
 
+test("a silent host costs one checkpoint a wait, and the hub has them all", async () => {
+  const repo = repository();
+  git(repo.bare, "config", "http.receivepack", "true");
+  let silent = false;
+  let asked = 0;
+  const host = await serve(repo.dir, LOGIN, undefined, () => silent && !!++asked);
+  const keeper = hub();
+  const mirror = new Mirror(join(folder(), "copy.git"), { silenceSeconds: 1 });
+  const a = await attempt(host, { keeper }, mirror);
+  await a.workspace.prepare(signal);
+  silent = true;
+  for (const name of ["one", "two"]) {
+    a.write(name, name);
+    const saved = (await a.workspace.checkpoint())!;
+    expect(saved).toEqual({ ref: "hub", sha: keeper.head });
+  }
+  expect(asked).toBe(1);
+}, 15_000);
+
 test("a host that takes no checkpoints leaves them with the hub, and the job goes on from there", async () => {
   const repo = repository();
   writeFileSync(join(repo.bare, "hooks/pre-receive"), "#!/bin/sh\ngrep -q refs/heads/\n", {
