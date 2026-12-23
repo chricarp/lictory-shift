@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import {
   jobMachine,
   liveAttemptStates,
@@ -277,9 +278,36 @@ export async function lastBackup(hub: Pick<Hub, "db">) {
   return { age, failed, problem };
 }
 
+// Compose binds ca.pem from the installation disk alongside the backups.
+// The container filesystem can be on a different disk.
+export async function freeDiskBytes() {
+  const paths = ["."];
+  if (process.env.NODE_EXTRA_CA_CERTS === "/etc/lictory-shift/ca.pem")
+    paths.push(process.env.NODE_EXTRA_CA_CERTS);
+  const sizes = await Promise.all(
+    paths.map(async (path) => {
+      const { bavail, bsize } = await fs.statfs(path);
+      return bavail * bsize;
+    }),
+  );
+  return Math.min(...sizes);
+}
+
 export async function hubTrouble(hub: Hub) {
-  const { problem } = await lastBackup(hub);
+  const [{ problem }, bytes] = await Promise.all([
+    lastBackup(hub),
+    freeDiskBytes().catch(() => null),
+  ]);
   const lines: { id: string; name: string; text: string }[] = [];
+  if (bytes === null || bytes < 5000 * 2 ** 20)
+    lines.push({
+      id: "disk",
+      name: "Hub disk",
+      text:
+        bytes === null
+          ? "Cannot measure free space. Check the hub disk."
+          : `${Math.floor(bytes / 2 ** 20)} MB free. Free at least 5 GB on the hub.`,
+    });
   if (problem)
     lines.push({ id: "backup", name: "Backup", text: problem + " Run sh backup.sh on the hub." });
   return lines;

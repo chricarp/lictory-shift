@@ -2,7 +2,7 @@ import { ONLINE_SECONDS } from "@lictory/shift-contracts";
 import { sql } from "drizzle-orm";
 import { workerPass } from "../db/schema.ts";
 import { hash, logLine, sameHash, type Hub } from "../domain/core.ts";
-import { lastBackup } from "../domain/recovery.ts";
+import { freeDiskBytes, lastBackup } from "../domain/recovery.ts";
 import { router } from "../routes/kit.ts";
 
 const providers = new WeakMap<Hub, Map<string, number>>();
@@ -55,6 +55,9 @@ async function metrics(hub: Hub) {
  (select extract(epoch from now()-min(state_since)) from job where state='queued') queue_age,
  (select extract(epoch from now()-min(run_at)) from outbox where state in ('queued','running') and run_at<=now()) outbox_age,
  (select count(*) from outbox where state='failed') failed`);
+  emit("hub_disk_free_bytes", "Free space on the hub in bytes.", [
+    [await freeDiskBytes().catch(() => NaN)],
+  ]);
   emit("database_bytes", "Size of the database.", [[one!.bytes]]);
   emit("worker_pass_age_seconds", "Since a worker last looked for lost jobs.", [
     [one!.worker_age ?? "NaN"],

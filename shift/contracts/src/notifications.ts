@@ -12,7 +12,7 @@ export const events = {
   machine: "Machine or queue problem",
   connection: "Connection down or back",
   budget: "Budget at 80% or spent",
-  delivery: "Backup or delivery failing",
+  delivery: "Hub disk, backup or delivery problem",
 };
 export type EventKind = keyof typeof events;
 /** What a new channel tells: whatever waits for a person, and whatever stops the work of many. */

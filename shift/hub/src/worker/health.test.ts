@@ -1,5 +1,8 @@
+import fs from "node:fs/promises";
+import type { StatsFs } from "node:fs";
+import { attention } from "../domain/attention.ts";
 import { readFileSync } from "node:fs";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { createApp } from "../app.ts";
 import { addOrganization, addMember, openWorld } from "../test/world.ts";
 import { deliveryPool } from "./worker.ts";
@@ -118,5 +121,22 @@ test("one slow host does not block the ninth delivery", async () => {
   } finally {
     slow.resolve();
     await Promise.all(slots.map((slot) => slot.stop()));
+  }
+});
+
+test("the hub warns at the machine disk floor and exports the measurement", async () => {
+  const { owner } = await addOrganization(hub);
+  const measure = vi.spyOn(fs, "statfs");
+  try {
+    measure.mockResolvedValue({ bavail: 4999, bsize: 2 ** 20 } as StatsFs);
+    const metrics = await app.request("/metrics", {
+      headers: { authorization: "Bearer " + token },
+    });
+    expect(await metrics.text()).toContain("shift_hub_disk_free_bytes " + 4999 * 2 ** 20);
+    expect((await attention(hub, owner)).outages).toMatchObject([{ id: "disk" }]);
+    measure.mockResolvedValue({ bavail: 5000, bsize: 2 ** 20 } as StatsFs);
+    expect((await attention(hub, owner)).outages).toEqual([]);
+  } finally {
+    measure.mockRestore();
   }
 });
