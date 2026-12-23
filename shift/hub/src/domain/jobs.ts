@@ -527,6 +527,16 @@ export async function addInput(
     data,
     userId: by.kind === "person" ? by.id : null,
   });
+  // The text expires. Who steered a repair still matters to the second-person rule.
+  if (row.sourceKind === "pull" && by.kind === "person") {
+    const where = and(eq(change.organizationId, w.organizationId), eq(change.jobId, row.id));
+    const [c] = await w.tx.select({ pull: change.pull }).from(change).where(where).for("update");
+    if (c?.pull && !c.pull.authors.includes(by.id))
+      await w.tx
+        .update(change)
+        .set({ pull: { ...c.pull, authors: [...c.pull.authors, by.id] } })
+        .where(where);
+  }
   await w.notify("input", row.id);
   return next!.seq;
 }

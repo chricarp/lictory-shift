@@ -6,6 +6,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import type { z } from "zod";
 import { account, user } from "../db/auth-schema.ts";
 import { agent, change, job, jobInput, outbox } from "../db/schema.ts";
+import { gitTicket, serveGit } from "../hosts/git.ts";
 import { pollHosts, hostEffects, syncChange } from "../hosts/effects.ts";
 import { openCodeHost, type HostCheck } from "../test/code-host.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
@@ -597,4 +598,54 @@ test("a branch newer than the host's stale PR head cannot get a new green commen
   await t.settle([row.id]);
   t.state.branchTip = C;
   await expect(t.settle([row.id])).rejects.toMatchObject({ kind: "conflict" });
+});
+
+test.each(["closed", "merged", "retargeted", "deleted"])(
+  "the git gateway stops branch publication after the request was %s",
+  async (move) => {
+    const t = await setup();
+    await t.ask();
+    const a = await t.run();
+    if (move === "retargeted") t.pull.base = "next";
+    else if (move !== "deleted") t.pull.state = move as "merged" | "closed";
+    const { username, password } = gitTicket(
+      hub,
+      t.organizationId,
+      t.project.id,
+      a.attemptId,
+      "publish",
+    );
+    const old = move === "deleted" ? "0".repeat(40) : A;
+    const line = old + " " + B + " refs/heads/refunds\n";
+    const req = new Request("http://shift.test/git-receive-pack", {
+      method: "POST",
+      headers: { authorization: "Basic " + btoa(username + ":" + password) },
+      body: (line.length + 4).toString(16).padStart(4, "0") + line + "0000",
+    });
+    expect((await serveGit(hub, t.organizationId, t.project.id, req)).status).toBe(403);
+  },
+);
+
+test("retiring messages keeps everyone who steered out of second-person approval", async () => {
+  const t = await setup("github", { mergeBy: "second" });
+  const other = await addMember(hub, t.organizationId, "admin", "Other");
+  await hub.db.insert(account).values({
+    id: randomUUID(),
+    accountId: "4",
+    providerId: t.host.baseUrl,
+    userId: t.owner.userId,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+  t.emails.length = 0;
+  const { job: row } = await t.ask();
+  await messageJob(hub, other, row.id, "Check rounding.");
+  await t.finish(await t.run(), B);
+  await t.settle([row.id]);
+  await hub.db
+    .delete(jobInput)
+    .where(and(eq(jobInput.organizationId, t.organizationId), eq(jobInput.jobId, row.id)));
+  await expect(decideChange(hub, other, row.id, B, "approve")).rejects.toMatchObject({
+    kind: "conflict",
+  });
 });

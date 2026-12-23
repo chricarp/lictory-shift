@@ -4,7 +4,7 @@ import { and, eq, gt, inArray, sql } from "drizzle-orm";
 import { attempt, job, project } from "../db/schema.ts";
 import type { ProjectRow } from "../domain/access.ts";
 import { sameHash, ShiftError, type Hub } from "../domain/core.ts";
-import { gitCredential } from "./credentials.ts";
+import { codeHost, gitCredential } from "./credentials.ts";
 import { boundedText, HostError, invalidResponse, send } from "./http.ts";
 import { readLfs, serveLfs } from "./lfs.ts";
 
@@ -44,7 +44,7 @@ const gitTimeout = (req: Request, info: boolean) =>
  * What a push may change, and never delete: its job's branch and checkpoints. Whoever takes a node's credential gets no
  * further. Reads the commands ahead of the pack and returns the whole body again, or null.
  */
-async function pushOf(row: { jobId: string; branch: string | null }, req: Request) {
+async function pushOf(row: Omit<Binding, "remote">, req: Request) {
   const allowed = (ref: string) =>
     ref === `refs/heads/${row.branch}` || ref.startsWith(`refs/lictory-shift/${row.jobId}/`);
   if (!req.body || req.headers.has("content-encoding")) return null;
@@ -66,9 +66,15 @@ async function pushOf(row: { jobId: string; branch: string | null }, req: Reques
       .toString("utf8", at + 4, at + size)
       .split("\0")[0]!
       .replace(/\n$/, "");
-    const [, sha, ref] = line.match(/^[0-9a-f]{40,64} ([0-9a-f]{40,64}) (.+)$/) ?? [];
+    const [, old, sha, ref] = line.match(/^([0-9a-f]{40,64}) ([0-9a-f]{40,64}) (.+)$/) ?? [];
     // Nothing a job does deletes a branch. The hub removes old checkpoints itself.
     if (ref ? !allowed(ref) || /^0+$/.test(sha!) : !/^shallow [0-9a-f]{40,64}$/.test(line))
+      return null;
+    if (
+      ref === `refs/heads/${row.branch}` &&
+      row.mayPush &&
+      (/^0+$/.test(old!) || !(await row.mayPush(old!)))
+    )
       return null;
     at += size;
   }
@@ -80,7 +86,15 @@ async function pushOf(row: { jobId: string; branch: string | null }, req: Reques
 export async function serveGit(hub: Hub, org: string, id: string, req: Request) {
   return proxyGit(hub, org, id, req, async (attemptId, purpose) => {
     const [row] = await hub.db
-      .select({ project, source: job.sourceKind, jobId: job.id, branch: job.branch })
+      .select({
+        project,
+        source: job.sourceKind,
+        jobId: job.id,
+        branch: job.branch,
+        number: job.sourceKey,
+        base: job.baseBranch,
+        stopping: attempt.stopping,
+      })
       .from(project)
       .innerJoin(
         job,
@@ -106,11 +120,25 @@ export async function serveGit(hub: Hub, org: string, id: string, req: Request) 
     if (!row || !row.project.connectionId || (row.source === "review" && purpose === "publish"))
       return null;
     const remote = await upstream(hub, row.project, purpose);
-    return { jobId: row.jobId, branch: row.branch, remote };
+    // Check the request just before forwarding the branch command. A stopped
+    // attempt can still save checkpoints independently of the request.
+    const mayPush = async (before: string) => {
+      if (row.stopping) return false;
+      const host = await codeHost(hub, row.project, "observe");
+      const pull = await host.read(Number(row.number), row.branch, null);
+      return pull.state === "open" && pull.base === row.base && pull.headSha === before;
+    };
+    return {
+      jobId: row.jobId,
+      branch: row.branch,
+      remote,
+      ...(row.source === "pull" && { mayPush }),
+    };
   });
 }
 
 type Binding = {
+  mayPush?: (before: string) => Promise<boolean>;
   jobId: string;
   branch: string | null;
   remote: { url: string; authorization?: string | undefined };

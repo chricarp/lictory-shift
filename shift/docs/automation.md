@@ -51,12 +51,14 @@ done
 Give Shift an open pull or merge request of the project’s own repository. The agent works on its branch until the checks pass on the exact head commit, or says why it cannot.
 
 ```sh
-lictory-shift start --pull 123 -p PAY --watch
+lictory-shift start --pull 123 -p PAY
 ```
 
-The same field is `pull` in `POST /jobs` and in MCP `start_job`. In **New job** it is beside the base branch. A label that starts issues works on an open pull request too, under the same rule about who may set it. Without a task the agent repairs failing checks, conflicts and requested changes. With nothing to repair, no job starts.
+The same field is `pull` in `POST /jobs` and in MCP `start_job`. In **New job → Options**, enter the number beside the base branch. A label that starts issues works on an open pull request too, under the same rule about who may set it. Without a task the agent repairs failing checks, conflicts and requested changes. With nothing to repair, no job starts.
 
-It stays its people’s pull request. Shift only adds commits, never force-pushes, and never closes, renames or merges it by itself. Its author, its committers and whoever set the label cannot be the second person. They are recognized by their linked host account or the email address in their commits. One job works on each pull request, follows a new base branch and stops when it is merged or closed. Progress is in one comment. On GitLab a plain comment reaches the agent when it mentions `@shift`. Shift refuses pull requests from forks.
+Use the job name it prints with `lictory-shift watch PAY-1 --until ready` to wait for checks and repairs. Run `start --pull` again for a new failure. Shift continues the same job from the current branch. Removing the label stops new automatic repairs on labelled jobs.
+
+The pull request stays with its authors. Shift only adds commits, never force-pushes, and never closes, renames or merges it by itself. Its author, its committers and whoever set the label cannot be the second person. If Shift cannot identify them by linked account or commit email, it cannot verify a second person. The job follows a new base branch and stops when the request is merged or closed. Progress is in one comment. On GitLab a plain comment reaches the agent when it mentions `@shift`. Shift refuses pull requests from forks.
 
 ## Start jobs automatically
 
