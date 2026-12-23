@@ -110,7 +110,7 @@ export function agentRuns(events: readonly JobEventView[], codingTool?: string):
     runs.delete(command);
     runs.set(command, { command, result, at, output, beforeLastEdit, itemId, generation });
   }
-  return [...runs.values()].map(({ itemId: _, generation: __, ...run }) => run);
+  return [...runs.values()].map(({ itemId: _item, generation: _generation, ...run }) => run);
 }
 
 export const planSteps = (plan: string) =>
