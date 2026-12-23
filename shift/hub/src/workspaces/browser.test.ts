@@ -10,7 +10,8 @@ import { openFactory, until } from "../../../e2e/world.ts";
 import { createApp } from "../app.ts";
 import { createAuth } from "../auth/auth.ts";
 import { member } from "../db/auth-schema.ts";
-import { newId, newSecret } from "../domain/core.ts";
+import { newSecret } from "../domain/core.ts";
+import { invite, acceptInvitation } from "../domain/organizations.ts";
 import { workspaceServer } from "./server.ts";
 
 // Optional: needs upstream Playwright, Chromium and the branded engine build.
@@ -48,20 +49,21 @@ test.skipIf(!output)("real engine, chat, shell, reconnect and loss of access", a
   server.listen(port, "127.0.0.1");
   const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
   async function login(p: typeof page, name: string) {
-    const signed = await p.request.post(url + "/api/auth/sign-up/email", {
+    const email = name.toLowerCase() + "@example.test",
+      password = newSecret("sample");
+    const { link } = await invite(hub, org.owner, { email, role: "member" });
+    await acceptInvitation(hub, {
+      email,
+      name,
+      password,
+      token: new URLSearchParams(new URL(link).hash.slice(1)).get("token")!,
+    });
+    const signed = await p.request.post(url + "/api/auth/sign-in/email", {
       headers: { origin: url },
-      data: { name, email: name + "@example.test", password: newSecret("sample") },
+      data: { email, password },
     });
     expect(signed.status()).toBe(200);
-    const userId = (await signed.json()).user.id;
-    await hub.db.insert(member).values({
-      id: newId("mem"),
-      userId,
-      organizationId: org.organizationId,
-      role: "member",
-      createdAt: new Date(),
-    });
-    return userId;
+    return (await signed.json()).user.id;
   }
   const screenshot = (name: string) => page.screenshot({ path: output + "/" + name + ".png" });
   try {
