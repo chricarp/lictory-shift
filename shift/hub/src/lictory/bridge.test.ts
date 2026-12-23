@@ -234,7 +234,7 @@ test("people answer and steer in Lictory alone, and Shift says who did", async (
   ]);
   expect(remote.events.some((e) => e.type === "error")).toBe(false);
   const requests = await listRequests(hub, org.owner, { jobId: a.job.id });
-  expect(requests.map((r) => r.answeredBy?.name).toSorted()).toEqual(["Ada", "Lictory"]);
+  expect(requests.map((r) => r.answeredBy?.name).toSorted()).toEqual(["Ada in Lictory", "Lictory"]);
   expect((await readJob(hub, org.owner, a.job.id)).steps).toEqual([]);
   // A cancel ends the claim, and the job with it.
   Object.assign(remote, { held: false, status: "canceled" });
