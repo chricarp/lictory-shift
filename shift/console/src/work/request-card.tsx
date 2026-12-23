@@ -1,5 +1,5 @@
 import type { RequestView } from "@lictory/shift-contracts/api";
-import { FOR_JOB, requestedAction, sessionRule } from "@lictory/shift-contracts/requests";
+import { requestedAction } from "@lictory/shift-contracts/requests";
 import { useId, useState, type MouseEvent } from "react";
 import { api } from "../lib/api.ts";
 import { visibleText } from "../lib/format.ts";
@@ -15,8 +15,6 @@ import { act } from "../ui/toast.tsx";
 export function once(options: RequestView["options"]) {
   return options.length ? options.find((o) => o.id === "accept" || o.id === "allow")?.id : null;
 }
-
-export const offersJob = sessionRule;
 
 /** What the title above does not say yet: why, and the whole action when the title is only its start. */
 export function details({ title, detail, action }: RequestView) {
@@ -74,13 +72,7 @@ export function useAnswer<T extends HTMLElement>(request: RequestView) {
           param: { id: request.id },
           json: { decision, optionId, text: text.trim() || null },
         }),
-      decision === "answer"
-        ? "Answer sent"
-        : decision === "deny"
-          ? "Denied"
-          : optionId === FOR_JOB
-            ? "Allowed for this job"
-            : "Allowed once",
+      decision === "answer" ? "Answer sent" : decision === "deny" ? "Denied" : "Allowed once",
     );
     // Also when it was refused: someone else may have answered first.
     await refreshJob(request.jobId);
@@ -128,7 +120,6 @@ export function RequestAnswer({
   };
   const { send, busy, missed, steady } = useAnswer<HTMLDivElement>(request);
   const allow = once(request.options);
-  const rule = offersJob(request.options);
   const code = titled ? requestedAction(request.action) : details(request).code;
   const { reason, options } = choicesOf(request);
   const [read, setRead] = useState(!code || question || !isLong(code));
@@ -259,16 +250,6 @@ export function RequestAnswer({
                 <Button size="sm" disabled={busy} onClick={answer("deny", null)}>
                   Deny
                 </Button>
-                {rule && (
-                  <Button
-                    className="h-auto min-h-7 max-w-full py-1 whitespace-pre-wrap wrap-anywhere"
-                    size="sm"
-                    disabled={busy || !read}
-                    onClick={answer("approve", FOR_JOB)}
-                  >
-                    Allow for this job · <code>{visibleText(rule)}</code>
-                  </Button>
-                )}
               </>
             )}
             {missed && <Moved />}

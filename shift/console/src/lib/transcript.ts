@@ -1,6 +1,6 @@
 import type { AttemptReason } from "./labels.ts";
 import type { JobEventView } from "@lictory/shift-contracts/api";
-import { FOR_JOB, requestedAction } from "@lictory/shift-contracts/requests";
+import { requestedAction } from "@lictory/shift-contracts/requests";
 import { clock } from "./format.ts";
 import { deedOf } from "./deeds.ts";
 
@@ -340,10 +340,7 @@ export function createReader(task: string) {
             answer: {
               by: who(event.data),
               at: event.at,
-              decision:
-                event.data.decision === "approve" && event.data.optionId === FOR_JOB
-                  ? "approveJob"
-                  : text(event.data.decision),
+              decision: text(event.data.decision),
               // What a permission's option is called repeats the decision.
               words:
                 [event.data.decision === "answer" && chosen, text(event.data.text)]

@@ -34,8 +34,8 @@ import { notFound, type Hub, own } from "./core.ts";
 import { mergeFacts, mergeReadiness, reviewState } from "./merge.ts";
 import { availability } from "./eligibility.ts";
 import { mayInstruct } from "./model-access.ts";
-import { FOR_JOB } from "@lictory/shift-contracts/requests";
-import { grantRule, jobName } from "./jobs.ts";
+import { decidesOnce } from "@lictory/shift-contracts/requests";
+import { jobName } from "./jobs.ts";
 import { mayPublish } from "./work.ts";
 
 const iso = (date: Date | null) => date?.toISOString() ?? null;
@@ -478,14 +478,12 @@ export async function listRequests(
           and e.data->>'command' = coalesce(${jobRequest.action}->>'request', ${jobRequest.action}->>'command', ${jobRequest.title})
         order by e.seq desc limit 1) end`,
       job,
-      profile: { codingTool: agent.codingTool, runtimeMode: agent.runtimeMode },
       key: project.key,
       answeredBy: user.name,
     })
     .from(jobRequest)
     .innerJoin(job, own(job, jobRequest.organizationId, jobRequest.jobId))
     .innerJoin(project, own(project, job.organizationId, job.projectId))
-    .innerJoin(agent, own(agent, job.organizationId, job.agentId))
     .leftJoin(user, eq(user.id, jobRequest.answeredBy))
     .where(
       and(
@@ -498,7 +496,7 @@ export async function listRequests(
     )
     .orderBy(asc(jobRequest.createdAt))
     .limit(200);
-  return rows.map(({ request: r, job: j, profile, key, answeredBy, previous }) => ({
+  return rows.map(({ request: r, job: j, key, answeredBy, previous }) => ({
     id: r.id,
     jobId: j.id,
     jobName: jobName(key, j.number),
@@ -511,12 +509,7 @@ export async function listRequests(
       ? [`Ran before (${previous}).`, r.detail].filter(Boolean).join("\n")
       : r.detail,
     action: r.action ?? null,
-    options:
-      r.kind === "permission"
-        ? r.options.filter(
-            (o) => o.id !== "acceptAlways" && (o.id !== FOR_JOB || grantRule(j, r, profile)),
-          )
-        : r.options,
+    options: r.kind === "permission" ? r.options.filter((o) => decidesOnce(o.id)) : r.options,
     state: r.state,
     answer: r.answer,
     answeredBy: r.answeredBy

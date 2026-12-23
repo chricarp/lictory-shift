@@ -9,7 +9,7 @@ import {
 } from "@lictory/shift-contracts";
 import { answerInput, retryInput, startJobInput } from "@lictory/shift-contracts/api";
 import { fileLink } from "@lictory/shift-contracts/files";
-import { FOR_JOB, sessionRule } from "@lictory/shift-contracts/requests";
+import { decidesOnce } from "@lictory/shift-contracts/requests";
 import { and, asc, eq, gt, inArray, not, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor, Transaction } from "../db/client.ts";
@@ -818,7 +818,6 @@ export async function carry(
         eq(jobRequest.jobId, row.id),
         eq(jobRequest.generation, generation),
         eq(jobRequest.state, "answered"),
-        sql`${jobRequest.answer}->>'optionId' is distinct from ${FOR_JOB}`,
         inArray(
           jobRequest.id,
           w.tx
@@ -1030,24 +1029,6 @@ export function answerRequest(
   });
 }
 
-// Only OpenCode 2 exposes the saved rule. In full access it ignores grants, and in
-// supervised mode commands require a person every time. Never carry grants across attempts.
-export function grantRule(
-  row: JobRow,
-  request: typeof jobRequest.$inferSelect,
-  profile: Pick<typeof agent.$inferSelect, "codingTool" | "runtimeMode">,
-) {
-  return row.authority === "shift" &&
-    !row.parkedAt &&
-    row.generation === request.generation &&
-    row.state === "waiting" &&
-    profile.codingTool === "opencode" &&
-    profile.runtimeMode === "auto-accept-edits" &&
-    (request.action as { kind?: string } | null)?.kind === "file-read"
-    ? sessionRule(request.options)
-    : null;
-}
-
 export async function answerLocked(
   w: Write,
   row: JobRow,
@@ -1074,20 +1055,10 @@ export async function answerLocked(
       "invalid",
       request.kind === "permission" ? "Approve or deny this request." : "Answer this question.",
     );
-  let rule: string | null = null;
-  if (input.decision === "approve" && input.optionId === FOR_JOB) {
-    const [profile] = await w.tx
-      .select()
-      .from(agent)
-      .where(own(agent, w.organizationId, row.agentId));
-    if (profile) rule = grantRule(row, request, profile);
-  }
   if (
     input.optionId !== null &&
     (!request.options.some((o) => o.id === input.optionId) ||
-      (request.kind === "permission" &&
-        !rule &&
-        !["accept", "allow", "decline", "cancel"].includes(input.optionId)))
+      (request.kind === "permission" && !decidesOnce(input.optionId)))
   )
     throw new ShiftError("invalid", "This option is not one of the choices.");
   if (input.decision === "answer" && input.optionId === null && !input.text?.trim())
@@ -1130,9 +1101,9 @@ export async function answerLocked(
   ]);
   await w.audit(
     by,
-    rule ? "request.allow_job" : "request.answer",
+    "request.answer",
     { kind: "request", id: requestId, name: request.title },
-    { jobId: row.id, decision: input.decision, ...(rule && { rule, generation: row.generation }) },
+    { jobId: row.id, decision: input.decision },
   );
   await w.notify("request", requestId, row.projectId);
   const open = (await openRequests(w, row).limit(1)).length;

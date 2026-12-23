@@ -495,7 +495,6 @@ const markerTone = {
 };
 const decided = {
   approve: "Allowed",
-  approveJob: "Allowed for this job",
   deny: "Denied",
 } as Record<string, string>;
 function EntryView({

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { eventLimits, type NodeEventType, type Usage } from "@lictory/shift-contracts/events";
+import { decidesOnce } from "@lictory/shift-contracts/requests";
 import { readPatch } from "./patch.ts";
 import type {
   BackgroundTask,
@@ -415,13 +416,10 @@ export class Transcript {
     if (ended.has(item.status) || this.#open.has(id) || !this.#waits(item.requestId)) return;
     const what =
       item.prompt?.trim() || item.title?.trim() || item.requestKind.replaceAll(/[-_]/g, " ");
-    const options = (
-      item.options?.filter(
-        (o) =>
-          o.decision !== "acceptAlways" &&
-          (o.decision !== "acceptForSession" || (!o.warning && o.label.length <= 400)),
-      ) ?? usual
-    ).slice(0, MAX_OPTIONS);
+    const options = (item.options?.filter((o) => decidesOnce(o.decision)) ?? usual).slice(
+      0,
+      MAX_OPTIONS,
+    );
     const [first = what] = what.split("\n");
     const open: OpenRequest = {
       kind: "permission",

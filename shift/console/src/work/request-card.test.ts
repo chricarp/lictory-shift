@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { visibleText, webLink } from "../lib/format.ts";
 import type { RequestView } from "@lictory/shift-contracts/api";
-import { details, offersJob, once } from "./request-card.tsx";
+import { details, once } from "./request-card.tsx";
 test("what is asked is said once, and the whole of it", () => {
   const ask = (fields: Partial<RequestView>) =>
     details({
@@ -27,12 +27,6 @@ test("permission labels never authorize a persistent or unrecognized decision", 
   expect(once(options)).toBeUndefined();
   expect(once([...options, { id: "accept", label: "OK" }])).toBe("accept");
   expect(once([])).toBeNull();
-  expect(offersJob(options)).toBeFalsy();
-  const offer = (label: string) => offersJob([{ id: "acceptForSession", label }]);
-  expect(offer("Allow npm test this session")).toBe("npm test");
-  expect(offer("Allow every bash request this session")).toBeFalsy();
-  expect(offer("Allow npm test, * this session")).toBeFalsy();
-  expect(offersJob([{ id: "acceptAlways", label: "Allow for this job" }])).toBeFalsy();
 });
 test("identifiers expose hidden controls and preserve ordinary scripts", () => {
   const clean = "నమస్కారం 日本語 مرحبا\n";
