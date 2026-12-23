@@ -226,7 +226,7 @@ export function ProjectRules() {
                               .label.toLowerCase() +
                             "."
                           : draft.mergeBy === "second"
-                            ? "Only someone who did not start or steer the job can approve."
+                            ? "Only someone who did not start or steer the job can approve and merge."
                             : null
                       }
                     >

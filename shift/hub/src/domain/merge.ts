@@ -164,6 +164,14 @@ export function mergeReadiness(
   if (j.authority !== "shift") reasons.push("Review this change in Lictory.");
   if (p.pausedAt || p.archivedAt) reasons.push("Resume the project first.");
   if (jobMachine.allows(j.state, "cancel")) reasons.push("Wait for the job to finish.");
+  if (
+    c.mergeRequestedBy?.kind === "person" &&
+    c.mergeIntent &&
+    !independent(c.mergeRequestedBy.userId)
+  )
+    reasons.push(
+      "The organization now requires a second person to merge. Ask someone who did not start or steer this job.",
+    );
   if (c.mergeIssue) reasons.push(c.mergeIssue);
   const blocker = facts.unpublished.get(j.id);
   if (blocker) reasons.push(blocker);
@@ -171,6 +179,8 @@ export function mergeReadiness(
   result.automaticBlockers.unshift(...reasons);
   if (evidence.some((e) => e.feedbackId && !c.repairs.includes(e.feedbackId)))
     result.automaticBlockers.push("Review feedback still needs a response.");
+  if (jobMachine.allows(j.state, "retry"))
+    result.automaticBlockers.push("The job's last run did not finish. Retry it or merge by hand.");
   if (c.publishedHeadSha !== c.headSha && result.review !== "approved")
     result.automaticBlockers.push("Someone else changed the branch. Approve the new commit first.");
   const decisions: ChangeDecision[] = [];
@@ -187,9 +197,9 @@ export function mergeReadiness(
     );
     if (mine) decisions.push("withdraw-approval");
     else if (independent(principal.userId)) decisions.push("approve");
-    else if (result.review !== "approved")
-      result.warnings.push("Ask someone who did not start or steer this job to approve.");
-    if (!result.blockers.length) decisions.push("merge");
+    else
+      result.warnings.push("Ask someone who did not start or steer this job to approve and merge.");
+    if (!result.blockers.length && independent(principal.userId)) decisions.push("merge");
     if (p.policy.reviewAgentId && !p.pausedAt && !p.archivedAt) {
       decisions.push("rerun-review");
       if (independent(principal.userId)) decisions.push("override-review");

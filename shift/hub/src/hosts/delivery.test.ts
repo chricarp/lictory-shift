@@ -34,6 +34,7 @@ import { readJob } from "../domain/views.ts";
 import { cancelJob, messageJob, startJob } from "../domain/jobs.ts";
 import { claim, finished, readInputs, released, started } from "../domain/leases.ts";
 import { updateProject } from "../domain/projects.ts";
+import { updateSettings } from "../domain/settings.ts";
 import { nextRuns, runNow, runSchedules, saveSchedule } from "../domain/schedules.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
 import { codeHost, gitCredential } from "./credentials.ts";
@@ -672,7 +673,6 @@ test("an organization that requires a person stops even an already queued automa
   await t.push();
   await t.sync();
   expect((await t.current()).state).toBe("merging");
-  const { updateSettings } = await import("../domain/settings.ts");
   await updateSettings(hub, t.owner, { floor: policyFloor.parse({ mergeBy: "person" }) });
   await t.effect("change.merge");
   expect((await t.current()).state).toBe("open");
@@ -1272,7 +1272,11 @@ test("the view and the command discount a former maintainer and forbid self-appr
     kind: "conflict",
   });
   await decideChange(hub, other, t.id, A, "approve");
-  expect((await view()).decisions).toContain("merge");
+  expect((await view()).decisions).not.toContain("merge");
+  expect((await readJob(hub, other, t.id)).change.decisions).toContain("merge");
+  await expect(decideChange(hub, t.owner, t.id, A, "merge")).rejects.toMatchObject({
+    kind: "conflict",
+  });
   await decideChange(hub, other, t.id, A, "withdraw-approval");
   expect((await view()).decisions).not.toContain("merge");
   await decideChange(hub, other, t.id, A, "approve");
@@ -1289,6 +1293,18 @@ test("the view and the command discount a former maintainer and forbid self-appr
     kind: "conflict",
   });
 });
+test("a new second-person minimum also fences an already requested self-merge", async () => {
+  const t = await setup();
+  const other = await addMember(hub, t.org, "admin");
+  await t.push();
+  await t.sync();
+  await decideChange(hub, other, t.id, A, "approve");
+  await decideChange(hub, t.owner, t.id, A, "merge");
+  await updateSettings(hub, t.owner, { floor: policyFloor.parse({ mergeBy: "second" }) });
+  await t.effect("change.merge");
+  expect((await t.current()).state).toBe("open");
+  expect((await readJob(hub, other, t.id)).change.decisions).toContain("merge");
+});
 test("steering disqualifies an approver but a canceled run leaves a proven head mergeable", async () => {
   const t = await setup({ mergeBy: "second" });
   const other = await addMember(hub, t.org, "admin");
@@ -1302,7 +1318,7 @@ test("steering disqualifies an approver but a canceled run leaves a proven head 
   });
   const third = await addMember(hub, t.org, "admin");
   await decideChange(hub, third, t.id, A, "approve");
-  await decideChange(hub, t.owner, t.id, A, "merge");
+  await decideChange(hub, third, t.id, A, "merge");
   await t.effect("change.merge");
   expect((await t.current()).state).toBe("merged");
 });
