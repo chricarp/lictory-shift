@@ -1,6 +1,7 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, expect, test, vi } from "vitest";
-import { applyLive, client, refreshJob } from "./queries.ts";
+import type { JobDetail } from "@lictory/shift-contracts/api";
+import { applyLive, client, openedByName, refreshJob } from "./queries.ts";
 
 afterEach(() => {
   client.clear();
@@ -30,6 +31,13 @@ test("live notices leave unrelated lists alone and refresh available agents", ()
   doc.hidden = true;
   applyLive({ topic: "job", id: "two", projectId: "here", states: ["completed"] });
   expect(recent()).toBe(false);
+});
+
+test("a job opened by its name is found by its ID, where the notices are", () => {
+  const job = { id: "job1", name: "PAY-30" } as JobDetail;
+  expect(openedByName("PAY-30", job)).toBe(true);
+  expect(client.getQueryData(["job", "job1"])).toBe(job);
+  expect(openedByName("job1", job)).toBe(false);
 });
 
 test("a notice during a read schedules one more read without canceling the first", async () => {

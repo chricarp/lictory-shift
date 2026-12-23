@@ -4,7 +4,8 @@ import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { Suspense, useEffect, useState } from "react";
 import { lazy } from "../lib/code.ts";
 import { meQuery, signOut } from "../lib/session.ts";
-import { Failure } from "../lib/api.ts";
+import { api, Failure, read } from "../lib/api.ts";
+import { untilAnswered } from "../lib/live.ts";
 import { useStore } from "../lib/store.ts";
 import { Button } from "../ui/button.tsx";
 import { Mark } from "../ui/mark.tsx";
@@ -30,6 +31,19 @@ export function Root() {
   // These links work for whoever holds them, signed in or not.
   const link = path === "/setup" || path === "/invite" || path === "/reset-password" ? path : null;
   const { data: me, error, refetch, isPending } = useQuery(meQuery);
+  // Nothing else is on this page that could notice.
+  const lost =
+    me === undefined && error instanceof Failure && ["offline", "unavailable"].includes(error.kind);
+  useEffect(
+    () =>
+      lost
+        ? untilAnswered(
+            () => read(api.me.$get()),
+            () => void refetch(),
+          )
+        : undefined,
+    [lost, refetch],
+  );
   return (
     <>
       {link ? (

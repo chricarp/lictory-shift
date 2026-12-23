@@ -15,6 +15,25 @@ type Options = {
 const backoff = (failures: number) =>
   Math.min(30_000, 500 * 2 ** (failures - 1)) * (0.75 + Math.random() / 2);
 
+/** Asks every few seconds until the hub answers anything, also a no. For a page without a stream. */
+export function untilAnswered(ask: () => Promise<unknown>, then: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout>;
+  let over = false;
+  const away = (error: unknown) =>
+    error instanceof Failure && ["offline", "unavailable"].includes(error.kind);
+  const next = () => {
+    timer = setTimeout(() => {
+      const answered = () => void (over || then());
+      ask().then(answered, (error) => (away(error) ? over || next() : answered()));
+    }, 5000);
+  };
+  next();
+  return () => {
+    over = true;
+    clearTimeout(timer);
+  };
+}
+
 /** Reads `text/event-stream` frames, however the network cuts them. */
 export async function* readFrames(
   body: ReadableStream<Uint8Array>,

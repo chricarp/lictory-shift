@@ -17,7 +17,9 @@ test("an act nobody answers settles, and has the stream look whether anybody is 
   const act = send("/approve", { method: "POST" }, 20);
   await expect(act).rejects.toMatchObject({ kind: "offline", unsure: true });
   await expect(send("/job", {}, 20)).rejects.toMatchObject({ kind: "offline", unsure: false });
-  expect(onSilence.run).toHaveBeenCalledTimes(2);
+  const once = { method: "POST", headers: { "idempotency-key": "one" } };
+  await expect(send("/jobs", once, 20)).rejects.toMatchObject({ kind: "offline", unsure: false });
+  expect(onSilence.run).toHaveBeenCalledTimes(3);
 });
 
 test("a slow upload has time for its size", async () => {

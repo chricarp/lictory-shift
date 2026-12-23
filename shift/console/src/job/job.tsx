@@ -25,7 +25,7 @@ import { cost, duration, fullTime, plural, visibleText, webLink } from "../lib/f
 import { workedMs } from "../lib/worked.ts";
 import { jobStateLabel } from "../lib/labels.ts";
 import { createJobLog } from "../lib/job-log.ts";
-import { queries, useProjects, watchJob } from "../lib/queries.ts";
+import { openedByName, queries, useProjects, watchJob } from "../lib/queries.ts";
 import { recall, remember } from "../lib/recall.ts";
 import { useShortcuts } from "../lib/keys.ts";
 import { useMe } from "../lib/session.ts";
@@ -68,6 +68,11 @@ export function JobPage() {
   const { data: job, error, refetch } = useQuery(queries.job(jobId));
   const { me } = useMe();
   const { ready } = useProjects();
+  const navigate = route.useNavigate();
+  useEffect(() => {
+    if (job && openedByName(jobId, job))
+      void navigate({ params: { jobId: job.id }, search: true, replace: true });
+  }, [job, jobId, navigate]);
   if (!job || (error instanceof Failure && ["not_found", "forbidden"].includes(error.kind)))
     return error ? (
       <Page title="Job" back={<BackLink to="/" label="Back to work" />}>

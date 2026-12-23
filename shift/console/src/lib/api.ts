@@ -58,7 +58,8 @@ export async function send(
   init: RequestInit = {},
   answerMs = /\/jobs\/[^/]+\/diff(?:\?|$)/.test(String(input)) ? 300_000 : ANSWER_MS,
 ): Promise<Response> {
-  const act = (init.method ?? "GET") !== "GET";
+  // With a key the hub does it once, however often it is asked.
+  const act = (init.method ?? "GET") !== "GET" && !new Headers(init.headers).has("idempotency-key");
   const late = new AbortController();
   const limit = answerMs + sizeOf(init.body) / BYTES_PER_MS;
   const until = Date.now() + limit;

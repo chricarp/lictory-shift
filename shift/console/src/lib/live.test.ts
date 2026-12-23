@@ -1,7 +1,7 @@
 import type { LiveEvent } from "@lictory/shift-contracts/api";
 import { afterEach, expect, test, vi } from "vitest";
 import { Failure } from "./api.ts";
-import { openLive, readFrames, type LiveState } from "./live.ts";
+import { openLive, readFrames, untilAnswered, type LiveState } from "./live.ts";
 import { throttleByKey } from "./throttle.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
@@ -25,6 +25,20 @@ const held = (signal: AbortSignal, ...parts: string[]) =>
     }),
   );
 afterEach(() => void vi.useRealTimers());
+
+test("a page that could not load asks until the hub is back, and then once", async () => {
+  vi.useFakeTimers();
+  const away = new Failure("unavailable", "The database is away.");
+  const ask = vi.fn().mockRejectedValueOnce(away).mockRejectedValueOnce(away).mockResolvedValue(1);
+  const then = vi.fn();
+  const stop = untilAnswered(ask, then);
+  await vi.advanceTimersByTimeAsync(11_000);
+  expect(then).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(then).toHaveBeenCalledTimes(1);
+  expect(ask).toHaveBeenCalledTimes(3);
+  stop();
+});
 
 test("frames are whole however the network cuts them", async () => {
   const all = `${ready}${change("a")}: ping\n\nevent: change\r\ndata: one\r\ndata: two\r\n\r\n`;

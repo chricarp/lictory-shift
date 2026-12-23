@@ -16,7 +16,7 @@ import {
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
-import { clock, plural, visibleText } from "../lib/format.ts";
+import { plural, triesAgain, visibleText } from "../lib/format.ts";
 import { useShortcuts } from "../lib/keys.ts";
 import { causeWords, jobStateLabel } from "../lib/labels.ts";
 import { usePhone } from "../lib/media.ts";
@@ -447,10 +447,7 @@ const Outages = ({ all }: { all: NonNullable<Attention["outages"]> }) => (
         {text.startsWith(name) && /^(?:[ :,.]|$)/.test(text.slice(name.length))
           ? text.slice(name.length)
           : " · " + text}
-        {until &&
-          (Date.parse(until) > Date.now()
-            ? ` Tries again at ${clock(until)}.`
-            : " Waiting to retry.")}
+        {triesAgain(until)}
       </p>
     ))}
   </div>
@@ -583,8 +580,8 @@ function Stuck({ group: { on: cause, wait, jobs } }: { group: Held }) {
           {(cause === "paused" || repository) && `${byId(projectId)?.name}: `}
           {said ?? wait.text}
           {/* What a budget says names its time already. */}
-          {wait.until && cause !== "budget" && (
-            <span className="text-muted-foreground"> Tries again at {clock(wait.until)}.</span>
+          {cause !== "budget" && (
+            <span className="text-muted-foreground">{triesAgain(wait.until)}</span>
           )}
         </p>
         {repository &&

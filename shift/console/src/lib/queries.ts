@@ -5,7 +5,7 @@ import type {
   ProjectCapability,
 } from "@lictory/shift-contracts";
 import type { UsageGroup } from "@lictory/shift-contracts/usage";
-import type { LiveEvent } from "@lictory/shift-contracts/api";
+import type { JobDetail, LiveEvent } from "@lictory/shift-contracts/api";
 import {
   infiniteQueryOptions,
   QueryClient,
@@ -346,6 +346,13 @@ function changedLists(event: LiveEvent) {
     }
     stale(...query.queryKey);
   }
+}
+
+/** A job opened by its name, `PAY-30`. Everything here goes by its ID: true when the address has to. */
+export function openedByName(address: string, job: JobDetail): boolean {
+  if (address === job.id) return false;
+  client.setQueryData(queries.job(job.id).queryKey, job);
+  return true;
 }
 
 const watchers = new Map<string, Set<() => void>>();

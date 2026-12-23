@@ -46,6 +46,10 @@ export const fullTime = (iso: string) =>
 export const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 
+/** When something that waits goes on. Nothing once that time is over: then it may be any moment. */
+export const triesAgain = (until: string | null | undefined, now = Date.now()) =>
+  until && Date.parse(until) > now ? ` Tries again at ${clock(until)}.` : "";
+
 const short = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 export const compact = (n: number) => short.format(n);
 export const count = (n: number) => (n < 10_000 ? n.toLocaleString("en") : compact(n));
