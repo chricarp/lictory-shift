@@ -384,11 +384,25 @@ test("fleet alerts distinguish updates, forgotten drains, missing tools and uncl
   expect(await alerts()).toMatchObject([{ jobId: job.id }]);
   await sql`update machine set machine=${JSON.stringify(node.machine)}::jsonb where id=${node.id}`;
   expect(await alerts()).toEqual([]);
-  await sql`update job set state_since=now()-interval '2 hours' where id=${job.id}`;
-  await sql`update project set paused_at=now() where id=${project.id}`;
+  for (let i = 0; i < 2; i++)
+    await startJob(hub, owner, { projectId: project.id, title: "More", task: "Run" });
+  await sql`update job set state_since=now()-interval '2 hours' where project_id=${project.id}`;
+  // A machine is free now, whatever they waited for until now.
   expect(await alerts()).toEqual([]);
-  await sql`update project set paused_at=null where id=${project.id}`;
-  expect(await alerts()).toMatchObject([{ jobId: job.id }]);
+  await sql`update machine set last_seen_at=now()-interval '2 minutes' where id=${node.id}`;
+  // No machine could reach the hub while it was away.
+  await sql`insert into worker_pass(id,at) values('hub-back',now())`;
+  expect(await alerts()).toEqual([]);
+  await sql`delete from worker_pass where id='hub-back'`;
+  // A job that was due just now has not waited for an hour.
+  await sql`update job set not_before=now() where id<>${job.id} and project_id=${project.id}`;
+  const [away, queue] = (await alerts()).toSorted((a) => (a.jobId ? 1 : -1));
+  expect([away.jobId, queue.jobId]).toEqual([undefined, job.id]);
+  await sql`update job set not_before=null where project_id=${project.id}`;
+  await sql`insert into worker_pass(id,at) values('hub-back',now())`;
+  expect(await alerts()).toEqual([]);
+  await sql`delete from worker_pass where id='hub-back'`;
+  expect(await alerts()).toEqual([]);
   await changeChannel(hub, owner, id, "remove");
 });
 

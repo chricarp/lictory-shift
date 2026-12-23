@@ -5,6 +5,7 @@ import { notification } from "../db/schema.ts";
 import { deliverNotice, recipient } from "../notify/channels.ts";
 import { current, message, morning } from "../notify/events.ts";
 import { PermanentError, type Effect } from "../worker/outbox.ts";
+import { hubWasAway } from "./recovery.ts";
 import { databaseNow, hash, logError, own, ShiftError, write, type Hub } from "./core.ts";
 
 export function localTime(now: Date, { zone, quiet, report }: Preferences) {
@@ -59,11 +60,19 @@ async function scan(hub: Hub, org: string, id: string) {
   const created = localTime(new Date(row.createdAt.getTime() - 1), row.preferences);
   const report =
     clock.due && clock.day !== row.reportDay && (created.day !== clock.day || !created.due);
-  const { alerts } = await current(hub, person, row);
   const seen = new Set(row.seen);
+  const early = await hubWasAway(hub);
+  // Right after a restart no machine had the time to say that it is here.
+  const alerts = (await current(hub, person, row)).alerts.filter(
+    (a) => !early || a.kind !== "machine" || seen.has(a.key),
+  );
   const fresh = alerts.filter((a) => !seen.has(a.key));
   const groups = Map.groupBy(fresh, (a) =>
-    a.kind === "failed" ? "failed:" + a.item.cause : a.key,
+    a.kind === "failed"
+      ? "failed:" + a.item.cause
+      : a.key.startsWith("machine:queue:")
+        ? "queue"
+        : a.key,
   );
   await write(hub, org, async (w) => {
     const [held] = await w.tx

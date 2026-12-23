@@ -32,12 +32,47 @@ export type Eligibility = { problem: string | null; wait: Wait | null; missingTo
 // Parked jobs still need a person but no longer take a slot.
 export const executing = sql`${job.state} in ('assigned','running','waiting') and exists (select 1 from attempt a where a.organization_id=${job.organizationId} and a.job_id=${job.id} and a.state in ('assigned','running','waiting'))`;
 
+/**
+ * What is due in the queue. Jobs that wait for the same count as one row, with the job that waits longest:
+ * a long queue is read at every scan and by every machine whose job waits for a person.
+ */
 export function queued(tx: Executor, org: string, where: SQL | undefined) {
+  const due = sql`greatest(${job.stateSince}, ${job.notBefore})`;
+  const alike = tx
+    .select({
+      id: sql<string>`(array_agg(${job.id} order by ${due}))[1]`.as("oldest"),
+      jobs: sql<number>`count(*)::int`.as("jobs"),
+      overdue: sql<number>`(count(*) filter (where ${due} < now() - interval '1 hour'))::int`.as(
+        "overdue",
+      ),
+    })
+    .from(job)
+    .innerJoin(project, own(project, org, job.projectId))
+    .innerJoin(agent, own(agent, org, job.agentId))
+    .where(
+      and(
+        eq(job.organizationId, org),
+        eq(job.state, "queued"),
+        sql`coalesce(${job.notBefore},now()) <= now()`,
+        where,
+      ),
+    )
+    .groupBy(
+      job.projectId,
+      job.agentId,
+      job.sourceKind,
+      job.requestedBy,
+      job.requestedByToken,
+      job.runBy,
+      sql`${job.nextReason} = 'publish'`,
+    )
+    .as("alike");
   return tx
     .select({
       id: job.id,
       number: job.number,
-      overdue: sql<boolean>`${job.stateSince} < now()-interval '1 hour'`,
+      jobs: alike.jobs,
+      overdue: alike.overdue,
       project,
       agent,
       connection: modelConnection,
@@ -47,18 +82,12 @@ export function queued(tx: Executor, org: string, where: SQL | undefined) {
       runBy: job.runBy,
       nextReason: job.nextReason,
     })
-    .from(job)
+    .from(alike)
+    .innerJoin(job, own(job, org, alike.id))
     .innerJoin(project, own(project, org, job.projectId))
     .innerJoin(agent, own(agent, org, job.agentId))
     .leftJoin(modelConnection, own(modelConnection, org, agent.connectionId))
-    .where(
-      and(
-        eq(job.organizationId, org),
-        eq(job.state, "queued"),
-        sql`coalesce(${job.notBefore},now()) <= now()`,
-        where,
-      ),
-    );
+    .orderBy(job.stateSince);
 }
 
 export async function availability(tx: Executor, org: string, projects: string[]) {

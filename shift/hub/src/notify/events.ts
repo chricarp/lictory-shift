@@ -1,5 +1,5 @@
 import { and, eq, inArray, isNotNull, isNull, or, sql, ne } from "drizzle-orm";
-import { codingTools, ONLINE_SECONDS } from "@lictory/shift-contracts";
+import { ONLINE_SECONDS } from "@lictory/shift-contracts";
 import { events, type EventKind } from "@lictory/shift-contracts/notifications";
 import {
   auditWebhook,
@@ -128,17 +128,21 @@ export async function current(hub: Hub, p: Person, c: Channel) {
     );
     if (jobs.length) {
       const check = await availability(hub.db, org, [...new Set(jobs.map((j) => j.project.id))]);
+      const stuck = new Map<string, { job: (typeof jobs)[number]; count: number }>();
       for (const j of jobs) {
-        const { problem, wait, missingTool } = check(j.project, j, j);
-        if (!missingTool && (!j.overdue || problem || (wait && wait.on !== "machine"))) continue;
-        const reason = missingTool
-          ? "Needs " + codingTools[j.agent.codingTool].label
-          : "Queued for over an hour";
-        add(
-          "machine",
-          "queue:" + j.id,
-          about(hub, j.id, jobName(j.project.key, j.number) + " · " + reason, j.project.id),
-        );
+        const { wait, missingTool } = check(j.project, j, j);
+        const count = missingTool ? j.jobs : j.overdue;
+        // Whatever else a job waits for passes by itself, or has its own alert.
+        if (wait?.on !== "machine" || !count) continue;
+        const key = "queue:" + j.project.id + ":" + wait.text;
+        const same = stuck.get(key);
+        if (same) same.count += count;
+        else stuck.set(key, { job: j, count });
+      }
+      for (const [key, { job: j, count }] of stuck) {
+        const jobs = jobName(j.project.key, j.number) + (count > 1 ? ` and ${count - 1} more` : "");
+        const text = key.slice(("queue:" + j.project.id + ":").length);
+        add("machine", key, about(hub, j.id, jobs + " · " + text, j.project.id));
       }
     }
   }

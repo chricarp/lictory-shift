@@ -359,22 +359,44 @@ describe("a connection that is down", () => {
 });
 
 describe("waiting for a person", () => {
-  test("a wait yields only when another job needs its slot", async () => {
+  test("a wait gives way to a queued job after a moment, and only as many waits as jobs", async () => {
+    const waits: Given[] = [];
+    for (const by of [first, second]) {
+      by.machine = { ...by.machine, slots: 1 };
+      await hub.db.update(node).set({ machine: by.machine }).where(eq(node.id, by.id));
+      await start();
+      const a = await run(by);
+      await a.ask("question", "Which?");
+      waits.push(a.given);
+    }
+    const parks = async () =>
+      Promise.all(
+        [first, second].map(async (by, i) => {
+          const answer = await heartbeat(hub, by, {
+            machine: by.machine,
+            attempts: [waits[i]!],
+            lastError: null,
+          });
+          return !!answer.attempts[0]!.park;
+        }),
+      );
+    const waited = (given: Given, ago: string) =>
+      hub.db
+        .update(job)
+        .set({ stateSince: sql`now() - ${ago}::interval` })
+        .where(eq(job.id, given.job.id));
+    await waited(waits[0]!, "1 minute");
+    await waited(waits[1]!, "2 minutes");
+    expect(await parks()).toEqual([false, false]);
     await start();
-    const a = await run();
-    await a.ask("question", "Which?");
-    const pressure = async () =>
-      (
-        await heartbeat(hub, first, {
-          machine: { ...first.machine, slots: 1 },
-          attempts: [a.given],
-          lastError: null,
-        })
-      ).attempts[0]!.park;
+    expect(await parks()).toEqual([false, true]);
+    // The one that is being saved keeps its turn: nobody else goes for the same job.
+    expect(await parks()).toEqual([false, true]);
     await start();
-    expect(await pressure()).toBeFalsy();
-    await setNode(hub, org.owner, second.id, "drain");
-    expect(await pressure()).toBe(true);
+    expect(await parks()).toEqual([true, true]);
+    // Whoever asked just now may get the answer before the agent is gone.
+    await waited(waits[1]!, "1 second");
+    expect(await parks()).toEqual([true, false]);
   });
 
   test("answers go before older work for another agent", async () => {
@@ -531,6 +553,65 @@ describe("waiting for a person", () => {
 });
 
 describe("speaking to a running job", () => {
+  test("cancel stops the agent before a held message, and retry gets it once", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("question", "Proceed?");
+    await messageJob(hub, org.owner, row.id, "Use cents");
+    await cancelJob(hub, org.owner, row.id);
+    expect((await a.inputs())[0]).toMatchObject({ kind: "stop" });
+    await a.release({});
+    await retryJob(hub, org.owner, row.id);
+    const next = await run(second);
+    expect(next.given.job.continuation!.split("Use cents")).toHaveLength(2);
+    expect(await next.inputs()).toEqual([]);
+  });
+  test("a lost node cannot wake the job on just one of two answers", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("question", "Which?");
+    await a.ask("permission", "npm test");
+    await messageJob(hub, org.owner, row.id, "Also the ledger.");
+    const requests = await listRequests(hub, org.owner, { jobId: row.id, open: true });
+    await answerRequest(hub, org.owner, requests.find((r) => r.kind === "permission")!.id, {
+      decision: "approve",
+    });
+    await lose(a.given);
+    expect(await claim(hub, second)).toBeNull();
+    const pending = await question(row.id);
+    await Promise.all([
+      answerRequest(hub, org.owner, pending.id, {
+        decision: "answer",
+        text: "Both",
+      }),
+      messageJob(hub, org.owner, row.id, "And refunds."),
+    ]);
+    const next = await run(second);
+    for (const text of ["Also the ledger.", "And refunds."])
+      expect(next.given.job.continuation!.split(text)).toHaveLength(2);
+    expect(await next.inputs()).toEqual([]);
+  });
+
+  test("interrupt reaches a live agent before held messages", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("permission", "npm test");
+    await messageJob(hub, org.owner, row.id, "Next");
+    await interruptJob(hub, org.owner, row.id);
+    expect(await a.inputs()).toMatchObject([
+      { kind: "interrupt" },
+      { kind: "message", text: "Next" },
+    ]);
+  });
+
+  test("a retry without a message repeats only once even after another failure", async () => {
+    const row = await start();
+    await (await run()).end("failed", "First");
+    await retryJob(hub, org.owner, row.id, {}, "key");
+    await (await run()).end("failed", "Second");
+    await retryJob(hub, org.owner, row.id, {}, "key");
+    expect(await claim(hub, first)).toBeNull();
+  });
   test("what Try again already said is not said again by Send", async () => {
     const row = await start();
     await (await run()).end("failed", "I give up.");
