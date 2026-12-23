@@ -127,25 +127,28 @@ function origin(raw: string) {
   return u.origin;
 }
 
-const refused = {
-  revoked: "Lictory did not accept the token. Create a new one there: each works once.",
-  invalid: "This is no Lictory server, or one too old for Shift. Update it, or check the address.",
-  unavailable: "Cannot reach Lictory. Check the address.",
-};
+/** Why Lictory could not be asked about a token. */
+function refusal(e: unknown): never {
+  if (!(e instanceof RunnerError)) throw e;
+  const kind = e.kind === "unavailable" ? "unavailable" : "invalid";
+  if (e.kind === "revoked")
+    throw new ShiftError(
+      kind,
+      "Lictory did not accept the token. Create a new one there: each works once.",
+    );
+  if (e.why === "refused" || e.why === "answer")
+    throw new ShiftError(
+      "invalid",
+      "This is no Lictory server, or one too old for Shift. Update it, or check the address.",
+    );
+  throw new ShiftError(kind, e.message);
+}
 /** What a token is for. Nothing is registered yet, so that a refusal leaves no runner behind. */
 async function lookUp(hub: Hub, { url, token }: z.output<typeof checkLictory>, back?: Link) {
   const base = origin(url);
   if (base.startsWith("http://") && !hub.config.SHIFT_LOCAL_REPOSITORIES)
     throw new ShiftError("invalid", "Use HTTPS for the Lictory server.");
-  const found = await post(base, null, "/registration", { token }, registration).catch(
-    (e: unknown) => {
-      const kind = e instanceof RunnerError ? e.kind : "unavailable";
-      throw new ShiftError(
-        kind === "unavailable" ? "unavailable" : "invalid",
-        refused[kind as keyof typeof refused] ?? refused.invalid,
-      );
-    },
-  );
+  const found = await post(base, null, "/registration", { token }, registration).catch(refusal);
   if (found.personal)
     throw new ShiftError(
       "invalid",
@@ -196,9 +199,7 @@ const register = async (hub: Hub, org: string, url: string, token: string) =>
     "/register",
     { ...(await fleet(hub, hub.db, org)).report(0), token, name: "Lictory Shift" },
     registered,
-  ).catch(() => {
-    throw new ShiftError("unavailable", refused.revoked);
-  });
+  ).catch(refusal);
 /** Ends a runner in Lictory too. A server that cannot be reached shows it as offline. */
 const revoke = (url: string, credential: string) =>
   post(url, credential, "/revoke", {}, z.unknown()).catch(() => {});

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { job } from "../db/schema.ts";
 import { addNode, addOrganization, openWorld } from "../test/world.ts";
 import { connect, handOver, listConnections } from "./connections.ts";
-import { lictoryServers } from "./effects.ts";
+import { lictoryServers, runConnection } from "./effects.ts";
 
 const { hub } = await openWorld({ SHIFT_URL: "https://shift.example.test" });
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -174,4 +174,52 @@ test("one failed request restarts nobody's fresh job", async () => {
   } finally {
     log.mockRestore();
   }
+});
+
+test("what keeps Lictory from being reached is shown and logged as what it is", async () => {
+  await links.stop();
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { id } = await shown();
+  const round = async () => {
+    log.mockClear();
+    await runConnection(hub, org.organizationId, id);
+    const { problem, health } = await shown();
+    return { problem, health, logged: log.mock.calls.join() };
+  };
+  const secret = { error: { message: "lcr_secret" } };
+  try {
+    const seen = new Set<string | null>();
+    for (const [why, status, body] of [
+      ["refused", 400, secret],
+      ["size", 413, secret],
+      ["rate", 429, secret],
+      ["server", 502, "<html>lcr_secret"],
+      ["answer", 200, secret],
+    ] as const) {
+      remote.answer.heartbeat = { status, body };
+      const { problem, health, logged } = await round();
+      expect(health).toBe("offline");
+      expect(logged).toContain(`"why":"${why}"`);
+      expect(logged).toContain(`"status":${status}`);
+      expect(problem + logged).not.toContain("lcr_secret");
+      seen.add(problem);
+      // It is tried every two seconds, and said once.
+      expect((await round()).logged).toBe("");
+    }
+    remote.close();
+    const { problem, logged } = await round();
+    expect(logged).toContain('"why":"network"');
+    expect(seen.add(problem).size).toBe(6);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+test("a refused token and a server that cannot answer are told apart", async () => {
+  const ask = () =>
+    connect(hub, org.owner, { url: remote.url, token: randomUUID(), repositories: [] });
+  remote.answer.registration = { status: 429, body: {} };
+  await expect(ask()).rejects.toMatchObject({ kind: "unavailable" });
+  remote.answer.registration = { status: 404, body: "Not found" };
+  await expect(ask()).rejects.toMatchObject({ kind: "invalid" });
 });

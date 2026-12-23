@@ -58,7 +58,7 @@ import { givesBack } from "./waits.ts";
 
 const lost = "Lictory no longer holds this session for Shift. Retry it there.";
 const revoked = "Lictory revoked the runner. Reconnect with a new token.";
-const unavailable = "Cannot reach Lictory. Check its address and runner access. Shift will retry.";
+const broken = "Shift failed at its round with Lictory. The hub's log says why.";
 class Superseded extends Error {}
 const deadline = sql`clock_timestamp()+interval '20 seconds'`;
 
@@ -163,7 +163,7 @@ async function cycle(b: Bridge, given?: Given) {
     } catch (e) {
       if (e instanceof Superseded) throw e;
       if (e instanceof wire.RunnerError && e.kind === "revoked") throw e;
-      logError(e, { task: "lictory", connection: id, session: s.sessionId });
+      logError(e, { task: "lictory", connection: id, session: s.sessionId, ...wire.factsOf(e) });
     }
   }
 }
@@ -335,7 +335,7 @@ async function sync(b: Bridge, s: Session, a: wire.Assignment, { status, check }
         events,
         usage: used,
       });
-      if (response.acked > row.lastEventSeq - s.eventBase) throw new wire.RunnerError("invalid");
+      if (response.acked > row.lastEventSeq - s.eventBase) throw new wire.RunnerError("answer");
       acked = response.acked;
       await save(async (w) => {
         await w.tx.update(session).set({ acked }).where(same(s));
@@ -458,8 +458,12 @@ export async function runConnection(hub: Hub, org: string, id: string, given?: G
       if (!latest) return;
       if (e instanceof wire.RunnerError && e.kind === "revoked")
         return disable(w, latest, lictoryActor(id), revoked);
-      await w.tx.update(connection).set({ problem: unavailable }).where(mine);
-      if (!latest.problem) await w.notify("settings", id);
+      const problem = `${e instanceof wire.RunnerError ? e.message : broken} Shift tries again.`;
+      // It tries every two seconds, and says each thing once.
+      if (latest.problem === problem) return;
+      logError(e, { task: "lictory", connection: id, ...wire.factsOf(e) });
+      await w.tx.update(connection).set({ problem }).where(mine);
+      await w.notify("settings", id);
     });
     return null;
   } finally {

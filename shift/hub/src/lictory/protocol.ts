@@ -3,6 +3,7 @@ import { lookup } from "node:dns";
 import { Agent, fetch, type RequestInit, type Response } from "undici";
 import { z } from "zod";
 import { addressProblem, urlProblem } from "../gateway/upstream.ts";
+import { rootCause } from "../domain/core.ts";
 import { addressesOf, proxyAgent, proxyOf } from "../outbound.ts";
 
 // Verify the actual address at connect time, including after DNS changes.
@@ -98,24 +99,56 @@ const problem = z.object({
   error: z.object({ kind: z.string().optional(), acked: z.int().nonnegative().optional() }),
 });
 
+/** What may go wrong, what it means for the request, and what people read. */
+const causes = {
+  revoked: ["revoked", "Lictory revoked the runner."],
+  lease_lost: ["lease_lost", "Lictory no longer holds this session for Shift."],
+  sequence_gap: ["sequence_gap", "Lictory misses events of this session."],
+  network: ["unavailable", "Cannot reach Lictory. Check its address and the network."],
+  server: ["unavailable", "Lictory, or a proxy in front of it, answers with an error."],
+  rate: ["unavailable", "Lictory limits how often Shift may ask."],
+  answer: ["unavailable", "Shift cannot read Lictory's answer. Update the older of the two."],
+  size: ["invalid", "Lictory, or a proxy in front of it, refuses a message as too large."],
+  refused: ["invalid", "Lictory refuses what Shift sends. Update the older of the two."],
+  address: ["invalid", "Shift may not call Lictory's address."],
+} as const;
+type Cause = keyof typeof causes;
+/** Where it went wrong. Never Lictory's own words, which may repeat a credential or a prompt. */
+type Facts = { path?: string; status?: number; code?: string };
+
 export class RunnerError extends Error {
-  kind: "revoked" | "lease_lost" | "sequence_gap" | "unavailable" | "invalid";
+  kind: (typeof causes)[Cause][0];
+  why: Cause;
+  facts: Facts;
   acked?: number;
-  constructor(kind: RunnerError["kind"], acked?: number) {
-    super(kind);
-    this.kind = kind;
+  constructor(why: Cause, facts: Facts = {}, acked?: number) {
+    super(causes[why][1]);
+    this.kind = causes[why][0];
+    this.why = why;
+    this.facts = facts;
     this.acked = acked;
+  }
+}
+/** What the log says of a failure, besides its message. */
+export const factsOf = (e: unknown) => (e instanceof RunnerError ? { why: e.why, ...e.facts } : {});
+const failed = (status: number): Cause =>
+  status === 413 ? "size" : status === 429 ? "rate" : status >= 500 ? "server" : "refused";
+function parsed(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
   }
 }
 
 const api = "/api/runner/v1";
 /** A request to a Lictory server: never to a machine's own services, and never redirected. */
 export async function reach(address: string, init: RequestInit): Promise<Response> {
-  if (urlProblem(address, false)) throw new RunnerError("invalid");
+  if (urlProblem(address, false)) throw new RunnerError("address");
   const url = new URL(address);
   const proxy = proxyOf(url);
   if (proxy && (await addressesOf(url)).some((a) => addressProblem(a, false)))
-    throw new RunnerError("invalid");
+    throw new RunnerError("address");
   const dispatcher = proxy ? proxyAgent.fetch(proxy) : direct;
   return fetch(url, { ...init, dispatcher, redirect: "error" });
 }
@@ -127,6 +160,7 @@ export async function post<T>(
   schema: z.ZodType<T>,
   { ms = 5000, signal }: { ms?: number; signal?: AbortSignal } = {},
 ): Promise<T> {
+  let status: number | undefined;
   try {
     const response = await reach(url + api + path, {
       method: "POST",
@@ -137,10 +171,11 @@ export async function post<T>(
       body: JSON.stringify(data),
       signal: AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]),
     });
-    if (response.status === 401) throw new RunnerError("revoked");
-    if (response.status === 204 && path === "/claim") return schema.parse(null);
+    status = response.status;
+    if (status === 401) throw new RunnerError("revoked");
+    if (status === 204 && path === "/claim") return schema.parse(null);
     const reader = response.body?.getReader();
-    if (!reader) throw new RunnerError("unavailable");
+    if (!reader) throw new RunnerError(response.ok ? "answer" : failed(status), { path, status });
     const chunks: Uint8Array[] = [];
     let size = 0;
     for (;;) {
@@ -149,21 +184,27 @@ export async function post<T>(
       size += value.length;
       if (size > 8 * 1024 * 1024) {
         await reader.cancel();
-        throw new RunnerError("invalid");
+        throw new RunnerError("answer", { path, status });
       }
       chunks.push(value);
     }
-    const body: unknown = JSON.parse(Buffer.concat(chunks).toString());
-    if (response.ok) return schema.parse(body);
+    // A proxy answers with a page of its own.
+    const body = parsed(Buffer.concat(chunks).toString());
+    if (response.ok) {
+      const { success, data } = schema.safeParse(body);
+      if (success) return data;
+      throw new RunnerError("answer", { path, status });
+    }
     const error = problem.safeParse(body).data?.error;
     if (error?.kind === "lease_lost" || error?.kind === "revoked")
       throw new RunnerError(error.kind);
     if (error?.kind === "sequence_gap" && error.acked !== undefined)
-      throw new RunnerError("sequence_gap", error.acked);
-    if (response.status >= 500 || response.status === 429) throw new RunnerError("unavailable");
-    throw new RunnerError("invalid");
+      throw new RunnerError("sequence_gap", { path, status }, error.acked);
+    throw new RunnerError(failed(status), { path, status });
   } catch (error) {
-    // Even validation errors can include portions of a credential or a prompt.
-    throw error instanceof RunnerError ? error : new RunnerError("unavailable");
+    if (error instanceof RunnerError) throw error;
+    // A validation error can include portions of a credential or a prompt. A code cannot.
+    const { code, name } = rootCause(error) as NodeJS.ErrnoException;
+    throw new RunnerError("network", { path, code: typeof code === "string" ? code : name });
   }
 }

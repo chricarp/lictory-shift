@@ -309,7 +309,7 @@ export async function applyInputs(w: Write, s: Session, inputs: Input[]) {
   const who = (name: unknown) => lictoryActor(s.connectionId, clip(name, 100) || undefined);
   for (const { seq, kind, data } of inputs.toSorted((a, b) => a.seq - b.seq)) {
     if (seq <= cursor) continue;
-    if (seq !== cursor + 1) throw new RunnerError("invalid");
+    if (seq !== cursor + 1) throw new RunnerError("answer");
     cursor = seq;
     if (!jobMachine.allows(row.state, "message") && !jobMachine.allows(row.state, "followUp")) {
       await log(w, row, [
