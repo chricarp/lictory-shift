@@ -65,7 +65,7 @@ async function metrics(hub: Hub) {
   ]);
   emit("queue_age_seconds", "How long the job that waits longest has waited.", [[one!.queue_age]]);
   emit("outbox_age_seconds", "How late the oldest delivery is.", [[one!.outbox_age]]);
-  emit("outbox_failed", "Deliveries Shift gave up on. Settings, Code hosts lists them.", [
+  emit("outbox_failed", "Deliveries Shift gave up on. Settings, Failed deliveries lists them.", [
     [one!.failed],
   ]);
   const jobs = await hub.db.execute(sql`select state,count(*) n from job group by state`);
@@ -75,14 +75,27 @@ async function metrics(hub: Hub) {
     jobs.map((r) => [r.n, { state: String(r.state) }]),
   );
   const [fleet] = await hub.db.execute(
-    sql`select count(*) filter(where online and state='active') online,count(*) filter(where online and refusing and state='active' and machine->>'updating' is null) refusing,count(*) filter(where not online and state='active') offline
+    sql`select count(*) filter(where online and state='active') answering,count(*) filter(where online and refusing and state='active' and machine->>'updating' is null) refusing,count(*) filter(where not online and state='active') offline
  from (select state,refusing,machine,last_seen_at>now()-make_interval(secs=>${ONLINE_SECONDS}) online from machine where state<>'removed') n`,
   );
-  emit("machines", "Machines in service, by whether they answer.", [
-    [fleet!.online, { state: "online" }],
-    [fleet!.offline, { state: "offline" }],
-  ]);
-  emit("machines_refusing", "Machines that answer and take no work.", [[fleet!.refusing]]);
+  emit(
+    "machines",
+    "Machines in service: ready for jobs, answering but refusing them, or offline.",
+    [
+      [Number(fleet!.answering) - Number(fleet!.refusing), { state: "ready" }],
+      [fleet!.refusing, { state: "refusing" }],
+      [fleet!.offline, { state: "offline" }],
+    ],
+  );
+  const ended = await hub.db.execute(
+    sql`select state,coalesce(cause,'none') cause,count(*) n from attempt where ended_at is not null group by 1,2`,
+  );
+  emit(
+    "attempts_ended_total",
+    "Runs of jobs that ended, and why. One job can take several.",
+    ended.map((r) => [r.n, { state: String(r.state), cause: String(r.cause) }]),
+    "counter",
+  );
   const [down] = await hub.db.execute(
     sql`select (select count(*) from model_connection c where owner_user_id is null and enabled and removed_at is null and (problem is not null or ${open("model")})) model,
  (select count(*) from connection c where kind<>'lictory' and secret_id is not null and (problem is not null or ${open("host")})) host`,

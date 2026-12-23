@@ -9,11 +9,28 @@ groups:
         annotations:
           summary: "No recent worker pass. Check /readyz and run docker compose logs hub postgres."
       - alert: ShiftFleetUnavailable
-        expr: (shift_machines{state="online"} == 0) and ignoring(state) (shift_queue_age_seconds > 3600)
+        expr: (shift_machines{state="ready"} == 0) and ignoring(state) (shift_queue_age_seconds > 900)
         for: 5m
         labels: { severity: warning }
         annotations:
-          summary: "No active machine is online and work has queued for an hour. Resume or restart a machine under Machines."
+          summary: "No machine takes jobs and one has waited for 15 minutes. Machines says why."
+      - alert: ShiftMachineOut
+        expr: shift_machines{state=~"offline|refusing"} > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} machines in service are {{ $labels.state }}. Machines says why. Drain one that is meant to be off."
+      - alert: ShiftRunsLost
+        expr: sum(increase(shift_attempts_ended_total{state="lost"}[1h])) by (instance) > 3
+        labels: { severity: warning }
+        annotations:
+          summary: "Machines went away with several jobs in the last hour. Look for restarts and full memory on them."
+      - alert: ShiftConnectionFailing
+        expr: shift_connections_failing > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} connections of kind {{ $labels.kind }} do not work. Work names them for administrators."
       - alert: ShiftHubDiskLow
         expr: shift_hub_disk_free_bytes < 5000 * 1024 * 1024
         for: 5m
@@ -25,7 +42,7 @@ groups:
         for: 5m
         labels: { severity: warning }
         annotations:
-          summary: "Deliveries are late or failed. Check Settings, Deliveries and retry failed deliveries."
+          summary: "Deliveries are late or failed. Work says which, and Settings, Failed deliveries tries them again."
       - alert: ShiftBackupFailed
         expr: shift_backup_failed > 0
         labels: { severity: warning }

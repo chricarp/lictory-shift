@@ -230,6 +230,32 @@ test("the nightly backup keeps the newest 14 and notes for the hub how it went",
   expect(noted("backup-failed")).toBe(true);
   expect(readdirSync(folder).toSorted()).toEqual([...own, ...left].toSorted());
 });
+test("the nightly backup goes somewhere else too, and one that does not get there has failed", () => {
+  backup();
+  const setting = (command: string) =>
+    writeFileSync(
+      join(home, ".env"),
+      [
+        ...readFileSync(join(home, ".env"), "utf8")
+          .split("\n")
+          .filter((line) => line && !line.startsWith("SHIFT_BACKUP_COMMAND=")),
+        `SHIFT_BACKUP_COMMAND=${command}\n`,
+      ].join("\n"),
+    );
+  const away = join(root, "other machine");
+  mkdirSync(away);
+  setting(`cp {} '${away}'`);
+  expect(sh("backup.sh").status).toBe(0);
+  expect(readdirSync(away)).toEqual(readdirSync(join(home, "backups")));
+  expect(asked()).not.toContain("values ('backup-failed')");
+  for (const command of ["false {}", "cp nowhere"]) {
+    writeFileSync(join(root, "asked"), "");
+    setting(command);
+    expect(sh("backup.sh").status, command).toBe(1);
+    expect(asked()).toContain("values ('backup-failed')");
+    expect(asked()).not.toContain("values ('backup')");
+  }
+});
 test("a backup with its keys restores alone", () => {
   const { before } = backup();
   const all = join(root, "all.tar");

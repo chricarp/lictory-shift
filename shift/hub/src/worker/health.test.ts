@@ -4,7 +4,7 @@ import { attention } from "../domain/attention.ts";
 import { readFileSync } from "node:fs";
 import { expect, test, vi } from "vitest";
 import { createApp } from "../app.ts";
-import { addOrganization, addMember, openWorld } from "../test/world.ts";
+import { addNode, addOrganization, addMember, openWorld } from "../test/world.ts";
 import { deliveryPool } from "./worker.ts";
 import { passed } from "./health.ts";
 import { deliveries } from "../routes/deliveries.ts";
@@ -77,7 +77,8 @@ test("only organization managers can requeue a failed delivery; metrics never di
   );
   const asked = new Set([...rules.matchAll(/\bshift_\w+/g)].map((m) => m[0]));
   for (const name of asked)
-    if (!/^shift_(?:budget|backup_age)_/.test(name)) expect(families).toContain(name);
+    if (!/^shift_(?:budget|backup_age|attempts_ended)_/.test(name))
+      expect(families).toContain(name);
   expect(text).not.toContain("confidential");
   const take = async (p: Principal, step: string, id?: string) =>
     (
@@ -139,6 +140,22 @@ test("a failed delivery names its job and its reason, without secrets or private
   ]);
   await sql`update project set visibility='private' where id=${project.id}`;
   expect(await list(admin)).toMatchObject([{ id: "why", job: null, project: null }]);
+});
+
+test("a machine that refuses is not ready, and runs count by how and why they ended", async () => {
+  const { organizationId, owner, poolId, project } = await addOrganization(hub);
+  const { node } = await addNode(hub, owner, poolId);
+  await addNode(hub, owner, poolId);
+  const { job } = await startJob(hub, owner, { projectId: project.id, title: "One", task: "Run" });
+  await sql`update machine set refusing=true where id=${node.id}`;
+  await sql`insert into attempt (id,organization_id,job_id,generation,machine_id,state,cause,reason,lease_hash,lease_expires_at,deadline,input_cursor,prompted,input_acked,ended_at)
+    values ('gone',${organizationId},${job.id},1,${node.id},'lost','node','start','x',now(),now(),0,0,0,now())`;
+  const text = await (
+    await app.request("/metrics", { headers: { authorization: "Bearer " + token } })
+  ).text();
+  expect(text).toContain('shift_machines{state="ready"} 1\n');
+  expect(text).toContain('shift_machines{state="refusing"} 1\n');
+  expect(text).toContain('shift_attempts_ended_total{state="lost",cause="node"} 1\n');
 });
 
 test("one new job wakes only one matching claimant", async () => {
