@@ -47,6 +47,8 @@ const listQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
   search: z.string().max(200).optional(),
   mine: z.stringbool().optional(),
+  /** Jobs that changed state or merged since. */
+  since: z.iso.datetime({ offset: true }).optional(),
 });
 const eventsQuery = z.object({
   after: z.coerce.number().int().min(0).optional(),
@@ -101,24 +103,8 @@ export const jobs = router()
       return c.json(done);
     },
   )
-  .get(
-    "/summary",
-    query(
-      scope.extend({
-        since: z.iso.datetime({ offset: true }),
-        before: listQuery.shape.before,
-        limit: listQuery.shape.limit,
-      }),
-    ),
-    async (c) => {
-      const { hub, principal } = c.var;
-      const filter = c.req.valid("query");
-      const [totals, page] = await Promise.all([
-        summary(hub, principal, filter),
-        listJobs(hub, principal, { ...filter, reportSince: filter.since }),
-      ]);
-      return c.json({ ...totals, ...page });
-    },
+  .get("/summary", query(scope.extend({ since: listQuery.shape.since.unwrap() })), async (c) =>
+    c.json(await summary(c.var.hub, c.var.principal, c.req.valid("query"))),
   )
   .get("/jobs", query(listQuery), async (c) =>
     c.json(await listJobs(c.var.hub, c.var.principal, c.req.valid("query"))),

@@ -233,16 +233,20 @@ async function main() {
     case "report": {
       const from = new Date(need(f.since, "--since date"));
       if (!Number.isFinite(+from)) throw new UserError("Use an ISO date for --since.", 64);
-      const r = await read(
-        api.summary.$get({
-          query: {
-            ...(await filters()),
-            since: from.toISOString(),
-            ...(f.limit && { limit: f.limit }),
-            ...(f.cursor && { before: f.cursor }),
-          },
-        }),
-      );
+      const query = { ...(await filters()), since: from.toISOString() };
+      const [totals, page] = await Promise.all([
+        read(api.summary.$get({ query })),
+        read(
+          api.jobs.$get({
+            query: {
+              ...query,
+              ...(f.limit && { limit: f.limit }),
+              ...(f.cursor && { before: f.cursor }),
+            },
+          }),
+        ),
+      ]);
+      const r = { ...totals, ...page };
       show(
         r,
         `Since ${r.since}  ${r.finished} finished  ${r.merged} merged  ${r.waiting} waiting  ${Object.values(r.failed).reduce((a, b) => a + b, 0)} failed  ${cost(r.costMicroUsd)}  ${r.unpriced} unpriced`,

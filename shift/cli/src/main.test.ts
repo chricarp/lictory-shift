@@ -234,6 +234,11 @@ test("the project report includes other producers across pages without changing 
   await sql`insert into job(id,organization_id,project_id,number,title,task,source_kind,agent_id,base_branch,branch,state)
  select 'report'||i,${organizationId},${project.id},1000+i,'Night','Check','schedule',${agentId},'main','shift/report-'||i,case when i=1 then 'failed' else 'completed' end from generate_series(1,3)i`;
   await sql`insert into change(job_id,organization_id,project_id,branch,state) select id,organization_id,project_id,branch,case number when 1001 then 'none' when 1002 then 'pushed' else 'open' end from job where organization_id=${organizationId} and number>1000`;
+  // From before: one is only looked at again, one merges now.
+  await sql`insert into job(id,organization_id,project_id,number,title,task,source_kind,agent_id,base_branch,branch,state,state_since)
+ select 'report'||i,${organizationId},${project.id},1000+i,'Night','Check','schedule',${agentId},'main','shift/report-'||i,'completed',now()-interval '9 days' from generate_series(4,5)i`;
+  await sql`insert into change(job_id,organization_id,project_id,branch,state) select id,organization_id,project_id,branch,'open' from job where organization_id=${organizationId} and number>1003`;
+  await sql`update change set state='merged' where job_id='report5'`;
   const args = ["report", "--since", since, "-p", "PAY", "--json"];
   const env = { SHIFT_TOKEN: await token(["jobs:read"]) };
   const report = async (...extra: string[]) =>
@@ -244,11 +249,13 @@ test("the project report includes other producers across pages without changing 
     "report1",
     "report2",
     "report3",
+    "report5",
   ]);
+  expect(result).toMatchObject({ finished: 2, merged: 1 });
   expect((await report("--mine")).jobs).toEqual([]);
   const page = await report("--limit", "1");
   expect(page.jobs).toHaveLength(1);
-  expect((await report("--cursor", page.next)).jobs).toHaveLength(2);
+  expect((await report("--cursor", page.next)).jobs).toHaveLength(3);
   expect(JSON.parse((await cli(["attention", "--json"], env)).out).items).toEqual([]);
   expect(
     JSON.parse((await cli(["report", "--since", "2099-01-01", "--json"], env)).out).jobs,
