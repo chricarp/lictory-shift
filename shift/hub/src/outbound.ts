@@ -1,6 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { Agent as SecureAgent } from "node:https";
 import { Agent as PlainAgent } from "node:http";
+import { proxyFor } from "@lictory/shift-contracts/proxy";
 import { ProxyAgent } from "undici";
 
 // The company's proxy, for whatever the hub asks of others: `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`.
@@ -8,21 +9,14 @@ import { ProxyAgent } from "undici";
 // filters by it, so it gets the name. Over HTTPS a second answer of the name server leads nowhere:
 // whoever answers has to prove the name.
 
-const env = (name: string) => process.env[name.toLowerCase()] || process.env[name];
 /** The proxy between this hub and an address, or null. */
 export function proxyOf(url: URL): string | null {
   const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   // This machine itself.
-  if (/^(localhost|127\..*|::1)$/.test(host) || host === env("SHIFT_LOCALHOST")) return null;
-  const skip = (env("NO_PROXY") ?? "").split(",").map((s) =>
-    s
-      .trim()
-      .toLowerCase()
-      .replace(/^\*?\./, ""),
-  );
-  if (skip.some((s) => s && (s === "*" || host === s || host.endsWith(`.${s}`)))) return null;
-  const found = env(url.protocol === "https:" ? "HTTPS_PROXY" : "HTTP_PROXY");
-  return found ? (found.includes("://") ? found : `http://${found}`) : null;
+  if (/^(localhost|127\..*|::1)$/.test(host) || host === process.env.SHIFT_LOCALHOST) return null;
+  const secure = url.protocol === "https:";
+  const port = Number(url.port) || (secure ? 443 : 80);
+  return proxyFor({ host, port, secure }, process.env)?.href ?? null;
 }
 
 /** What a name means here. A closed network may know no names of the internet: then nothing. */

@@ -12,6 +12,7 @@ import { BlockList, connect, isIP, type LookupFunction, type Socket } from "node
 import { networkInterfaces } from "node:os";
 import { pipeline, type Duplex } from "node:stream";
 import { matchHost } from "@lictory/shift-contracts/network";
+import { proxyFor } from "@lictory/shift-contracts/proxy";
 
 export const egressModes = ["public", "allowlist", "open"] as const;
 export type EgressMode = (typeof egressModes)[number];
@@ -96,18 +97,7 @@ export type EgressRules = {
 type Target = { host: string; port: number };
 type Address = { address: string; family: number };
 /** The proxy this machine itself needs, from its environment. */
-function upstream({ host }: Target, secure: boolean): URL | null {
-  const env = (name: string) => process.env[name.toLowerCase()] ?? process.env[name];
-  const skip = (env("NO_PROXY") ?? "").split(",").map((s) =>
-    s
-      .trim()
-      .toLowerCase()
-      .replace(/^\*?\./, ""),
-  );
-  if (skip.some((s) => s && (s === "*" || host === s || host.endsWith(`.${s}`)))) return null;
-  const found = env(secure ? "HTTPS_PROXY" : "HTTP_PROXY");
-  return found ? new URL(found.includes("://") ? found : `http://${found}`) : null;
-}
+const upstream = (target: Target, secure: boolean) => proxyFor({ ...target, secure }, process.env);
 const basic = (proxy: URL) =>
   proxy.username
     ? {

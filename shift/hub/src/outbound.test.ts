@@ -70,7 +70,7 @@ beforeEach(() => {
   for (const name of Object.keys(names)) delete names[name];
   vi.stubEnv("HTTPS_PROXY", address);
   vi.stubEnv("HTTP_PROXY", address);
-  vi.stubEnv("NO_PROXY", "inside.test");
+  vi.stubEnv("NO_PROXY", "inside.test, registry.test:5000");
 });
 const model = async (url: string, publicOnly: boolean) => {
   const answer = await askModel(
@@ -133,6 +133,8 @@ test("some addresses need no proxy", async () => {
     ["https://notinside.test/", true],
     ["http://localhost:11434/", false],
     ["http://[::1]/", false],
+    ["https://registry.test:5000/", false],
+    ["https://registry.test/", true],
   ] as const)
     expect(proxyOf(new URL(url)) !== null, url).toBe(through);
   vi.stubEnv("NO_PROXY", "*");

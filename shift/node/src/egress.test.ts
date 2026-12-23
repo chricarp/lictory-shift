@@ -323,6 +323,22 @@ test("a hub on the other side of this machine's proxy is reached through it", as
   expect(asked).toHaveLength(2);
 });
 
+test("an exception from this machine's proxy counts for its port, and opens no closed address", async () => {
+  const asked: string[] = [];
+  const outer = createServer((req, res) => (asked.push(req.url!), res.end("outer")));
+  outer.listen(0, "127.0.0.1");
+  await once(outer, "listening");
+  closing.push(() => outer.close());
+  vi.stubEnv("http_proxy", `http://127.0.0.1:${at(outer)}`);
+  vi.stubEnv("no_proxy", "unknown-here.example.test:8080,metadata.example.test:8080");
+  const { get } = await open();
+  expect((await get("http://unknown-here.example.test/")).text).toBe("outer");
+  // Directly, this machine has to know the name itself.
+  expect((await get("http://unknown-here.example.test:8080/")).text).not.toBe("outer");
+  expect((await get("http://metadata.example.test:8080/")).status).not.toBe(200);
+  expect(asked).toEqual(["http://unknown-here.example.test/"]);
+});
+
 test("one job keeps few names waiting at a time, and asks for each once", async () => {
   const { tunnel } = await open();
   const gate = Promise.withResolvers<void>();
