@@ -175,8 +175,32 @@ export const logLine = (
   facts: Record<string, unknown> = {},
 ): void =>
   console[level](JSON.stringify({ time: new Date().toISOString(), level, message, ...facts }));
+// The same disconnect reaches all eight delivery slots, every timer and the API.
+let lastDisconnect: number | undefined;
+export function databaseBack() {
+  // One connection can still be healthy while the others are dropping.
+  if (lastDisconnect === undefined || performance.now() - lastDisconnect < 5000) return;
+  logLine("info", "The database is back.");
+  lastDisconnect = undefined;
+}
 /** Logs a failure we did not expect. */
-export function logError(error: unknown, facts: Record<string, unknown>): void {
-  const { message, stack } = rootCause(error);
+export function logError(
+  error: unknown,
+  facts: Record<string, unknown>,
+  databaseTask = false,
+): void {
+  const cause = rootCause(error);
+  const { message, stack } = cause;
+  const code = (cause as NodeJS.ErrnoException).code ?? "";
+  if (
+    /^(CONNECTION_(CLOSED|ENDED|DESTROYED)|57P0[123]|08[0-9A-Z]{3}|53300)$/.test(code) ||
+    (/^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH)$/.test(code) &&
+      (databaseTask || (error instanceof Error && error.message.startsWith("Failed query:"))))
+  ) {
+    if (lastDisconnect === undefined)
+      logLine("error", "Cannot reach the database. Retrying.", { code });
+    lastDisconnect = performance.now();
+    return;
+  }
   logLine("error", message, { ...facts, stack });
 }

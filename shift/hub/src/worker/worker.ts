@@ -1,5 +1,5 @@
 import { notify } from "../domain/notify.ts";
-import { logError, type Hub } from "../domain/core.ts";
+import { databaseBack, logError, type Hub } from "../domain/core.ts";
 import { keepPresence, recoverLost } from "../domain/recovery.ts";
 import { hostEffects } from "../hosts/effects.ts";
 import { lictoryServers } from "../lictory/effects.ts";
@@ -17,12 +17,19 @@ function repeat(name: string, everyMs: number, task: (again: () => void) => Prom
   const loop = (async () => {
     while (!stopped) {
       woken = false;
-      await task(() => {
-        woken = true;
-      }).catch((error: unknown) => logError(error, { task: name }));
+      let delay = everyMs;
+      try {
+        await task(() => {
+          woken = true;
+        });
+        if (name === "presence" || name === "recover") databaseBack();
+      } catch (error) {
+        logError(error, { task: name }, true);
+        delay = Math.max(delay, 5000);
+      }
       if (!woken && !stopped)
         await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, everyMs);
+          const timer = setTimeout(resolve, delay);
           wake = () => (clearTimeout(timer), resolve());
         });
     }
