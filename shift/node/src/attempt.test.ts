@@ -513,15 +513,19 @@ test("an edit known to a conversation is in the checkpoint before the hub accept
 test("the machine tells which checks were about the files as they are at the end", async () => {
   const tree = vi.spyOn(Workspace.prototype, "files");
   onTestFinished(() => tree.mockRestore());
+  const known = (count: number) =>
+    vi.waitFor(() =>
+      expect(tree.mock.settledResults.filter((r) => r.type === "fulfilled")).toHaveLength(count),
+    );
   quietAgent().mockImplementation(async function (this: Engine) {
     const say = (itemId: string, command: string) =>
       this.emit("command", { itemId, command, status: "completed", exitCode: 0 });
     say("early", "npm test");
-    await vi.waitFor(() => expect(tree.mock.settledResults).toHaveLength(1));
+    await known(1);
     writeFileSync(join(a.sandbox, "workspace/refund.ts"), "written by a command");
     say("sed", "sed -i s/a/b/ refund.ts");
     say("late", "npm run lint");
-    await vi.waitFor(() => expect(tree.mock.settledResults).toHaveLength(2));
+    await known(2);
     setTimeout(() => this.onIdle({ outcome: "completed", error: null }));
   });
   const a = attempt({});

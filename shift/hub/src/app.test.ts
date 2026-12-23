@@ -84,7 +84,7 @@ describe("the public API", () => {
     });
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({
-      error: { kind: "invalid", message: expect.stringContaining("title") },
+      error: { kind: "invalid", message: expect.stringContaining("task") },
     });
   });
   test("a private project stays hidden from colleagues who were not added", async () => {
