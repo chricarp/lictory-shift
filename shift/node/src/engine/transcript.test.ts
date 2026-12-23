@@ -28,28 +28,32 @@ const snapshot = (turnItems: TurnItem[], runs: Run[] = []): StreamItem => ({
 
 function open(
   whole: (id: string) => Promise<TurnItem | null> = async () => Promise.reject(new Error("away")),
+  resumed = false,
 ) {
   const log: { type: NodeEventType; data: Record<string, unknown> }[] = [];
   const refused: string[] = [];
   const saved: number[] = [];
-  const transcript = new Transcript({
-    checkpoint: () => {
-      saved.push(log.length);
+  const transcript = new Transcript(
+    {
+      checkpoint: () => {
+        saved.push(log.length);
+      },
+      workspace: "/shift/workspace",
+      partial: (text) => text,
+      item: whole,
+      changed: () => {},
+      helper: (id) => (id === "helper1" ? "Reviewer" : undefined),
+      refuse: (id, _, questions = []) => void refused.push(id, ...questions.map((q) => q.id)),
+      emit(type, data) {
+        if (type === "request" && !wholeRequest(data)) return false;
+        // What the hub would refuse is a bug here.
+        nodeEventData[type].parse(data);
+        log.push({ type, data });
+        return true;
+      },
     },
-    workspace: "/shift/workspace",
-    partial: (text) => text,
-    item: whole,
-    changed: () => {},
-    helper: (id) => (id === "helper1" ? "Reviewer" : undefined),
-    refuse: (id, _, questions = []) => void refused.push(id, ...questions.map((q) => q.id)),
-    emit(type, data) {
-      if (type === "request" && !wholeRequest(data)) return false;
-      // What the hub would refuse is a bug here.
-      nodeEventData[type].parse(data);
-      log.push({ type, data });
-      return true;
-    },
-  });
+    resumed,
+  );
   return { transcript, log, refused, saved };
 }
 
@@ -374,4 +378,18 @@ test("an edit that did not work is written once, with the coding tool's reason",
       },
     },
   ]);
+});
+
+test("a conversation has begun once the agent did something, whatever the engine says of its turns", () => {
+  const begun = (...items: TurnItem[]) => {
+    const { transcript } = open(undefined, true);
+    const run = { id: "r", ordinal: 1, status: "running" } as Run;
+    transcript.read(snapshot([item("user_message" as TurnItem["type"], {}), ...items], [run]));
+    expect(transcript.ready).toBe(true);
+    return transcript.begun;
+  };
+  expect(begun()).toBe(false);
+  expect(begun(item("command_execution", { id: "r:workspace-preparation" }))).toBe(false);
+  expect(begun(item("error", { failure: { message: "It did not start." } }))).toBe(false);
+  expect(begun(item("reasoning", { text: "Hm." }))).toBe(true);
 });

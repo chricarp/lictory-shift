@@ -10,6 +10,7 @@ test("a node that was killed saves what its jobs had done since, and they go on 
   const [late, end] = [join(factory.dir, "gate-late"), join(factory.dir, "gate-end")];
   const node = await factory.node("first", { SHIFT_NODE_CHECKPOINT_SECONDS: "600" });
   const { id } = await factory.start([
+    { say: "On it." },
     { write: "early.txt", text: "{attempt}\n", once: true },
     { hold: late },
     // Written after the only checkpoint, and by the first attempt alone.

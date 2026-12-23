@@ -79,6 +79,9 @@ const usual = [
   { decision: "decline", label: "Decline" },
 ];
 
+/** The engine's own preparation of the folder, shown as a command. */
+const preparation = (item: TurnItem) => item.id.includes("workspace-preparation");
+
 /** Reads an engine's thread and writes the job's log. The same input twice writes nothing twice. */
 export class Transcript {
   readonly #port: TranscriptPort;
@@ -107,6 +110,8 @@ export class Transcript {
     this.#port = port;
     this.#past = resumed ? null : new Set();
   }
+  /** Whether an agent did anything in the conversation of an earlier attempt. If not, it may never have heard of the job. */
+  begun = false;
   /** Whether what is new can be told from what is not. */
   get ready(): boolean {
     return this.#past !== null;
@@ -123,6 +128,9 @@ export class Transcript {
     for (const run of p.runs) this.#runs.set(run.id, run);
     if (!this.#past) {
       this.#past = new Set([...p.turnItems, ...p.providerTurns].map((past) => past.id));
+      this.begun = p.turnItems.some(
+        (i) => !["user_message", "error", "system_notice"].includes(i.type) && !preparation(i),
+      );
       return;
     }
     for (const request of p.runtimeRequests) this.#runtimeRequest(request);
@@ -279,8 +287,7 @@ export class Transcript {
         });
       case "command_execution":
       case "dynamic_tool":
-        // The engine's own preparation of the folder, shown as a command.
-        if (item.id.includes("workspace-preparation")) return;
+        if (preparation(item)) return;
         if (!done || !item.outputOmitted) return this.#step(id, item);
         return this.#whole(item, (whole) => this.#step(id, whole));
       case "file_search":

@@ -407,7 +407,8 @@ export class Engine {
         if (performance.now() > until) throw new Error("The earlier conversation did not open.");
         await sleep(50);
       }
-      if (!this.#lead.lastRun) throw new Error("The agent never heard of the job.");
+      // That there is a turn says nothing: the engine is still taking stock of those that never began.
+      if (!this.#lead.begun) throw new Error("The agent never heard of the job.");
       this.#resuming = false;
       this.#afresh = { until: performance.now() + RESUMED_MS, start: afresh };
       await this.message(
