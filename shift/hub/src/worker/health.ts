@@ -2,7 +2,7 @@ import { ONLINE_SECONDS } from "@lictory/shift-contracts";
 import { sql } from "drizzle-orm";
 import { workerPass } from "../db/schema.ts";
 import { hash, logLine, sameHash, type Hub } from "../domain/core.ts";
-import { freeDiskBytes, lastBackup } from "../domain/recovery.ts";
+import { freeDiskBytes, lastBackup, underCompose } from "../domain/recovery.ts";
 import { router } from "../routes/kit.ts";
 
 const providers = new WeakMap<Hub, Map<string, number>>();
@@ -15,7 +15,8 @@ export function providerFailure(hub: Hub, connection: string, status: number) {
 
 const localPass = new WeakMap<Hub, number>();
 export async function passed(hub: Hub) {
-  if (!localPass.has(hub))
+  // Without the scripts beside it nobody runs backup.sh, and how it is saved instead only the operator knows.
+  if (!localPass.has(hub) && underCompose())
     await hub.db.insert(workerPass).values({ id: "backup-start" }).onConflictDoNothing();
   await hub.db
     .insert(workerPass)
@@ -110,7 +111,7 @@ async function metrics(hub: Hub) {
   }
   const backup = await lastBackup(hub);
   if (backup.age !== null)
-    emit("backup_age_seconds", "Since backup.sh last made the nightly backup.", [[backup.age]]);
+    emit("backup_age_seconds", "Since backup.sh last made a backup.", [[backup.age]]);
   emit("backup_failed", "1 when the nightly backup failed or is overdue.", [
     [backup.problem ? 1 : 0],
   ]);

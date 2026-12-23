@@ -37,7 +37,7 @@ there, and keep nothing else on that machine. Or set up
 
 ### Updates
 
-When the hub gets a newer version, idle nodes follow together, then busy ones one at a time per pool. A node takes no new work, waits up to
+When the hub gets a newer version, nodes follow: one idle node in each pool, then the other idle ones together, then busy ones one at a time. A node takes no new work, waits up to
 `SHIFT_NODE_UPDATE_WAIT_MINUTES` for its jobs, gives back what still runs, and starts the hub's version. If that does
 not come up in three starts, the old one returns. A node that failed or stays away stops the update of its pool until
 someone looks. `SHIFT_NODE_UPDATES=false`, or `--no-updates`, turns it off for a machine.

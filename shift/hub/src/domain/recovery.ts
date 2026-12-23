@@ -264,7 +264,7 @@ async function noticeBack(hub: Hub, by: NodeRow): Promise<void> {
 
 /** The nightly backup counts as failed once it is this late, whatever became of it. */
 const BACKUP_HOURS = 48;
-/** What backup.sh noted. No age: it never made a nightly one here, and may not be how this is saved. */
+/** What backup.sh noted. No age: it never made one here. Outside of Compose that is no problem: others save it. */
 export async function lastBackup(hub: Pick<Hub, "db">) {
   const rows = await hub.db
     .select({
@@ -279,17 +279,17 @@ export async function lastBackup(hub: Pick<Hub, "db">) {
   const problem = failed
     ? "Nightly backup failed."
     : elapsed > BACKUP_HOURS * 3600
-      ? "No backup in two days."
+      ? "No nightly backup in two days."
       : null;
   return { age, failed, problem };
 }
 
-// Compose binds ca.pem from the installation disk alongside the backups.
-// The container filesystem can be on a different disk.
+/** Set by deploy/compose.yaml, from the disk of the installation. */
+const mounted = "/etc/lictory-shift/ca.pem";
+export const underCompose = () => process.env.NODE_EXTRA_CA_CERTS === mounted;
+// The backups are on that disk too. The container's own can be another.
 export async function freeDiskBytes() {
-  const paths = ["."];
-  if (process.env.NODE_EXTRA_CA_CERTS === "/etc/lictory-shift/ca.pem")
-    paths.push(process.env.NODE_EXTRA_CA_CERTS);
+  const paths = underCompose() ? [".", mounted] : ["."];
   const sizes = await Promise.all(
     paths.map(async (path) => {
       const { bavail, bsize } = await fs.statfs(path);

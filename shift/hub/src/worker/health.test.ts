@@ -27,6 +27,13 @@ test("each worker needs its own recovery pass, API and gateway share the worker'
   expect((await other.request("/readyz")).status).toBe(503);
   expect((await gateway.request("/readyz")).status).toBe(200);
   expect((await gateway.request("/api/v1/jobs")).status).toBe(404);
+  // Without the scripts nobody here knows how it is saved. Where they are, the first backup is awaited.
+  const awaited = () => sql`select 1 from worker_pass where id='backup-start'`;
+  expect(await awaited()).toHaveLength(0);
+  vi.stubEnv("NODE_EXTRA_CA_CERTS", "/etc/lictory-shift/ca.pem");
+  await passed({ ...hub });
+  vi.unstubAllEnvs();
+  expect(await awaited()).toHaveLength(1);
   await sql`update worker_pass set at=now()-interval '31 seconds'`;
   expect((await gateway.request("/readyz")).status).toBe(503);
 });
