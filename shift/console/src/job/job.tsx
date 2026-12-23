@@ -209,7 +209,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
     ["activity", "Activity"],
   ];
   return (
-    <div data-job-page className="flex h-full min-h-0 flex-col">
+    <div data-job-page className="flex h-full min-h-0 flex-col short:overflow-y-auto">
       <Header job={job} offered={actions} />
       {/* What the agent asks stands in full above the message box. */}
       {(standing.text || doing) && (!asks || actions.length > 0) && !weighed && (
@@ -221,7 +221,8 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
         </div>
       )}
       <Tabs tabs={tabs} value={tab} onChange={show} />
-      <div className="flex min-h-0 flex-1">
+      {/* Zoomed far in, the page scrolls: a transcript of no height helps nobody. */}
+      <div className="flex min-h-0 flex-1 short:h-96 short:flex-none">
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="relative min-h-0 flex-1">
             <Kept shown={tab === "review"} name="review">
@@ -239,6 +240,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
             </Kept>
             {tab === "activity" && (
               <Panel name="activity">
+                <h2 className="sr-only">Activity</h2>
                 {job.detailsRemovedAt && (
                   <p className="border-b px-4 py-3 text-muted-foreground md:px-5">
                     Its task, transcript and diffs were deleted on {fullTime(job.detailsRemovedAt)},

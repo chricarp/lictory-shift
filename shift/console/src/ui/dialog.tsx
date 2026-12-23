@@ -152,6 +152,7 @@ export function Confirm({
   typed?: string;
 }) {
   useReturnFocus(open);
+  const cancel = useRef<HTMLButtonElement>(null);
   const [word, setWord] = useState("");
   const [problem, setProblem] = useState<string | null>(null);
   const close = () => {
@@ -173,7 +174,11 @@ export function Confirm({
     <AlertDialog.Root open={open} onOpenChange={(next) => !next && close()}>
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className={backdrop} />
-        <AlertDialog.Popup className={panel("max-w-md")}>
+        <AlertDialog.Popup
+          className={panel("max-w-md")}
+          // Not a link in the text, which would lead away.
+          initialFocus={typed ? true : cancel}
+        >
           <div className="space-y-2 px-5 pt-4 pb-5">
             <AlertDialog.Title className="text-sm font-semibold">{title}</AlertDialog.Title>
             {children && (
@@ -200,7 +205,9 @@ export function Confirm({
             {problem && <Problem className="pt-2">{problem}</Problem>}
           </div>
           <div className="flex justify-end gap-2 border-t px-5 py-3">
-            <AlertDialog.Close className={buttonClass("secondary")}>Cancel</AlertDialog.Close>
+            <AlertDialog.Close ref={cancel} className={buttonClass("secondary")}>
+              Cancel
+            </AlertDialog.Close>
             <Button variant={variant} disabled={!ready} onClick={go}>
               {action}
             </Button>

@@ -55,20 +55,6 @@ export const MenuItem = ({
     <span className="min-w-0 flex-1 truncate">{children}</span>
   </Base.Item>
 );
-export const MenuLink = ({
-  render,
-  icon,
-  children,
-}: {
-  render: ReactElement;
-  icon?: ReactNode;
-  children: ReactNode;
-}) => (
-  <Base.LinkItem render={render} closeOnClick className="popup-item">
-    {icon}
-    <span className="min-w-0 flex-1 truncate">{children}</span>
-  </Base.LinkItem>
-);
 export const MenuChoice = <T extends string>({
   value,
   onChange,
