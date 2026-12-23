@@ -33,6 +33,9 @@ test("the image names every package in a bundle, once in each version", () => {
       `../../${store}/@b+c@3.0.0_a@1.0.0/node_modules/@b/c/dist/index.js`,
     ],
   });
+  put("dist/client/assets/app.js.map", {
+    sources: [`../../${store}/a@2.0.0/node_modules/a/index.js`],
+  });
   const image = join(root, "image");
   writeContents(image, bundledPackages(join(root, "dist")));
   const said = globSync("**/package.json", { cwd: image }).map((file) =>

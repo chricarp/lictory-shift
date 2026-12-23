@@ -4,10 +4,13 @@ import { dirname, join, resolve } from "node:path";
 
 type Package = { name: string; version: string; license?: string };
 
-/** The packages whose code is in a bundle, from the source maps beside it. */
+/**
+ * The packages whose code is in a bundle, from the source maps beside it. T3 Code copies its web client
+ * into the server's, where the maps' paths lead nowhere. It is read where it was built.
+ */
 export function bundledPackages(dist: string): Package[] {
   const folders = new Set<string>();
-  for (const map of globSync("**/*.map", { cwd: dist })) {
+  for (const map of globSync("**/*.map", { cwd: dist, exclude: ["client/**"] })) {
     const { sources } = JSON.parse(readFileSync(join(dist, map), "utf8")) as { sources: string[] };
     for (const source of sources) {
       const folder = /^.*\/node_modules\/(?:@[^/]+\/)?[^/]+(?=\/)/.exec(source ?? "")?.[0];
