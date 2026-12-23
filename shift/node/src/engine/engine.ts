@@ -31,13 +31,21 @@ const MAX_LEFTOVERS_MS = 30 * 60_000;
 const said = (output: string) =>
   output
     .split("\n")
-    .filter((line) => line.trim() && !/[█▀▄]|token|pair|Connection string/i.test(line))
+    .filter(
+      (line) =>
+        line.trim() &&
+        !/[█▀▄]|token|pair|Connection string|sudo |docker exec|password|secret|authorization/i.test(
+          line,
+        ),
+    )
     .join("\n")
     .slice(-600);
 const ended = (exit: Exit, output: string) =>
   new Error(
-    exit.error ??
-      `The engine ended (${exit.signal ?? `exit ${exit.code}`})${exit.signal === "SIGKILL" ? ". The job may need more memory" : ""}. ${said(output)}`.trim(),
+    exit.signal === "SIGKILL" || exit.code === 137
+      ? "The agent was killed. It may need more memory."
+      : "The agent stopped unexpectedly.",
+    { cause: new Error(said([exit.error, exit.signal ?? `Exit ${exit.code}`, output].join("\n"))) },
   );
 
 /** Agents' conversations from an earlier attempt, and what to say to go on with them. */
@@ -300,7 +308,7 @@ export class Engine {
     );
     this.#token = issued.stdout.trim();
     if (issued.code !== 0 || !this.#token)
-      throw new Error(`The engine did not issue a session. ${said(issued.stderr)}`.trim());
+      throw new Error("The agent could not sign in.", { cause: new Error(said(issued.stderr)) });
     this.#redact.add(this.#token);
 
     await this.#connect();
@@ -332,7 +340,12 @@ export class Engine {
       });
       this.#read(this.#threadId);
     };
+    const lost = () =>
+      this.#emit("error", {
+        message: "The earlier conversation did not open. The agent starts from this log.",
+      });
     if (!resumed) {
+      if (kept) lost();
       await client.post("/api/projects/mutate", { type: "project.create", ...project });
       await launch();
       this.#watch();
@@ -340,6 +353,7 @@ export class Engine {
       return;
     }
     const afresh = async () => {
+      lost();
       this.#left = this.#threadId;
       this.#threads.delete(this.#threadId);
       this.#threadId = randomUUID();
@@ -393,6 +407,24 @@ export class Engine {
     }
   }
 
+  /** Probe the engine itself. A tool or model can be quiet for a long time. */
+  async alive() {
+    return fetch(`${this.#url}/.well-known/t3/environment`, {
+      signal: AbortSignal.timeout(3000),
+    }).then(
+      async (res) => {
+        void res.body?.cancel().catch(() => {});
+        return res.ok;
+      },
+      () => false,
+    );
+  }
+
+  /** What `sessions` gave was not kept: it gives them again. */
+  unkept(): void {
+    this.#news = true;
+  }
+
   async #ready(signal: AbortSignal) {
     const until = performance.now() + READY_MS;
     let exit: Exit | null = null;
@@ -400,18 +432,12 @@ export class Engine {
     while (performance.now() < until) {
       signal.throwIfAborted();
       if (exit) throw ended(exit, this.#sandbox.output());
-      const up = await fetch(`${this.#url}/.well-known/t3/environment`, {
-        signal: AbortSignal.timeout(3000),
-      }).then(
-        async (res) => (await res.body?.cancel(), res.ok),
-        () => false,
-      );
-      if (up) return;
+      if (await this.alive()) return;
       await sleep(150);
     }
-    throw new Error(
-      `The engine did not start in ${READY_MS / 1000} s. ${said(this.#sandbox.output())}`,
-    );
+    throw new Error(`The agent did not start in ${READY_MS / 1000} s.`, {
+      cause: new Error(said(this.#sandbox.output())),
+    });
   }
 
   async #connect() {

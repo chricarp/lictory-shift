@@ -5,7 +5,11 @@ import type { Cause } from "@lictory/shift-contracts/causes";
 import { serviceVariables } from "@lictory/shift-contracts/environment";
 import { storable } from "@lictory/shift-contracts/events";
 import { fileLinks } from "@lictory/shift-contracts/files";
-import { MAX_SESSION, type Assignment, type JobInput } from "@lictory/shift-contracts/node-protocol";
+import {
+  MAX_SESSION,
+  type Assignment,
+  type JobInput,
+} from "@lictory/shift-contracts/node-protocol";
 import { REGISTRIES } from "@lictory/shift-contracts/network";
 import { Clock } from "./clock.ts";
 import type { Config } from "./config.ts";
@@ -220,7 +224,11 @@ export class Attempt {
     if (error instanceof HubAway) return { kind: "release", reason: said, cause: "hub" };
     if (error instanceof HostError) return { kind: "release", reason: said, cause: "host" };
     if (error instanceof Error && error.cause instanceof Error && !this.#over.signal.aborted)
-      this.#outbox.add("error",{message:said, detail:error.cause.message.slice(-600),retryable:true});
+      this.#outbox.add("error", {
+        message: said,
+        detail: error.cause.message.slice(-600),
+        retryable: true,
+      });
     this.#problem = said;
     return { kind: "release", reason: said, ...(this.#opening && { cause: "node" as const }) };
   }
@@ -361,7 +369,10 @@ export class Attempt {
     timed("Copy");
     const sandbox = await this.#sandbox!;
     this.#startSha = start.branch ?? start.base;
-    await hub.start({ baseSha: start.base, ...(start.start===repository.resumeSha && {resumeSha:start.start}) });
+    await hub.start({
+      baseSha: start.base,
+      ...(start.start === repository.resumeSha && { resumeSha: start.start }),
+    });
 
     const { setupCommand } = repository;
     if (setupCommand) {
@@ -428,14 +439,17 @@ export class Attempt {
     this.#worked = true;
     signal.throwIfAborted();
     let misses = 0;
-    const watch = setInterval(async()=>{
-      if(this.#away?.frozen || await engine.alive() || this.#away?.frozen || signal.aborted) {
+    const watch = setInterval(async () => {
+      if (this.#away?.frozen || (await engine.alive()) || this.#away?.frozen || signal.aborted) {
         misses = 0;
-      } else if (++misses===3) {
-        this.#end({kind:"release",reason:"The agent stopped responding. Shift will restart it from the last saved work."});
+      } else if (++misses === 3) {
+        this.#end({
+          kind: "release",
+          reason: "The agent stopped responding. Shift will restart it from the last saved work.",
+        });
       }
-    },45_000);
-    signal.addEventListener("abort",()=>clearInterval(watch),{once:true});
+    }, 45_000);
+    signal.addEventListener("abort", () => clearInterval(watch), { once: true });
     await this.#listen(engine);
   }
 
@@ -694,10 +708,12 @@ export class Attempt {
         this.#report();
         // Read conversations first. An edit arriving during that read must be in the files.
         const inputSeq = this.#heard;
-        const archive = this.#in.assignment.job.reviewHeadSha ? null : await this.#engine.sessions().catch(error=>{
-          if(this.lease.held && !this.#away?.frozen)this.#lost(reason(error));
-          return null;
-        });
+        const archive = this.#in.assignment.job.reviewHeadSha
+          ? null
+          : await this.#engine.sessions().catch((error) => {
+              if (this.lease.held && !this.#away?.frozen) this.#lost(reason(error));
+              return null;
+            });
         const done = await this.#workspace.checkpoint();
         this.#unsaved = false;
         if (done) {
@@ -710,7 +726,7 @@ export class Attempt {
         // Slow uploads are ordered, but do not delay the next checkpoint.
         if (archive) {
           const head = this.#head;
-          this.#remembering = this.#remembering.then(()=>this.#remember(inputSeq,archive,head));
+          this.#remembering = this.#remembering.then(() => this.#remember(inputSeq, archive, head));
         }
         if (this.#over.signal.aborted) await this.#remembering;
         return true;
@@ -723,7 +739,7 @@ export class Attempt {
         if (!this.#unsaved)
           this.#outbox.add("error", {
             message: this.#problem,
-            detail:reason(error instanceof Error && error.cause || error).slice(-600),
+            detail: reason((error instanceof Error && error.cause) || error).slice(-600),
             retryable: true,
           });
         this.#unsaved = true;
@@ -732,18 +748,21 @@ export class Attempt {
     return this.#saving;
   }
 
-  async #remember(inputSeq:number,archive:Buffer,head:string|null) {
+  async #remember(inputSeq: number, archive: Buffer, head: string | null) {
     try {
       // The branch can move, a checkpoint can disappear, or the next upload can fail.
       // Keep the tree identity inside the sealed archive and check it before every resume.
       const tree = await this.#workspace!.tree(head);
-      const kept = archive.length && archive.length+tree.length+1 <= MAX_SESSION
-        ? Buffer.concat([Buffer.from(tree+"\n"),archive]) : Buffer.alloc(0);
+      const kept =
+        archive.length && archive.length + tree.length + 1 <= MAX_SESSION
+          ? Buffer.concat([Buffer.from(tree + "\n"), archive])
+          : Buffer.alloc(0);
       await this.#in.hub.keepSession({ inputSeq }, kept, this.#leave.signal);
       this.#remembered = kept.length > 0;
       if (this.#remembered) this.#forgotten = false;
       else this.#lost("It is too long.");
     } catch (error) {
+      this.#engine!.unkept();
       if (this.lease.held && !this.#away?.frozen) this.#lost(reason(error));
     }
   }
@@ -763,10 +782,10 @@ export class Attempt {
       const kept = await this.#in.hub.keptSession();
       if (!kept.length) return null;
       const tree = await this.#workspace!.tree(null);
-      if (kept.subarray(0,tree.length+1).toString() !== tree+"\n")
+      if (kept.subarray(0, tree.length + 1).toString() !== tree + "\n")
         throw new Error("The files no longer match.");
       this.#remembered = true;
-      return kept.subarray(tree.length+1);
+      return kept.subarray(tree.length + 1);
     } catch (error) {
       this.lease.signal.throwIfAborted();
       this.#outbox.add("error", {
@@ -901,9 +920,11 @@ export class Attempt {
           );
           const refused = error instanceof HostError && error.refused;
           const retry = !refused && tries < 3;
-          this.#outbox.add("error",{
-            message:`Could not publish (try ${tries}). ${kept?"The work is saved. ":""}${retry?"Trying again.":""}`.trim(),
-            detail:reason(problem).slice(-600),retryable:retry
+          this.#outbox.add("error", {
+            message:
+              `Could not publish (try ${tries}). ${kept ? "The work is saved. " : ""}${retry ? "Trying again." : ""}`.trim(),
+            detail: reason(problem).slice(-600),
+            retryable: retry,
           });
           if (!retry) break;
           await sleep(2000 * 2 ** (tries - 1), undefined, {
@@ -915,16 +936,26 @@ export class Attempt {
       if (isHubError(error)) throw error;
       problem = error;
     }
-    const why = problem instanceof JobError ? reason(problem) : problem instanceof HostError
-      ? problem.refused ? "The code host refused the push." : "The code host did not take the push."
-      : "The machine could not publish the work.";
+    const why =
+      problem instanceof JobError
+        ? reason(problem)
+        : problem instanceof HostError
+          ? problem.refused
+            ? "The code host refused the push."
+            : "The code host did not take the push."
+          : "The machine could not publish the work.";
     const outcome = { publication: "kept" as const, ...(this.#head && { headSha: this.#head }) };
     warn("Did not publish", { attempt: this.id, error: why });
     if (!kept || problem instanceof JobError)
       return { ending: { kind: "failed", error: why, cause: "agent" }, outcome, held: null };
     if (kept && !(problem instanceof HostError && problem.refused))
       return {
-        ending: { kind: "release", reason: why, cause: problem instanceof HostError ? "host" : "node", done: true },
+        ending: {
+          kind: "release",
+          reason: why,
+          cause: problem instanceof HostError ? "host" : "node",
+          done: true,
+        },
         outcome,
         held: null,
       };

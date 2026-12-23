@@ -2,16 +2,17 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { fileLink } from "@lictory/shift-contracts/files";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { Attempt } from "./attempt.ts";
 import { readConfig } from "./config.ts";
+import { Engine } from "./engine/engine.ts";
 import { Mirrors } from "./git.ts";
 import { HubError, type AttemptHub } from "./hub.ts";
 import { Lease } from "./lease.ts";
 import { reason } from "./log.ts";
 import { processHost } from "./sandbox/process.ts";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
-import { folder, repository } from "./test/host.ts";
+import { folder, git, repository } from "./test/host.ts";
 
 /** Processes are found by it on the whole machine, where the same test may run twice. */
 const ID = `att-${process.pid}`;
@@ -21,6 +22,7 @@ type Finish = Parameters<AttemptHub["finish"]>[0];
 function attempt(over: {
   setup?: string;
   prompt?: string;
+  continuation?: string;
   deadlineMs?: number;
   environment?: Record<string, string>;
   secrets?: Assignment["environment"]["secrets"];
@@ -38,12 +40,16 @@ function attempt(over: {
       said.push(...(events as typeof said));
       return { acked: events.at(-1)!.seq };
     },
-    inputs: async () => ({ inputs: [] }),
+    inputs: async () => {
+      await new Promise((resolve) => setImmediate(resolve));
+      return { inputs: [] };
+    },
     finish: async (body) => void ends.push(["finish", body]),
     release: async (body) => void ends.push(["release", body.reason]),
     diff: async () => ({}),
     keepWork: async () => ({}),
     keptWork: async () => Buffer.alloc(0),
+    ended: async () => [],
     file: async () => Buffer.alloc(0),
     keepSession: async () => ({}),
     keptSession: async () => Buffer.alloc(0),
@@ -74,6 +80,7 @@ function attempt(over: {
         name: "PAY-1",
         title: "Pay",
         prompt: over.prompt ?? "Do it.",
+        continuation: over.continuation ?? null,
         interactive: false,
         readOnly: false,
       },
@@ -163,6 +170,86 @@ test("files of a message are in the sandbox before the agent starts, and only th
   await a.running.run();
   expect(found).toEqual(picture);
   expect(asked).toEqual(["fil1"]);
+});
+
+/** An agent that has something to remember and never ends by itself. */
+function quietAgent() {
+  const start = vi.spyOn(Engine.prototype, "start").mockResolvedValue();
+  const sessions = vi
+    .spyOn(Engine.prototype, "sessions")
+    .mockResolvedValue(Buffer.from("conversation"));
+  onTestFinished(() => (start.mockRestore(), sessions.mockRestore()));
+  return start;
+}
+const silence: AttemptHub["inputs"] = (_, stop) =>
+  new Promise((_, reject) => stop!.addEventListener("abort", () => reject(stop!.reason as Error)));
+const errors = (a: ReturnType<typeof attempt>) =>
+  a.said.filter((e) => e.type === "error").map((e) => e.data.message);
+
+test("an edit known to a conversation is in the checkpoint before the hub accepts it", async () => {
+  const start = quietAgent();
+  let present = false;
+  const a = attempt({
+    hub: {
+      inputs: silence,
+      keepSession: async () => {
+        const saved = a.said.find((e) => e.type === "checkpoint");
+        present = !!saved && git(a.repo.bare, "show", saved.data.sha + ":refund.ts") === "edited";
+      },
+    },
+  });
+  vi.mocked(Engine.prototype.sessions).mockImplementation(async () => {
+    writeFileSync(join(a.sandbox, "workspace/refund.ts"), "edited");
+    return Buffer.from("edited refund.ts");
+  });
+  const over = a.running.run();
+  await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
+  a.running.release("Restarting.");
+  await over;
+  expect(present).toBe(true);
+});
+
+test("a conversation that is lost is said on the job, and holds nothing up", async () => {
+  const start = quietAgent();
+  const again = vi.spyOn(Engine.prototype, "unkept");
+  onTestFinished(() => again.mockRestore());
+  const a = attempt({
+    hub: {
+      inputs: silence,
+      keepSession: () => Promise.reject(new HubError("unavailable", "Too slow.")),
+    },
+  });
+  const over = a.running.run();
+  await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
+  a.running.release("The node is shutting down.");
+  await over;
+  expect(errors(a)).toEqual([expect.stringMatching(/starts from this log.*Too slow/)]);
+  expect(again).toHaveBeenCalled();
+  expect(a.ends).toEqual([["release", "The node is shutting down."]]);
+});
+
+test("an earlier conversation that cannot be read is said, and one that never was is not", async () => {
+  const start = quietAgent();
+  const taken = async (keptSession: AttemptHub["keptSession"]) => {
+    start.mockClear();
+    const a = attempt({ continuation: "Go on.", hub: { inputs: silence, keptSession } });
+    const over = a.running.run();
+    await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
+    a.running.release("Enough.");
+    await over;
+    return { said: errors(a), kept: start.mock.calls[0]![4] };
+  };
+  expect(await taken(() => Promise.reject(new HubError("invalid", "Another key.")))).toEqual({
+    said: [expect.stringContaining("Another key.")],
+    kept: null,
+  });
+  expect(await taken(async () => Buffer.alloc(0))).toEqual({ said: [], kept: null });
+  expect((await taken(async () => Buffer.from("wrong tree"))).kept).toBeNull();
+  const repo = repository();
+  const tree = git(repo.bare, "rev-parse", "main^{tree}");
+  expect((await taken(async () => Buffer.from(tree + "\nx"))).kept).toMatchObject({
+    prompt: "Go on.",
+  });
 });
 
 test("after its lease is lost an attempt tells the hub nothing", async () => {

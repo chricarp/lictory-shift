@@ -96,41 +96,45 @@ tab=$(printf '\\t')
 GIT_INDEX_FILE=$(git rev-parse --git-path index); theirs=$GIT_INDEX_FILE
 mine=$(mktemp); notes=$(mktemp)
 trap 'rm -f "$mine"* "$notes"' EXIT
-export GIT_INDEX_FILE="$mine"; : > "$mine.submodules"
+# Git's words are read below.
+export GIT_INDEX_FILE="$mine" LANGUAGE=C; : > "$mine.left"; at=
 
-# What a submodule holds that none of its commits has, as one hash. Empty: nothing.
+# The edits to a submodule's own files that none of its commits has, as one hash. Empty: none. Files
+# that came on top are what builds and tests leave.
 edits() {
   (unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE; cd "$1"
-    state=$(git status --porcelain --ignore-submodules=none --untracked-files=all)
-    [ -n "$state" ] || exit 0
-    { printf '%s\\n' "$state"; git diff --binary --submodule=diff HEAD
-      git ls-files -z --others --exclude-standard | xargs -0 cksum; } | git hash-object --stdin)
+    git diff --binary --submodule=diff --ignore-submodules=untracked HEAD > "$mine.edits" || exit 1
+    [ ! -s "$mine.edits" ] || git hash-object --stdin < "$mine.edits")
 }
 # Adds every file as it is. Git makes a repository inside a folder a link to commits nobody else has,
 # so its files go in instead. A worktree of this repository is the agent's own business.
 everything() {
-  if ! git -c advice.addEmbeddedRepo=false add --all 2>"$notes"; then
-    # An embedded repository without a commit cannot be staged as a link. Its files go in below.
-    set -- .
-    git ls-files --others --exclude-standard | sed -n 's,/$,,p' > "$mine.folders"
-    while IFS= read -r dir; do
-      if [ -e "$dir/.git" ]; then set -- "$@" ":(exclude,literal)$dir"; fi
-    done < "$mine.folders"
-    if [ "$#" = 1 ]; then cat "$notes" >&2; exit 1; fi
-    git add --all -- "$@" || exit 1
+  if ! git -c advice.addEmbeddedRepo=false add --all --ignore-errors 2>"$notes"; then
+    # Some files stopped it, and may have kept the rest out: in parts, then one by one. What is still
+    # left is named. A folder here is a repository without a commit, whose files go in below.
+    git ls-files -z --modified --others --exclude-standard 2>/dev/null |
+      xargs -0 -n 100 git --literal-pathspecs add --all --ignore-errors -- 2>/dev/null || true
+    git ls-files -z --modified --others --exclude-standard 2>/dev/null | xargs -0 -n 1 sh -c '
+      case $2 in ""|*/) exit 0; esac; if [ -e "$2/.git" ]; then exit 0; fi
+      if git --literal-pathspecs add --all -- "$2" 2>/dev/null; then exit 0; fi
+      if [ ! -e "$2" ] && [ ! -L "$2" ] && [ -x "$(dirname -- "$2")" ]; then exit 0; fi
+      printf "unread: %s %s\\n" "$(cksum < "$2" 2>/dev/null | tr " " -)" "$1$(printf %s "$2" | tr "\\n" "?")"
+    ' sh "$at" >> "$mine.left"
   fi
-  { git ls-files --others --exclude-standard | sed -n 's,/$,,p'
+  sed -n "s,^warning: could not open directory '\\(.*/\\)': .*,\\1,p" "$notes" | sort -u |
+    while IFS= read -r folder; do echo "unread: - $at$folder" >> "$mine.left"; done
+  { git ls-files --others --exclude-standard 2>/dev/null | sed -n 's,/$,,p'
     git ls-files --stage | sed -n "s/^160000 [0-9a-f]* 0$tab//p"; } | while IFS= read -r folder; do
     [ -e "$folder/.git" ] || continue
     if [ -f .gitmodules ] && git config --file .gitmodules --get-regexp '[.]path$' | cut -d' ' -f2- | grep -qxF -- "$folder"; then
       left=$(edits "$folder") || left=unreadable
-      if [ -n "$left" ]; then echo "$left $folder" >> "$mine.submodules"; fi
+      if [ -n "$left" ]; then echo "submodule: $left $at$folder" >> "$mine.left"; fi
       continue
     fi
     git rm -r -f --cached --quiet --ignore-unmatch -- ":(literal)$folder"
     [ -d "$folder/.git" ] || continue
     inner=$(export GIT_DIR=$(git rev-parse --absolute-git-dir) GIT_WORK_TREE=. GIT_INDEX_FILE="$GIT_INDEX_FILE.in"
-      cd "$folder"; rm -f "$GIT_INDEX_FILE"; everything; git write-tree)
+      cd "$folder"; rm -f "$GIT_INDEX_FILE"; at="$at$folder/"; everything; git write-tree)
     git read-tree --prefix="$folder/" "$inner"
   done
 }
@@ -156,7 +160,7 @@ git update-ref --no-deref refs/shift/before "$(files_now)"
 `;
 const AFTER_SETUP = `${FILES}
 git update-ref --no-deref refs/shift/setup "$(files_now)"
-cp "$mine.submodules" "$(git rev-parse --git-path shift-submodules)"
+cp "$mine.left" "$(git rev-parse --git-path shift-left)"
 `;
 /** The first puts all work into git, so that the second can take it away. */
 const BASE_FILES = `${FILES}
@@ -174,7 +178,7 @@ git read-tree --reset "$now"
 git read-tree --reset -u "$work"
 git reset --quiet --mixed
 git update-ref --no-deref refs/shift/setup "$work"
-cp "$mine.submodules" "$(git rev-parse --git-path shift-submodules)"
+cp "$mine.left" "$(git rev-parse --git-path shift-left)"
 `;
 /**
  * Commits everything that is not a commit yet: with `$2` on the branch, otherwise beside it.
@@ -227,8 +231,8 @@ if [ -n "$2" ]; then
   git update-ref --no-deref refs/shift/parent "$out"
 fi
 echo "$tree $(git rev-parse HEAD)"
-known=$(git rev-parse --git-path shift-submodules); [ -f "$known" ] || known=/dev/null
-grep -vxFf "$known" "$mine.submodules" | sed 's/^/submodule: /'
+known=$(git rev-parse --git-path shift-left); [ -f "$known" ] || known=/dev/null
+grep -vxFf "$known" "$mine.left" || true
 if [ -n "$2" ]; then git diff --name-only --diff-filter=M "$tree" "$all" | sed 's/^/setup: /' | head -n 20; fi
 `;
 
@@ -276,6 +280,8 @@ export type Outcome = {
 export type Keeper = {
   put(at: { base: string; head: string }, file: string): Promise<unknown>;
   get(file: string): Promise<unknown>;
+  /** Which of these jobs are over. */
+  ended(jobs: string[]): Promise<string[]>;
 };
 
 const few = (files: string[]) =>
@@ -283,6 +289,8 @@ const few = (files: string[]) =>
 
 /** Files only this machine has are for a person to fetch. */
 const KEPT_DAYS = 14;
+/** Beyond this the oldest of ended jobs go earlier. */
+const KEPT_BYTES = 2 * 2 ** 30;
 
 /** One attempt's repository: the agent's folder in the sandbox and the supervisor's side of it. */
 export class Workspace {
@@ -313,7 +321,7 @@ export class Workspace {
   /** The host said no to a checkpoint. It is not asked again about every one. */
   #declined = false;
   #last = "";
-  /** People know of edits inside submodules. */
+  /** People know of what no commit holds. */
   #warned = false;
   #saved: string | null = null;
 
@@ -373,6 +381,8 @@ export class Workspace {
       throw new JobError(
         `${branch} is the ${branch === defaultBranch ? "default" : "base"} branch. Shift only works on a branch of its own.`,
       );
+    if (this.#work.repository.fresh && refs.has(own))
+      throw new JobError(`${branch} already exists. Start a new job to use a different branch.`);
     const sample = refs.get(base);
     if (!sample) throw new JobError(`The repository has no branch ${baseBranch}.`);
     // Someone else may have moved it. What the hub noted is what the agent left.
@@ -501,11 +511,25 @@ export class Workspace {
   /** The folder for what only this machine has, without what nobody came for. */
   async #folder(): Promise<string> {
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
+    const files = [];
     for (const name of await readdir(this.#dir)) {
       const path = join(this.#dir, name);
       const found = await stat(path).catch(() => null);
-      if (found && Date.now() - found.mtimeMs > KEPT_DAYS * 86_400_000)
-        await rm(path, { force: true });
+      if (!found) continue;
+      if (Date.now() - found.mtimeMs > KEPT_DAYS * 86_400_000) await rm(path, { force: true });
+      else files.push({ path, job: name.split(".")[0]!, size: found.size, at: found.mtimeMs });
+    }
+    let over = files.reduce((sum, f) => sum + f.size, 0) - KEPT_BYTES;
+    if (over <= 0) return this.#dir;
+    // Whoever does not know which jobs are over deletes nothing.
+    const ended = await this.#keeper
+      .ended([...new Set(files.map((f) => f.job))])
+      .catch((): string[] => []);
+    for (const { path, job, size } of files.toSorted((a, b) => a.at - b.at)) {
+      if (over <= 0) break;
+      if (!ended.includes(job)) continue;
+      await rm(path, { force: true });
+      over -= size;
     }
     return this.#dir;
   }
@@ -650,7 +674,7 @@ export class Workspace {
   /** Keeps the readable files on this machine and says where. Nothing here ever unpacks them. */
   async #archive(): Promise<string> {
     const sandbox = this.#sandbox!;
-    const file = join(this.#dir, `${this.#work.attemptId}.tar.gz`);
+    const file = join(this.#dir, `${this.#work.job.id}.${this.#work.attemptId}.tar.gz`);
     const part = file + ".part";
     let left = MAX_WORK;
     const limit = new Transform({
@@ -677,13 +701,22 @@ export class Workspace {
       return "Could not keep a local copy.";
     }
   }
-  /** Edits inside submodules, which no commit of the parent holds. Null: none, or only what setup built. */
-  async #submoduleEdits(said: string[]): Promise<string | null> {
-    const folders = said.flatMap((line) =>
-      line.startsWith("submodule: ") ? [line.split(" ").slice(2).join(" ")] : [],
-    );
-    if (!folders.length) return null;
-    return `Uncommitted work in submodule ${few(folders)}. Shift saves and publishes only the parent repository. ${await this.#archive()}`;
+  /** What the commit does not hold, and where it is. Null: nothing, or only what setup left like that. */
+  async #leftOut(said: string[]): Promise<string | null> {
+    const named = (what: string) =>
+      said.flatMap((line) =>
+        line.startsWith(`${what}: `) ? [line.split(" ").slice(2).join(" ")] : [],
+      );
+    const [files, folders] = [named("unread"), named("submodule")];
+    if (!files.length && !folders.length) return null;
+    return [
+      files.length && `Git could not add ${few(files)}. Everything else is saved.`,
+      folders.length &&
+        `Uncommitted work in submodule ${few(folders)}. Shift saves and publishes only the parent repository.`,
+      await this.#archive(),
+    ]
+      .filter(Boolean)
+      .join(" ");
   }
 
   /**
@@ -700,15 +733,19 @@ export class Workspace {
     return back;
   }
 
+  async tree(head: string | null): Promise<string> {
+    return (await this.#mirror.commit(head ?? this.#start!.start)).tree;
+  }
+
   /** Saves the work as it is, or returns null when nothing changed since the last time. */
   async checkpoint(): Promise<{ ref: string; sha: string } | null> {
     if (this.#work.job.reviewHeadSha || !this.#start || !this.#sandbox) return null;
     const said = await this.#snapshot(DRAFT, "");
     const state = said.join("\n");
     if (state === this.#last) return null;
-    const edits = await this.#submoduleEdits(said);
-    if (edits && !this.#warned) this.#say(edits);
-    this.#warned = !!edits;
+    const left = await this.#leftOut(said);
+    if (left && !this.#warned) this.#say(left);
+    this.#warned = !!left;
     const sha = await this.#resumable("checkpoint");
     // Nothing yet that the host does not have.
     if (!this.#last && sha === this.#start.start) {
@@ -772,8 +809,8 @@ export class Workspace {
     const setup = said.flatMap((line) => (line.startsWith("setup: ") ? [line.slice(7)] : []));
     if (setup.length)
       this.#say(`Left out, because only the setup command changed it: ${few(setup)}.`);
-    const edits = await this.#submoduleEdits(said);
-    if (edits) throw new JobError(edits);
+    const left = await this.#leftOut(said);
+    if (left) throw new JobError(left);
     return true;
   }
 

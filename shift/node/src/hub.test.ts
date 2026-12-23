@@ -1,6 +1,6 @@
 import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { HubClient } from "./hub.ts";
 
 async function hub(listener: RequestListener) {
@@ -56,12 +56,30 @@ test("unavailable optional evidence cannot stall a release", async () => {
         truncated: false,
         patch: null,
       }),
-      a.keepSession({ inputSeq: 0 }, Buffer.alloc(1)),
-      a.keptSession(),
+      a.keepSession({ inputSeq: 0 }, Buffer.alloc(1), signal),
     ].map((sent) => expect(sent).rejects.toMatchObject({ kind: "unavailable" })),
   );
   await a.release({ reason: "Stop", lastSeq: 0 });
-  expect(calls).toBe(4);
+  expect(calls).toBe(3);
+});
+
+test("a long conversation gets the time it takes to send, until the machine has to leave", async () => {
+  const url = await hub(() => {});
+  const a = new HubClient(url, "credential").attempt("a", "lease", signal);
+  const limits = vi.spyOn(AbortSignal, "timeout");
+  onTestFinished(() => limits.mockRestore());
+  const leave = new AbortController();
+  const sent = [1, 32 * 2 ** 20].map((bytes) =>
+    a.keepSession({ inputSeq: 0 }, Buffer.alloc(bytes), leave.signal),
+  );
+  const ended = Promise.all(sent.map((s) => expect(s).rejects.toThrow("Leaving.")));
+  const [short, long] = limits.mock.calls.map(([ms]) => ms) as [number, number];
+  expect(short).toBeLessThan(31_000);
+  // 2 Mbit/s, and never without an end.
+  expect(long).toBeGreaterThan(130_000);
+  expect(long).toBeLessThan(180_000);
+  leave.abort(new Error("Leaving."));
+  await ended;
 });
 
 test("a lost lease ends a call that waits", async () => {

@@ -64,8 +64,8 @@ two minutes. It saves what runs and gives it back, so another node goes on from 
 `~/.lictory-shift/mirrors` holds a copy of each repository and, beside it, what the project's setup command downloaded
 on its base branch. Each job gets a copy of both, so the next one starts in seconds. Both can be deleted at any time; the
 node does so itself, the longest unused first, when the disk fills up. `~/.lictory-shift/kept` holds for 14 days what
-neither the code host nor the hub has: git bundles, Git LFS files and archives of files Git could not save. The log of
-the job names them.
+neither the code host nor the hub has: git bundles, Git LFS files and archives of files Git could not save. Beyond 2 GB
+the oldest go earlier, never those of a job that has not ended. The log of the job names them.
 
 ## What the agent can reach
 
@@ -143,7 +143,7 @@ pinned version you can change or leave out:
 | Time is up             | The agent stops and its work is saved, for which the job has two more minutes.                                  |
 
 Checkpoints are refs of the repository, `refs/lictory-shift/<job>/<generation>/<n>`. The hub removes them when the
-work is over.
+work is over. A file Git cannot read or filter does not stop them: the job's log names it, and the job ends as failed.
 
 ## Large files and submodules
 
@@ -152,8 +152,8 @@ the repository's own credential, which the agent never sees. Locks are not suppo
 
 Submodules are fetched when they are public and have an `https` address. Others stay empty: the repository's
 credential may not be good for them, and an agent-writable file must not choose where it goes.
-Shift saves the parent repository only. A job that ends with edits inside a submodule fails and names it. What setup
-builds there does not count.
+Shift saves the parent repository only. A job that ends with edits to a submodule's own files fails and names it. What
+setup changes there and files that builds and tests add do not count.
 
 Whatever stays a pointer or empty is named in the job's log.
 

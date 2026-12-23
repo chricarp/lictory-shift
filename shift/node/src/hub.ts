@@ -1,11 +1,13 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   claimResponse,
+  endedResponse,
   enrollResponse,
   eventsResponse,
   gitCredentialResponse,
   heartbeatResponse,
   inputsResponse,
+  MAX_SESSION,
   NODE_API,
   protocolErrors,
   type claimRequest,
@@ -45,6 +47,9 @@ const failure = z.object({
   }),
 });
 const anything = z.unknown();
+
+/** Half a minute, and what these bytes take on a line of 2 Mbit/s. */
+const sessionMs = (bytes: number) => 30_000 + Math.ceil(bytes / 250);
 
 type Options = {
   signal?: AbortSignal | undefined;
@@ -192,15 +197,27 @@ export class HubClient {
       keptWork: () => post("work/read", {}, z.instanceof(Buffer), { timeoutMs: 10 * 60_000 }),
       file: (id: string) =>
         post("files/read", { id }, z.instanceof(Buffer), { timeoutMs: 5 * 60_000 }),
-      /** Has the hub keep the agents' conversations for a later attempt. */
-      keepSession: (about: Without<typeof sessionRequest>, archive: Buffer) =>
+      ended: async (jobs: string[]) =>
+        (await post("ended", { jobs: jobs.slice(0, 1000) }, endedResponse, optional)).ended,
+      /** Has the hub keep the agents' conversations for a later attempt, unless `stop` aborts. */
+      keepSession: (about: Without<typeof sessionRequest>, archive: Buffer, stop: AbortSignal) =>
         this.#call(
           `${path}/session`,
           Buffer.concat([Buffer.from(`${JSON.stringify({ leaseToken, ...about })}\n`), archive]),
           anything,
-          optional,
+          {
+            signal: AbortSignal.any([signal, stop]),
+            timeoutMs: sessionMs(archive.length),
+            retry: false,
+          },
         ),
-      keptSession: () => post("session/read", {}, z.instanceof(Buffer), optional),
+      keptSession: () => {
+        const timeoutMs = sessionMs(MAX_SESSION);
+        return post("session/read", {}, z.instanceof(Buffer), {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+          timeoutMs,
+        });
+      },
       finish: (body: Without<typeof finishRequest>) => post("finish", body, anything),
       release: (body: Without<typeof releaseRequest>, options: Options = {}) =>
         post("release", body, anything, options),

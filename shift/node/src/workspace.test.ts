@@ -8,6 +8,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  truncateSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
@@ -35,6 +36,7 @@ function hub() {
       kept.head = at.head;
     },
     get: async (to: string) => copyFileSync(file, to),
+    ended: (): Promise<string[]> => Promise.resolve([]),
   };
   return kept;
 }
@@ -102,7 +104,7 @@ async function attempt(
   return {
     workspace,
     sandbox,
-    archive: join(kept, id + ".tar.gz"),
+    archive: join(kept, `job1.${id}.tar.gz`),
     mirror,
     asked,
     said,
@@ -461,21 +463,64 @@ test("a repository inside the folder is saved with its files", async () => {
 });
 
 const LOGIN = { username: "shift", password: "synthetic" };
-test("a required filter failure preserves raw edits and prevents an empty success", async () => {
-  const a = await attempt(repository());
+test("files git cannot take are named, everything else is saved, and the job does not end well", async () => {
+  const repo = repository();
+  const a = await attempt(repo);
   await a.workspace.prepare(signal);
   a.git("config", "filter.bad.clean", "false");
   a.git("config", "filter.bad.required", "true");
   a.write(".gitattributes", "*.dat filter=bad\n");
   a.write("code", "mine");
-  a.write("raw.dat", "raw");
-  await expect(a.workspace.checkpoint()).rejects.toThrow("raw.dat");
+  a.write("a raw.dat", "raw");
+  a.write("locked", "secret");
+  a.write("private/note", "secret");
+  a.write("inner/locked too", "secret");
+  a.write("inner/code", "mine");
+  git(join(a.dir, "inner"), "init", "--quiet");
+  a.remove("README.md");
+  const shut = ["locked", "private", "inner/locked too"].map((f) => join(a.dir, f));
+  for (const path of shut) chmodSync(path, 0);
+  onTestFinished(() => shut.forEach((path) => chmodSync(path, 0o700)));
+  const saved = (await a.workspace.checkpoint())!;
+  expect(git(repo.bare, "ls-tree", "-r", "--name-only", saved.sha).split("\n")).toEqual([
+    ".gitattributes",
+    "code",
+    "inner/code",
+  ]);
+  expect(a.said).toHaveLength(1);
+  for (const name of ["a raw.dat", "locked", "private/", "inner/locked too"])
+    expect(a.said[0]).toContain(name);
   await expect(a.publish()).rejects.toThrow(JobError);
+  expect(repo.has(`refs/heads/${BRANCH}`)).toBe("");
   expect(execFileSync("tar", ["-xOzf", a.archive, "code"]).toString()).toBe("mine");
-  expect(execFileSync("tar", ["-xOzf", a.archive, "raw.dat"]).toString()).toBe("raw");
+  expect(execFileSync("tar", ["-xOzf", a.archive, "a raw.dat"]).toString()).toBe("raw");
 });
 
-async function withSubmodule() {
+test("a folder git cannot open is not left out in silence", async () => {
+  const a = await attempt(repository());
+  await a.workspace.prepare(signal);
+  a.write("code", "mine");
+  a.write("private/note", "secret");
+  const shut = join(a.dir, "private");
+  chmodSync(shut, 0);
+  onTestFinished(() => chmodSync(shut, 0o700));
+  await expect(a.publish()).rejects.toThrow("private");
+});
+
+test("what setup leaves unreadable is not the agent's work", async () => {
+  const a = await attempt(repository());
+  await a.workspace.prepare(signal);
+  const shut = join(a.dir, "cache");
+  await a.workspace.setup(async () => {
+    a.write("cache/x", "x");
+    chmodSync(shut, 0);
+  });
+  onTestFinished(() => chmodSync(shut, 0o700));
+  a.write("code", "mine");
+  expect((await a.publish()).pushed!.files).toEqual(["code"]);
+});
+
+async function withSubmodule(over: Parameters<typeof attempt>[1] = {}) {
   const repo = repository(),
     sub = repository();
   writeFileSync(
@@ -492,7 +537,7 @@ async function withSubmodule() {
   git(repo.seed, "add", ".gitmodules");
   git(repo.seed, "commit", "-qm", "module");
   git(repo.seed, "push", "-q", "origin", "main");
-  const a = await attempt(repo);
+  const a = await attempt(repo, over);
   await a.workspace.prepare(signal);
   a.git("clone", "-q", sub.bare, "vendor");
   a.said.length = 0;
@@ -519,10 +564,13 @@ test("what setup builds in a submodule is not the agent's work, and what comes o
     a.write("vendor/README.md", "patched");
   });
   a.write("code.ts", "mine");
+  // As a test run does.
+  a.write("vendor/build/out.o", "again");
+  a.write("vendor/report.xml", "ok");
   expect(await a.workspace.checkpoint()).not.toBeNull();
   expect(a.said).toEqual([]);
   expect((await a.publish()).pushed!.files).toEqual(["code.ts"]);
-  a.write("vendor/build/out.o", "the agent's");
+  a.write("vendor/README.md", "the agent's");
   await expect(a.publish()).rejects.toThrow("vendor");
 });
 
@@ -597,6 +645,31 @@ test("files only this machine has are dropped after two weeks", async () => {
   a.write("vendor/README.md", "edited");
   await a.workspace.checkpoint();
   expect(readdirSync(kept).toSorted()).toEqual([basename(a.archive), "recent"].toSorted());
+});
+
+test("too many of them make room, the oldest first and never those of a job that goes on", async () => {
+  const kept = join(folder(), "kept");
+  mkdirSync(kept);
+  const files = ["open.a.tar.gz", "job1.old.tar.gz", "done.b.tar.gz", "done.c", "over.bundle"];
+  files.forEach((name, i) => {
+    writeFileSync(join(kept, name), "");
+    // A hole: it takes no disk here.
+    truncateSync(join(kept, name), 600 * 2 ** 20);
+    const at = new Date(Date.now() - (9 - i) * 86_400_000);
+    utimesSync(join(kept, name), at, at);
+  });
+  const left = async (ended: () => Promise<string[]>) => {
+    const { a } = await withSubmodule({ kept, keeper: { ...hub(), ended } });
+    a.write("vendor/README.md", "edited");
+    await a.workspace.checkpoint();
+    return files.filter((name) => existsSync(join(kept, name)));
+  };
+  expect(await left(() => Promise.reject(new Error("The hub is away.")))).toEqual(files);
+  expect(await left(async () => ["done", "over"])).toEqual([
+    "open.a.tar.gz",
+    "job1.old.tar.gz",
+    "over.bundle",
+  ]);
 });
 
 const isPush = (url = "") => url.endsWith("/git-receive-pack");
