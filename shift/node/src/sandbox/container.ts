@@ -211,7 +211,9 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
     const network = old ? "none" : await connect(attemptId, egress !== null);
     if (!old)
       await call([
-        ...["volume", "create", ...labels(attemptId)],
+        "volume",
+        "create",
+        ...labels(attemptId),
         `--label=${IMAGE}=${JSON.stringify(image)}`,
         name,
       ]);
