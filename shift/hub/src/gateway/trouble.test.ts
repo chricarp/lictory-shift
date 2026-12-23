@@ -1,3 +1,4 @@
+import { upstreamTimes } from "./upstream.ts";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeEach, expect, test } from "vitest";
 import { breaker, modelConnection } from "../db/schema.ts";
@@ -128,4 +129,37 @@ test("a spent budget pauses its jobs until it has room, and the connection stays
   expect(job).toMatchObject({ state: "queued", wait: { on: "budget" } });
   expect(new Date(job.wait!.until!).getUTCHours()).toBe(0);
   expect(await downUntil(at)).toBeNull();
+});
+
+test.each([false, true])(
+  "complete silence opens the breaker on the first call (stream %s)",
+  async (started) => {
+    const at = await openAttempt(hub, shop, provider.url);
+    const old = upstreamTimes.silenceMs;
+    try {
+      upstreamTimes.silenceMs = 150;
+      provider.answer = started
+        ? stream(events["anthropic-messages"]().slice(0, 2), { end: "hang" })
+        : () => {};
+      await call(at, true);
+      expect(await downUntil(at)).not.toBeNull();
+      expect((await readJob(hub, shop.owner, at.jobId)).wait?.on).toBe("provider");
+      expect(await giveUp(at)).toMatchObject({ state: "queued", wait: { on: "provider" } });
+    } finally {
+      upstreamTimes.silenceMs = old;
+    }
+  },
+);
+
+test("a stream may take longer than the silence limit", async () => {
+  const at = await openAttempt(hub, shop, provider.url);
+  const old = upstreamTimes.silenceMs;
+  try {
+    upstreamTimes.silenceMs = 300;
+    provider.answer = stream(events["anthropic-messages"](), { everyMs: 100 });
+    expect(await call(at, true)).toBe(200);
+    expect((await readJob(hub, shop.owner, at.jobId)).wait).toBeNull();
+  } finally {
+    upstreamTimes.silenceMs = old;
+  }
 });

@@ -70,8 +70,8 @@ async function checkProxied(url: URL, publicOnly: boolean) {
 
 export const upstreamTimes = {
   connectMs: 15_000,
-  /** A model may think this long without a byte. */
-  silenceMs: 15 * 60_000,
+  /** Leave room for thinking, but end silence before the coding tool gives up. */
+  silenceMs: 3 * 60_000,
 };
 
 export type Target = {
@@ -94,6 +94,7 @@ export async function send(
   target: Target,
   request: { method: "GET" | "POST"; body?: Uint8Array; headers?: Record<string, string> },
   signal: AbortSignal,
+  onSilence?: () => void,
 ): Promise<IncomingMessage> {
   const url = new URL(target.url);
   // A literal address is never looked up, so it is checked here.
@@ -136,9 +137,10 @@ export async function send(
           clearTimeout(connecting),
         );
       });
-      outgoing.setTimeout(upstreamTimes.silenceMs, () =>
-        outgoing.destroy(new Error("It stopped answering.")),
-      );
+      outgoing.setTimeout(upstreamTimes.silenceMs, () => {
+        onSilence?.();
+        outgoing.destroy(new Error("It stopped answering."));
+      });
       outgoing.on("error", (error: NodeJS.ErrnoException) => {
         clearTimeout(connecting);
         if (error instanceof ShiftError) return reject(error);

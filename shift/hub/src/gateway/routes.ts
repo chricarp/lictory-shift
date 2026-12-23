@@ -257,16 +257,31 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
       await recordUsage();
     } else if (call.holdId) await releaseHold(hub.db, id).catch(() => {}); // It runs out by itself.
   };
+  // Measure only time waiting on the provider, never budget waits or client backpressure.
+  let waiting = Infinity;
+  let timedOut = false;
+  const silent = () => timedOut || (signal.aborted && performance.now() - waiting >= 90_000);
+  const unavailable = () => ({
+    cause: "provider" as const,
+    text: `${connection.name} is not answering.`,
+    sure: true,
+  });
   let told: Promise<void> | undefined;
   /** Says once how the provider did, for the jobs that need it. */
   const judge = (failed: boolean) =>
     (told ??= !metered
       ? Promise.resolve()
       : failed
-        ? noteFailure(hub, grant, {
-            cause: "provider",
-            text: `${connection.name} stopped in the middle of an answer.`,
-          })
+        ? noteFailure(
+            hub,
+            grant,
+            silent()
+              ? unavailable()
+              : {
+                  cause: "provider",
+                  text: `${connection.name} stopped in the middle of an answer.`,
+                },
+          )
         : callWorked(hub, grant).catch((error) => logError(error, { task: "breaker" })));
   let atMost = 0;
   let response: IncomingMessage;
@@ -312,7 +327,10 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
         const latest = await authenticate(c);
         if (latest.connection.secretId !== connection.secretId) throw ended();
       }
-      return send(target, { method: "POST", body, headers: requestHeaders(c) }, signal);
+      waiting = performance.now();
+      return send(target, { method: "POST", body, headers: requestHeaders(c) }, signal, () => {
+        timedOut = true;
+      });
     };
     response = await post(request.body);
     if (response.statusCode! >= 300) {
@@ -342,13 +360,10 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
     // A provider that had the whole request may have worked on it.
     await finish(error instanceof UpstreamError && error.sent);
     if (call.end.signal.aborted) throw ended();
-    if (c.req.raw.signal.aborted)
+    if (c.req.raw.signal.aborted && !silent())
       throw new GatewayError(408, "timeout_error", "Nobody is waiting.");
     if (error instanceof UpstreamError || error instanceof ShiftError)
-      await noteFailure(hub, grant, {
-        cause: "provider",
-        text: `${connection.name} is not answering.`,
-      });
+      await noteFailure(hub, grant, { ...unavailable(), sure: silent() });
     if (error instanceof UpstreamError) providerFailure(hub, connection.id, 502);
     if (error instanceof RequestProblem && !["invalid", "model"].includes(error.kind))
       await calls.refused(grant, error.kind, error.message);
@@ -365,6 +380,7 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
   let controller: ReadableStreamDefaultController<Uint8Array>;
   // Also when nobody reads: a stalled client must not keep a dead attempt's call open.
   const stop = () => {
+    if (!call.end.signal.aborted && silent()) void judge(true);
     source.destroy();
     void finish(true);
     controller.error(signal.reason);
@@ -376,7 +392,9 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
       // Read only when the client takes more, so a slow one slows the provider down.
       async pull() {
         try {
+          waiting = performance.now();
           const { done, value } = await chunks.next();
+          waiting = Infinity;
           if (settled) return;
           if (!done) {
             if (!recorded && metered) {
