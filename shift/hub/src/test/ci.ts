@@ -31,6 +31,11 @@ export async function openCi(kind: "github" | "gitlab") {
     /** What the host does with that call. `lost`: it obeys and the answer never arrives. */
     onRerun: "ok" as "ok" | "lost" | "down" | "forbidden" | "ignored",
   };
+  /**
+   * GitLab makes the new jobs at once and starts them a moment later. The pipeline stays as it was
+   * until then: here until somebody read its jobs.
+   */
+  const late = new Map<number, unknown>();
   const jobId = (run: CiRun, n: number, i: number) => run.id * 100 + n * 10 + i;
   const last = (run: CiRun) => run.tries.at(-1)!;
   const red = (jobs: CiJob[]) => jobs.some((j) => j.result === "failed");
@@ -104,7 +109,7 @@ export async function openCi(kind: "github" | "gitlab") {
     return null;
   }
   function gitlab(path: string, query: URLSearchParams): unknown {
-    if (path === "/pipelines") return state.runs.map(pipeline);
+    if (path === "/pipelines") return state.runs.map((run) => late.get(run.id) ?? pipeline(run));
     if (path === "/ci/lint") return state.workflow && { merged_yaml: state.workflow };
     if (/^\/pipelines\/\d+$/.test(path)) return { source: state.event };
     const [, id, what] = path.match(/^\/pipelines\/(\d+)\/(jobs|bridges|test_report)$/) ?? [];
@@ -113,14 +118,22 @@ export async function openCi(kind: "github" | "gitlab") {
     const tries = run.tries.map((jobs, n) =>
       (Array.isArray(jobs) ? jobs : []).map((j, i) => ({ ...j, id: jobId(run, n, i) })),
     );
-    if (what === "jobs")
-      return (query.has("include_retried") ? tries.flat() : tries.at(-1)!).map((j) => ({
+    if (what === "jobs") {
+      late.delete(run.id);
+      return (
+        query.has("include_retried")
+          ? tries.flat()
+          : last(run) === "running"
+            ? [{ id: jobId(run, tries.length - 1, 0), name: "unit", result: "pending", reason: "" }]
+            : tries.at(-1)!
+      ).map((j) => ({
         id: j.id,
         name: j.name,
-        status: j.result === "passed" ? "success" : "failed",
-        failure_reason: j.result === "passed" ? null : (j.reason ?? "script_failure"),
+        status: j.result === "passed" ? "success" : j.result === "pending" ? "pending" : "failed",
+        failure_reason: j.result === "failed" ? (j.reason ?? "script_failure") : null,
         web_url: `${baseUrl}/jobs/${j.id}`,
       }));
+    }
     if (what === "test_report")
       return {
         test_suites: tries.at(-1)!.map((j) => ({
@@ -169,9 +182,11 @@ export async function openCi(kind: "github" | "gitlab") {
       if (state.onRerun === "down") return reply({}, 502);
       if (state.onRerun === "forbidden") return reply({}, 403);
       state.reruns.push(run.id);
+      const before = pipeline(run);
       if (state.onRerun !== "ignored") run.tries.push("running");
       if (state.onRerun === "lost") return res.destroy();
-      return reply(kind === "github" ? {} : { ...pipeline(run), status: "running" }, 201);
+      late.set(run.id, before);
+      return reply(kind === "github" ? {} : before, 201);
     }
     return reply(kind === "github" ? github(path) : gitlab(path, url.searchParams));
   });

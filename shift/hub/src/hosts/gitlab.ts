@@ -146,6 +146,20 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
         z.object({ commit: z.object({ id: sha }) }),
       )
     ).commit.id;
+  const jobsOf = (run: Run, what: string) =>
+    pages(
+      path + "/pipelines/" + run.id + what,
+      z.array(
+        z.object({
+          id: z.int().positive(),
+          name: z.string(),
+          status: z.string(),
+          allow_failure: z.boolean().nullish(),
+          failure_reason: z.string().nullish(),
+          web_url: optionalLink,
+        }),
+      ),
+    );
   let changed: string | null = null;
   let ownStatus: string | undefined;
   const person = z.object({
@@ -307,21 +321,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       });
     },
     async failures(run) {
-      const at = path + "/pipelines/" + run.id;
-      const list = (what: string) =>
-        pages(
-          at + what,
-          z.array(
-            z.object({
-              id: z.int().positive(),
-              name: z.string(),
-              status: z.string(),
-              allow_failure: z.boolean().nullish(),
-              failure_reason: z.string().nullish(),
-              web_url: optionalLink,
-            }),
-          ),
-        );
+      const list = (what: string) => jobsOf(run, what);
       const red = (jobs: Awaited<ReturnType<typeof list>>) =>
         jobs.filter((j) => j.status === "failed" && !j.allow_failure);
       const jobs = red(await list("/jobs"));
@@ -346,7 +346,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       const all = jobs.length ? red(await list("/jobs?include_retried=true")) : [];
       const report = await optionalDetail(() =>
         api(
-          at + "/test_report",
+          path + "/pipelines/" + run.id + "/test_report",
           z.object({
             test_suites: z.array(
               z.object({
@@ -412,13 +412,11 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       return !!found?.merged_yaml && !actsOutside(found.merged_yaml);
     },
     async rerun(run) {
-      const { status } = await api(
-        path + "/pipelines/" + run.id + "/retry",
-        z.object({ status: z.string() }),
-        "POST",
-      );
-      // It takes the call also when nothing in the pipeline can run again.
-      if (status === "failed") throw new HostError(422);
+      await api(path + "/pipelines/" + run.id + "/retry", z.unknown(), "POST");
+      // It takes the call also when nothing there can run again, and answers with the state from before.
+      const bridges = await optionalDetail(() => jobsOf(run, "/bridges"));
+      const jobs = [...(await jobsOf(run, "/jobs")), ...(bridges ?? [])];
+      if (jobs.every((j) => ENDED.includes(j.status.toUpperCase()))) throw new HostError(422);
     },
     async checks(head) {
       const rows = await pages(
