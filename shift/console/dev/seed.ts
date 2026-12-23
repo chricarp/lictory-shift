@@ -272,7 +272,6 @@ const guarded = await makeProfile({
   connectionId: anthropic,
   model: "large-synthetic",
   runtimeMode: "auto-accept-edits",
-  poolId: secure.id,
 });
 const join = async (name: string, poolId: string, over: Partial<MachineReport> = {}) => {
   const { token } = await createEnrollment(hub, olivia, poolId);

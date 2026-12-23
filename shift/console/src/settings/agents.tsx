@@ -178,8 +178,6 @@ function EditProfile({
   shared: boolean;
   onClose: () => void;
 }) {
-  const { can } = useMe();
-  const { data: fleet } = useQuery({ ...queries.fleet(), enabled: can("readFleet") });
   const usable = (harness: Harness) =>
     connections.filter(
       (c) =>
@@ -201,7 +199,6 @@ function EditProfile({
   const [options, setOptions] = useState<Record<string, string | boolean>>(profile?.options ?? {});
   const [free, setFree] = useState(optionsText(profile?.options ?? {}));
   const [mode, setMode] = useState<RuntimeMode>(profile?.runtimeMode ?? "full-access");
-  const [poolId, setPoolId] = useState(profile?.poolId ?? null);
   const [minutes, setMinutes] = useState(String(profile?.maxMinutes ?? 120));
   const known = harnessOptions[harness];
   // One person's own profile helps only their own.
@@ -236,7 +233,6 @@ function EditProfile({
           helpers: helpers.filter((h) => candidates.some((c) => c.id === h)),
           options: known ? options : optionsOf(free),
           runtimeMode: mode,
-          poolId,
           maxMinutes: Number(minutes),
         };
         await read(
@@ -366,23 +362,6 @@ function EditProfile({
         />
       )}
       <div className="grid gap-4 sm:grid-cols-2">
-        {fleet && (fleet.pools.length > 1 || poolId) && (
-          <Field label="Runs in">
-            {({ id }) => (
-              <Select
-                id={id}
-                value={poolId ?? SELF}
-                onChange={(next) => setPoolId(next || null)}
-                options={[
-                  { value: SELF, label: "The default pool" },
-                  ...fleet.pools
-                    .filter((p) => !p.isDefault || p.id === poolId)
-                    .map((p) => ({ value: p.id, label: p.name })),
-                ]}
-              />
-            )}
-          </Field>
-        )}
         <Field label="Time limit in minutes">
           {(wiring) => (
             <TextInput

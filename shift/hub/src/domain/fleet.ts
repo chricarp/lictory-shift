@@ -11,7 +11,7 @@ import { and, asc, count, eq, gt, inArray, isNull, ne, sql, type SQL } from "dri
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
 import { organization } from "../db/auth-schema.ts";
-import { attempt, enrollmentToken, job, node, pool, profile, project } from "../db/schema.ts";
+import { attempt, enrollmentToken, job, node, pool, project } from "../db/schema.ts";
 import { actor, can, loadPerson, refresh, requireCan, type Principal } from "./access.ts";
 import {
   hash,
@@ -110,35 +110,16 @@ export const deletePool = (hub: Hub, principal: Principal, id: string) =>
           ne(node.state, "removed"),
         ),
       );
-    if (nodes!.n) throw new ShiftError("conflict", "Move or remove this pool's nodes first.");
-    const [used] = await w.tx
-      .select({ n: count() })
-      .from(profile)
-      .where(
-        and(
-          eq(profile.organizationId, w.organizationId),
-          eq(profile.poolId, id),
-          isNull(profile.archivedAt),
-        ),
-      );
-    if (used!.n)
-      throw new ShiftError(
-        "conflict",
-        "Profiles still use this pool. Give them another one first.",
-      );
+    if (nodes!.n) throw new ShiftError("conflict", "Move or remove this pool's machines first.");
     const [fallback] = await w.tx
       .select({ id: pool.id })
       .from(pool)
       .where(and(eq(pool.organizationId, w.organizationId), eq(pool.isDefault, true)));
-    // Removed nodes and archived profiles stay for the history they appear in.
+    // Removed nodes stay for the history they appear in.
     await w.tx
       .update(node)
       .set({ poolId: fallback!.id })
       .where(and(eq(node.organizationId, w.organizationId), eq(node.poolId, id)));
-    await w.tx
-      .update(profile)
-      .set({ poolId: null })
-      .where(and(eq(profile.organizationId, w.organizationId), eq(profile.poolId, id)));
     await w.tx.delete(pool).where(own(pool, w.organizationId, id));
     await w.audit(by, "pool.remove", { kind: "pool", id, name: row.name });
     await w.notify("node", id);
@@ -294,13 +275,11 @@ export const setNode = (
 export const admitNode = (hub: Hub, principal: Principal, id: string) =>
   manage(hub, principal, async (w, by, now) => {
     const row = await lockNode(w, id);
-    const reach = now.kind === "person" ? nodeReachOf(now.role) : "none";
+    const reach = now.kind === "person" ? nodeReachOf(now.role) : "organization";
     if (nodeReaches.indexOf(reach) <= nodeReaches.indexOf(row.reach))
       throw new ShiftError(
         "forbidden",
-        reach === "none"
-          ? "Ask an administrator to let this machine in."
-          : "Only an owner can let this machine into private projects.",
+        "Only an owner can let this machine into private projects.",
       );
     await w.tx
       .update(node)

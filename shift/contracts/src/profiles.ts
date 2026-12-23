@@ -2,12 +2,26 @@ import { z } from "zod";
 
 // An execution profile joins a harness, a model, where its calls go and what it may do alone.
 
+export type SignIn = {
+  variable: string;
+  shared: boolean;
+  /** The command that prints such a token. */
+  get?: string;
+  /** Where the vendor says what a sign-in may be used for, if that is less than any work. */
+  terms?: string;
+};
 export const harnesses = {
   claude: {
     label: "Claude Code",
     driver: "claudeAgent",
     wires: ["anthropic-messages"],
-    signIn: { variable: "CLAUDE_CODE_OAUTH_TOKEN", shared: false },
+    signIn: {
+      variable: "CLAUDE_CODE_OAUTH_TOKEN",
+      shared: false,
+      get: "claude setup-token",
+      // Read on 2026-12-23. docs/security.md quotes what matters here.
+      terms: "https://code.claude.com/docs/en/legal-and-compliance",
+    },
   },
   codex: {
     label: "Codex",
@@ -44,7 +58,7 @@ export const harnesses = {
      * The environment variable the harness reads its own sign-in from, for a `harness-login`
      * connection. `shared: false`: the token is one person's subscription, never a company credential.
      */
-    signIn: { variable: string; shared: boolean } | null;
+    signIn: SignIn | null;
   }
 >;
 export type Harness = keyof typeof harnesses;
@@ -274,15 +288,15 @@ export type RuntimeMode = (typeof runtimeModes)[number];
 export const profileInput = z.object({
   name: z.string().trim().min(1).max(80),
   harness,
-  /** Null: the harness signs in by itself (a person's profile, or a native cloud identity on the node). */
-  connectionId: z.string().nullable(),
-  model: z.string().min(1).max(200).nullable(),
+  /** Left out: the only one there is that fits. */
+  connectionId: z.string().nullable().default(null),
+  /** Null: the first of its connection, or what a subscription calls its default. */
+  model: z.string().min(1).max(200).nullable().default(null),
   /** Other profiles this one may hand parts of a job to, each on its own model and connection. */
   helpers: z.array(z.string().max(100)).max(8).default([]),
   /** Harness options by the engine's option id, such as `effort`. */
   options: z.record(z.string().max(80), z.union([z.string().max(200), z.boolean()])).default({}),
   runtimeMode: z.enum(runtimeModes).default("full-access"),
-  poolId: z.string().nullable().default(null),
   maxMinutes: z.number().int().min(1).max(1440).default(120),
 });
 export type ProfileInput = z.infer<typeof profileInput>;

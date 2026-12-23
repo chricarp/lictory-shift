@@ -492,7 +492,7 @@ CREATE TABLE "node" (
 	"organization_id" text NOT NULL,
 	"pool_id" text NOT NULL,
 	"name" text NOT NULL,
-	"reach" text DEFAULT 'none' NOT NULL,
+	"reach" text NOT NULL,
 	"state" text DEFAULT 'active' NOT NULL,
 	"credential_hash" text NOT NULL,
 	"machine" jsonb NOT NULL,
@@ -561,7 +561,6 @@ CREATE TABLE "profile" (
 	"helpers" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"options" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"runtime_mode" text NOT NULL,
-	"pool_id" text,
 	"max_minutes" integer DEFAULT 120 NOT NULL,
 	"archived_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -800,7 +799,6 @@ ALTER TABLE "outbox" ADD CONSTRAINT "outbox_organization_id_organization_id_fk" 
 ALTER TABLE "pool" ADD CONSTRAINT "pool_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "profile" ADD CONSTRAINT "profile_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "profile" ADD CONSTRAINT "profile_connection_id_model_connection_id_fk" FOREIGN KEY ("connection_id") REFERENCES "public"."model_connection"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "profile" ADD CONSTRAINT "profile_pool_id_pool_id_fk" FOREIGN KEY ("pool_id") REFERENCES "public"."pool"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "project" ADD CONSTRAINT "project_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "project" ADD CONSTRAINT "project_connection_id_connection_id_fk" FOREIGN KEY ("connection_id") REFERENCES "public"."connection"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "project" ADD CONSTRAINT "project_default_profile_id_profile_id_fk" FOREIGN KEY ("default_profile_id") REFERENCES "public"."profile"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint

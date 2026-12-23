@@ -4,7 +4,7 @@ import { beforeEach, expect, test } from "vitest";
 import { node, project } from "../db/schema.ts";
 import { addModel, addShop, type Shop } from "../gateway/test/attempt.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
-import { admitNode, readFleet } from "./fleet.ts";
+import { admitNode, createPool, updatePool, readFleet } from "./fleet.ts";
 import { startJob } from "./jobs.ts";
 import { claim } from "./leases.ts";
 import { createProject, readProject } from "./projects.ts";
@@ -119,6 +119,21 @@ test("somebody's own connection needs the project's consent and the organization
   await expect(model(own)).rejects.toMatchObject({ kind: "forbidden" });
 });
 
+test("a project runs on any admitted machine that allows it, independent of the agent", async () => {
+  const org = await addOrganization(hub);
+  const restricted = await createPool(hub, org.owner, { name: "Build", projectIds: [] });
+  const { node: machine } = await addNode(hub, org.owner, restricted.id);
+  const { job } = await startJob(hub, org.owner, {
+    projectId: org.project.id,
+    title: "Tests",
+    task: "Run tests",
+  });
+  expect((await readJob(hub, org.owner, job.id)).wait?.on).toBe("machine");
+  expect(await claim(hub, machine)).toBeNull();
+  await updatePool(hub, org.owner, restricted.id, { name: "Build", projectIds: [org.project.id] });
+  expect((await readJob(hub, org.owner, job.id)).wait?.on).toBe("slot");
+  expect((await claim(hub, machine))?.job.id).toBe(job.id);
+});
 test("a machine gets only code that whoever let it in may read", async () => {
   const org = await addOrganization(hub);
   const admin = await addMember(hub, org.organizationId, "admin");

@@ -12,7 +12,7 @@ import { and, asc, eq, isNull, isNotNull, ne, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
 import { user } from "../db/auth-schema.ts";
-import { modelConnection, pool, profile, project, projectMember, schedule } from "../db/schema.ts";
+import { modelConnection, profile, project, projectMember, schedule } from "../db/schema.ts";
 import {
   endpointOf,
   hostProblem,
@@ -437,7 +437,7 @@ async function requireProfile(w: Write, p: Principal, id: string): Promise<Chose
   } else requireCan(p, "manageProfiles");
   return found;
 }
-/** Checks that harness, connection, models, options and pool fit, and that the person may join them. */
+/** Checks that harness, connection, models and options fit, and that the person may join them. */
 async function checkProfile(
   w: Write,
   now: Principal,
@@ -471,13 +471,6 @@ async function checkProfile(
         `The option ${option!.label} takes ${option!.values ? "one of its values" : "on or off"}.`,
       );
   }
-  if (input.poolId) {
-    const [found] = await w.tx
-      .select({ id: pool.id })
-      .from(pool)
-      .where(and(eq(pool.id, input.poolId), eq(pool.organizationId, w.organizationId)));
-    if (!found) throw notFound("pool");
-  }
   const row = { ...input, helpers: [...new Set(input.helpers)].filter((h) => h !== id) };
   await checkHelpers(w, row.helpers, connection ?? null);
   invalid(
@@ -488,6 +481,45 @@ async function checkProfile(
   );
   return { row, connection: connection ?? null };
 }
+/** An agent needs models from somewhere. Where only one place offers them, nobody has to choose it. */
+async function connected(
+  w: Write,
+  now: Principal,
+  input: z.output<typeof profileInput>,
+): Promise<z.output<typeof profileInput>> {
+  if (input.connectionId) return input;
+  const rows = await w.tx
+    .select()
+    .from(modelConnection)
+    .where(
+      and(
+        eq(modelConnection.organizationId, w.organizationId),
+        eq(modelConnection.enabled, true),
+        isNull(modelConnection.problem),
+        isNull(modelConnection.removedAt),
+        can(now, "manageProfiles")
+          ? ne(modelConnection.credentialKind, "person")
+          : eq(modelConnection.ownerUserId, now.kind === "person" ? now.userId : ""),
+      ),
+    );
+  const model = (row: Connection) => input.model ?? row.models[0]?.id ?? null;
+  const fitting = rows.filter(
+    (row) => !profileProblem({ ...input, model: model(row), archivedAt: null }, row),
+  );
+  const { label } = harnesses[input.harness];
+  if (!fitting.length && !rows.length) requireCan(now, "manageProfiles");
+  if (!fitting.length)
+    throw new ShiftError(
+      "invalid",
+      `Nothing connected has models for ${label}. Connect one first.`,
+    );
+  if (fitting.length > 1)
+    throw new ShiftError(
+      "invalid",
+      `Choose where ${label} gets its models: ${fitting.map((c) => c.name).join(", ")}.`,
+    );
+  return { ...input, connectionId: fitting[0]!.id, model: model(fitting[0]!) };
+}
 const profileTarget = (id: string, name: string) => ({ kind: "profile", id, name });
 
 export function createProfile(
@@ -497,7 +529,7 @@ export function createProfile(
 ): Promise<string> {
   const input = profileInput.parse(raw);
   return settings(hub, principal, async (w, now) => {
-    const { row } = await checkProfile(w, now, input);
+    const { row } = await checkProfile(w, now, await connected(w, now, input));
     const id = newId("prof");
     await w.tx.insert(profile).values({ id, organizationId: w.organizationId, ...row });
     await requirePrices(w);
@@ -515,6 +547,8 @@ export function updateProfile(
   const input = profileInput.parse(raw);
   return settings(hub, principal, async (w, now) => {
     const before = await requireProfile(w, now, id);
+    if (before.connection && !input.connectionId)
+      throw new ShiftError("invalid", "Choose where this agent gets its models.");
     const { row, connection } = await checkProfile(w, now, input, id);
     if (isPersonal(before.connection) !== isPersonal(connection))
       throw new ShiftError(

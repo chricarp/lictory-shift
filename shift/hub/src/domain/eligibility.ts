@@ -95,12 +95,6 @@ export function eligibility(
     : credentialProblem(f, connection, by, p && applyFloor(p.policy, floor));
   if (invalid) return cannot(invalid);
   if (p?.archivedAt) return cannot("Ask a maintainer to restore this project.");
-  const pools = machines.filter((m) => (f.poolId ? m.pool.id === f.poolId : m.pool.isDefault));
-  if (
-    !pools.length ||
-    (p && pools.every((m) => m.pool.projectIds && !m.pool.projectIds.includes(p.id)))
-  )
-    return cannot("Ask an administrator to allow this project in the agent’s pool.");
   const limit = free ? null : budget(p?.id ?? null, chosen);
   if (limit)
     return limit.until
@@ -118,22 +112,31 @@ export function eligibility(
       "project_limit",
       `The project runs ${running} of ${p.policy.maxConcurrentJobs} jobs. A maintainer can raise the limit.`,
     );
+  const pools = machines.filter(
+    (m) => !p || !m.pool.projectIds || m.pool.projectIds.includes(p.id),
+  );
+  if (!pools.length)
+    return waits(
+      "machine",
+      "No machine allows this project. Ask an administrator to allow it under Machines.",
+    );
   const installed = pools.filter(
     ({ node: n }) =>
       n && n.state !== "removed" && n.machine.harnesses.some((h) => h.id === f.harness),
   );
   const label = harnesses[f.harness].label;
   if (!installed.length)
-    return waits("machine", `Ask an administrator to add a machine with ${label} to this pool.`);
+    return waits(
+      "machine",
+      `This project needs a machine with ${label}. Ask an administrator to add one.`,
+    );
   // A machine holds only code that whoever let it in may read.
   const needed = nodeReaches.indexOf(p?.visibility ?? "organization");
   const admitted = installed.filter(({ node: n }) => nodeReaches.indexOf(n!.reach) >= needed);
   if (!admitted.length)
     return waits(
       "machine",
-      p?.visibility === "private"
-        ? `Ask an owner to let a machine with ${label} into private projects under Machines.`
-        : `Ask an administrator to let a machine with ${label} in under Machines.`,
+      `Ask an owner to let a machine with ${label} into private projects under Machines.`,
     );
   const online = admitted.filter(
     ({ node: n }) =>
@@ -146,7 +149,7 @@ export function eligibility(
   if (!accepting.length)
     return waits(
       "machine",
-      "Machines in this pool are refusing work. Ask an operator to check Machines.",
+      "Machines for this project are refusing work. Ask an administrator to check Machines.",
     );
   if (accepting.every((m) => m.running >= m.node!.machine.slots))
     return waits("slot", "Every available machine is busy.");

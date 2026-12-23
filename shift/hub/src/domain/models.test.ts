@@ -55,6 +55,24 @@ beforeEach(async () => {
   shop = await addShop(hub);
   admin = await addMember(hub, shop.organizationId, "admin", "Ada");
   member = await addMember(hub, shop.organizationId, "member", "Mika");
+  // Its agent had models once, so that connecting some neither repairs it nor makes another.
+  const [gone] = await hub.db
+    .insert(modelConnection)
+    .values({
+      id: newId("mc"),
+      organizationId: shop.organizationId,
+      name: "Gone",
+      provider: "anthropic",
+      credentialKind: "workload",
+      models: [],
+      wires: [],
+      removedAt: new Date(),
+    })
+    .returning();
+  await hub.db
+    .update(profile)
+    .set({ connectionId: gone!.id })
+    .where(eq(profile.id, shop.profileId));
   provider.seen.length = 0;
   provider.answer = works;
 });
@@ -199,17 +217,18 @@ describe("connections", () => {
       wires: ["openai-chat"],
       baseUrl: `${provider.url}/v1`,
     };
+    provider.answer = (seen, response) =>
+      (seen.method === "GET" ? json(200, { data: [] }) : json(200, bodies["openai-chat"]))(
+        seen,
+        response,
+      );
     expect((await apiOf(hub, admin)("POST", "/model-connections", internal)).status).toBe(201);
     provider.seen.length = 0;
     const personal = { ...internal, credentialKind: "person", name: "Own" };
     expect((await apiOf(hub, member)("POST", "/model-connections", personal)).status).toBe(400);
     // A name that leads there is refused when it is looked up.
     const named = { ...personal, baseUrl: `http://localhost:${new URL(provider.url).port}/v1` };
-    const made = await apiOf(hub, member)("POST", "/model-connections", named);
-    expect(made.status).toBe(201);
-    expect(
-      (await apiOf(hub, member)("GET", `/model-connections/${made.body.id}/models`)).status,
-    ).toBe(400);
+    expect((await apiOf(hub, member)("POST", "/model-connections", named)).status).toBe(400);
     expect(provider.seen).toEqual([]);
   });
   test("removal waits for the profiles, then forgets the key and frees the name", async () => {
@@ -358,12 +377,22 @@ describe("profiles", () => {
       400,
     );
   });
+  test("take the only connection there is, and are not made without one", async () => {
+    const add = async (harness: string, name: string) =>
+      apiOf(hub, admin)("POST", "/profiles", { name, harness });
+    const { body } = await add("claude", "First");
+    expect(body).toMatchObject({ connectionId, model: "big", problem: null });
+    expect((await add("codex", "Second")).status).toBe(400);
+    await apiOf(hub, admin)("POST", "/model-connections", { ...company, name: "Spare" });
+    expect((await add("claude", "Third")).body.error.message).toContain("Spare");
+    const nowhere = { ...use(null), name: "First" };
+    expect((await apiOf(hub, admin)("PUT", `/profiles/${body.id}`, nowhere)).status).toBe(400);
+  });
   test("parts of another organization do not exist", async () => {
     const other = await addShop(hub);
     const foreign = await addModel(hub, other, provider.url);
     const api = apiOf(hub, admin);
-    for (const over of [{ connectionId: foreign.connectionId }, { poolId: other.poolId }])
-      expect((await api("POST", "/profiles", use(connectionId, over))).status).toBe(404);
+    expect((await api("POST", "/profiles", use(foreign.connectionId))).status).toBe(404);
     const path = `/profiles/${foreign.profileId}`;
     expect((await api("GET", path)).status).toBe(404);
     expect((await api("PUT", path, use(connectionId))).status).toBe(404);

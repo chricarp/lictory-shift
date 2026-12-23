@@ -213,13 +213,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
       .from(node)
       .innerJoin(pool, own(pool, node.organizationId, node.poolId))
       .where(and(eq(node.id, by.id), eq(node.organizationId, by.organizationId)));
-    if (
-      !self ||
-      self.node.refusing ||
-      self.node.reach === "none" ||
-      !nodeMachine.allows(self.node.state, "drain")
-    )
-      return null;
+    if (!self || self.node.refusing || !nodeMachine.allows(self.node.state, "drain")) return null;
     const [busy] = await tx
       .select({ n: count() })
       .from(attempt)
@@ -261,9 +255,6 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
             profile.harness,
             self.node.machine.harnesses.map((h) => h.id),
           ),
-          self.pool.isDefault
-            ? or(isNull(profile.poolId), eq(profile.poolId, self.pool.id))
-            : eq(profile.poolId, self.pool.id),
           self.pool.projectIds
             ? inArray(project.id, self.pool.projectIds.length ? self.pool.projectIds : [""])
             : undefined,

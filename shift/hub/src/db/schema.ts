@@ -224,7 +224,7 @@ export const node = pgTable(
       .references(() => pool.id),
     name: text("name").notNull(),
     /** Whose code may go to this machine: what whoever let it in may read. */
-    reach: text("reach").$type<NodeReach>().notNull().default("none"),
+    reach: text("reach").$type<NodeReach>().notNull(),
     state: text("state").$type<NodeState>().notNull().default("active"),
     credentialHash: text("credential_hash").notNull().unique(),
     machine: jsonb("machine").$type<MachineReport>().notNull(),
@@ -282,7 +282,6 @@ export const profile = pgTable(
     helpers: jsonb("helpers").$type<string[]>().notNull().default([]),
     options: jsonb("options").$type<Record<string, string | boolean>>().notNull().default({}),
     runtimeMode: text("runtime_mode").$type<RuntimeMode>().notNull(),
-    poolId: text("pool_id").references(() => pool.id),
     maxMinutes: integer("max_minutes").notNull().default(120),
     archivedAt: at("archived_at"),
     createdAt: created(),

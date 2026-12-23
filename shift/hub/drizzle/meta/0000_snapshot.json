@@ -1,5 +1,5 @@
 {
-  "id": "2fa9bd94-26f9-4f34-84b8-5c536fd036d6",
+  "id": "b55e64df-7c5f-4136-aa2e-2aaddc10901e",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -4330,8 +4330,7 @@
           "name": "reach",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'none'"
+          "notNull": true
         },
         "state": {
           "name": "state",
@@ -4919,12 +4918,6 @@
           "primaryKey": false,
           "notNull": true
         },
-        "pool_id": {
-          "name": "pool_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "max_minutes": {
           "name": "max_minutes",
           "type": "integer",
@@ -4985,15 +4978,6 @@
           "tableFrom": "profile",
           "tableTo": "model_connection",
           "columnsFrom": ["connection_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "profile_pool_id_pool_id_fk": {
-          "name": "profile_pool_id_pool_id_fk",
-          "tableFrom": "profile",
-          "tableTo": "pool",
-          "columnsFrom": ["pool_id"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
