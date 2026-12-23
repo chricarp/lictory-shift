@@ -110,10 +110,12 @@ async function turn(sessionId, prompt) {
     });
   const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
   const steps = (text) => [...text.matchAll(/```steps\n([\s\S]*?)\n```/g)].at(-1);
-  // Told only to go on, it does again what it remembers.
+  // Told only to go on, or what is still wrong, it does again what it remembers.
   const block =
     steps(prompt) ??
-    (/continue\.\s*(<|$)/i.test(prompt) ? steps(heard(sessionId).join("\n")) : null);
+    (/continue\.\s*(<|$)|fix the failures/i.test(prompt)
+      ? steps(heard(sessionId).join("\n"))
+      : null);
   if (!block) return say(`Heard: ${prompt.trim().slice(-200)}`);
   for (const step of JSON.parse(block[1])) {
     if (canceled.has(sessionId)) return;
