@@ -11,6 +11,7 @@ import type { Config } from "./config.ts";
 import { guardedFetch } from "./auth/network.ts";
 import { readSmall, send as askModel } from "./gateway/upstream.ts";
 import { send as askHost } from "./hosts/http.ts";
+import { reach as askLictory } from "./lictory/protocol.ts";
 import { addressesOf, proxyOf } from "./outbound.ts";
 
 // A company's network: the hub knows no names of the internet, and only the proxy gets there.
@@ -82,16 +83,19 @@ const model = async (url: string, publicOnly: boolean) => {
 };
 const config = (hosts?: string) => ({ SHIFT_IDENTITY_PRIVATE_HOSTS: hosts }) as Config;
 
-test("models, code hosts and sign-in go through the proxy, by name", async () => {
+test("models, code hosts, Lictory and sign-in go through the proxy, by name", async () => {
   expect(await model("https://models.acme.test/v1", false)).toBe("hello models.acme.test");
   const host = await askHost("https://git.acme.test/api");
   expect(await host.text()).toBe("hello git.acme.test");
+  const lictory = await askLictory("https://lictory.acme.test/api", {});
+  expect(await lictory.text()).toBe("hello lictory.acme.test");
   names["login.acme.test"] = ["1.1.1.1"];
   const issuer = await guardedFetch(config(), new URL("https://login.acme.test/keys"));
   expect(await issuer.text()).toBe("hello login.acme.test");
   expect(asked).toEqual([
     `${who} models.acme.test:443`,
     `${who} git.acme.test:443`,
+    `${who} lictory.acme.test:443`,
     `${who} login.acme.test:443`,
   ]);
   expect(await model("http://models.acme.test/v1", false)).toBe("plain");
@@ -105,6 +109,7 @@ test("a proxy opens no address that is closed without one", async () => {
   await expect(model("https://metadata.acme.test/", false)).rejects.toMatchObject(refused);
   await expect(model("https://169.254.169.254/", false)).rejects.toMatchObject(refused);
   await expect(askHost("https://metadata.acme.test/")).rejects.toMatchObject(refused);
+  await expect(askLictory("https://metadata.acme.test/", {})).rejects.toMatchObject(refused);
   await expect(model("https://inner.acme.test/", true)).rejects.toMatchObject(refused);
   // What the hub does not know could be private, so whoever may not use that has to ask.
   await expect(model("https://unknown.acme.test/", true)).rejects.toMatchObject(refused);

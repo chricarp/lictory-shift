@@ -8,7 +8,7 @@
 | Machines   | Hub                                                          | 443        |
 | Machines   | Public repositories without a connection                     | 443        |
 | Jobs       | What the machine lets through, and always the hub            | 80 and 443 |
-| Hub        | Your model providers, code hosts and identity provider       | 443        |
+| Hub        | Your model providers, code hosts, identity provider, Lictory | 443        |
 | Code hosts | Hub, for webhooks. Without them Shift asks every two minutes | 443        |
 
 Nothing connects to a machine.
@@ -44,7 +44,7 @@ out which protocol it speaks and which models it has.
 - **Machines:** set `HTTPS_PROXY`, and `NO_PROXY` for the hub (`shift.example.com` or
   `10.0.0.5:8443`), in `/etc/lictory-shift-node/node.env`. Jobs go through it too.
 - **Hub:** set `HTTPS_PROXY`, `HTTP_PROXY` for plain addresses, and `NO_PROXY` for your own servers in `.env`, then run
-  `sh setup.sh`. Models, code hosts, sign-in and webhooks go through it; email does not. What the hub refuses to reach
+  `sh setup.sh`. Models, code hosts, sign-in, webhooks and Lictory go through it; email does not. What the hub refuses to reach
   stays refused. If it cannot look up the names of the internet, name your identity provider in
   `SHIFT_IDENTITY_PRIVATE_HOSTS` too, and connect models as an administrator.
 

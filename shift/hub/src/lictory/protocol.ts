@@ -3,10 +3,11 @@ import { lookup } from "node:dns";
 import { Agent, fetch, type RequestInit, type Response } from "undici";
 import { z } from "zod";
 import { addressProblem, urlProblem } from "../gateway/upstream.ts";
+import { addressesOf, proxyAgent, proxyOf } from "../outbound.ts";
 
 // Verify the actual address at connect time, including after DNS changes.
 // Do not use a transport that automatically retries non-idempotent claims.
-const dispatcher = new Agent({
+const direct = new Agent({
   connect: {
     autoSelectFamily: false,
     lookup(name, _, callback) {
@@ -109,10 +110,15 @@ export class RunnerError extends Error {
 
 const api = "/api/runner/v1";
 /** A request to a Lictory server: never to a machine's own services, and never redirected. */
-export const reach = (url: string, init: RequestInit): Promise<Response> => {
-  if (urlProblem(url, false)) throw new RunnerError("invalid");
+export async function reach(address: string, init: RequestInit): Promise<Response> {
+  if (urlProblem(address, false)) throw new RunnerError("invalid");
+  const url = new URL(address);
+  const proxy = proxyOf(url);
+  if (proxy && (await addressesOf(url)).some((a) => addressProblem(a, false)))
+    throw new RunnerError("invalid");
+  const dispatcher = proxy ? proxyAgent.fetch(proxy) : direct;
   return fetch(url, { ...init, dispatcher, redirect: "error" });
-};
+}
 export async function post<T>(
   url: string,
   credential: string | null,
