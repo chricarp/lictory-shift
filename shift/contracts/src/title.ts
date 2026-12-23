@@ -1,6 +1,12 @@
-/** The name an agent gave its change on a line of its own, and what it said without that line. */
+/**
+ * The name an agent gave its change on a line of its own, and what it said without that line. In a list,
+ * a quote or code it speaks of some other title.
+ */
 export function titled(said: string): { title: string | null; rest: string } {
-  const line = /^[ \t]*(?:[*_#>`-]+[ \t]*)*title[*_]*:[ \t]*(.+)$/im.exec(said);
+  const code = [...said.matchAll(/^ {0,3}(```+|~~~+)[\s\S]*?(?:^ {0,3}\1|$(?![\s\S]))/gm)];
+  const line = [...said.matchAll(/^ {0,3}(?:#+[ \t]+)?[*_]*title[*_]*:[ \t]*(.+)$/gim)].find(
+    ({ index }) => !code.some((c) => c.index < index && index < c.index + c[0].length),
+  );
   const title = line?.[1]!
     .replace(/^[\s*_"'`“]+|[\s*_"'`”.]+$/g, "")
     // Told as one line everywhere, whatever the agent hid in it.
