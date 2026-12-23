@@ -70,12 +70,8 @@ test("a broken filter cannot finish empty or publish an older checkpoint", async
 });
 
 test("a host that takes nothing leaves a patch, and publishing later needs no agent", async () => {
-  refuse(`while read old head ref; do
-    if git cat-file -e "$head:.github/workflows/ci.yml"; then
-      echo "cannot update workflow without permission" >&2
-      exit 1
-    fi
-  done`);
+  // A checkpoint can arrive before the agent writes the workflow.
+  refuse('echo "cannot update workflow without permission" >&2; exit 1');
   const { id } = await factory.start([
     { write: "rounding.txt", text: "half even\n" },
     { commit: "Round half to even" },
