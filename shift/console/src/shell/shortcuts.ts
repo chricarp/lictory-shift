@@ -1,5 +1,5 @@
 import { useProjects } from "../lib/queries.ts";
-import { useShortcuts } from "../lib/keys.ts";
+import { holdKeys, useShortcuts } from "../lib/keys.ts";
 import { createStore, storage } from "../lib/store.ts";
 import { composeJob, newJob, palette } from "./new-job-state.ts";
 
@@ -18,6 +18,9 @@ export const shortcutList: readonly [string, string][] = [
   ["?", "These shortcuts"],
   ["1 2 3", "Press a button of the chosen row in Needs you"],
 ];
+
+newJob.subscribe(() => holdKeys(newJob.get() !== null));
+palette.subscribe(() => holdKeys(palette.get()));
 
 export const shortcutHelp = createStore(false);
 /** Runs only while letters are shortcuts: not in the moment a dialog that takes them still loads. */

@@ -36,3 +36,37 @@ export function useShortcuts(
     return () => window.removeEventListener("keydown", listen, first);
   }, [first]);
 }
+
+/**
+ * What is typed between a shortcut and the field it opens, which stands there a moment later. The
+ * field gets it as soon as it has the focus.
+ */
+let held: (() => void) | undefined;
+export function holdKeys(opens: boolean) {
+  held?.();
+  held = undefined;
+  if (!opens) return;
+  let text = "";
+  const keep = (event: KeyboardEvent) => {
+    if (event.isComposing || event.ctrlKey || event.metaKey || typing(event.target)) return;
+    if (event.key === "Backspace") text = text.slice(0, -1);
+    else if (event.key.length === 1) text += event.key;
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const hand = ({ target }: FocusEvent) => {
+    if (!typing(target)) return;
+    holdKeys(false);
+    if (!text) return;
+    const field = target as HTMLInputElement;
+    field.setRangeText(text, field.selectionStart ?? 0, field.selectionEnd ?? 0, "end");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  window.addEventListener("keydown", keep, true);
+  document.addEventListener("focusin", hand);
+  held = () => {
+    window.removeEventListener("keydown", keep, true);
+    document.removeEventListener("focusin", hand);
+  };
+}

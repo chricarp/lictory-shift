@@ -24,27 +24,26 @@ import {
   RequestAnswer,
   useAnswer,
 } from "./request-card.tsx";
+import { arrive, resting } from "./place.ts";
 import { Section } from "./section.tsx";
 
 // What waits for a person: a row each, the answer in the row. After an answer the next one has the
 // focus, so a queue is worked off without the mouse.
 
-/** After an answer the next row stands where the last one was. A key pressed twice must not reach it. */
-const REST = 700;
-let answered = -Infinity;
-
 const row = (id: string) => document.querySelector<HTMLElement>(`[data-decision="${id}"]`);
+const focusRow = (id: string | undefined) =>
+  setTimeout(() => {
+    const link = id && row(id)?.querySelector<HTMLElement>("[data-row]");
+    (link || document.querySelector<HTMLElement>("#main h1"))?.focus();
+  }, 60);
 /** Where the focus goes when this row is gone. Call it before it goes. */
 function after(id: string) {
   const all = [...document.querySelectorAll<HTMLElement>("[data-decision]")];
   const at = all.findIndex((r) => r.dataset.decision === id);
   const next = (all[at + 1] ?? all[at - 1])?.dataset.decision;
   return () => {
-    answered = performance.now();
-    setTimeout(() => {
-      const link = next && row(next)?.querySelector<HTMLElement>("[data-row]");
-      (link || document.querySelector<HTMLElement>("#main h1"))?.focus();
-    }, 60);
+    arrive();
+    focusRow(next);
   };
 }
 /** 1, 2, 3 press the buttons of the row that has the focus. */
@@ -59,7 +58,7 @@ export function decisionKeys(event: KeyboardEvent) {
   const button = buttons?.[Number(event.key) - 1];
   if (!button) return;
   event.preventDefault();
-  if (performance.now() - answered > REST) button.click();
+  if (!resting()) button.click();
 }
 
 /** A button of a row, with the number that presses it once the row has the focus. */
@@ -454,8 +453,11 @@ export function Decisions({
             size="sm"
             variant="ghost"
             onClick={async () => {
-              if (await act(() => Promise.all(gone.map((i) => dismissal(i, false))))) setGone([]);
+              const worked = await act(() => Promise.all(gone.map((i) => dismissal(i, false))));
               await Promise.all(gone.map((i) => refreshJob(i.job.id)));
+              if (!worked) return;
+              setGone([]);
+              focusRow(gone[0]!.job.id);
             }}
           >
             Undo

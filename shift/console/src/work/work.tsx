@@ -39,6 +39,7 @@ import { Decisions } from "./decisions.tsx";
 import { FirstRun, OwnRepository, useMaySetUp } from "./first-run.tsx";
 import { JobRow, moveRow, rowKeys } from "./job-row.tsx";
 import { useNeedsYou } from "./needs.ts";
+import { usePlace } from "./place.ts";
 import { jump, Section } from "./section.tsx";
 import { byCause, placeOf, remedy, type Held } from "./stuck.ts";
 
@@ -53,6 +54,9 @@ export function Work() {
   const projects = useProjects();
   const project = projectId ? projects.byId(projectId) : undefined;
   useShortcuts({ j: on(() => moveRow(1)), k: on(() => moveRow(-1)) });
+
+  const lists = useRef<HTMLDivElement>(null);
+  usePlace(lists, JSON.stringify([q, projectId, mine]));
 
   const filter: JobFilter = { ...(projectId && { projectId }), ...(mine && { mine }) };
   const canStart = projects.startable.some((p) => !projectId || p.id === projectId);
@@ -127,7 +131,7 @@ export function Work() {
         )
       }
     >
-      <div onKeyDown={rowKeys}>
+      <div ref={lists} onKeyDown={rowKeys}>
         {q ? (
           <Results filter={{ ...filter, search: q }} term={q} />
         ) : (
