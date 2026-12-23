@@ -53,7 +53,7 @@ async function installed(name: string, from: ReturnType<typeof bundle>) {
   const start = () => {
     const child = spawn("sh", [join(version, "launch.sh")], {
       env: {
-        PATH: process.env.PATH!,
+        PATH: `${factory.dir}:${process.env.PATH}`,
         LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH ?? "",
         HOME: home,
         SHIFT_URL: factory.url,
