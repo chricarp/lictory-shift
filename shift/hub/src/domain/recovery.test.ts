@@ -341,7 +341,7 @@ describe("a connection that is down", () => {
     } as const;
     await reportFailure(hub.db, hub.config, service, { cause: "host", text: "Away." });
     const lines = async () => (await attention(hub, org.owner)).outages;
-    expect(await lines()).toMatchObject([{ kind: "host", text: "Away." }]);
+    expect(await lines()).toMatchObject([{ kind: "repository", text: "Away." }]);
     await hub.db.update(breaker).set({ until: sql`now() - interval '1 hour'` });
     expect(await lines()).toEqual([]);
   });

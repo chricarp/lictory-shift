@@ -27,7 +27,7 @@ type Placement = {
   node: typeof node.$inferSelect | null;
   running: number;
 };
-export type Eligibility = { problem: string | null; wait: Wait | null };
+export type Eligibility = { problem: string | null; wait: Wait | null; missingTool?: boolean };
 
 // Parked jobs still need a person but no longer take a slot.
 export const executing = sql`${job.state} in ('assigned','running','waiting') and exists (select 1 from attempt a where a.organization_id=${job.organizationId} and a.job_id=${job.id} and a.state in ('assigned','running','waiting'))`;
@@ -37,6 +37,7 @@ export function queued(tx: Executor, org: string, where: SQL | undefined) {
     .select({
       id: job.id,
       number: job.number,
+      overdue: sql<boolean>`${job.stateSince} < now()-interval '1 hour'`,
       project,
       agent,
       connection: modelConnection,
@@ -164,10 +165,13 @@ export function eligibility(
   );
   const label = codingTools[f.codingTool].label;
   if (!installed.length)
-    return waits(
-      "machine",
-      `This project needs a machine with ${label}. Ask an administrator to add one.`,
-    );
+    return {
+      missingTool: true,
+      ...waits(
+        "machine",
+        `This project needs a machine with ${label}. Ask an administrator to add one.`,
+      ),
+    };
   // A machine holds only code that whoever let it in may read.
   const needed = nodeReaches.indexOf(p?.visibility ?? "organization");
   const admitted = installed.filter(({ node: n }) => nodeReaches.indexOf(n!.reach) >= needed);
@@ -183,7 +187,9 @@ export function eligibility(
       Date.now() - n.lastSeenAt.getTime() < ONLINE_SECONDS * 1000,
   );
   if (!online.length) return waits("machine", `Waiting for an online machine with ${label}.`);
-  const accepting = online.filter((m) => !m.node!.refusing);
+  const accepting = online.filter((m) => !m.node!.refusing && !m.node!.machine.updating);
+  if (!accepting.length && online.some((m) => m.node!.machine.updating))
+    return waits("slot", "Waiting for a machine to finish updating.");
   if (!accepting.length)
     return waits(
       "machine",

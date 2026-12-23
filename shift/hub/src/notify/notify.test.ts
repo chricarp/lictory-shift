@@ -364,3 +364,30 @@ test("the company channel survives its creator, from scan through delivery and t
   expect(received).toHaveLength(start + 2);
   await changeChannel(hub, owner, id, "remove");
 });
+
+test("fleet alerts distinguish updates, forgotten drains, missing tools and unclaimed work", async () => {
+  const { owner, poolId, project } = await addOrganization(hub);
+  const { node } = await addNode(hub, owner, poolId);
+  const { id } = await addChannel(hub, owner, webhook, { ...prefs, kinds: ["machine"] });
+  const alerts = async () => {
+    const start = received.length;
+    await scan();
+    await drain();
+    return received.slice(start).map((r) => JSON.parse(r.body.toString()).items[0]);
+  };
+  await sql`update machine set machine=machine || '{"updating":"2"}', refusing=true where id=${node.id}`;
+  expect(await alerts()).toEqual([]);
+  await sql`update machine set machine=machine-'updating', refusing=false,state='draining' where id=${node.id}`;
+  expect(await alerts()).toHaveLength(1);
+  await sql`update machine set state='active', machine=machine || '{"harnesses":[]}' where id=${node.id}`;
+  const { job } = await startJob(hub, owner, { projectId: project.id, title: "One", task: "Run" });
+  expect(await alerts()).toMatchObject([{ jobId: job.id }]);
+  await sql`update machine set machine=${JSON.stringify(node.machine)}::jsonb where id=${node.id}`;
+  expect(await alerts()).toEqual([]);
+  await sql`update job set state_since=now()-interval '2 hours' where id=${job.id}`;
+  await sql`update project set paused_at=now() where id=${project.id}`;
+  expect(await alerts()).toEqual([]);
+  await sql`update project set paused_at=null where id=${project.id}`;
+  expect(await alerts()).toMatchObject([{ jobId: job.id }]);
+  await changeChannel(hub, owner, id, "remove");
+});

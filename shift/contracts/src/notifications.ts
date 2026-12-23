@@ -9,7 +9,7 @@ export const events = {
   change_blocked: "Change blocked",
   merged: "Change merged",
   schedule: "Schedule problem",
-  machine: "Machine offline or refusing work",
+  machine: "Machine or queue problem",
   connection: "Connection down or back",
   budget: "Budget at 80% or spent",
   delivery: "Backup or delivery failing",

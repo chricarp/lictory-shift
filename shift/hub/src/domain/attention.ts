@@ -349,6 +349,7 @@ async function outages(
         reach: node.reach,
         machine: node.machine,
         refusing: node.refusing,
+        running: sql<number>`(select count(*)::int from attempt a where a.organization_id=${org} and a.machine_id=${node.id} and a.state in ('assigned','running','waiting'))`,
         offline,
       })
       .from(node)
@@ -359,13 +360,15 @@ async function outages(
     const covers = (other: Machine, m: Machine) =>
       !other.offline &&
       !other.refusing &&
+      !other.machine.updating &&
+      other.running < other.machine.slots &&
       other.poolId === m.poolId &&
       nodeReaches.indexOf(other.reach) >= nodeReaches.indexOf(m.reach) &&
       tools(m).every((t) => tools(other).includes(t));
     // Right after a restart no machine had the time to say that it is here.
     const early = machines.some((m) => m.offline) && (await hubWasAway(hub));
     for (const m of machines)
-      if (m.offline ? !early : m.refusing)
+      if (m.offline ? !early : m.refusing && !m.machine.updating)
         lines.push({
           kind: "machine",
           id: m.id,

@@ -18,6 +18,9 @@ const fixes = (over: object, release: string | null = "2") =>
 test("a machine that works has no trouble, also while it waits for its update", () => {
   expect(fixes({})).toEqual([]);
   expect(fixes({}, "3")).toEqual([]);
+  expect(fixes({ refusing: true, machine: { ...healthy.machine, updating: "3" } }, "3")).toEqual(
+    [],
+  );
 });
 
 test("every cause is said once, with its own remedy", () => {

@@ -64,7 +64,7 @@ const useSteps = (node: Node) => {
 
 const stateTone = {
   active: "success",
-  draining: "attention",
+  draining: "neutral",
   quarantined: "danger",
   removed: "neutral",
 } as const;
@@ -73,7 +73,11 @@ export const Dot = ({ node }: { node: Node }) => (
   <span
     className={cn(
       "size-2 shrink-0 rounded-[2px]",
-      node.online && node.refusing ? "bg-warning" : node.online ? "bg-success" : "bg-input",
+      node.online && node.refusing && !node.machine.updating
+        ? "bg-destructive"
+        : node.online
+          ? "bg-success"
+          : "bg-input",
     )}
     aria-hidden
   />
@@ -85,8 +89,8 @@ export function MachineChips({ node, release }: { node: Node; release: string | 
     <>
       {!node.online ? (
         <Chip>Offline</Chip>
-      ) : node.refusing ? (
-        <Chip tone="attention">Refuses jobs</Chip>
+      ) : node.refusing && !node.machine.updating ? (
+        <Chip tone="danger">Refuses jobs</Chip>
       ) : (
         <span className="sr-only">Online</span>
       )}
@@ -145,8 +149,8 @@ export function Troubles({
           <li
             key={t.text}
             className={cn(
-              "tone flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md px-3 py-1.5 text-xs",
-              t.tone === "danger" ? "[--tone:var(--destructive)]" : "[--tone:var(--warning)]",
+              "flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-md px-3 py-1.5 text-xs",
+              t.tone === "danger" ? "tone [--tone:var(--destructive)]" : "bg-muted",
             )}
           >
             <span className="min-w-48 flex-1 wrap-anywhere">

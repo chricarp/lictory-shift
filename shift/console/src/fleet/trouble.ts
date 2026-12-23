@@ -10,7 +10,7 @@ export type Trouble = {
   /** What a person does about it, in the order of the buttons below. */
   todo: string;
   fix: "restart" | "update" | null;
-  tone: "danger" | "attention";
+  tone: "danger" | "neutral";
 };
 /** What keeps a machine from working though nobody asked for it, the first cause first, and how to end it. */
 export function troubles(node: Node, release: string | null, now = Date.now()): Trouble[] {
@@ -23,7 +23,7 @@ export function troubles(node: Node, release: string | null, now = Date.now()): 
       fix: "restart",
       tone: "danger",
     });
-  else if (node.refusing)
+  else if (node.refusing && !node.machine.updating)
     all.push({
       text: said ?? "It refuses new jobs.",
       todo: said ? "It takes jobs again by itself once this is solved." : "Its log says why.",
@@ -43,7 +43,7 @@ export function troubles(node: Node, release: string | null, now = Date.now()): 
       text: `It runs ${node.machine.version} and does not update by itself.`,
       todo: "",
       fix: "update",
-      tone: "attention",
+      tone: "neutral",
     });
   if (node.online && !node.machine.codingTools.length)
     all.push({
@@ -53,6 +53,6 @@ export function troubles(node: Node, release: string | null, now = Date.now()): 
       tone: "danger",
     });
   if (node.online && !node.refusing && said)
-    all.push({ text: said, todo: "", fix: null, tone: "attention" });
+    all.push({ text: said, todo: "", fix: null, tone: "neutral" });
   return all;
 }

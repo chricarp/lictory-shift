@@ -1,5 +1,5 @@
 import { and, eq, isNotNull, isNull, or, sql, ne } from "drizzle-orm";
-import { ONLINE_SECONDS } from "@lictory/shift-contracts";
+import { codingTools, ONLINE_SECONDS } from "@lictory/shift-contracts";
 import { events, type EventKind } from "@lictory/shift-contracts/notifications";
 import {
   auditWebhook,
@@ -15,6 +15,7 @@ import {
   schedule,
 } from "../db/schema.ts";
 import { attention, summary } from "../domain/attention.ts";
+import { availability, queued } from "../domain/eligibility.ts";
 import { listBudgets } from "../domain/budgets.ts";
 import { can, readableProjects, type Person } from "../domain/access.ts";
 import { BACKUP_HOURS, lastBackup } from "../domain/recovery.ts";
@@ -115,26 +116,55 @@ export async function current(hub: Hub, p: Person, c: Channel) {
         );
     }
   }
+  if (wants("machine") && can(p, "readFleet")) {
+    const jobs = await queued(
+      hub.db,
+      org,
+      and(
+        readableProjects(p),
+        c.projectId ? eq(job.projectId, c.projectId) : undefined,
+        mine ? eq(job.requestedBy, p.userId) : undefined,
+      ),
+    );
+    if (jobs.length) {
+      const check = await availability(hub.db, org, [...new Set(jobs.map((j) => j.project.id))]);
+      for (const j of jobs) {
+        const { problem, wait, missingTool } = check(j.project, j, j);
+        if (!missingTool && (!j.overdue || problem || (wait && wait.on !== "machine"))) continue;
+        const reason = missingTool
+          ? "Needs " + codingTools[j.agent.codingTool].label
+          : "Queued for over an hour";
+        add(
+          "machine",
+          "queue:" + j.id,
+          about(hub, j.id, jobName(j.project.key, j.number) + " · " + reason, j.project.id),
+        );
+      }
+    }
+  }
   if (!c.projectId) {
     if (wants("machine") && can(p, "readFleet")) {
       const offline = sql<boolean>`${node.lastSeenAt} <= now() - make_interval(secs => ${ONLINE_SECONDS})`;
       const rows = await hub.db
-        .select({ id: node.id, name: node.name, offline })
+        .select({
+          id: node.id,
+          name: node.name,
+          state: node.state,
+          offline,
+          refusing: sql<boolean>`${node.refusing} and ${node.machine}->>'updating' is null`,
+        })
         .from(node)
-        .where(
-          and(
-            eq(node.organizationId, org),
-            eq(node.state, "active"),
-            or(offline, eq(node.refusing, true)),
-          ),
-        );
+        .where(and(eq(node.organizationId, org), sql`${node.state} in ('active','draining')`));
+      if (rows.length && rows.every((n) => n.state === "draining"))
+        status("machine", "draining", "All machines draining · Resume a machine", "/machines");
       for (const n of rows)
-        status(
-          "machine",
-          n.id + ":" + n.offline,
-          n.name + (n.offline ? " · Offline" : " · Refusing work"),
-          "/machines",
-        );
+        if (n.state === "active" && (n.offline || n.refusing))
+          status(
+            "machine",
+            n.id + ":" + n.offline,
+            n.name + (n.offline ? " · Offline" : " · Refusing work"),
+            "/machines",
+          );
     }
     if (wants("delivery") && can(p, "manageOrganization")) {
       const backup = await lastBackup(hub);
