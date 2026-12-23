@@ -8,6 +8,7 @@ import { hash, newId, newSecret } from "@lictory/shift-hub/domain/core";
 import { appendEvents, claim, finished, started } from "@lictory/shift-hub/domain/leases";
 import { addNode, addOrganization, openWorld } from "@lictory/shift-hub/test/world";
 import { afterAll, expect, test } from "vitest";
+import { read } from "./session.ts";
 
 const { hub, app, sql } = await openWorld();
 const org = await addOrganization(hub);
@@ -56,6 +57,23 @@ function cli(args: string[], env: Record<string, string> = {}, input?: string) {
     child.on("close", (code) => resolve({ out, err, code })),
   );
 }
+
+test("reads the spend with a token for that, by what is asked for", async () => {
+  await sql`insert into usage_total (organization_id,project_id,agent_id,requested_by,model,day,input_tokens,cached_input_tokens,cache_write_tokens,output_tokens,cost_micro_usd,calls,unpriced,estimated)
+    values (${org.organizationId},${org.project.id},'','someone','sonnet',(now() at time zone 'utc')::date,900,0,0,100,2500000,3,0,0)`;
+  const SHIFT_TOKEN = await token(["usage:read"]);
+  const { out, code } = await cli(["usage"], { SHIFT_TOKEN });
+  expect(code).toBe(0);
+  expect(out).toMatch(new RegExp(`${org.project.name}\\s+\\$2\\.5000\\s+1000\\s+3`));
+  const { groups } = JSON.parse(
+    (await cli(["usage", "--by", "model", "--json"], { SHIFT_TOKEN })).out,
+  );
+  expect(groups).toMatchObject([{ key: "sonnet", costMicroUsd: 2_500_000 }]);
+  expect((await cli(["usage", "--by", "color"], { SHIFT_TOKEN })).code).toBe(64);
+  // The scope opens nothing else, and one for jobs shows only its owner's own.
+  expect((await cli(["jobs"], { SHIFT_TOKEN })).out).not.toContain("PAY-");
+  expect(JSON.parse((await cli(["usage", "--json"])).out).groups).toEqual([]);
+});
 
 test("refuses misplaced flags before starting or contacting the hub", async () => {
   for (const args of [
@@ -148,6 +166,18 @@ test("a pull request needs no title, and what the hub says of it is shown", asyn
   const { code, err } = await cli(["start", "--pull", "12"]);
   expect(code).toBe(6);
   expect(err).toContain("code host");
+});
+test("nothing to do has an exit code of its own", async () => {
+  const refused = (kind: string) =>
+    read(
+      Promise.resolve({
+        ok: false,
+        status: 409,
+        json: async () => ({ error: { kind, message: "So it is." } }),
+      }),
+    );
+  await expect(refused("nothing_to_do")).rejects.toMatchObject({ exitCode: 7 });
+  await expect(refused("conflict")).rejects.toMatchObject({ exitCode: 6 });
 });
 test("a shell loop does not feed the next task to this one, and failed input is explicit", async () => {
   const start = await cli(

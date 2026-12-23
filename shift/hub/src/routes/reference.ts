@@ -12,6 +12,7 @@ import {
   waitView,
 } from "@lictory/shift-contracts";
 import { triggerInput } from "@lictory/shift-contracts/automation";
+import { usageGroups } from "@lictory/shift-contracts/usage";
 import { jobDiff } from "@lictory/shift-contracts/work";
 import { html } from "hono/html";
 import { z } from "zod";
@@ -70,6 +71,16 @@ const agent = agentInput.extend({
   problem: z.string().nullable(),
   wait: waitView.nullable(),
   steps: z.array(z.enum(["update", "archive", "restore"])),
+});
+const spent = z.object({
+  inputTokens: z.int(),
+  cachedInputTokens: z.int(),
+  cacheWriteTokens: z.int(),
+  outputTokens: z.int(),
+  costMicroUsd: z.int().nullable(),
+  calls: z.int(),
+  unpriced: z.int(),
+  estimated: z.int(),
 });
 const address = z.string().describe("Path from the hub origin, including /api/v1.");
 const read = "jobs:read or jobs:write",
@@ -149,7 +160,18 @@ const supported: Record<string, [z.ZodType, string, string]> = {
   "POST /requests/{id}/answer": [
     ok,
     "Personal token with jobs:write",
-    "Use the request ID. Answer questions with text or optionId. Approve or deny permissions.",
+    "Use the request ID. Answer questions with text or optionIds. Approve or deny permissions.",
+  ],
+  "GET /usage": [
+    z.object({
+      from: z.string(),
+      to: z.string(),
+      group: z.enum(usageGroups),
+      groups: z.array(spent.extend({ key: id.nullable(), label: z.string().nullable() })),
+      total: spent,
+    }),
+    "usage:read, or jobs:read for your own",
+    "Spend by day, project, agent, person or model over whole UTC days, at most a year. costMicroUsd is in millionths of a dollar. Calls without a known price are counted in unpriced.",
   ],
   "GET /schedules": [
     z.object({ schedules: z.array(schedule) }),

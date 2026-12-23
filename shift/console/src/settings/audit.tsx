@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ChevronRight, Download, X } from "lucide-react";
 import { useDeferredValue, useState } from "react";
+import { download } from "../lib/download.ts";
 import { api, Failure, read, send } from "../lib/api.ts";
 import { since, fullTime, plural } from "../lib/format.ts";
 import { client, queries } from "../lib/queries.ts";
@@ -64,13 +65,7 @@ export default function Audit() {
   const save = async () => {
     // Fetched, not linked: a refusal is then told here and not on a page of its own.
     const response = await send(`/api/v1/audit/export?${new URLSearchParams(auditQuery(filter))}`);
-    const url = URL.createObjectURL(await response.blob());
-    const link = Object.assign(document.createElement("a"), {
-      href: url,
-      download: "audit.ndjson",
-    });
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    download("audit.ndjson", await response.blob());
   };
   return (
     <Panel>

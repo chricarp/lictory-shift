@@ -97,6 +97,7 @@ export const tokenScopeLabel: Record<TokenScope, string> = {
   "jobs:write": "Start and steer jobs",
   "machines:read": "Read machines",
   "machines:write": "Add, drain and resume machines across the organization",
+  "usage:read": "Read the spend of everyone",
   "audit:read": "Read the audit log",
 };
 export const sourceLabel = {

@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import type { UsageGroup } from "@lictory/shift-contracts/usage";
 import { jobRow, plain, table } from "./print.ts";
 import { connect, forget, read, save, UserError } from "./session.ts";
 import { local, matches, remote } from "./git.ts";
@@ -18,6 +19,7 @@ const help = `Lictory Shift
       --once <key>                Replay safely, even after failure. Use retry to run again
   jobs [--all] [--search text]    Lists accept --mine -p KEY --limit N --cursor ID
   attention | report --since <date>
+  usage [--since <date>]          --by project, agent, person, model or day. Tokens need usage:read
   show | diff | checkout <job>
   handoff <job> [message]         Push local commits and continue the job
   watch <job>                     --until ready  --timeout seconds  --exit-on-request
@@ -28,6 +30,7 @@ const help = `Lictory Shift
 
 Exit 0 success, 1 failed, 2 canceled, 3 needs answer, 4 timeout, 5 unreachable,
 6 refused, 64 usage. In CI set SHIFT_URL and SHIFT_TOKEN.`;
+const usageGroups: readonly UsageGroup[] = ["project", "agent", "person", "model", "day"];
 const str = { type: "string" } as const;
 const flag = { type: "boolean" } as const;
 const options = {
@@ -48,6 +51,7 @@ const options = {
   limit: str,
   cursor: str,
   since: str,
+  by: str,
   help: { ...flag, short: "h" },
   version: flag,
 } as const;
@@ -128,6 +132,7 @@ async function main() {
     jobs: [...list, "all", "search"],
     attention: list,
     report: [...list, "since"],
+    usage: ["mine", "project", "since", "by"],
     start: [
       "project",
       "agent",
@@ -265,6 +270,30 @@ async function main() {
       if (!f.json && r.jobs.length)
         console.log(table([["JOB", "STATE", "CHANGE", "TITLE", ""], ...r.jobs.map(jobRow)]));
       more(r.next);
+      break;
+    }
+    case "usage": {
+      const group = usageGroups.find((g) => g === (f.by ?? "project"));
+      if (!group) throw new UserError(`Use --by ${usageGroups.join(", ")}.`, 64);
+      const r = await read(
+        api.usage.$get({
+          query: { ...(await filters()), group, ...(f.since && { from: f.since }) },
+        }),
+      );
+      const row = (name: string, u: (typeof r)["total"]) => [
+        name,
+        cost(u.costMicroUsd),
+        String(u.inputTokens + u.outputTokens),
+        String(u.calls),
+      ];
+      show(
+        r,
+        table([
+          [group.toUpperCase(), "COST", "TOKENS", "CALLS"],
+          ...r.groups.map((g) => row(g.label ?? g.key ?? "-", g)),
+          row(`${r.from} to ${r.to}`, r.total),
+        ]),
+      );
       break;
     }
     case "attention": {
@@ -435,9 +464,16 @@ async function main() {
         throw new UserError("That request is no longer open. Run answer with only the job name.");
       if (r.kind === "permission" && !/^(yes|no)$/i.test(text))
         throw new UserError("Answer yes or no.", 64);
-      const option = r.options.find(
-        (o) => o.label.toLowerCase() === text.toLowerCase() || o.id === text,
-      );
+      const named = (given: string) =>
+        r.options.find((o) => o.label.toLowerCase() === given.toLowerCase() || o.id === given);
+      const option = named(text);
+      // Several are given with commas, as long as each is one of them.
+      const several = r.multiple ? text.split(",").map((part) => named(part.trim())) : [];
+      const chosen = option
+        ? [option]
+        : several.includes(undefined)
+          ? []
+          : several.flatMap((o) => o ?? []);
       const decision =
         r.kind === "question" ? "answer" : text.toLowerCase() === "yes" ? "approve" : "deny";
       show(
@@ -446,8 +482,8 @@ async function main() {
             param: { id: r.id },
             json: {
               decision,
-              optionId: option?.id ?? null,
-              text: r.kind === "question" && !option ? text : null,
+              optionIds: chosen.map((o) => o.id),
+              text: r.kind === "question" && !chosen.length ? text : null,
             },
           }),
         ),

@@ -1,11 +1,14 @@
 import type { UsageGroup, UsageReport } from "@lictory/shift-contracts/usage";
 import { useQuery } from "@tanstack/react-query";
+import { Download } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
+import { csv, download } from "../lib/download.ts";
 import { cost, count, plural } from "../lib/format.ts";
 import { queries, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { Segmented } from "../ui/bits.tsx";
+import { Button } from "../ui/button.tsx";
 import { Panel } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
@@ -49,6 +52,27 @@ export default function Usage() {
         ? got.data?.people.map((r) => [r.userId, r])
         : [],
   );
+  const shown = grouped.data && {
+    // Until the next grouping is here, the last one stays.
+    by: grouped.data.group === "day" ? group : grouped.data.group,
+    report: grouped.data,
+    rows: grouped.data.groups,
+    made: made.size && grouped.data.group === group ? made : null,
+  };
+  if (shown?.made) {
+    // Work that called no model through Shift has no cost, and its results still count.
+    const free = [...shown.made].filter(
+      ([key, m]) => (m.jobs || m.merged) && !shown.rows.some((g) => g.key === key),
+    );
+    shown.rows = [
+      ...shown.rows,
+      ...free.map(([key]) => ({
+        ...nothing,
+        key,
+        label: (key && projects.byId(key)?.name) || null,
+      })),
+    ];
+  }
   const total = got.data?.projects.reduce(
     (sum, r) => ({ jobs: sum.jobs + r.jobs, merged: sum.merged + r.merged }),
     { jobs: 0, merged: 0 },
@@ -132,8 +156,24 @@ export default function Usage() {
         <div className="flex min-h-11 flex-wrap items-center gap-2 border-b px-4 py-2">
           <h2 className="text-[0.8125rem] font-semibold max-sm:sr-only">By</h2>
           <Segmented label="By" value={group} onChange={setGroup} options={groupings} />
+          {shown && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className="ml-auto"
+              onClick={() =>
+                download(
+                  `spend-by-${shown.by}-${shown.report.from}-to-${shown.report.to}.csv`,
+                  new Blob([table(shown)], { type: "text/csv" }),
+                )
+              }
+            >
+              <Download aria-hidden />
+              CSV
+            </Button>
+          )}
         </div>
-        {!grouped.data ? (
+        {!shown ? (
           grouped.error ? (
             <Failed error={grouped.error} retry={grouped.refetch} />
           ) : (
@@ -141,13 +181,7 @@ export default function Usage() {
           )
         ) : (
           <div className={cn("transition-opacity", grouped.isPlaceholderData && "opacity-60")}>
-            <Groups
-              // Until the next grouping is here, the last one stays.
-              by={grouped.data.group === "day" ? group : grouped.data.group}
-              report={grouped.data}
-              measure={measure}
-              made={made.size && grouped.data.group === group ? made : null}
-            />
+            <Groups {...shown} measure={measure} />
           </div>
         )}
       </Panel>
@@ -222,27 +256,39 @@ const nothing: Omit<Group, "key" | "label"> = {
   unpriced: 0,
   estimated: 0,
 };
-function Groups({
-  by,
-  report,
-  measure,
-  made,
-}: {
+type Shown = {
   by: By;
-  report: UsageReport;
-  measure: Measure;
+  rows: readonly Group[];
   /** What came of it, where it can be told apart. */
   made: ReadonlyMap<string | null, Made> | null;
-}) {
-  const projects = useProjects();
+};
+/** The table with whole numbers, and what it leaves out for space. */
+const table = ({ by, rows, made }: Shown) =>
+  csv([
+    [
+      heading[by],
+      "ID",
+      "Cost in USD",
+      "Input tokens",
+      "Output tokens",
+      "Calls",
+      "Calls without a price",
+      ...(made ? ["Jobs", "Merged"] : []),
+    ],
+    ...rows.map((g) => [
+      nameOf(by, g),
+      g.key,
+      g.costMicroUsd === null ? null : g.costMicroUsd / 1e6,
+      g.inputTokens,
+      g.outputTokens,
+      g.calls,
+      g.unpriced,
+      ...(made ? [made.get(g.key)?.jobs ?? 0, made.get(g.key)?.merged ?? 0] : []),
+    ]),
+  ]);
+function Groups({ by, rows: given, measure, made }: Shown & { measure: Measure }) {
   const value = (g: Group) => measured(g, measure) ?? -1;
-  // Work that called no model through Shift has no cost, and its results still count.
-  const free = [...(made ?? [])]
-    .filter(([key, m]) => (m.jobs || m.merged) && !report.groups.some((g) => g.key === key))
-    .map(([key]): Group => ({ ...nothing, key, label: (key && projects.byId(key)?.name) || null }));
-  const rows = [...report.groups, ...free].toSorted(
-    (a, b) => value(b) - value(a) || b.inputTokens - a.inputTokens,
-  );
+  const rows = given.toSorted((a, b) => value(b) - value(a) || b.inputTokens - a.inputTokens);
   const highest = Math.max(1, ...rows.map(value));
   if (!rows.length) return <p className="px-4 py-6 text-center text-muted-foreground">Nothing.</p>;
   const number = "px-3 py-2 text-right tabular-nums whitespace-nowrap last:pr-4";

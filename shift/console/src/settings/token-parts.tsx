@@ -85,6 +85,7 @@ export function NewToken({ service, onClose }: { service: boolean; onClose: () =
   const offered = (Object.keys(tokenScopeLabel) as TokenScope[]).filter(
     (s) =>
       (s !== "audit:read" || can("readAudit")) &&
+      (s !== "usage:read" || can("readUsage")) &&
       (s !== "machines:read" || can("readFleet")) &&
       (s !== "machines:write" || (service && can("manageFleet"))),
   );

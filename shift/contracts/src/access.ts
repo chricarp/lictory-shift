@@ -76,6 +76,7 @@ export const tokenScopes = [
   "jobs:write",
   "machines:read",
   "machines:write",
+  "usage:read",
   "audit:read",
 ] as const;
 export type TokenScope = (typeof tokenScopes)[number];

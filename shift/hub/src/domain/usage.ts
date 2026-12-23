@@ -6,7 +6,7 @@ import type { z } from "zod";
 import type { Transaction } from "../db/client.ts";
 import { user } from "../db/auth-schema.ts";
 import { change, job, agent, project, usageTotal } from "../db/schema.ts";
-import { can, readableProjects, type Principal } from "./access.ts";
+import { can, readableProjects, tokenAllows, type Principal } from "./access.ts";
 import { writer, ShiftError, type Hub } from "./core.ts";
 
 export type Spent = {
@@ -38,6 +38,14 @@ export async function addUsage(
   await writer(tx, of.organizationId).notify("usage", of.jobId, of.projectId);
 }
 
+/** The projects whose names it may read. A token for the spend reads those of the projects it is for. */
+const named = (p: Principal) =>
+  readableProjects(
+    p.token && can(p, "readUsage")
+      ? { ...p, token: { ...p.token, scopes: [...p.token.scopes, "jobs:read"] } }
+      : p,
+  );
+
 const DAY = 86_400_000;
 const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 
@@ -50,8 +58,11 @@ export async function readUsage(
   const everyone = can(principal, "readUsage") && !query.mine;
   if (!everyone && principal.kind !== "person")
     throw new ShiftError("forbidden", "A service account has no usage of its own to read.");
-  if (principal.token && !principal.token.scopes.includes("jobs:read"))
-    throw new ShiftError("forbidden", "This token needs the scope jobs:read to read usage.");
+  if (!can(principal, "readUsage") && !tokenAllows(principal, "readProject"))
+    throw new ShiftError(
+      "forbidden",
+      "Use a token with scope usage:read, or jobs:read for your own.",
+    );
   const to = query.to ?? day(Date.now());
   const from = query.from ?? day(Date.parse(to) - 29 * DAY);
   if (from > to || Date.parse(to) - Date.parse(from) > 366 * DAY)
@@ -63,7 +74,7 @@ export async function readUsage(
       await hub.db
         .select({ id: project.id, name: project.name })
         .from(project)
-        .where(readableProjects(principal))
+        .where(named(principal))
     ).map((p) => [p.id, p.name]),
   );
   if (query.projectId && !everyone && !names.has(query.projectId))
@@ -186,10 +197,7 @@ export async function outcomes(hub: Hub, p: Principal, query: z.input<typeof usa
     mine ? eq(job.requestedBy, p.kind === "person" ? p.userId : "") : undefined,
   );
   const theirs = and(eq(change.organizationId, p.organizationId), eq(change.jobId, job.id));
-  const where = and(
-    readableProjects(p),
-    query.projectId ? eq(project.id, query.projectId) : undefined,
-  );
+  const where = and(named(p), query.projectId ? eq(project.id, query.projectId) : undefined);
   const asked = sql<
     string | null
   >`coalesce(${job.requestedBy}, 'lictory:'||(${job.requester}->>'id'))`;

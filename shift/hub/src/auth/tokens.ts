@@ -90,6 +90,7 @@ export function createToken(
       requireCan(person, "manageFleet");
     }
     if (input.scopes.includes("audit:read")) requireCan(person, "readAudit");
+    if (input.scopes.includes("usage:read")) requireCan(person, "readUsage");
     if (input.scopes.includes("machines:read")) requireCan(person, "readFleet");
     const projectIds = input.projectIds ? [...new Set(input.projectIds)] : null;
     for (const id of projectIds ?? [])
