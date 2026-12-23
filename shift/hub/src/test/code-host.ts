@@ -82,6 +82,10 @@ export async function openCodeHost(
     writes: [] as string[],
     /** How often a comment was made or changed. */
     said: 0,
+    /** Pull requests with more files than the host lists. */
+    unlisted: null as ((pull: HostPull) => boolean) | null,
+    /** GraphQL over its limit, which GitHub says with status 200. */
+    listLimit: false,
   };
   const labelled = (label: string) =>
     state.pulls.filter((p) => p.state === "open" && p.labels.some((l) => l.name === label));
@@ -114,6 +118,8 @@ export async function openCodeHost(
     });
     const url = (p: HostPull) => `${baseUrl}/${repository}/pull/${p.number}`;
     if (path === "/graphql") {
+      if (state.listLimit)
+        return { errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded." }] };
       if (body.query.includes("reviewThreads"))
         return {
           data: {
@@ -214,7 +220,7 @@ export async function openCodeHost(
             repo: { full_name: pull.fork ? "guest/demo" : repository },
           },
           base: { ref: pull.base, sha: git.head(pull.base) },
-          changed_files: git.files(pull).length,
+          changed_files: git.files(pull).length + (state.unlisted?.(pull) ? 1 : 0),
           node_id: "node",
           mergeable: pull.update !== "conflict",
           mergeable_state: pull.update === "conflict" ? "dirty" : pull.update,
@@ -306,6 +312,7 @@ export async function openCodeHost(
               nodes: pulls.map((p) => {
                 const checks = git.checks(hashOf(p)).map((c) => c.conclusion);
                 const red = checks.includes("failure");
+                const status = checks.includes("pending") ? "RUNNING" : red ? "FAILED" : "SUCCESS";
                 return {
                   iid: String(p.number),
                   state: p.state === "open" ? "opened" : p.state,
@@ -315,7 +322,7 @@ export async function openCodeHost(
                   targetBranch: p.base,
                   conflicts: p.update === "conflict",
                   detailedMergeStatus: p.update === "conflict" ? "CONFLICT" : "MERGEABLE",
-                  headPipeline: { status: red ? "FAILED" : "SUCCESS", updatedAt: checks.join() },
+                  headPipeline: { status, updatedAt: checks.join() },
                   approvedBy: { nodes: [] },
                   reviewers: {
                     nodes: p.objections.map(({ by }) => ({

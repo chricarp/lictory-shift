@@ -58,13 +58,13 @@ The same field is `pull` in `POST /jobs` and in MCP `start_job`. In **New job �
 
 **With a label.** Turn on **Repair labeled pull requests** in **Automation** and name the label. It counts when a person with write access sets it, and nobody without write access edited the title or description afterwards. Shift answers once on a pull request whose label does not count. A bot’s label starts nothing: in a workflow run `start --pull` with a service token.
 
-Use the job name it prints with `lictory-shift watch PAY-1 --until ready` to wait for checks and repairs. A new failure sends the agent back to the same job, and so does `start --pull` or setting the label again. If the branch moves while the agent works, Shift starts again from the new tip. The limit of repairs counts anew once the checks pass or people push, up to 10 repairs a day. Removing the label stops new automatic repairs on labelled jobs.
+Use the job name it prints with `lictory-shift watch PAY-1 --until ready` to wait for checks and repairs. A new failure sends the agent back to the same job, and so does `start --pull` or setting the label again. If the branch moves while the agent works, Shift starts again from the new tip. The limit of repairs counts anew once the checks pass or people push, up to 10 repairs a day for each pull request. To limit what all of them cost together, set a budget for the project. Removing the label stops new automatic repairs on labelled jobs.
 
 **What reviewers write.** The agent goes back when a reviewer requests changes, with all comments of that review, or when a comment mentions `@shift`. Anything else people discuss stays theirs. On GitLab too, the reviewer’s **Request changes** decides, not an open thread. If the project there merges only with all threads resolved, people resolve them.
 
 The pull request stays with its authors. Shift only adds commits, never force-pushes, and never closes, renames or merges it by itself. The job follows a new base branch and stops when the request is merged or closed. Progress is in one comment, with the files the agent changed. When a person is needed, a new comment replaces it, so its people are notified. Shift refuses pull requests from forks.
 
-Without a webhook Shift asks every two minutes with one list per 50 pull requests, and looks closely only at what changed. For 60 idle pull requests that is under 800 requests an hour to the host. A [webhook](networks.md) shortens the wait.
+Without a webhook Shift asks every two minutes with one list per 50 pull requests, and looks closely only at what changed. For 60 idle pull requests that is under 800 requests an hour to the host. While checks run, only a new failure and their end count as a change. A [webhook](networks.md) shortens the wait.
 
 ## Start jobs automatically
 
@@ -72,12 +72,12 @@ Without a code host, issue starts, repairs and agent reviews stay inactive. Chec
 
 ### When the default branch breaks
 
-A new project offers **When main breaks, have a fix ready**. Later it is in **Automation**. It needs a code host with GitHub Actions or GitLab pipelines and a shared project agent.
+A new project offers **When main breaks, have a fix ready**, switched on. Later it is in **Automation**. It needs a code host with GitHub Actions or GitLab pipelines and a shared project agent.
 
-1. Shift runs what failed once more, once per commit. That includes a failed deploy job. A person's rerun counts too.
+1. Shift runs what failed once more, once per commit. A person's rerun counts too. A host also runs the jobs that waited for the failed one, so Shift leaves a run alone when its workflow has an `environment` or speaks of deploying, publishing or releasing, when it cannot read the workflow, when a person started the run, and when a newer commit is running. The repair then starts without a rerun. What a script or another workflow deploys Shift cannot see: turn off **First run what failed once more** there.
 2. If it passes, no agent starts. **Automation** and the audit log name the flaky jobs and tests.
-3. If it fails again, one job starts with both results. Failures in later commits join it until a run passes, which stops the job.
-4. The agent ends with a verdict: fixed, with the check that passes now, **Flaky** or **Not ours**. The last two change nothing and complete the job. A fix waits for review like any change.
+3. If it fails again, one job starts with both results. Failures in later commits join it until a run passes, which stops the job. If the same failure returns while its change is still open, no second job starts. Shift starts at most 5 such jobs a day in a project, then alerts.
+4. The agent ends with a verdict: fixed, with the check that passes now, **Flaky** or **Not ours**. The last two change nothing and complete the job. A fix waits for review like any change. Work and the alerts name the branch while it still fails after one of these, or after a repair without a result.
 
 A failure of the host starts no agent: on GitHub `startup_failure` and `timed_out`, on GitLab reasons such as `runner_system_failure` or `stuck_or_timeout_failure`. Shift shows it, and alerts if it is still broken after the rerun. A canceled run is only shown, with an alert after an hour.
 

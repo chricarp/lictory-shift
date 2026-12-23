@@ -25,7 +25,7 @@ const lost = (kind: string): CiJob => ({
   reason: kind === "github" ? "timed_out" : "runner_system_failure",
 });
 
-async function setup(kind: (typeof kinds)[number], on = true) {
+async function setup(kind: (typeof kinds)[number], on = true, more: object = {}) {
   const ci = await openCi(kind);
   onTestFinished(() => ci.close());
   const { owner, agentId, organizationId: org, project: p, poolId } = await addOrganization(hub);
@@ -45,7 +45,7 @@ async function setup(kind: (typeof kinds)[number], on = true) {
       cloneUrl: ci.baseUrl + "/acme/demo.git",
       defaultBranch: "main",
     },
-    policy: projectPolicy.parse({ repairDefaultBranch: on }),
+    policy: projectPolicy.parse({ repairDefaultBranch: on, ...more }),
   });
   const poll = (by: Hub = hub) => pollIssues(by, org, p.id);
   const jobs = () =>
@@ -258,6 +258,97 @@ test("a branch whose every commit fails does not wait for reruns for ever", asyn
   await t.poll();
   expect(t.ci.reruns).toEqual([8]);
   expect((await t.jobs())[0]!.task).toContain("the next commit failed too");
+});
+
+const DEPLOYS = "jobs:\n  unit: {}\n  ship:\n    needs: unit\n    environment: production\n";
+const quiet: { why: string; ci?: object; policy?: object }[] = [
+  { why: "its workflow deploys", ci: { workflow: DEPLOYS } },
+  { why: "its workflow cannot be read", ci: { workflow: null } },
+  { why: "a person started it", ci: { event: "workflow_dispatch" } },
+  { why: "the project does not want it", policy: { rerunDefaultBranch: false } },
+];
+test.each(kinds.flatMap((kind) => quiet.map((q) => ({ kind, ...q }))))(
+  "$kind: nothing runs again when $why, and the repair starts",
+  async ({ kind, ci, policy }) => {
+    const t = await setup(kind, true, policy);
+    Object.assign(t.ci, ci);
+    t.ci.runs = [{ id: 8, head: A, tries: [[unit]] }];
+    await t.poll();
+    await t.poll();
+    expect(t.ci.reruns).toEqual([]);
+    expect((await t.jobs()).map((j) => j.task)).toEqual([expect.stringContaining("not tried")]);
+  },
+);
+
+test.each(kinds)("%s: a commit that is not the newest is never run again", async (kind) => {
+  const t = await setup(kind);
+  const newer = { id: 9, head: B, at: new Date().toISOString(), tries: ["running"] as never[] };
+  t.ci.runs = [newer, { id: 8, head: A, tries: [[unit]] }];
+  await t.poll();
+  await t.poll();
+  expect(t.ci.reruns).toEqual([]);
+  expect(await t.jobs()).toEqual([]);
+  // One that hangs is not waited for all day.
+  t.later(90);
+  await t.poll();
+  expect(t.ci.reruns).toEqual([]);
+  expect(await t.jobs()).toHaveLength(1);
+  newer.tries = [[green]] as never;
+  await t.poll();
+  expect(await t.jobs()).toMatchObject([{ state: "canceled" }]);
+});
+
+test("the same failure gets no second job while the change for it is open", async () => {
+  const t = await setup("github");
+  t.ci.runs = [{ id: 8, head: A, tries: [[unit], [unit]] }];
+  await t.poll();
+  const [first] = await t.jobs();
+  await hub.db.update(job).set({ state: "completed" }).where(eq(job.id, first!.id));
+  const change1 = eq(change.jobId, first!.id);
+  await hub.db.update(change).set({ state: "open", headSha: B }).where(change1);
+  const flip = async (id: number, failure: CiJob) => {
+    t.ci.runs.unshift({ id, head: id.toString(16).padStart(40, "0"), tries: [[green]] });
+    await t.poll();
+    const head = (id + 1).toString(16).padStart(40, "0");
+    t.ci.runs.unshift({ id: id + 1, head, tries: [[failure], [failure]] });
+    await t.poll();
+  };
+  await flip(20, unit);
+  expect(await t.jobs()).toHaveLength(1);
+  expect(await t.branch()).toMatchObject({ state: "repairing", jobId: first!.id });
+  await flip(30, { name: "lint", result: "failed" });
+  expect(await t.jobs()).toHaveLength(2);
+});
+
+test("a branch that flips all day gets a few agents, then a person hears of it", async () => {
+  const t = await setup("github");
+  for (let id = 10; id < 30; id += 2) {
+    const head = (n: number) => n.toString(16).padStart(40, "0");
+    t.ci.runs.unshift({ id, head: head(id), tries: [[unit], [unit]] });
+    await t.poll();
+    t.ci.runs.unshift({ id: id + 1, head: head(id + 1), tries: [[green]] });
+    if (id < 28) await t.poll();
+  }
+  expect(await t.jobs()).toHaveLength(5);
+  t.ci.runs.shift();
+  expect(await t.branch()).toMatchObject({ state: "outside", jobId: null });
+  expect((await attention(hub, t.owner)).outages).toHaveLength(1);
+});
+
+test.each([
+  ["calls it flaky", "It is slow at times.\nVerdict: flaky"],
+  ["has no result twice", "I looked at it."],
+])("a branch that still fails after an agent %s is shown to people", async (_, summary) => {
+  const t = await setup("github");
+  t.ci.runs = [{ id: 8, head: A, tries: [[unit], [unit]] }];
+  await t.poll();
+  await t.work(summary);
+  if (!verdictOf(summary)) await t.work(summary);
+  expect(await t.jobs()).toMatchObject([{ state: "completed" }]);
+  expect((await attention(hub, t.owner)).outages).toMatchObject([{ kind: "branch" }]);
+  t.ci.runs.unshift({ id: 9, head: B, tries: [[green]] });
+  await t.poll();
+  expect((await attention(hub, t.owner)).outages).toEqual([]);
 });
 
 test("a branch that passed and failed again since the last look has a new incident", async () => {

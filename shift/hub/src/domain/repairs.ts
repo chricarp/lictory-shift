@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { jobMachine, type BranchRun } from "@lictory/shift-contracts";
-import { and, eq, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
+import { changeMachine, jobMachine, type BranchRun } from "@lictory/shift-contracts";
+import { and, count, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
 import { change, job, project } from "../db/schema.ts";
 import { codeHost } from "../hosts/credentials.ts";
@@ -20,7 +20,11 @@ const ASKING_MS = 60_000;
 const TAKEN_MS = 10 * 60_000;
 /** The answer got lost, or the host was away. */
 const LOST_MS = 60 * 60_000;
+/** How long a run of a newer commit is waited for. */
+const NEWER_MS = 60 * 60_000;
 const FLAKES = 5;
+/** Agents nobody asked for that one default branch gets in a day. */
+const DAILY = 5;
 
 type Repository = Pick<ProjectRow, "connectionId" | "repository" | "defaultBranch">;
 const keyOf = (p: Repository, workflow: string) =>
@@ -34,7 +38,7 @@ export const branchRuns = (p: Branch): BranchRun[] => entriesOf(p).map(([, run])
 export const watched = (p: Branch & Pick<ProjectRow, "policy">) =>
   p.policy.repairDefaultBranch || branchRuns(p).some((run) => run.jobId);
 const STOPPED_MS = 60 * 60_000;
-/** Default branches that no agent can repair: a person has to look outside the code. */
+/** Default branches that stay broken without an agent on them: a person has to look. */
 export async function branchTroubles(db: Executor, where: SQL | undefined) {
   const rows = await db
     .select()
@@ -46,17 +50,19 @@ export async function branchTroubles(db: Executor, where: SQL | undefined) {
         isNull(project.pausedAt),
         isNull(project.lictoryConnectionId),
         sql`${project.policy}->'repairDefaultBranch' = 'true'`,
-        sql`${project.pipelines} @? '$.* ? (@.state == "outside" || exists(@.canceled.url))'`,
+        sql`${project.pipelines} @? '$.* ? (@.state == "outside" || (@.state == "flaky" && @.jobId != null) || exists(@.canceled.url))'`,
       ),
     );
   return rows.flatMap((p) =>
-    entriesOf(p).flatMap(([key, { state, reason, canceled }]) => {
+    entriesOf(p).flatMap(([key, { state, reason, canceled, jobId }]) => {
       const text =
         state === "outside"
           ? (reason?.replaceAll("_", " ") ?? "broken outside the repository")
-          : canceled && Date.now() - Date.parse(canceled.at) > STOPPED_MS
-            ? "last run canceled"
-            : null;
+          : state === "flaky" && jobId
+            ? "still failing, flaky says the agent"
+            : canceled && Date.now() - Date.parse(canceled.at) > STOPPED_MS
+              ? "last run canceled"
+              : null;
       return text ? [{ key, project: p, text: `${p.defaultBranch}: ${text}` }] : [];
     }),
   );
@@ -71,7 +77,12 @@ const namesOf = (run: Run, failures: Failed[]) =>
     : [run.name];
 const isOutside = (failures: Failed[]) => failures.length > 0 && failures.every((f) => f.outside);
 
-type Why = "failed again" | "the next commit failed too" | "the code host refused it" | "none";
+type Why =
+  | "failed again"
+  | "the next commit failed too"
+  | "the code host refused it"
+  | "not tried: the workflow may deploy, or the project does not want it"
+  | "none";
 /** What a repair is asked to do. All of it but the first lines comes from the host. */
 const order = (
   p: Repository,
@@ -194,6 +205,7 @@ async function settle(hub: Hub, org: string, p: ProjectRow, host: Host, runs: Ru
     rerun: seen?.rerun ?? null,
     canceled: stopped,
     flakes,
+    repair: seen?.jobId ? { jobId: seen.jobId, failed: seen.failed } : (seen?.repair ?? null),
   };
   /** What is over once the branch passed. */
   const close = async (w: Write) => {
@@ -226,7 +238,11 @@ async function settle(hub: Hub, org: string, p: ProjectRow, host: Host, runs: Ru
   }
   // Nobody asked for the next one.
   if (!p.policy.repairDefaultBranch) return;
-  const waiting = waits ? seen!.rerun! : null;
+  // Its result says as much, and what this older commit deploys is out of date by now.
+  const newer = runs[0]!.state === "running";
+  const comes = newer && Date.now() - Date.parse(runs[0]!.at) < NEWER_MS;
+  if (waits && comes) return;
+  const waiting = waits && seen!.rerun?.head === run.head ? seen!.rerun : null;
   const waited = waiting ? Date.now() - Date.parse(waiting.at) : 0;
   if (waiting?.answer === "sent" && waited < TAKEN_MS) return;
   if (waiting?.answer === null && waited < ASKING_MS) return;
@@ -242,8 +258,14 @@ async function settle(hub: Hub, org: string, p: ProjectRow, host: Host, runs: Ru
     seen.failed.some((name) => failed.includes(name));
   const again = run.reran || (failures.length > 0 && failures.every((f) => f.earlier !== null));
   const unanswered = waiting?.answer === null && waited < LOST_MS;
+  const due = !again && !next && (seen?.rerun?.head !== run.head || unanswered);
+  if (due && comes) {
+    await save({ ...base, state: "rerunning", failed }, close);
+    return;
+  }
+  const may = due && !newer && p.policy.rerunDefaultBranch && (await host.repeatable(run));
   let first = true;
-  if (!again && !next && (seen?.rerun?.head !== run.head || unanswered)) {
+  if (may) {
     const rerun = { head: run.head, at, answer: null };
     // Written down before the host is asked. Whoever finds it later looks there first.
     if (!(await save({ ...base, state: "rerunning", failed, rerun }, close))) return;
@@ -275,10 +297,28 @@ async function settle(hub: Hub, org: string, p: ProjectRow, host: Host, runs: Ru
       ? "the next commit failed too"
       : rerun?.head === run.head && rerun.answer === "refused"
         ? "the code host refused it"
-        : "none";
+        : due && !may
+          ? "not tried: the workflow may deploy, or the project does not want it"
+          : "none";
   const task = order(p, run, failures, { rerun: why, flakes });
   await save({ ...base, state: "repairing", failed, rerun }, async (w, target) => {
     await begin(w);
+    if (await stillOpen(w, base.repair, failed)) return { jobId: base.repair!.jobId };
+    const [day] = await w.tx
+      .select({ n: count() })
+      .from(job)
+      .where(
+        and(
+          eq(job.organizationId, org),
+          eq(job.projectId, p.id),
+          eq(job.sourceKind, "pipeline"),
+          isNull(job.requestedBy),
+          isNull(job.requestedByToken),
+          sql`${job.createdAt} > now() - interval '1 day'`,
+        ),
+      );
+    if (day!.n >= DAILY)
+      return { state: "outside" as const, reason: `${day!.n} repairs in a day already` };
     const { job: made } = await createJob(
       w,
       target,
@@ -287,6 +327,23 @@ async function settle(hub: Hub, org: string, p: ProjectRow, host: Host, runs: Ru
     );
     return { jobId: made.id };
   });
+}
+
+/** The same failure as before the branch last passed, and its repair waits for a person. */
+async function stillOpen(w: Write, repair: BranchRun["repair"], failed: string[]) {
+  if (!repair?.failed.some((name) => failed.includes(name))) return false;
+  const [open] = await w.tx
+    .select({ id: change.jobId })
+    .from(change)
+    .where(
+      and(
+        eq(change.organizationId, w.organizationId),
+        eq(change.jobId, repair.jobId),
+        inArray(change.state, [...changeMachine.steps.close.from]),
+        isNotNull(change.headSha),
+      ),
+    );
+  return !!open;
 }
 
 /** Its repair is in, and this run came after it: whatever fails now is something else. */
@@ -393,6 +450,7 @@ export async function repairLast(hub: Hub, principal: Principal, id: string) {
               rerun: seen?.rerun ?? null,
               canceled: seen?.canceled ?? null,
               flakes: seen?.flakes ?? [],
+              repair: null,
             },
           },
         })
@@ -432,10 +490,8 @@ export const repairFinished = (hub: Hub, org: string, jobId: string) =>
       .where(and(eq(change.organizationId, org), eq(change.jobId, jobId)));
     if (!jobMachine.allows(row.state, "followUp") || made?.state !== "none") return;
     const verdict = verdictOf(row.summary);
-    if (!verdict || verdict === "fixed") {
-      if (!row.followUps) await followUpLocked(w, row, ASK, by, true);
-      return;
-    }
+    const none = !verdict || verdict === "fixed";
+    if (none && !row.followUps) return followUpLocked(w, row, ASK, by, true);
     const [key, run] = Object.entries(target!.pipelines).find(([, r]) => r.jobId === jobId) ?? [];
     if (!key || !run) return;
     const at = new Date().toISOString();
@@ -454,7 +510,7 @@ export const repairFinished = (hub: Hub, org: string, jobId: string) =>
                     FLAKES,
                   ),
                 }
-              : { ...run, state: "outside" },
+              : { ...run, state: "outside", ...(none && { reason: "repair without a result" }) },
         },
       })
       .where(where);

@@ -14,7 +14,7 @@ import {
   connection,
   federatedIdentity,
 } from "../db/schema.ts";
-import { redact } from "../hosts/http.ts";
+import { quoted } from "../hosts/http.ts";
 import type { Authors, Pull, Proof } from "../hosts/port.ts";
 import {
   actor,
@@ -585,12 +585,11 @@ export async function report(w: Write, ctx: Context) {
             : "Nothing is left to repair on " +
               c.headSha!.slice(0, 7) +
               ". Merging it is up to you.";
-  // Quoted, a host takes nothing in it for a command.
   const summary = jobMachine.allows(j.state, "retry")
     ? (j.error ?? j.reason)
     : jobMachine.allows(j.state, "followUp") && j.summary;
   const parts = [text];
-  if (summary) parts.push(redact(summary).slice(0, 1500).replace(/^/gm, "> "));
+  if (summary) parts.push(quoted(summary.slice(0, 1500)));
   const { files, guarded } = await agentsFiles(w, ctx);
   if (files.length) parts.push("Changed by Shift: " + listed(files) + ".");
   if (guarded.length) parts.push("Of these, a person must look at " + listed(guarded) + ".");
@@ -757,6 +756,15 @@ async function judge(w: Write, ctx: Context, snapshot: Snapshot, order?: MergeOr
     return true;
   }
   if (order || (draft && !old.pull) || p.pausedAt || p.archivedAt) return false;
+  // Whoever took the label off while it worked wants no other start.
+  if (
+    snapshot.authorized === false &&
+    old.pull &&
+    j.nextReason === "retry" &&
+    j.followUps > 0 &&
+    jobMachine.allows(j.state, "hold")
+  )
+    await cancelLocked(w, j, system, "The label that asked for it is gone.");
   // The agent is not done with it. Its next commit is the one to judge.
   if (snapshot.authorized === false || (old.pull && jobMachine.allows(j.state, "cancel")))
     return false;

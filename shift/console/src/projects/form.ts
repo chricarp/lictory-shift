@@ -24,8 +24,9 @@ export const inputOf = ({
 });
 
 export const fixReady = (branch = "main") => `When ${branch} breaks, have a fix ready`;
-export const rerunFirst =
-  "Shift runs what failed once more. If it fails again, an agent repairs it.";
+export const repairCost =
+  "An agent prepares a change for review, up to 5 times a day. Each uses your model budget.";
+export const rerunFirst = `Shift first runs what failed once more, unless that may deploy. ${repairCost}`;
 
 /** PAY from “Payments”, WEBA from “Web app”: something short a person would have typed. */
 export function keyFrom(name: string): string {

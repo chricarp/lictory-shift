@@ -81,10 +81,18 @@ async function refusal(response: Response) {
     !(status === 403 && (headers.has("retry-after") || spent || /rate limit/i.test(text)))
   )
     return new HostError(status);
+  return overLimit(headers);
+}
+function overLimit(headers: Response["headers"]) {
+  const spent = headers.get("x-ratelimit-remaining") === "0";
   const reset = Number(headers.get("x-ratelimit-reset")) - Date.now() / 1000;
   const seconds = Number(headers.get("retry-after")) || (spent && reset) || 60;
   return new HostError(429, Math.ceil(Math.min(3600, Math.max(1, seconds))));
 }
+/** GraphQL says 200 also over its limit. */
+const limited = z.object({
+  errors: z.array(z.object({ type: z.string().optional(), message: z.string().optional() })),
+});
 export async function send(url: string, options: RequestInit = {}) {
   const dispatcher = await dispatcherFor(url);
   try {
@@ -195,6 +203,13 @@ export function client(base: string, headers: Record<string, string>) {
     } catch {
       throw invalidResponse();
     }
+    if (
+      path.endsWith("/graphql") &&
+      limited
+        .safeParse(data)
+        .data?.errors.some((e) => e.type === "RATE_LIMITED" || /rate limit/i.test(e.message ?? ""))
+    )
+      throw overLimit(res.headers);
     return {
       value: parse(schema, data),
       more: /rel="next"/.test(next) || !!res.headers.get("x-next-page"),
@@ -266,6 +281,11 @@ export function redact(text: string) {
       "$1[redacted]",
     );
 }
+/** What an agent wrote, in a text people read on the host: no command, and nobody is called by it. */
+export const quoted = (text: string) =>
+  redact(text)
+    .replace(/@(?=[\w-])/g, "@\u200b")
+    .replace(/^/gm, "> ");
 export async function optionalDetail<T>(read: () => Promise<T>) {
   try {
     return await read();

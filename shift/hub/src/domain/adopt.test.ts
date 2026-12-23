@@ -93,8 +93,8 @@ async function setup(kind: "github" | "gitlab" = "github", policy: Partial<Proje
       pushed: { branch: a.repository.branch, headSha, files: ["src/refund.ts"] },
     });
   };
-  const fail = (a: Awaited<ReturnType<typeof run>>, error: string, moved = false) =>
-    finished(hub, node, a.attemptId, {
+  const fail = async (a: Awaited<ReturnType<typeof run>>, error: string, moved = false) => {
+    await finished(hub, node, a.attemptId, {
       leaseToken: a.leaseToken,
       outcome: "failed",
       error,
@@ -104,6 +104,9 @@ async function setup(kind: "github" | "gitlab" = "github", policy: Partial<Proje
       usage: null,
       pushed: null,
     });
+    // The hub looks at the host before the agent goes on.
+    if (moved) await hub.db.update(job).set({ notBefore: null }).where(eq(job.id, a.job.id));
+  };
   /** Runs what the hub would do on the host by itself. */
   const settle = async (ids: string[]) => {
     for (const id of ids) await syncChange(hub, org.organizationId, id);
@@ -601,6 +604,67 @@ test("among many green ones a red pull request is taken in the next round, and r
   expect((await t.jobs()).map((j) => j.sourceKey)).toEqual(["147"]);
 }, 60_000);
 
+test.each(["github", "gitlab"] as const)(
+  "checks of %s that end one after the other are looked at when one fails and when all are done",
+  async (kind) => {
+    const t = await setup(kind, labelled);
+    many(t, 1);
+    const names = ["unit", "a", "b", "c", "d", "e"];
+    const done = (n: number) =>
+      t.checks.set(
+        sha(1),
+        names.map((name, i) => ({ name, conclusion: i < n ? "success" : "pending" })),
+      );
+    done(0);
+    await rounds(t);
+    const before = t.state.calls;
+    await rounds(t);
+    const idle = t.state.calls - before;
+    for (let n = 1; n < names.length; n++) {
+      done(n);
+      await rounds(t);
+    }
+    expect(t.state.calls - before).toBe(idle * names.length);
+    t.checks.set(sha(1), RED);
+    await rounds(t);
+    expect(await t.jobs()).toHaveLength(1);
+  },
+  60_000,
+);
+
+test("pull requests the host cannot show keep no others waiting, and are not asked for without end", async () => {
+  const t = await setup("github", labelled);
+  many(t, 8);
+  for (let i = 1; i <= 8; i++) t.checks.set(sha(i), RED);
+  // The first six have more files than the host lists.
+  t.state.unlisted = (p) => p.number <= 106;
+  const mine = and(eq(outbox.organizationId, t.organizationId), eq(outbox.kind, "issue.poll"));
+  await hub.db.delete(outbox).where(eq(outbox.organizationId, t.organizationId));
+  await expect(t.poll()).rejects.toThrow();
+  expect(await hub.db.select().from(outbox).where(mine)).toEqual([]);
+  await expect(t.poll()).rejects.toThrow();
+  expect((await t.jobs()).map((j) => j.sourceKey)).toEqual(["107", "108"]);
+}, 60_000);
+
+test("over the limit of its lists a host is left alone, not asked about each", async () => {
+  const t = await setup("github", labelled);
+  await t.ask();
+  t.state.listLimit = true;
+  await rounds(t);
+  const before = t.state.calls;
+  await rounds(t);
+  expect(t.state.calls).toBe(before);
+});
+
+test("nobody is called by what the agent writes", async () => {
+  const t = await setup();
+  const { job: row } = await t.ask();
+  await t.fail(await t.run(), "Ask @acme/payments and @sam.");
+  await t.settle([row.id]);
+  expect(t.pull.comments[0]!.body).toContain("acme/payments");
+  expect(t.pull.comments[0]!.body).not.toMatch(/@\w/);
+});
+
 test("all that are red at once are taken without waiting for more rounds", async () => {
   const t = await setup("github", labelled);
   many(t, 15);
@@ -863,6 +927,41 @@ test("a branch that moved meanwhile sends the agent back by itself, within the r
   expect(last.job.prompt).toContain("moved on the code host");
   await t.fail(last, "refunds moved on the code host.", true);
   expect((await t.view(row!.id)).state).toBe("failed");
+});
+
+test.each([
+  ["its label is gone", (t: { pull: { labels: unknown[] } }) => void (t.pull.labels = [])],
+  ["it was closed", (t: { pull: { state: string } }) => void (t.pull.state = "closed")],
+])("after a branch moved the agent does not come back when %s", async (_, change) => {
+  const t = await setup("github", labelled);
+  t.pull.labels = [{ name: "shift", by: "sam" }];
+  await t.poll();
+  const [row] = await t.jobs();
+  const a = await t.run();
+  t.branches.refunds = B;
+  t.checks.set(B, RED);
+  change(t);
+  await hub.db.delete(outbox).where(eq(outbox.organizationId, t.organizationId));
+  await finished(hub, t.node, a.attemptId, {
+    leaseToken: a.leaseToken,
+    outcome: "failed",
+    error: "refunds moved on the code host.",
+    moved: true,
+    publication: "kept",
+    headSha: C,
+    summary: null,
+    lastSeq: 0,
+    usage: null,
+    pushed: null,
+  });
+  // Nobody takes it before the hub has looked.
+  expect(await claim(hub, t.node, true)).toBeNull();
+  const [look] = await hub.db
+    .select()
+    .from(outbox)
+    .where(and(eq(outbox.organizationId, t.organizationId), eq(outbox.kind, "change.refresh")));
+  await hostEffects["change.refresh"]!(hub, look!);
+  expect((await t.view(row!.id)).state).toBe("canceled");
 });
 
 describe("a repair that failed", () => {

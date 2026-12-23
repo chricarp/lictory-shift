@@ -20,7 +20,7 @@ import { branchRuns, repairFinished, watched } from "../domain/repairs.ts";
 import type { Effects } from "../worker/outbox.ts";
 import { codeHost, pauseHost } from "./credentials.ts";
 import { deleteCheckpoints } from "./git.ts";
-import { HostError } from "./http.ts";
+import { HostError, quoted } from "./http.ts";
 import { due, looked } from "./looked.ts";
 import type { Glance } from "./port.ts";
 import { snapshot } from "./snapshot.ts";
@@ -86,7 +86,7 @@ export async function syncChange(
       const host = await codeHost(hub, p, "publish");
       // Quote agent output, including any GitLab quick actions, as data.
       const title = j.title.replace(/[\r\n]+/g, " ");
-      const summary = (j.summary || "No verification reported.").replace(/^/gm, "> ");
+      const summary = quoted(j.summary || "No verification reported.");
       const body = [
         "### Summary and verification",
         summary,

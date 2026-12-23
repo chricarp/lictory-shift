@@ -8,13 +8,13 @@ import { Chip, Time } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Row } from "../ui/rows.tsx";
 import { Field, Panel, SettingsForm, TextInput, Toggle } from "../ui/form.tsx";
-import { fixReady, inputOf, rerunFirst } from "./form.ts";
+import { fixReady, inputOf, repairCost } from "./form.ts";
 import { useProject } from "./project.tsx";
 import { AgentField } from "./repository-fields.tsx";
 import { NumberInput } from "./rules.tsx";
 import { tryRepair } from "./try-repair.ts";
 
-type Draft = Pick<Policy, "repairDefaultBranch" | "maxFollowUps"> & {
+type Draft = Pick<Policy, "repairDefaultBranch" | "rerunDefaultBranch" | "maxFollowUps"> & {
   /** Which label starts a job, and for which agent. Null: the project's own. */
   issues: boolean;
   labels: { name: string; agent: string | null }[];
@@ -30,6 +30,7 @@ export function Starts() {
     <SettingsForm<Draft>
       value={{
         repairDefaultBranch: policy.repairDefaultBranch,
+        rerunDefaultBranch: policy.rerunDefaultBranch,
         maxFollowUps: policy.maxFollowUps,
         issues: policy.intake.enabled,
         labels: policy.intake.labels.map((name) => ({
@@ -72,10 +73,18 @@ export function Starts() {
               )}
               <Toggle
                 label={fixReady(project.repository.defaultBranch)}
-                hint={rerunFirst}
+                hint={repairCost}
                 checked={draft.repairDefaultBranch}
                 onChange={(repairDefaultBranch) => change({ repairDefaultBranch })}
               />
+              {draft.repairDefaultBranch && (
+                <Toggle
+                  label="First run what failed once more"
+                  hint="Never a workflow that may deploy or publish."
+                  checked={draft.rerunDefaultBranch}
+                  onChange={(rerunDefaultBranch) => change({ rerunDefaultBranch })}
+                />
+              )}
             </div>
             {policy.repairDefaultBranch && <Runs runs={project.runs} />}
           </Panel>

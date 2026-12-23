@@ -841,7 +841,7 @@ async function followEvents(
       };
       if (phase === "idle") turn = failed ? "failed" : done === undefined ? "idle" : "done";
       if (phase === "working") turn = "working";
-      stopped = phase === "publishing" || phase === "preparing" || phase === "setup";
+      stopped = ["publishing", "saving", "preparing", "setup"].includes(phase);
     }
     if (event.type === "error" && event.data.signInRefused && !event.data.agent)
       held.trouble = await signInRefused(hub, w, held.id, row.agentId, String(event.data.message));
@@ -1219,7 +1219,14 @@ export const finished = (
           .from(project)
           .where(own(project, w.organizationId, row.projectId));
         if (!(await repairsSpent(w, p!, done))) {
-          const set = { nextReason: "retry", handoff: input.error, error: null } as const;
+          // First a look at the host: they may have closed it, moved it or taken the label off.
+          await w.enqueue("change.refresh", `moved:${attemptId}`, { jobId: row.id });
+          const set = {
+            nextReason: "retry",
+            handoff: input.error,
+            error: null,
+            notBefore: new Date(Date.now() + 20_000),
+          } as const;
           await moveJob(
             w,
             done,

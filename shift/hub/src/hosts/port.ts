@@ -87,6 +87,11 @@ export type Host = {
   runs(branch: string): Promise<Run[]>;
   /** What failed in a run, with its logs. */
   failures(run: Run): Promise<Failed[]>;
+  /**
+   * Whether running it again only checks something. A host also runs what waited for the failed job.
+   * False where it could deploy or publish, where a person started it, or where nobody can tell.
+   */
+  repeatable(run: Run): Promise<boolean>;
   /** Runs again what failed. */
   rerun(run: Run): Promise<void>;
   /** Finds the open pull of this branch, or the one that carries `head`. Names are reused; commits are not. */
@@ -135,6 +140,9 @@ export type Host = {
   comment(on: Ref, jobId: string, body: string, alert?: boolean): Promise<void>;
 };
 export const FAILURES = 5;
+/** Refusing one rerun too many costs an agent, one too few a deployment. */
+const OUTWARD = /^[\s-]*environment\s*:|deploy|publish|(?<!--)\brelease\b(?![/-])/im;
+export const actsOutside = (workflow: string) => OUTWARD.test(workflow.replace(/^\s*#.*$/gm, ""));
 const MARK = "<!-- shift:";
 export const marker = (jobId: string) => MARK + jobId + " -->";
 /** A token may be a person's own. What Shift said with it is no feedback. */

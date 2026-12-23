@@ -15,6 +15,8 @@ export const projectPolicy = z.object({
   reviewAgentId: z.string().nullable().default(null),
   mergeMethod: z.enum(["merge", "squash", "rebase"]).default("merge"),
   repairDefaultBranch: z.boolean().default(false),
+  /** Whether what failed there runs once more before an agent starts. Never where that could deploy. */
+  rerunDefaultBranch: z.boolean().default(true),
   /** How often red checks or requested changes send the agent back by itself. */
   maxFollowUps: z.number().int().min(0).max(10).default(3),
   /**
@@ -82,6 +84,8 @@ export type BranchRun = {
   canceled: { url: string; at: string } | null;
   /** Proven flakes, the newest first. */
   flakes: Flake[];
+  /** The repair before this stretch. While its change is open, the same failure needs no other. */
+  repair: { jobId: string; failed: string[] } | null;
 };
 
 export const projectInput = z.object({

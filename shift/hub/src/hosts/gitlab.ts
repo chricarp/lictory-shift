@@ -14,6 +14,7 @@ import {
   type Client,
 } from "./http.ts";
 import {
+  actsOutside,
   combineChecks,
   latestChecks,
   comparison,
@@ -86,6 +87,7 @@ const glanced = z.object({
     ),
   }),
 });
+const ENDED = ["SUCCESS", "FAILED", "CANCELED", "SKIPPED", "MANUAL"];
 /**
  * Failures GitLab puts down to itself or its runners. What may also be the job's own fault, such as
  * its time limit or its configuration, is not among them.
@@ -114,6 +116,8 @@ const OUTSIDE = [
   "project_deleted",
   "builds_disabled",
   "ip_restriction_failure",
+  "deployment_rejected",
+  "failed_outdated_deployment_job",
 ];
 const identity = z.object({
   iid: z.int().positive(),
@@ -393,6 +397,19 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
         });
       }
       return failed;
+    },
+    async repeatable(run) {
+      const made = await optionalDetail(() =>
+        api(path + "/pipelines/" + run.id, z.object({ source: z.string().nullish() })),
+      );
+      if (!["push", "schedule"].includes(made?.source ?? "")) return false;
+      const found = await optionalDetail(() =>
+        api(
+          path + "/ci/lint?content_ref=" + run.head,
+          z.object({ merged_yaml: z.string().nullish() }),
+        ),
+      );
+      return !!found?.merged_yaml && !actsOutside(found.merged_yaml);
     },
     async rerun(run) {
       const { status } = await api(
@@ -726,11 +743,12 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
           if (state === "opened" && !heads.has(to))
             heads.set(to, await optionalDetail(() => head(to)));
       return found.map((r): Glance => {
-        const { iid, detailedMergeStatus: status, ...rest } = r;
+        const { iid, detailedMergeStatus: status, headPipeline: pipeline, ...rest } = r;
+        const done = !pipeline || ENDED.includes(pipeline.status);
         return {
           number: Number(iid),
-          mark: JSON.stringify(rest),
-          base: JSON.stringify([status, heads.get(r.targetBranch)]),
+          mark: JSON.stringify([rest, done ? pipeline : "running"]),
+          base: JSON.stringify([status, heads.get(r.targetBranch), pipeline]),
           broken:
             r.conflicts ||
             r.headPipeline?.status === "FAILED" ||

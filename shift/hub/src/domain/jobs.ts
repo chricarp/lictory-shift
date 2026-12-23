@@ -1016,6 +1016,7 @@ async function retryLocked(
       nextReason: "retry",
       handoff: row.error,
       recoveries: 0,
+      followUps: 0,
       notBefore: null,
       error: null,
     },

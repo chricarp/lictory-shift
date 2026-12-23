@@ -25,6 +25,9 @@ export async function openCi(kind: "github" | "gitlab") {
     runs: [] as CiRun[],
     /** Runs somebody had run again through the API. */
     reruns: [] as number[],
+    /** The text of the workflow, null where it cannot be read, and what started its runs. */
+    workflow: "jobs:\n  unit:\n    script: make test\n" as string | null,
+    event: "push",
     /** What the host does with that call. `lost`: it obeys and the answer never arrives. */
     onRerun: "ok" as "ok" | "lost" | "down" | "forbidden" | "ignored",
   };
@@ -49,7 +52,7 @@ export async function openCi(kind: "github" | "gitlab") {
             head_branch: "main",
             head_sha: r.head,
             html_url: `${baseUrl}/runs/${r.id}`,
-            event: "push",
+            event: state.event,
             created_at: r.at ?? "2026-01-02T00:00:00Z",
             status: now === "running" ? "in_progress" : "completed",
             conclusion:
@@ -64,6 +67,10 @@ export async function openCi(kind: "github" | "gitlab") {
           };
         }),
       };
+    if (path === "/contents/.github/workflows/ci.yml")
+      return state.workflow && { content: Buffer.from(state.workflow).toString("base64") };
+    if (/^\/actions\/runs\/\d+$/.test(path))
+      return { event: state.event, path: ".github/workflows/ci.yml", referenced_workflows: [] };
     const [, id, n] = path.match(/^\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs$/) ?? [];
     if (id) {
       const run = state.runs.find((r) => r.id === Number(id))!;
@@ -98,6 +105,8 @@ export async function openCi(kind: "github" | "gitlab") {
   }
   function gitlab(path: string, query: URLSearchParams): unknown {
     if (path === "/pipelines") return state.runs.map(pipeline);
+    if (path === "/ci/lint") return state.workflow && { merged_yaml: state.workflow };
+    if (/^\/pipelines\/\d+$/.test(path)) return { source: state.event };
     const [, id, what] = path.match(/^\/pipelines\/(\d+)\/(jobs|bridges|test_report)$/) ?? [];
     const run = state.runs.find((r) => r.id === Number(id));
     if (!run) return path.endsWith("/statuses") ? [] : null;

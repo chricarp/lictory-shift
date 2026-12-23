@@ -15,6 +15,7 @@ import {
   type Client,
 } from "./http.ts";
 import {
+  actsOutside,
   combineChecks,
   latestChecks,
   comparison,
@@ -193,6 +194,7 @@ const identity = z.object({
 const user = z.object({ id: z.int().optional(), login: z.string().min(1), type: z.string() });
 const GLANCE =
   "{number state isDraft updatedAt headRefOid baseRefName baseRefOid mergeable mergeStateStatus reviewDecision commits(last:1){nodes{commit{statusCheckRollup{state contexts{checkRunCountsByState{state count}statusContextCountsByState{state count}}}}}}}";
+const counts = z.array(z.object({ state: z.string(), count: z.int() })).nullable();
 const glanced = z.object({
   number: z.int().positive(),
   state: z.string(),
@@ -209,22 +211,37 @@ const glanced = z.object({
       z.object({
         commit: z.object({
           statusCheckRollup: z
-            .object({ state: z.string(), contexts: z.record(z.string(), z.unknown()) })
+            .object({
+              state: z.string(),
+              contexts: z.object({
+                checkRunCountsByState: counts,
+                statusContextCountsByState: counts,
+              }),
+            })
             .nullable(),
         }),
       }),
     ),
   }),
 });
+const RUNNING = ["EXPECTED", "IN_PROGRESS", "PENDING", "QUEUED", "REQUESTED", "WAITING"];
+const RED = ["ACTION_REQUIRED", "ERROR", "FAILURE", "STARTUP_FAILURE", "TIMED_OUT"];
 const glanceOf = (p: z.infer<typeof glanced>): Glance => {
-  const { number, baseRefOid, mergeable, mergeStateStatus, ...rest } = p;
+  const { number, baseRefOid, mergeable, mergeStateStatus, commits, ...rest } = p;
   // Only a conflict matters to all. The rest of it changes with each push to the base branch.
   const conflict = mergeable === "CONFLICTING";
-  const checks = p.commits.nodes[0]?.commit.statusCheckRollup?.state ?? "";
+  const rollup = commits.nodes[0]?.commit.statusCheckRollup;
+  const checks = rollup?.state ?? "";
+  // Twenty checks end one after the other. Only a red one and the end are worth a close look.
+  const { checkRunCountsByState: runs, statusContextCountsByState: statuses } =
+    rollup?.contexts ?? {};
+  const all = [...(runs ?? []), ...(statuses ?? [])].filter((c) => c.count);
+  const running = all.some((c) => RUNNING.includes(c.state));
+  const settled = running ? ["running", all.filter((c) => RED.includes(c.state))] : [checks, all];
   return {
     number,
-    mark: JSON.stringify([rest, conflict]),
-    base: JSON.stringify([baseRefOid, mergeable, mergeStateStatus]),
+    mark: JSON.stringify([rest, conflict, settled]),
+    base: JSON.stringify([baseRefOid, mergeable, mergeStateStatus, all]),
     broken:
       conflict || ["FAILURE", "ERROR"].includes(checks) || p.reviewDecision === "CHANGES_REQUESTED",
   };
@@ -531,6 +548,35 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
               earlier: null,
             },
           ];
+    },
+    async repeatable(run) {
+      const workflow = z.object({ path: z.string(), sha: sha.optional() });
+      const r = await optionalDetail(() =>
+        api(
+          path + "/actions/runs/" + run.id,
+          z.object({
+            event: z.string(),
+            path: z.string(),
+            referenced_workflows: z.array(workflow).nullish(),
+          }),
+        ),
+      );
+      if (!r || !["push", "schedule"].includes(r.event)) return false;
+      const used = [{ path: r.path, sha: run.head }, ...(r.referenced_workflows ?? [])];
+      for (const w of used) {
+        const [, of, file] = w.path.match(/^(?:([^/.][^/]*\/[^/]+)\/)?(\.github\/[^@]+)/) ?? [];
+        const found =
+          file &&
+          (await optionalDetail(() =>
+            api(
+              `/repos/${of ?? repo}/contents/${file.split("/").map(encode).join("/")}` +
+                (w.sha ? "?ref=" + w.sha : ""),
+              z.object({ content: z.string() }),
+            ),
+          ));
+        if (!found || actsOutside(Buffer.from(found.content, "base64").toString())) return false;
+      }
+      return true;
     },
     async rerun(run) {
       await api(path + "/actions/runs/" + run.id + "/rerun-failed-jobs", z.unknown(), "POST");

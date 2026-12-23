@@ -43,6 +43,8 @@ export async function pollIssues(hub: Hub, org: string, id: string) {
 }
 /** Pull requests one poll looks at closely. */
 const AT_ONCE = 6;
+/** Those it could not read. They come last, or a few such would keep all others from being seen. */
+const unread = new Set<string>();
 const NOT_A_WRITER =
   "Shift repairs a labelled pull request when a person with write access set the label. From a workflow, run `lictory-shift start --pull` with a service token.";
 const EDITED =
@@ -122,12 +124,20 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
       const urgency = due(id + ":" + g.number, markOf(g));
       return urgency === null ? [] : [{ ...g, urgency }];
     })
-    .toSorted((a, b) => +b.broken - +a.broken || a.urgency - b.urgency || a.number - b.number);
+    .toSorted(
+      (a, b) =>
+        +unread.has(id + ":" + a.number) - +unread.has(id + ":" + b.number) ||
+        +b.broken - +a.broken ||
+        a.urgency - b.urgency ||
+        a.number - b.number,
+    );
   const taken = new Map(pulls.slice(0, AT_ONCE).map((g) => ["pull:" + g.number, g]));
   /** Nothing to do for it, until it changes. */
   const seen = (key: string) => {
     const g = taken.get(key);
-    if (g) looked(id + ":" + g.number, markOf(g));
+    if (!g) return;
+    looked(id + ":" + g.number, markOf(g));
+    unread.delete(id + ":" + g.number);
   };
   // An absent search result does not prove a queued issue was closed or unlabelled.
   const keys = new Set([
@@ -302,8 +312,10 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
       if (error instanceof HostError && (error.retryAfter || !error.status)) down = error;
     }
   }
-  // What is broken does not wait for the next round.
-  if (!down && pulls.slice(AT_ONCE).some((g) => g.broken))
+  for (const key of unreadable.keys())
+    if (taken.has(key)) unread.add(id + ":" + taken.get(key)!.number);
+  // What is broken does not wait for the next round, unless the host could not be read.
+  if (!unreadable.size && pulls.slice(AT_ONCE).some((g) => g.broken))
     await write(hub, org, (w) =>
       w.enqueue("issue.poll", "issues:" + id + ":" + ticket, { projectId: id }),
     );
