@@ -30,6 +30,12 @@ It opens on `localhost` with a machine and a small sample repository in place. `
 - **You set the limits:** who may start what, what it may cost, and what has to pass before a merge.
 - **It is yours.** One server, PostgreSQL and MIT-licensed code. Nothing is sent to us.
 
+## What it is not
+
+- **Not a code host, a CI or an editor.** Your repositories, checks and reviews stay where they are.
+- **Not a service of ours.** You run it, and you pay your model provider directly.
+- **Not a judge of code.** It shows what was proven. People decide, or a rule they set.
+
 [Install](../shift/docs/install.md) · [Your first change](../shift/docs/first-change.md) ·
 [Operate](../shift/docs/operate.md) · [Companies' networks](../shift/docs/networks.md) ·
 [Security](../shift/docs/security.md) · [Architecture](../shift/docs/architecture.md)

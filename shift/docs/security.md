@@ -27,7 +27,7 @@ machine is trusted with the code of every job that runs there.
 
 - **A subscription is readable by its job.** The sign-in of an agent, such as a personal Claude plan, goes into
   the job as it is, because only that agent can use it. A hostile repository can take it. Use API keys for code you do
-  not trust, and turn off personal connections under **Settings, Project rules**.
+  not trust, and turn off personal connections under **Settings, Rules**. [What its vendor allows](#subscriptions).
 - **A project's own secrets are readable by its jobs** too. Give them only what a test needs.
 - **Transcripts, instructions and diffs are not encrypted by Shift.** Whoever reads the database or a backup reads them,
   and some of the code with them. Encrypt the disks of the hub, of PostgreSQL and of the backups, and keep them for a
@@ -48,6 +48,22 @@ machine is trusted with the code of every job that runs there.
 - `process` isolation is for developing Shift: an agent there can read what the machine's user can read.
 - Shift does not judge code. Reviews and required checks do.
 
+## Subscriptions
+
+An API key is made for software that works alone. A subscription is one person's, and its vendor says what for. Read on
+2026-12-23:
+
+- **Claude.** `claude setup-token` prints a token for a year, which Anthropic
+  [offers for scripts and CI](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token). But
+  [plan limits assume “ordinary, individual usage”](https://code.claude.com/docs/en/legal-and-compliance), products must
+  not “collect, store, or intermediate” such tokens, and the
+  [consumer terms](https://www.anthropic.com/legal/consumer-terms) forbid automated access without an API key unless
+  Anthropic permits it. For unattended work, use an API key. If you want to use a plan, ask Anthropic first.
+- **Codex.** OpenAI [recommends API keys](https://developers.openai.com/codex/auth) for programmatic work, and has access
+  tokens for trusted automation of ChatGPT workspaces.
+
+A sign-in that belongs to one person serves only jobs that person starts: no schedules, no issues, no colleagues.
+
 ## What the model gateway lets through
 
 A model provider can fetch, search and run code by itself, which would lead around the hosts a job may reach. So:
@@ -66,7 +82,7 @@ a machine out at once, quarantine it.
 
 ## Rules for every project
 
-Owners and administrators set them under **Settings, Project rules**: approval, approval by somebody else, required
+Owners and administrators set them under **Settings, Rules**: approval, approval by somebody else, required
 checks, protected paths, hosts, model connections. A project can only be stricter. A change counts for the next merge
 and the next attempt; an agent that runs already keeps the hosts it started with.
 
@@ -96,7 +112,7 @@ private if they should not read those either.
 - **A project** can be deleted once it is archived, with everything in it.
 - **A person who left** can be erased under **Settings, Members**. What they did stays and says “Former member”.
 
-Backups keep what they had. Delete old ones by the same rule.
+Backups keep what they had. The nightly one deletes all but the newest 14; do the same with your copies.
 
 ## Change the encryption key
 

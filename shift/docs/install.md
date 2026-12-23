@@ -19,20 +19,22 @@ root. The agents never see Docker. The console answers only on this machine.
 You need a **hub** (the console, the queue and the model gateway) and one or more **machines**, where agents work. One
 server can be both to begin with. In production keep them apart: a machine runs code nobody has reviewed yet.
 
-|         | Needs                                                      |
-| ------- | ---------------------------------------------------------- |
-| Hub     | Docker with Compose, 1 GB of memory, an address with HTTPS |
-| Machine | Linux with systemd, Docker, git, curl, 4 GB of memory      |
+|         | Needs                                      | Memory | Free disk |
+| ------- | ------------------------------------------ | ------ | --------- |
+| Hub     | Docker with Compose, an address with HTTPS | 1 GB   | 5 GB      |
+| Machine | Linux with systemd, Docker, git, curl      | 4 GB   | 20 GB     |
+
+The agents' image takes 4 GB of a machine's disk, and a machine starts nothing with less than 5 GB free.
 
 Point a name such as `shift.example.com` at the server and open ports 80 and 443. Then:
 
 ```sh
-curl -fsSL https://github.com/chricarp/lictory-shift/releases/latest/download/lictory-shift.tar.gz | tar xz
-cd lictory-shift
-sh setup.sh https://shift.example.com --proxy
+curl -fsSL https://github.com/chricarp/lictory-shift/releases/latest/download/lictory-shift.tar.gz | sudo tar xz -C /opt
+cd /opt/lictory-shift
+sudo sh setup.sh https://shift.example.com --proxy
 ```
 
-It writes `.env` with new keys, starts the hub, PostgreSQL and a proxy that gets its own certificate, and prints a link
+`/opt/lictory-shift` stays the folder of the hub. The script writes `.env` with new keys there, starts the hub, PostgreSQL and a proxy that gets its own certificate, and prints a link
 for the first owner.
 
 **Save `SHIFT_ENCRYPTION_KEY` and `SHIFT_SECRET` from `.env` now**, away from this server. Backups need them and leave them
@@ -45,8 +47,10 @@ out. [How to check a download](security.md#what-a-release-is-made-of).
 
 The console then lists four steps, in any order. A step is done when the other side has answered.
 
-1. **Connect a model.** A key, or [a server of your own](networks.md#model-servers-of-your-own). It makes an agent too.
-2. **Choose a repository.** Connect GitHub or GitLab, or name a public repository by its address.
+1. **Connect a model.** A key, [a server of your own](networks.md#model-servers-of-your-own) or
+   [a subscription](security.md#subscriptions). It makes an agent too.
+2. **Choose a repository.** Connect GitHub or GitLab, or name a public repository by its address. Shift asks it for its
+   default branch.
 3. **Add a machine.** The console shows the command to run on it. [More about machines](../node/README.md).
 4. **Start the first job.**
 

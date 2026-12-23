@@ -1,6 +1,6 @@
 # Operate
 
-Run all of this in the folder with `setup.sh`.
+Run all of this in the folder with `setup.sh`, `/opt/lictory-shift`, as whoever ran it.
 
 ## Change something
 
@@ -18,8 +18,14 @@ Run all of this in the folder with `setup.sh`.
 sh backup.sh
 ```
 
-One file under `backups/` has the database and the settings. Copy it to another machine. For every night:
-`0 3 * * * sh /opt/lictory-shift/backup.sh`.
+One file under `backups/` has the database and the settings. For every night: `0 3 * * * sh /opt/lictory-shift/backup.sh`
+in the crontab. It keeps the newest 14. **Copy them to another machine:** Shift does not.
+
+What happened after the last backup is lost with the database: with one a night, up to a day of jobs, transcripts and
+settings. Code that was pushed is in your repositories. For less, run it more often, or use a PostgreSQL that archives
+its log.
+
+When a backup fails, or none was made for 36 hours after the first, administrators who get alerts are told.
 
 It does not hold the keys. Keep `SHIFT_ENCRYPTION_KEY` and `SHIFT_SECRET` from `.env` somewhere else, once: without them
 no backup restores. `--with-keys` puts them in; then keep the file like a password.
@@ -44,8 +50,10 @@ sh update.sh
 ```
 
 It gets the latest release, or the one you name, checks it, saves everything, and starts the new version. The checksum is
-always checked; with `cosign` or `gh` installed, also that our release workflow built it. If that does not come
+always checked; with `cosign` or `gh` installed, also that our release workflow built it. If it does not come
 up, it puts the old one back with its data. Running jobs go on meanwhile. Machines follow by themselves, one at a time.
+
+An older version does not start on the database of a newer one. To go back, restore the backup the update made.
 
 Without access to GitHub: `sh update.sh ./lictory-shift.tar.gz`, with `SHA256SUMS` and `attestation.json` next to it.
 
@@ -56,12 +64,20 @@ docker compose ps
 docker compose logs --follow hub
 ```
 
+Each line is JSON. These say what happened: `Machine lost`, `Machine back`, `Job lost its machine`, `Connection down`,
+`Connection back`, `Everything stopped`, `Everything resumed`, `Sign-in refused`. A machine says why it takes no work in
+`journalctl -u lictory-shift-node`.
+
+**Settings, Notifications** sends alerts by push, email, Slack, Teams or webhook. A new one tells you when a machine is
+lost, a connection fails, a budget is reached, a backup or a delivery failed. **Settings, Failed deliveries** lists what
+did not reach a code host, and sends it again.
+
 Use `GET /healthz` for liveness. `GET /readyz` needs PostgreSQL and a worker recovery pass in the last 30 seconds.
-A process running a worker must also have passed locally. Check failed deliveries under Machines and retry after fixing the host.
+A process running a worker must also have passed locally.
 
 Scrape `GET /metrics` on each process with `Authorization: Bearer <SHIFT_METRICS_TOKEN>`. Set a random token of at least
 24 characters. Without it only direct loopback requests with no proxy configured work. Provider errors are per process.
-Queue age, job counts, machines, budgets, delivery failures and database size are shared across processes.
+The rest is shared across processes. [`prometheus-rules.yml`](../deploy/prometheus-rules.yml), beside `setup.sh`, has the alerts.
 
 Settings shows the last check of each model and code host. Checks repeat every six hours, or every five minutes after a failure.
 
