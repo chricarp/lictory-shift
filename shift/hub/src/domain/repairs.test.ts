@@ -194,7 +194,7 @@ test("a host that was down is asked again, and one that never obeys does not hol
   t.later(20);
   await t.poll();
   expect(t.ci.reruns).toEqual([8]);
-  expect((await t.jobs())[0]!.task).toContain('"rerun":"none"');
+  expect((await t.jobs())[0]!.task).toContain('"rerun": "none"');
 });
 
 test.each(kinds)(
