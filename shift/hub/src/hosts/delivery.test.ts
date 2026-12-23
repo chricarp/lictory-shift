@@ -31,7 +31,8 @@ import {
 } from "../domain/connections.ts";
 import { pollIssues } from "../domain/intake.ts";
 import { readJob } from "../domain/views.ts";
-import { cancelJob, messageJob, startJob } from "../domain/jobs.ts";
+import { write } from "../domain/core.ts";
+import { cancelJob, createJob, messageJob, startJob } from "../domain/jobs.ts";
 import { claim, finished, readInputs, released, started } from "../domain/leases.ts";
 import { updateProject } from "../domain/projects.ts";
 import { updateSettings } from "../domain/settings.ts";
@@ -66,6 +67,8 @@ async function fake() {
     pipelineError: false,
     unreadableIssue: false,
     failEvents: false,
+    limitEvents: false,
+    eventReads: 0,
     otherPipelines: [] as { id: number; failed: boolean; attempt: number; running: boolean }[],
     base: B,
     conflict: false,
@@ -88,6 +91,8 @@ async function fake() {
     write: false,
     labelQueries: [] as (string | null)[],
     hiddenFromList: false,
+    /** What the host answers for the issue itself. */
+    issueStatus: 200,
     labels: ["ready"],
     comments: [] as string[],
     closed: false,
@@ -132,6 +137,10 @@ async function fake() {
       state.labelQueries.push(label);
       if (state.hiddenFromList || (label && !state.labels.includes(label)) || path !== "/issues")
         return reply([]);
+    }
+    if (path.endsWith("/issues/9") && state.issueStatus !== 200) {
+      if (state.issueStatus === 301) res.setHeader("Location", "/repositories/7/issues/3");
+      return reply({}, state.issueStatus);
     }
     if (path === "/issues/9")
       return reply({
@@ -466,6 +475,8 @@ async function fake() {
               },
             ],
       );
+    if (/^\/issues\/\d\/events$/.test(path)) state.eventReads++;
+    if (/^\/issues\/\d\/events$/.test(path) && state.limitEvents) return reply({}, 429);
     if (path === "/issues/9/events" && state.failEvents) return reply({}, 403);
     if (path === "/issues/9/events")
       return reply([
@@ -822,6 +833,49 @@ test("an unreadable issue is not a label withdrawal", async () => {
   await pollIssues(hub, t.org, t.p.id);
   t.state.failEvents = true;
   await expect(pollIssues(hub, t.org, t.p.id)).rejects.toThrow();
+  expect(
+    await hub.db
+      .select({ state: job.state })
+      .from(job)
+      .where(and(eq(job.organizationId, t.org), eq(job.sourceKind, "issue"))),
+  ).toEqual([{ state: "queued" }]);
+});
+test.each([
+  ["github", 410],
+  ["github", 301],
+  ["gitlab", 404],
+] as const)("an issue that left the project is withdrawn: %s %i", async (kind, status) => {
+  const t = await setup({ intake: { enabled: true, labels: ["ready"] } }, kind);
+  const { job: row } = await write(hub, t.org, (w) =>
+    createJob(
+      w,
+      t.p,
+      {
+        title: "Issue",
+        task: "Fix",
+        interactive: false,
+        agentId: null,
+        baseBranch: null,
+        requestedBy: null,
+        source: { kind: "issue", key: "9" },
+      },
+      { id: "issue", name: "Issue intake", kind: "system" },
+    ),
+  );
+  t.state.hiddenFromList = true;
+  t.state.issueStatus = status;
+  await pollIssues(hub, t.org, t.p.id);
+  expect((await hub.db.select().from(job).where(eq(job.id, row.id)))[0]?.state).toBe("held");
+});
+test("intake stops asking a host that asks it to wait, and holds nothing for it", async () => {
+  const t = await setup({ intake: { enabled: true, labels: ["ready"] } });
+  t.state.write = true;
+  await pollIssues(hub, t.org, t.p.id);
+  t.state.unreadableIssue = true;
+  t.state.limitEvents = true;
+  const before = t.state.eventReads;
+  await expect(pollIssues(hub, t.org, t.p.id)).rejects.toMatchObject({ status: 429 });
+  expect(t.state.eventReads - before).toBe(1);
   expect(
     await hub.db
       .select({ state: job.state })

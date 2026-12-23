@@ -106,7 +106,7 @@ export async function send(url: string, options: RequestInit = {}) {
       signal: AbortSignal.timeout(20000),
       ...options,
       dispatcher,
-      redirect: "error",
+      redirect: "manual",
     });
     if (!response.ok && response.status !== 304) throw await refusal(response);
     return response;

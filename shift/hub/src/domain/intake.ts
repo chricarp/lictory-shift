@@ -1,7 +1,8 @@
-import { jobMachine, type JobState } from "@lictory/shift-contracts";
+import { jobMachine } from "@lictory/shift-contracts";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { connection, job, project } from "../db/schema.ts";
 import { codeHost, pauseHost } from "../hosts/credentials.ts";
+import { HostError } from "../hosts/http.ts";
 import type { Issue } from "../hosts/port.ts";
 import type { Effects } from "../worker/outbox.ts";
 import { type ProjectRow } from "./access.ts";
@@ -127,6 +128,11 @@ async function repair(hub: Hub, org: string, p: ProjectRow) {
   }
 }
 
+/** An issue that was deleted, or moved to another repository, has no labels here any more. */
+const gone = (error: unknown): string[] => {
+  if (error instanceof HostError && [301, 404, 410].includes(error.status)) return [];
+  throw error;
+};
 async function poll(hub: Hub, org: string, p: ProjectRow) {
   const { id } = p;
   const where = projectWhere(org, id);
@@ -139,16 +145,17 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
     sql`${job.runBy} is null`,
     eq(job.generation, 0),
   );
+  // By issue: whether its job still waits for a first start that a withdrawn label can stop.
   const known = new Map(
     (
       await hub.db
-        .select({ key: job.sourceKey, state: job.state })
+        .select({ key: job.sourceKey, waits: sql<boolean>`${queued}` })
         .from(job)
         .where(and(eq(job.organizationId, org), eq(job.projectId, id), eq(job.sourceKind, "issue")))
-    ).map((r) => [r.key, r.state]),
+    ).map((r) => [r.key!, r.waits]),
   );
-  const isQueued = (state?: JobState) => !!state && jobMachine.allows(state, "hold");
-  if (p.pausedAt || (!labels.length && ![...known.values()].some(isQueued))) return;
+  const waiting = [...known].flatMap(([key, waits]) => (waits ? [key] : []));
+  if (p.pausedAt || (!labels.length && !waiting.length)) return;
   // An older poll that finishes last cannot reinstate work after a label was removed.
   const ticket = newId("poll");
   await write(hub, org, async (w) => {
@@ -159,23 +166,23 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
   const issues = new Map<string, Issue>();
   for (const label of new Set(labels))
     for (const issue of await host.issues(label)) issues.set(String(issue.number), issue);
-  const keys = new Set(issues.keys());
   // An absent search result does not prove a queued issue was closed or unlabelled.
-  if (labels.length) for (const [key, state] of known) if (key && isQueued(state)) keys.add(key);
+  const keys = new Set([...issues.keys(), ...(labels.length ? waiting : [])]);
   const accepted = new Map<string, { label: string; user: string }>();
   const unreadable = new Map<string, unknown>();
+  let down: HostError | undefined;
   for (const key of keys) {
+    if (known.get(key) === false) continue;
     try {
-      const state = known.get(key);
-      if (state && !isQueued(state)) continue;
+      if (down) throw down;
       const number = Number(key);
-      const current = issues.get(key)?.labels ?? (await host.openIssueLabels(number));
+      const current = issues.get(key)?.labels ?? (await host.openIssueLabels(number).catch(gone));
       for (const label of labels.filter((l) => current.includes(l))) {
         const labeled = await host.labeler(number, label);
         if (!labeled || !(await host.canWrite(labeled.user))) continue;
         const { user, at } = labeled;
         // The label vouches for the text it was put on, not for what an outsider wrote there later.
-        if (!state) {
+        if (!known.has(key)) {
           const editors = [...new Set(await host.editors(number, at))];
           if (!(await Promise.all(editors.map((e) => host.canWrite(e)))).every(Boolean)) continue;
         }
@@ -184,6 +191,8 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
       }
     } catch (error) {
       unreadable.set(key, error);
+      // A host that is away or over its limit is not asked about the rest.
+      if (error instanceof HostError && (error.retryAfter || !error.status)) down = error;
     }
   }
   await write(hub, org, async (w) => {
@@ -246,7 +255,7 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
       }
     }
   });
-  if (unreadable.size) throw unreadable.values().next().value;
+  if (unreadable.size) throw down ?? unreadable.values().next().value;
 }
 export const intakeEffects: Effects = {
   "issue.poll": (hub, e) => pollIssues(hub, e.organizationId, String(e.payload.projectId)),
