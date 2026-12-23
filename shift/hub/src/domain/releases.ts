@@ -27,7 +27,10 @@ export function bundleIn(folder: string): Bundle | null {
   return found;
 }
 
-/** Idle machines go together. Then one busy machine at a time, until a live one reports failure. */
+/**
+ * One idle machine tries a version. Once it runs there, the other idle ones follow together, then the busy
+ * ones one at a time. A failure stops it, and so do two machines that went silent on the way.
+ */
 export async function offerUpdate(
   w: Write,
   release: { version: string; sha256: string } | null,
@@ -41,6 +44,7 @@ export async function offerUpdate(
     .select({
       id: node.id,
       machine: node.machine,
+      online: sql<boolean>`${node.lastSeenAt} > now()-make_interval(secs=>${ONLINE_SECONDS})`,
       busy: sql<boolean>`exists(select 1 from attempt a where a.organization_id=${w.organizationId} and a.machine_id="machine"."id" and a.state in ('assigned','running','waiting'))`,
     })
     .from(node)
@@ -49,20 +53,19 @@ export async function offerUpdate(
         eq(node.organizationId, w.organizationId),
         eq(node.poolId, row.poolId),
         notInArray(node.state, ["quarantined", "removed"]),
-        sql`${node.lastSeenAt} > now()-make_interval(secs=>${ONLINE_SECONDS})`,
       ),
     );
   const self = pool.find((n) => n.id === row.id);
   if (!self || pool.some((n) => n.machine.updateFailed === release.version)) return;
-  if (
-    self.busy &&
-    pool.some(
-      (n) =>
-        n.machine.updating ||
-        (!n.busy && n.machine.updates && n.machine.version !== release.version),
-    )
-  )
-    return;
+  const online = pool.filter((n) => n.online);
+  const underWay = online.some((n) => n.machine.updating);
+  if (!online.some((n) => n.machine.version === release.version)) {
+    const lost = pool.filter((n) => !n.online && n.machine.updating === release.version);
+    if (underWay || lost.length > 1) return;
+  }
+  const idle = (n: (typeof pool)[number]) =>
+    !n.busy && n.machine.updates && n.machine.version !== release.version;
+  if (self.busy && (underWay || online.some(idle))) return;
   await w.tx
     .update(node)
     .set({ machine: { ...machine, updating: release.version } })

@@ -42,24 +42,39 @@ const joined = async (name: string, poolId = org.poolId, over: object = old) => 
   };
 };
 
-test("idle machines update together before busy ones, and an offline updater releases the pool", async () => {
-  const a = await joined("a"),
-    b = await joined("b"),
-    c = await joined("c"),
-    d = await joined("d");
-  for (const n of [a, b]) {
+const dies = (id: string) =>
+  sql`update machine set last_seen_at=now()-interval '10 minutes' where id=${id}`;
+
+test("one idle machine proves a version, the other idle ones follow together, busy ones one by one", async () => {
+  const [a, b, c, d, e] = await Promise.all(["a", "b", "c", "d", "e"].map((n) => joined(n)));
+  for (const n of [a!, b!]) {
     await startJob(hub, org.owner, { projectId: org.project.id, title: n.id, task: "Run" });
     expect(await claim(hub, n.node)).not.toBeNull();
   }
-  expect(await a.beat()).toBeNull();
-  expect(await Promise.all([c.beat(), d.beat()])).toEqual([next.version, next.version]);
-  expect(await b.beat()).toBeNull();
-  await c.beat({ version: next.version });
-  await d.beat({ version: next.version });
-  expect(await a.beat()).toBe(next.version);
-  expect(await b.beat()).toBeNull();
-  await sql`update machine set last_seen_at=now()-interval '10 minutes' where id=${a.id}`;
-  expect(await b.beat()).toBe(next.version);
+  expect(await a!.beat()).toBeNull();
+  expect(await c!.beat()).toBe(next.version);
+  expect(await d!.beat()).toBeNull();
+  await c!.beat({ version: next.version });
+  expect(await Promise.all([d!.beat(), e!.beat()])).toEqual([next.version, next.version]);
+  expect(await b!.beat()).toBeNull();
+  await d!.beat({ version: next.version });
+  await e!.beat({ version: next.version });
+  expect(await a!.beat()).toBe(next.version);
+  expect(await b!.beat()).toBeNull();
+  // It died on the way. The version works elsewhere.
+  await dies(a!.id);
+  expect(await b!.beat()).toBe(next.version);
+});
+
+test("a machine that dies does not block the rest, a version that takes two with it goes no further", async () => {
+  const [a, b, c] = await Promise.all(["a", "b", "c"].map((n) => joined(n)));
+  for (const n of [a!, b!]) {
+    expect(await n.beat()).toBe(next.version);
+    await dies(n.id);
+  }
+  expect(await c!.beat()).toBeNull();
+  await setNode(hub, org.owner, a!.id, "remove");
+  expect(await c!.beat()).toBe(next.version);
 });
 
 test("a node that never got the offer is offered again", async () => {
@@ -71,6 +86,8 @@ test("a node that never got the offer is offered again", async () => {
 test("a version that failed on one node stops there, until that node is out of service", async () => {
   const [a, b] = [await joined("a"), await joined("b")];
   expect(await a.beat({ updateFailed: next.version })).toBeNull();
+  expect(await b.beat()).toBeNull();
+  await dies(a.id);
   expect(await b.beat()).toBeNull();
   await setNode(hub, org.owner, a.id, "quarantine");
   expect(await b.beat()).toBe(next.version);
