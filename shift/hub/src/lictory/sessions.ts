@@ -16,8 +16,12 @@ export const same = (s: Session) =>
 const purpose = (s: Pick<Session, "connectionId" | "grant">) =>
   `lictory:${s.connectionId}:${s.grant}`;
 
-/** What Lictory does, or a person there does through it. */
-export const lictoryActor = (id: string, name = "Lictory"): Actor => ({ id, kind: "system", name });
+/** What Lictory does, or a person there. Lictory vouches for them, so their name says where it is from. */
+export const lictoryActor = (id: string, person?: string): Actor => ({
+  id,
+  kind: "system",
+  name: person ? `${person} in Lictory` : "Lictory",
+});
 
 /** Ends the claim. A job that still runs stops at once: without Lictory's lease it may write nothing. */
 export async function closeSession(w: Write, s: Session, reason?: string) {

@@ -229,7 +229,7 @@ test("people answer and steer in Lictory alone, and Shift says who did", async (
   expect(inputs.inputs).toMatchObject([
     { kind: "answer", decision: "deny" },
     { kind: "answer", decision: "approve" },
-    { kind: "message", text: "Check taxes", from: "Ada" },
+    { kind: "message", text: "Check taxes", from: "Ada in Lictory" },
     { kind: "interrupt" },
   ]);
   expect(remote.events.some((e) => e.type === "error")).toBe(false);

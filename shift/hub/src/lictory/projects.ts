@@ -61,7 +61,7 @@ export async function makeProject(
 ): Promise<ProjectRow> {
   const key = repo && address(repo.url)!;
   const fullName = key ? key.slice(key.indexOf("/") + 1) : "none";
-  const name = key ? fullName.split("/").at(-1)!.slice(0, 80) : "No repository";
+  const name = key ? fullName.split("/").at(-1)!.slice(0, 80) : "Work without a repository";
   const others = await w.tx
     .select({ key: project.key, stopped: project.stopped })
     .from(project)
