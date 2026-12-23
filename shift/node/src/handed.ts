@@ -1,4 +1,4 @@
-import { MAX_FILE } from "@lictory/shift-contracts/files";
+import { fileName, MAX_FILE, MOST_AGENT_FILES } from "@lictory/shift-contracts/files";
 import { isHubError } from "./hub.ts";
 import { reason, warn } from "./log.ts";
 import type { Sandbox } from "./sandbox/sandbox.ts";
@@ -8,11 +8,17 @@ import type { Sandbox } from "./sandbox/sandbox.ts";
 /** In the folder for temporary files, which every coding tool may write to. */
 const folderIn = (sandbox: Sandbox) => `${sandbox.paths.tmp}/for-people`;
 
-/** Each file right in the folder, after what tells one version from the next. Links lead elsewhere. */
+/**
+ * Each file right in the folder, after what tells one version from the next. Links lead elsewhere.
+ * After $3 files one without a name says that there are more: reading each takes time and a line of the log.
+ */
 const LIST = `
 cd "$1" 2>/dev/null || exit 0
+left=$3
 for file in *; do
   if [ -L "$file" ] || [ ! -f "$file" ]; then continue; fi
+  if [ "$left" = 0 ]; then printf 'more\\0\\0'; break; fi
+  left=$((left - 1))
   size=$(wc -c < "$file") || continue
   if [ "$size" -gt "$2" ]; then sum=large; else sum=$(cksum < "$file") || continue; fi
   printf '%s\\0%s\\0' "$sum" "$file"
@@ -51,17 +57,18 @@ export class Handed {
   async #collect() {
     const sandbox = await this.#given.sandbox();
     const [folder, cwd] = [folderIn(sandbox), sandbox.paths.root];
-    const { stdout } = await sandbox.run(["sh", "-c", LIST, "sh", folder, String(MAX_FILE)], {
-      cwd,
-      timeoutMs: 60_000,
-    });
+    const { stdout } = await sandbox.run(
+      ["sh", "-c", LIST, "sh", folder, String(MAX_FILE), String(MOST_AGENT_FILES)],
+      { cwd, timeoutMs: 60_000 },
+    );
     const words = stdout.split("\0");
     for (let at = 0; at + 1 < words.length; at += 2) {
       const [sum, name] = [words[at]!, words[at + 1]!];
       if (this.#known.get(name) === sum) continue;
-      const refused = await this.#hand(sandbox, folder, name, sum);
+      const refused = name && (await this.#hand(sandbox, folder, name, sum));
       this.#known.set(name, sum);
-      if (refused) this.#given.say(`Did not keep ${name}: ${refused}`);
+      if (!name) this.#given.say(`People get the first ${MOST_AGENT_FILES} files of the agent's.`);
+      if (refused) this.#given.say(`Did not keep ${fileName(name)}: ${refused}`);
     }
   }
   /** Why not, if not. */
