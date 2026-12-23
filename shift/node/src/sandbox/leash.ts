@@ -16,6 +16,7 @@ export const leashCommand = (node: string) => [
 
 /** A runtime that hangs would otherwise hold its slot for ever. */
 const READY_MS = 180_000;
+export class SandboxTimeout extends Error {}
 
 export type Exit = { code: number | null; signal: string | null; error?: string };
 
@@ -43,8 +44,12 @@ export class Leash {
     });
     this.child = child;
     const late = setTimeout(() => {
-      this.#output += `\nThe sandbox was not ready after ${READY_MS / 60_000} minutes.`;
+      this.#ready.reject(
+        new SandboxTimeout(`The sandbox was not ready after ${READY_MS / 60_000} minutes.`),
+      );
       killGroup(child);
+      child.stdout!.destroy();
+      child.stderr!.destroy();
     }, READY_MS);
     this.#ready.promise.catch(() => {}).finally(() => clearTimeout(late));
     child.stdin!.on("error", () => {});

@@ -8,7 +8,7 @@ import { PROXY_PORT, type Egress } from "../egress.ts";
 import { networkEnvironment } from "../environment.ts";
 import { must, run } from "../proc.ts";
 import { JobError } from "../workspace.ts";
-import { Leash, leashCommand } from "./leash.ts";
+import { Leash, leashCommand, SandboxTimeout } from "./leash.ts";
 import { adapt, refresh, TOOLS } from "./own-image.ts";
 import { pathsIn, type Needs, type Sandbox, type SandboxHost } from "./sandbox.ts";
 import { startServices } from "./services.ts";
@@ -339,6 +339,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
     try {
       const image = await own(name);
       const sandbox = await open(image).catch((error: Error) => {
+        if (error instanceof SandboxTimeout) throw error;
         throw new Error(
           `Shift's programs do not run in it. It has to be a Linux image with glibc, such as Debian 12, Ubuntu 22.04 or newer. ${error.message.slice(-300)}`,
         );
@@ -353,6 +354,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
         `It lacks ${lacks.stdout.trim().split("\n").join(", ") || "a shell"}. Add it.`,
       );
     } catch (error) {
+      if (error instanceof SandboxTimeout) throw error;
       const why = (error as Error).message;
       if (!optional) throw new JobError(`The project's image ${name} cannot be used. ${why}`);
       say(

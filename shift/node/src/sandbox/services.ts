@@ -41,13 +41,20 @@ export async function startServices(
   services: Service[],
 ): Promise<void> {
   const { run, refresh, job, labels, sandbox } = input;
+  // No slow pull can start a container after another service failed and cleanup ran.
   await Promise.all(
+    services.map(({ image, label }) =>
+      refresh(image).catch((error: Error) => {
+        throw new Error(`The service ${label} (${image}) did not start. ${error.message}`);
+      }),
+    ),
+  );
+  // Wait for all creates before releasing the sandbox.
+
+  const results = await Promise.allSettled(
     services.map(async ({ label, image, port, environment }, i) => {
       const name = `${job}-service-${i + 1}`;
       const fail = (why: string) => new Error(`The service ${label} (${image}) ${why}`);
-      await refresh(image).catch((error: Error) => {
-        throw fail(`did not start. ${error.message}`);
-      });
       const variables = Object.entries(environment).map(([k, v]) => `--env=${k}=${v}`);
       const started = await run(
         [
@@ -71,8 +78,6 @@ export async function startServices(
         .then(({ code }) => code === 0 && "ready");
       // Its end is known sooner than that nothing answers.
       const over = run(["wait", name], 2).then(() => "ended" as const);
-      answered.catch(() => {});
-      over.catch(() => {});
       const became = await Promise.race([answered, over]);
       if (became === "ready") return;
       const said = await run(["logs", "--tail=20", name], 1);
@@ -81,4 +86,5 @@ export async function startServices(
       );
     }),
   );
+  for (const result of results) if (result.status === "rejected") throw result.reason;
 }
