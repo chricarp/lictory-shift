@@ -1282,3 +1282,23 @@ test("a damaged mirror during import is repaired before work can resume", async 
   await retry.workspace.prepare(signal);
   expect(retry.read("only-here")).toBe("saved");
 });
+test("a warm checkout takes the tags at fetch, even if another attempt starts meanwhile", async () => {
+  const repo = repository();
+  const mirror = new Mirror(join(folder(), "copy.git"));
+  git(repo.bare, "tag", "old", "main");
+  const first = await attempt(
+    repo,
+    {
+      opening: async () => {
+        git(repo.bare, "tag", "-d", "old");
+        git(repo.bare, "tag", "new", "main");
+        const next = await attempt(repo, {}, mirror);
+        await next.workspace.prepare(signal);
+        expect(next.git("tag")).toBe("new");
+      },
+    },
+    mirror,
+  );
+  await first.workspace.prepare(signal);
+  expect(first.git("tag")).toBe("old");
+});

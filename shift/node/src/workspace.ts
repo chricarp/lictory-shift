@@ -60,7 +60,7 @@ bundle=$1 format=$2 base=$3 branch=$4 ours=$5
 git init --quiet --object-format="$format" --initial-branch="$branch" .
 git config user.name "Lictory Shift"
 git config user.email "shift@users.noreply.invalid"
-git fetch --quiet --tags "$bundle" "+$ours/*:refs/shift/in/*"
+git fetch --quiet --no-tags "$bundle" "+$ours/*:refs/shift/in/*" "+$ours/tags/*:refs/tags/*"
 rm -f "$bundle"
 git update-ref "refs/remotes/origin/$base" refs/shift/in/base
 `;
@@ -333,8 +333,6 @@ export class Workspace {
   }
   readonly #ours: string;
   #start: Start | null = null;
-  /** What the copy holds for this attempt under names of its own. */
-  #found: string[] = [];
   readonly #say: (message: string) => void;
   /** Commits whose large files the host has. */
   readonly #sent: string[] = [];
@@ -418,7 +416,10 @@ export class Workspace {
     ].filter((r) => refs.has(r.from));
     await mirror.fetch(
       host,
-      wanted.map((r) => ({ from: r.from, to: `${this.#ours}/${r.name}` })),
+      [
+        ...wanted.map((r) => ({ from: r.from, to: `${this.#ours}/${r.name}` })),
+        { from: "refs/tags/*", to: `${this.#ours}/tags/*` },
+      ],
       sample,
       signal,
     );
@@ -468,7 +469,6 @@ export class Workspace {
     this.#start = start;
     this.#sent.push(start.base);
     if (start.branch) this.#sent.push(start.branch);
-    this.#found = found;
     if (this.#open) await this.#fill(await this.#open(), signal);
     else if (start.earlier) throw new JobError(moved(branch));
     return start;
@@ -480,10 +480,7 @@ export class Workspace {
     const mirror = this.#mirror;
     const start = this.#start!;
     const bundle = `${sandbox.paths.tmp}/repository.bundle`;
-    const { stream, done } = mirror.bundle(
-      this.#found.map((name) => `${this.#ours}/${name}`),
-      signal,
-    );
+    const { stream, done } = mirror.bundle(this.#ours, signal);
     const long = { signal, timeoutMs: 30 * 60_000 };
     await this.#inside('cat > "$1"', [bundle], { stdin: stream, ...long });
     // Git may pack a damaged object without a word. Then it is the sandbox that cannot read it.
@@ -715,7 +712,12 @@ export class Workspace {
         `Merge shift-earlier-work before replacing the saved work. ${await this.archive()}`,
       );
     const trailers = this.#work.job.trailers ?? [];
-    const sha = await this.#mirror.stamp(taken, known, trailers, this.#stamped);
+    const sha = await this.#mirror.stamp(
+      taken,
+      [...known, `--glob=${this.#ours}/tags/*`],
+      trailers,
+      this.#stamped,
+    );
     if (sha !== taken) await this.#mirror.point(ref, sha);
     return sha;
   }

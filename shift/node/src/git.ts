@@ -231,6 +231,7 @@ export class Mirror {
       "--quiet",
       "--force",
       "--no-write-fetch-head",
+      "--no-tags",
       "--no-recurse-submodules",
       "--",
       host.url,
@@ -573,7 +574,7 @@ export class Mirror {
     done: Map<string, string>,
   ): Promise<string> {
     const list = await this.#git(
-      ["rev-list", "--reverse", "--topo-order", head, "--not", "--tags", ...known],
+      ["rev-list", "--reverse", "--topo-order", head, "--not", ...known],
       { keepBytes: MAX_NAMES },
     );
     const fresh = list.split("\n").filter((sha) => sha && !done.has(sha));
@@ -650,10 +651,10 @@ export class Mirror {
     await this.point(to, sha);
   }
 
-  /** The history behind `refs` as one stream. */
-  bundle(refs: string[], signal: AbortSignal): { stream: Readable; done: Promise<void> } {
+  /** The history and tags fetched for this attempt as one stream. */
+  bundle(prefix: string, signal: AbortSignal): { stream: Readable; done: Promise<void> } {
     const options = this.#options(null, "", {});
-    const child = spawn("git", ["bundle", "create", "--quiet", "-", "--tags", ...refs], {
+    const child = spawn("git", ["bundle", "create", "--quiet", "-", `--glob=${prefix}/*`], {
       cwd: this.dir,
       env: options.env,
       detached: true,
