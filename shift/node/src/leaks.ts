@@ -12,16 +12,52 @@ export type Leak = { name: string; path: string | null };
 
 /** Shorter values are everywhere. The hub takes none for a project's secret. */
 const SHORTEST = 8;
+/** So are these, which people pass beside their secrets, and honest work has them in it. */
+const ORDINARY = [
+  // production
+  /^(?:[A-Z]?[a-z]{1,14}|[A-Z]{1,15})$/,
+  // eu-west-1
+  /^[a-z]{2,9}-[a-z]{2,}-?\d{1,2}$/,
+  // /etc/ssl/certs/company.pem
+  /^(?:~|\.{1,2})?(?:\/[a-z0-9._-]+)+\/?$/,
+  // A host or a mail address
+  /^(?:[a-z0-9._+-]+@)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?$/,
+];
 
 /** A line of a key file or of credentials, and not one that every file of its kind has. */
 const telling = (line: string) =>
   (line.match(/[A-Za-z0-9+]{16,}/g) ?? []).some((run) => /\d/.test(run) && /[A-Za-z]/.test(run));
 
+const urlOf = (value: string) =>
+  /^[a-z][a-z0-9+.-]*:\/\//i.test(value) && URL.canParse(value) ? new URL(value) : null;
+/** What signs in at an address, if anything does. */
+function loginOf({ username, password }: URL): string {
+  try {
+    return decodeURIComponent(password || username);
+  } catch {
+    return password || username;
+  }
+}
+function ordinary(value: string): boolean {
+  const url = urlOf(value);
+  // A login that only this machine takes opens nothing elsewhere.
+  if (url && /^(?:localhost|127\.0\.0\.1|\[::1\])$/.test(url.hostname)) return true;
+  if (telling(value)) return false;
+  if (!url) return ORDINARY.some((form) => form.test(value));
+  const login = loginOf(url);
+  return (
+    (!login || ORDINARY[0]!.test(login)) &&
+    !/[?&#][^=]*(?:pass|pwd|token|key|secret|sig|auth)/i.test(url.search + url.hash)
+  );
+}
+
 export function marksOf(secrets: Secret[]): Mark[] {
   return secrets.flatMap(({ name, value }) => {
     const whole = value.trim();
-    if (whole.length < SHORTEST) return [];
-    const marks: Mark[] = [];
+    if (whole.length < SHORTEST || ordinary(whole)) return [];
+    const url = urlOf(whole);
+    // Tools keep the login of an address apart from it.
+    const marks: Mark[] = url ? marksOf([{ name, value: loginOf(url) }]) : [];
     const add = (text: string) => {
       // Setup may write a key file line by line, or out of the JSON it came in.
       const lines = text.split(/\r?\n|\\n/).map((line) => line.trim());
@@ -81,8 +117,8 @@ export const describe = (leaks: Leak[], where = (path: string) => path) =>
   `${[...new Set(leaks.map((l) => l.name))].join(", ")} in ${few(leaks, where)}`;
 
 /**
- * Prints each file below `$2` that holds one of the lines of its input, and that line. In a container,
- * `$1`, it looks at every place a job can write to, which its mounts tell: an image has volumes too.
+ * Prints each file below `$2` that holds one of the lines of its input. In a container, `$1`, it looks
+ * at every place a job can write to, which its mounts tell: an image has volumes too.
  */
 export const LEFT = `
 container=$1 root=$2; set -- "$2"
@@ -94,5 +130,6 @@ if [ -n "$container" ]; then
     case $how in rw*) set -- "$@" "$at";; esac
   done < /proc/mounts
 fi
-LC_ALL=C exec grep -raoF -D skip -m 1 -Z -f - -- "$@"
+# Without -a, which would hold a large file of zeros in memory as one line.
+LC_ALL=C exec grep -rlF -D skip -Z -f - -- "$@"
 `;

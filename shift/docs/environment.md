@@ -46,14 +46,18 @@ A secret is a variable. It is stored encrypted, never shown again, and hidden in
   agent does not start, and the job names the file. So let tools read the variable: npm and pnpm take
   `_authToken=${NPM_TOKEN}` in `.npmrc` as it is written there, and others have variables of their own, such as
   `PIP_INDEX_URL`, `BUNDLE_…`, `COMPOSER_AUTH` or `CARGO_REGISTRIES_…_TOKEN`. Where a tool needs a file, end the setup
-  command with `rm`.
+  command with `rm`. Where the tests need it, such as in an `.env`, choose **Setup and agent**.
 - **Setup and agent**: the agent and everything it runs can read it, and send it wherever the job may connect. Use a key
   that can do little, and name the [hosts](../node/README.md#network) the job may reach.
 
 **In the agent's work.** Shift pushes no commit with the value of a secret of the job, also not one that an earlier commit
 holds and a later one removed. The agent is told once and can correct its commits. If it does not, the job fails and
 names the file and the secret. What it saves meanwhile, and at the end, has the secret's name where the value was,
-as one commit. A value that the base branch has already is not looked for.
+as one commit. The next attempt is told, and the log says so if such a file goes out unchanged. A binary file with a
+secret stays as the base branch has it. A value that the base branch has already is not looked for.
+
+**What is not looked for:** a value that is a single word (`production`), a cloud region, a path, a host, a mail address, an
+address without a login of its own, or one on `127.0.0.1`. They are in honest work everywhere.
 
 **What that costs:** dependencies the work itself adds or changes are not installed on a retry, a follow-up or a review.
 The agent is told which command ran, and can install them without the secret. If your registry has them only with it,

@@ -37,6 +37,7 @@ function attempt(over: {
   parkSeconds?: number;
   environment?: Record<string, string>;
   secrets?: Assignment["environment"]["secrets"];
+  job?: Partial<Assignment["job"]>;
   hub?: Partial<AttemptHub>;
   host?: (host: SandboxHost) => SandboxHost;
 }) {
@@ -95,6 +96,7 @@ function attempt(over: {
         continuation: over.continuation ?? null,
         interactive: false,
         readOnly: false,
+        ...over.job,
       },
       repository: {
         cloneUrl: repo.url,
@@ -224,7 +226,7 @@ describe("a secret in the agent's work", () => {
   const value = "sk-test/0123456789+abcdef";
   const secrets = [{ name: "API_KEY", value, scope: "agent" as const }];
   /** An agent whose first turn is `first`, and which does `then` when it is told something. */
-  const agent = (first: string, then = "true") => {
+  const agent = (first: string, then = "true", over: Parameters<typeof attempt>[0] = {}) => {
     const told: string[] = [];
     const diffs: string[] = [];
     let sandbox: Awaited<ReturnType<SandboxHost["open"]>>;
@@ -248,6 +250,7 @@ describe("a secret in the agent's work", () => {
     });
     onTestFinished(() => message.mockRestore());
     const a = attempt({
+      ...over,
       secrets,
       hub: { diff: async (d) => (diffs.push(JSON.stringify(d)), {}) },
       host: (host) => ({
@@ -274,6 +277,16 @@ describe("a secret in the agent's work", () => {
     expect(everything(a)).toContain("+work");
     expect(a.told).toHaveLength(1);
     expect(a.diffs.join()).not.toMatch(/0123456789|redacted/);
+  });
+
+  test("in a job that publishes nothing holds nothing up", async () => {
+    const job = { readOnly: true, interactive: true };
+    const a = agent(`echo "key=$API_KEY" > notes.md`, "true", { job, parkSeconds: 0.1 });
+    await a.running.run();
+    expect(a.told).toEqual([]);
+    const idle = a.said.filter((e) => e.data.phase === "idle");
+    expect(idle).toHaveLength(1);
+    expect(idle[0]!.data).not.toHaveProperty("message");
   });
 
   test("goes out once the agent has taken it out of its history", async () => {

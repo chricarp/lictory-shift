@@ -1,6 +1,10 @@
+import { spawnSync } from "node:child_process";
+import { appendFileSync, truncateSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, test } from "vitest";
-import { marksOf, search, without } from "./leaks.ts";
+import { LEFT, marksOf, search, without } from "./leaks.ts";
+import { folder } from "./test/host.ts";
 
 const value = 'p@ss/word(1)+"x"?';
 const marks = marksOf([{ name: "TOKEN", value }]);
@@ -58,6 +62,50 @@ test("a key file is found by its own lines, also unpacked, and not by what all o
     expect(await finds(account.replace(line, "none"), some)).toBe(false);
     expect(await finds(pem.replace(line, "none"), some)).toBe(false);
   }
+});
+
+test("what people set beside their secrets does not stop work that has it", () => {
+  for (const plain of [
+    "production",
+    "postgres",
+    "us-east-1",
+    "europe-west4",
+    "build@acme.example",
+    "nexus.acme.example:8443",
+    "/etc/ssl/certs/acme-root.pem",
+    "https://nexus.acme.example/repository/npm-group/",
+    "postgresql://db.acme.example/payments?schema=public",
+    "postgres://postgres:postgres@db:5432/test",
+    "postgres://app:s3cr3t-pass@127.0.0.1:5432/test",
+  ])
+    expect(marksOf([{ name: "PLAIN", value: plain }]), plain).toEqual([]);
+  for (const secret of [
+    "hunter2-hunter3",
+    "https://hooks.example.test/services/T01/B02/a1b2c3d4e5f6a7b8c9d0",
+    "https://files.example.test/report?sig=abcdefgh",
+    "/K7mDENG/bPxRfiCYEXAMPLEKEY/je7MtGbC",
+    "postgres://app:s3cr3t@db.acme.example/payments",
+  ])
+    expect(marksOf([{ name: "SECRET", value: secret }]), secret).not.toEqual([]);
+});
+
+test("the login of an address is found without the address", async () => {
+  const some = marksOf([{ name: "PIP_INDEX_URL", value: "https://ci:p%40ss-word-1@pip.test/x" }]);
+  expect(await finds("password = p@ss-word-1", some)).toBe(true);
+  expect(await finds("index = https://pip.test/x", some)).toBe(false);
+});
+
+test("a large file without lines takes no memory to look through", () => {
+  const dir = folder();
+  const file = join(dir, "disk.img");
+  writeFileSync(file, "");
+  truncateSync(file, 2 ** 30);
+  appendFileSync(file, value);
+  const { stdout } = spawnSync("sh", ["-c", `ulimit -v 300000; ${LEFT}`, "sh", "", dir], {
+    input: value,
+    encoding: "utf8",
+  });
+  expect(stdout).toBe(`${file}\0`);
 });
 
 test("short values are looked for nowhere", () => {

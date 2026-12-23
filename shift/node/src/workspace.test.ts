@@ -1595,6 +1595,74 @@ describe("a secret in the work", () => {
     expect(git(repo.bare, "log", "--format=%B", BRANCH)).not.toContain("Shift-Replaced");
   });
 
+  test("whoever goes on hears of the names in its place, and so does who merges", async () => {
+    const repo = repository();
+    const a = await attempt(repo, { known });
+    await a.workspace.prepare(signal);
+    a.write("notes.md", `key ${value}`);
+    const has = vi.spyOn(a.mirror, "has");
+    await a.workspace.checkpoint();
+    a.write("more.ts", "1");
+    const first = (await a.workspace.checkpoint())!;
+    // Looking through the base branch once is enough.
+    expect(has).toHaveBeenCalledTimes(1);
+
+    const at = (saved: { ref: string; sha: string }, generation: number) =>
+      attempt(repo, { known, generation, resumeRef: saved.ref, resumeSha: saved.sha });
+    // This one is lost before it could correct anything.
+    const b = await at(first, 2);
+    await b.workspace.prepare(signal);
+    b.write("more.ts", "2");
+    const second = (await b.workspace.checkpoint())!;
+
+    const c = await at(second, 3);
+    expect((await c.workspace.prepare(signal)).replaced).toMatch(/API_KEY.*notes\.md/);
+    c.write("notes.md", "key");
+    await c.publish();
+    expect(c.said).toEqual([]);
+
+    git(repo.bare, "update-ref", "-d", `refs/heads/${BRANCH}`);
+    const d = await at(second, 4);
+    await d.workspace.prepare(signal);
+    await d.publish();
+    expect(d.said).toEqual([expect.stringMatching(/API_KEY.*notes\.md/)]);
+  });
+
+  test("beside a branch that moved the agent hears of it as well", async () => {
+    const repo = repository();
+    const a = await attempt(repo, { known });
+    await a.workspace.prepare(signal);
+    a.write("notes.md", `key ${value}`);
+    const saved = (await a.workspace.checkpoint())!;
+    const branchSha = repo.commit(BRANCH, "theirs.txt", "1");
+    const b = await attempt(repo, {
+      known,
+      branchSha,
+      resumeRef: saved.ref,
+      resumeSha: saved.sha,
+    });
+    expect(await b.workspace.prepare(signal)).toMatchObject({
+      earlier: saved.sha,
+      replaced: expect.stringMatching(/API_KEY.*notes\.md/),
+    });
+  });
+
+  test("a database that holds it stays as the base branch has it, and is named", async () => {
+    const repo = repository();
+    repo.commit("main", "app.db", "\0before");
+    const a = await attempt(repo, { known });
+    await a.workspace.prepare(signal);
+    a.write("app.db", `\0${value}`);
+    a.write("new.db", `\0${value}`);
+    const saved = (await a.workspace.checkpoint())!;
+    expect(git(repo.bare, "show", `${saved.sha}:app.db`)).toBe("\0before");
+    expect(git(repo.bare, "ls-tree", "--name-only", saved.sha)).not.toContain("new.db");
+    expect(a.said.join()).toMatch(/Not saved: app\.db, new\.db/);
+    expect(existsSync(a.archive)).toBe(true);
+    const b = await attempt(repo, { known, resumeRef: saved.ref, resumeSha: saved.sha });
+    expect((await b.workspace.prepare(signal)).replaced).toContain("Not saved: app.db");
+  });
+
   test("in any place of a commit keeps it here", async () => {
     const repo = repository();
     const basic = Buffer.from(`me:${value}`).toString("base64");

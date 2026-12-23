@@ -801,7 +801,8 @@ export class Attempt {
     // Saved first, so whoever sees the job waiting sees its work kept too.
     await this.#save();
     const leaking = this.#workspace!.leaking;
-    if (leaking && !message) message = `Shift cannot push this: it has ${leaking.where}.`;
+    if (leaking && !message && !this.#in.assignment.job.readOnly)
+      message = `Shift cannot push this: it has ${leaking.where}.`;
     this.#report();
     if (turn !== this.#turns || this.#over.signal.aborted) return;
     this.#outbox.add("status", {

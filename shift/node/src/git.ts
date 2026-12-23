@@ -519,9 +519,10 @@ export class Mirror {
     if (code > 1) throw new Error(stderr.trim());
     return code === 0;
   }
-  /** The files of a commit with names in place of these. A file that cannot be changed is left out. */
+  /** The files of a commit with names in place of these. One that cannot be changed stays as `before` has it. */
   async without(
     sha: string,
+    before: string,
     held: { oid: string }[],
     marks: Mark[],
   ): Promise<{ tree: string; left: string[] }> {
@@ -536,6 +537,26 @@ export class Mirror {
     });
     const left: string[] = [];
     const changes: string[] = [];
+    const keep = async (oid: string, path: string) => {
+      left.push(without(Buffer.from(path, "latin1"), marks).toString());
+      const [old] = (
+        await this.#git(
+          [
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            before,
+            "--",
+            Buffer.from(path, "latin1").toString(),
+          ],
+          { encoding: "latin1" },
+        )
+      ).split("\0");
+      const [mode, type, was] = old!.split("\t", 1)[0]!.split(" ");
+      changes.push(
+        `${type === "blob" ? `${mode} ${was}` : `0 ${"0".repeat(oid.length)}`}\t${path}\0`,
+      );
+    };
     for (const line of files.split("\0").filter(Boolean)) {
       const tab = line.indexOf("\t");
       const [mode, , oid, size] = line.slice(0, tab).split(/ +/) as [
@@ -552,14 +573,18 @@ export class Mirror {
         Number(size) <= MAX_POINTER &&
         readPointer(await this.#git(["cat-file", "blob", oid], { encoding: "latin1" }));
       if (secret || pointer || Number(size) > MAX_EDIT) {
-        left.push(without(named, marks).toString());
-        changes.push(`0 ${"0".repeat(oid.length)}\t${path}\0`);
+        await keep(oid, path);
         continue;
       }
       const content = await this.#git(["cat-file", "blob", oid], {
         encoding: "latin1",
-        keepBytes: MAX_EDIT,
+        keepBytes: MAX_EDIT + 1,
       });
+      // Another length would break a database or a program.
+      if (content.includes("\0")) {
+        await keep(oid, path);
+        continue;
+      }
       const clean = await this.#git(["hash-object", "-w", "--stdin"], {
         stdin: without(Buffer.from(content, "latin1"), marks),
       });

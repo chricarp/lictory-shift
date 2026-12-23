@@ -296,7 +296,7 @@ export async function chooseStart(
   // The branch has all of it already.
   if (await mirror.contains(branch, resume))
     return { ...from, start: branch, earlier: null, undo: false };
-  return { ...from, start: branch, earlier: resume, undo: false };
+  return { ...from, start: branch, earlier: resume, undo: false, replaced };
 }
 
 export type Pushed = { branch: string; headSha: string; files: string[] };
@@ -369,6 +369,10 @@ export class Workspace {
   /** The newest commit without any of it. */
   #clean: string | null = null;
   #leaking: { where: string; from: string } | null = null;
+  /** Which of them the host has anyway. Looking takes a while in a large repository. */
+  readonly #public = new Map<Mark, Promise<boolean>>();
+  /** What stands in saved work where a secret was. */
+  readonly #names: Mark[];
 
   constructor(input: {
     mirror: Mirror;
@@ -389,6 +393,10 @@ export class Workspace {
   }) {
     this.#say = input.say ?? (() => {});
     this.#marks = marksOf(input.secrets ?? []);
+    this.#names = [...new Set(this.#marks.map(({ name }) => name))].map((name) => ({
+      name,
+      forms: [`\${${name}}`],
+    }));
     this.#mirror = input.mirror;
     this.#open = input.open;
     this.#work = input.assignment;
@@ -759,9 +767,12 @@ export class Workspace {
       );
       // 2: it could not read something, and went on.
       if (code > 2) throw new JobError("Shift could not look for secrets in what setup left.");
-      const found = [...stdout.matchAll(/([^\0\n]+)\0([^\n]*)\n/g)].flatMap(([, path, text]) =>
-        marks.filter((mark) => mark.forms.includes(text!)).map((mark) => ({ path: path!, mark })),
-      );
+      const found: { path: string; mark: Mark }[] = [];
+      // The first name may be cut off, and nobody needs more than a few.
+      for (const path of stdout.split("\0").filter(Boolean).slice(-20)) {
+        const content = output(this.#sandbox!.command(["cat", path]), this.#signal);
+        for (const mark of await search(content, marks)) found.push({ path, mark });
+      }
       if (!found.length) {
         if (code === 0) throw new JobError("Shift could not look for secrets in what setup left.");
         return;
@@ -776,7 +787,7 @@ export class Workspace {
               : path;
         const leaks = found.map(({ path, mark }) => ({ path, name: mark.name }));
         throw new JobError(
-          `Setup left ${describe(leaks, where)}, where the agent could read it, so the agent did not start. Let the tool read the variable, or remove the file at the end of the setup command.`,
+          `Setup left ${describe(leaks, where)}, where the agent could read it, so the agent did not start. Let the tool read the variable, remove the file at the end of the setup command, or let the agent have the secret too.`,
         );
       }
       marks = marks.filter((mark) => !known.has(mark));
@@ -787,7 +798,11 @@ export class Workspace {
     const { base, branch } = this.#start!;
     const commits = [...new Set([base, this.#own ?? base, branch ?? base])];
     const known = new Set<Mark>();
-    for (const mark of new Set(marks)) if (await this.#mirror.has(commits, mark)) known.add(mark);
+    for (const mark of new Set(marks)) {
+      const asked = this.#public.get(mark) ?? this.#mirror.has(commits, mark);
+      this.#public.set(mark, asked);
+      if (await asked) known.add(mark);
+    }
     return known;
   }
 
@@ -837,8 +852,9 @@ export class Workspace {
     const { base, branch } = this.#start!;
     const from = branch ?? (await mirror.mergeBase(base, sha)) ?? base;
     const where = this.#where(held);
-    const { tree, left } = await mirror.without(sha, held, this.#marks);
-    const message = `${DRAFT}\n${REPLACED}${where.replaceAll("\n", " ")}`;
+    const { tree, left } = await mirror.without(sha, from, held, this.#marks);
+    const lost = left.length ? `. Not saved: ${few(left)}` : "";
+    const message = `${DRAFT}\n${REPLACED}${(where + lost).replaceAll("\n", " ")}`;
     const clean = await mirror.commitTree(tree, [from], message);
     if (where !== this.#leaking?.where)
       this.#say(
@@ -854,6 +870,18 @@ export class Workspace {
       throw new JobError(`Could not take ${where} out of the saved work. ${await this.archive()}`);
     await mirror.point(`${this.#ours}/${name}`, clean);
     return clean;
+  }
+  /** Tells people of files that went out as Shift saved them, with a name where a secret was. */
+  async #sayNames(head: string) {
+    const { base, start, earlier, replaced } = this.#start!;
+    if (!replaced || !this.#names.length) return;
+    const having = (sha: string) => this.#mirror.holding(sha, [base], this.#names, this.#signal);
+    const saved = new Set((await having(earlier ?? start)).map(({ oid }) => oid));
+    const still = (await having(head)).filter(({ oid, path }) => path && saved.has(oid));
+    if (still.length)
+      this.#say(
+        `The change has ${this.#where(still)} as Shift saved it: with the name in place of the value. Check that before you merge.`,
+      );
   }
   #where(held: { path: string | null; marks: Mark[] }[]): string {
     const leaks = held.flatMap(({ path, marks }): Leak[] =>
@@ -1006,7 +1034,9 @@ export class Workspace {
   /** Saves the work as it is, or returns null when nothing changed since the last time. */
   async checkpoint(): Promise<{ ref: string; sha: string } | null> {
     if (this.#work.job.reviewHeadSha || !this.#start || !this.#sandbox) return null;
-    const said = await this.#snapshot(DRAFT, "");
+    // Until the agent commits, whoever goes on from here has to hear it too.
+    const { replaced } = this.#start;
+    const said = await this.#snapshot(DRAFT + (replaced ? `\n${REPLACED}${replaced}` : ""), "");
     const state = said.join("\n");
     if (state === this.#last) return null;
     const left = await this.#leftOut(said);
@@ -1135,6 +1165,7 @@ export class Workspace {
           );
       }
     await this.#push(headSha);
+    await this.#sayNames(headSha);
     return {
       publication: headSha === branch ? "unchanged" : "updated",
       headSha,
