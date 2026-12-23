@@ -5,14 +5,17 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { type GitCredential, Mirror } from "./git.ts";
+import { objectPath } from "./lfs.ts";
 import { processHost } from "./sandbox/process.ts";
 import { folder, git, repository, serve } from "./test/host.ts";
 import { largeFiles, pointerTo } from "./test/lfs.ts";
@@ -51,6 +54,9 @@ async function attempt(
     readOnly?: boolean;
     reviewHeadSha?: string;
     generation?: number;
+    hurry?: AbortSignal;
+    /** The node's folder, when an earlier attempt left something there. */
+    kept?: string;
   } = {},
   mirror = new Mirror(join(folder(), "copy.git")),
 ) {
@@ -62,13 +68,14 @@ async function attempt(
   const asked: string[] = [];
   const said: string[] = [];
   const keeper = over.keeper ?? hub();
-  const kept = join(folder(), "kept");
+  const kept = over.kept ?? join(folder(), "kept");
   const workspace = new Workspace({
     mirror,
     sandbox: over.publishOnly ? null : sandbox,
     signal,
     keeper,
     dir: kept,
+    ...(over.hurry && { hurry: over.hurry }),
     say: (message) => void said.push(message),
     credential: async (purpose) => (asked.push(purpose), repo.credential ?? null),
     assignment: {
@@ -286,6 +293,50 @@ test("what setup made is not the agent's work, also when it commits everything",
   expect(a.has("lock.json")).toBe(true);
 });
 
+test.each(["merge", "rebase"])(
+  "a base the agent brings in by %s stays in history when setup output leaves it",
+  async (how) => {
+    const repo = withSetup();
+    repo.commit("main", "lock.json", "old");
+    const first = await attempt(repo);
+    await first.workspace.prepare(signal);
+    first.commit("mine.ts", "1");
+    const { headSha: before } = await first.publish();
+    const main = (repo.commit("main", "lock.json", "new"), repo.commit("main", "theirs.ts", "2"));
+
+    const a = await attempt(repo, { generation: 2 });
+    await a.workspace.prepare(signal);
+    await a.workspace.setup(async () => {
+      a.write("lock.json", "made by setup");
+      a.write("installed/x.js", "made by setup");
+    });
+    a.commit("more.ts", "2");
+    a.git(how, how === "merge" ? "--no-edit" : "--quiet", "-Xours", "origin/main");
+    const { headSha } = await a.publish();
+    for (const earlier of [main, before])
+      expect(git(repo.bare, "merge-base", "--is-ancestor", earlier, headSha)).toBe("");
+    expect(git(repo.bare, "diff", "--name-only", main, headSha, "--", "*.ts").split("\n")).toEqual([
+      "mine.ts",
+      "more.ts",
+    ]);
+    expect(git(repo.bare, "log", "--format=%B", `${main}..${headSha}`)).toContain("more.ts");
+    expect(git(repo.bare, "log", "--format=%H", headSha, "--", "installed")).toBe("");
+    expect(git(repo.bare, "show", `${headSha}:lock.json`)).toBe("new");
+  },
+);
+
+test("commits combined to drop setup output keep what each one said", async () => {
+  const repo = withSetup();
+  const a = await attempt(repo);
+  await a.workspace.prepare(signal);
+  await a.workspace.setup(install(a));
+  a.commit("one.ts", "1");
+  a.commit("two.ts", "2");
+  await a.publish();
+  const log = git(repo.bare, "log", "--format=%B", `main..${BRANCH}`);
+  for (const name of ["one.ts", "two.ts"]) expect(log).toContain(name);
+});
+
 test("what the agent changes of it is, and stays so when the job resumes", async () => {
   const repo = withSetup();
   const first = await attempt(repo);
@@ -424,7 +475,7 @@ test("a required filter failure preserves raw edits and prevents an empty succes
   expect(execFileSync("tar", ["-xOzf", a.archive, "raw.dat"]).toString()).toBe("raw");
 });
 
-test("dirty submodules are named and their files stay on the machine", async () => {
+async function withSubmodule() {
   const repo = repository(),
     sub = repository();
   writeFileSync(
@@ -444,10 +495,35 @@ test("dirty submodules are named and their files stay on the machine", async () 
   const a = await attempt(repo);
   await a.workspace.prepare(signal);
   a.git("clone", "-q", sub.bare, "vendor");
+  a.said.length = 0;
+  return { repo, a };
+}
+
+test("edits in a submodule are named and stay on the machine, and the rest is saved", async () => {
+  const { repo, a } = await withSubmodule();
   a.write("vendor/README.md", "edited");
-  await expect(a.workspace.checkpoint()).rejects.toThrow("vendor");
+  a.write("code.ts", "mine");
+  const saved = (await a.workspace.checkpoint())!;
+  expect(git(repo.bare, "show", `${saved.sha}:code.ts`)).toBe("mine");
+  expect(a.said).toEqual([expect.stringContaining("vendor")]);
   await expect(a.publish()).rejects.toThrow("vendor");
   expect(execFileSync("tar", ["-xOzf", a.archive, "vendor/README.md"]).toString()).toBe("edited");
+  // What the failed end leaves can still be saved.
+  expect(await a.workspace.checkpoint()).not.toBeNull();
+});
+
+test("what setup builds in a submodule is not the agent's work, and what comes on top is", async () => {
+  const { a } = await withSubmodule();
+  await a.workspace.setup(async () => {
+    a.write("vendor/build/out.o", "object");
+    a.write("vendor/README.md", "patched");
+  });
+  a.write("code.ts", "mine");
+  expect(await a.workspace.checkpoint()).not.toBeNull();
+  expect(a.said).toEqual([]);
+  expect((await a.publish()).pushed!.files).toEqual(["code.ts"]);
+  a.write("vendor/build/out.o", "the agent's");
+  await expect(a.publish()).rejects.toThrow("vendor");
 });
 
 test("a checkpoint never vouches for missing LFS content", async () => {
@@ -460,6 +536,67 @@ test("a checkpoint never vouches for missing LFS content", async () => {
   await expect(a.publish()).rejects.toThrow(/LFS/);
   expect(store.asked).toEqual(["upload", "upload"]);
   expect(repo.has(`refs/heads/${BRANCH}`)).toBe("");
+});
+
+test("while large files cannot go up the commits are saved, and a later attempt here sends both", async () => {
+  const repo = repository(),
+    store = await largeFiles();
+  git(repo.bare, "config", "http.receivepack", "true");
+  let away = true;
+  const host = await serve(repo.dir, LOGIN, undefined, (req, res) => {
+    if (!away || !req.url!.endsWith("/objects/batch")) return store.answer(req, res);
+    res.writeHead(503).end();
+    return true;
+  });
+  const keeper = hub();
+  const a = await attempt(host, { keeper });
+  await a.workspace.prepare(signal);
+  const asset = pointerTo("a large file");
+  a.write(`.git/lfs/objects/${objectPath(asset.oid)}`, "a large file");
+  a.write("asset.dat", asset.text);
+  a.write("code.ts", "mine");
+  await expect(a.workspace.checkpoint()).rejects.toThrow(/LFS/);
+  expect(keeper.head).not.toBeNull();
+  away = false;
+  const kept = dirname(a.archive);
+  const next = await attempt(host, { keeper, resumeSha: keeper.head, publishOnly: true, kept });
+  await next.workspace.prepare(signal);
+  expect((await next.workspace.publish()).pushed!.files).toEqual(["asset.dat", "code.ts"]);
+  expect(store.files.has(asset.oid)).toBe(true);
+  expect(readdirSync(kept)).toEqual([]);
+});
+
+test("a machine in a hurry gives its work to the hub when the host does not answer", async () => {
+  const repo = repository();
+  git(repo.bare, "config", "http.receivepack", "true");
+  const hurry = new AbortController();
+  const host = await serve(repo.dir, LOGIN, undefined, (req) => {
+    if (!isPush(req.url)) return false;
+    hurry.abort();
+    return true;
+  });
+  const a = await attempt(host, { hurry: hurry.signal });
+  await a.workspace.prepare(signal);
+  a.commit("code.ts", "mine");
+  const saved = await a.workspace.checkpoint();
+  expect(saved).toEqual({ ref: "hub", sha: a.keeper.head });
+});
+
+test("files only this machine has are dropped after two weeks", async () => {
+  const { a } = await withSubmodule();
+  const kept = dirname(a.archive);
+  mkdirSync(kept, { recursive: true });
+  for (const [name, days] of [
+    ["old", 15],
+    ["recent", 13],
+  ] as const) {
+    writeFileSync(join(kept, name), "x");
+    const at = new Date(Date.now() - days * 86_400_000);
+    utimesSync(join(kept, name), at, at);
+  }
+  a.write("vendor/README.md", "edited");
+  await a.workspace.checkpoint();
+  expect(readdirSync(kept).toSorted()).toEqual([basename(a.archive), "recent"].toSorted());
 });
 
 const isPush = (url = "") => url.endsWith("/git-receive-pack");
@@ -528,6 +665,28 @@ test("returning to base replaces the old bundle, even across machines", async ()
   const next = await attempt(repo, { keeper, resumeSha: keeper.head });
   expect(await next.workspace.prepare(signal)).toMatchObject({ start: base, missing: null });
   expect(next.has("discard")).toBe(false);
+});
+
+test("a published change the agent took back stays back when the job resumes", async () => {
+  const repo = repository();
+  const first = await attempt(repo);
+  await first.workspace.prepare(signal);
+  first.commit("wrong.ts", "1");
+  const { headSha } = await first.publish();
+  const second = await attempt(repo, { generation: 2 });
+  await second.workspace.prepare(signal);
+  second.git("reset", "--quiet", "--hard", "origin/main");
+  const { ref, sha } = (await second.workspace.checkpoint())!;
+  await second.workspace.keep();
+  for (const from of [
+    { resumeRef: ref, resumeSha: sha },
+    { keeper: second.keeper, resumeSha: second.keeper.head },
+  ]) {
+    const next = await attempt(repo, { ...from, generation: 3 });
+    await next.workspace.prepare(signal);
+    expect(next.git("rev-parse", "HEAD")).toBe(headSha);
+    expect(next.has("wrong.ts")).toBe(false);
+  }
 });
 
 test("a ref moved during fetch cannot replace the recorded checkpoint", async () => {

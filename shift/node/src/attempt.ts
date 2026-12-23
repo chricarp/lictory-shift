@@ -78,6 +78,8 @@ export class Attempt {
   #open: boolean;
   /** The agent is quiet and waits for a message. */
   #quiet = false;
+  /** This machine has to let go of the job soon. */
+  readonly #hurry = new AbortController();
   /** What the agent asked and nobody answered yet. */
   readonly #asked = new Set<string>();
   /** Files of messages that are in the sandbox. */
@@ -166,6 +168,7 @@ export class Attempt {
 
   /** Gives the job back after saving its work: this machine cannot keep it. */
   release(why: string): void {
+    setTimeout(() => this.#hurry.abort(new Error("The code host took too long.")), 30_000).unref();
     this.#end({ kind: "release", reason: why, cause: "node" });
   }
 
@@ -309,6 +312,7 @@ export class Attempt {
         get: async (file) => writeFile(file, await hub.keptWork(), { mode: 0o600 }),
       },
       dir: join(config.SHIFT_NODE_DIR, "kept"),
+      hurry: this.#hurry.signal,
       get signal() {
         return lease.holding;
       },
@@ -802,8 +806,10 @@ export class Attempt {
     let problem: unknown = null;
     try {
       const { title } = this.#in.assignment.job;
-      const clean = await workspace.commitRest(title.slice(0, 200) || "Work");
-      await this.#save();
+      // Also when that fails: the rest of the work is still worth keeping.
+      const clean = await workspace
+        .commitRest(title.slice(0, 200) || "Work")
+        .finally(() => this.#save());
       if (!clean)
         throw new JobError("The agent stopped in the middle of a merge. Retry to let it finish.");
       for (let tries = 1; ; tries++)

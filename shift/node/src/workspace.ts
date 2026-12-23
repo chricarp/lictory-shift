@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -26,6 +26,7 @@ import type { Sandbox } from "./sandbox/sandbox.ts";
 /** How many paths one change may touch. The hub checks each against the project's protected paths. */
 const MAX_FILES = 3000;
 const OUT = "refs/shift/out";
+const DRAFT = `Work in progress\n\n${UNCOMMITTED}`;
 
 /** Runs in the sandbox, as the agent would, so the repository's own configuration can do no more than the agent. */
 async function inside(
@@ -95,8 +96,16 @@ tab=$(printf '\\t')
 GIT_INDEX_FILE=$(git rev-parse --git-path index); theirs=$GIT_INDEX_FILE
 mine=$(mktemp); notes=$(mktemp)
 trap 'rm -f "$mine"* "$notes"' EXIT
-export GIT_INDEX_FILE="$mine"
+export GIT_INDEX_FILE="$mine"; : > "$mine.submodules"
 
+# What a submodule holds that none of its commits has, as one hash. Empty: nothing.
+edits() {
+  (unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE; cd "$1"
+    state=$(git status --porcelain --ignore-submodules=none --untracked-files=all)
+    [ -n "$state" ] || exit 0
+    { printf '%s\\n' "$state"; git diff --binary --submodule=diff HEAD
+      git ls-files -z --others --exclude-standard | xargs -0 cksum; } | git hash-object --stdin)
+}
 # Adds every file as it is. Git makes a repository inside a folder a link to commits nobody else has,
 # so its files go in instead. A worktree of this repository is the agent's own business.
 everything() {
@@ -114,8 +123,8 @@ everything() {
     git ls-files --stage | sed -n "s/^160000 [0-9a-f]* 0$tab//p"; } | while IFS= read -r folder; do
     [ -e "$folder/.git" ] || continue
     if [ -f .gitmodules ] && git config --file .gitmodules --get-regexp '[.]path$' | cut -d' ' -f2- | grep -qxF -- "$folder"; then
-      dirty=$(unset GIT_INDEX_FILE; git -C "$folder" status --porcelain --ignore-submodules=none --untracked-files=normal)
-      if [ -n "$dirty" ]; then echo "Uncommitted work in submodule $folder. Only the parent repository is published." >&2; exit 1; fi
+      left=$(edits "$folder") || left=unreadable
+      if [ -n "$left" ]; then echo "$left $folder" >> "$mine.submodules"; fi
       continue
     fi
     git rm -r -f --cached --quiet --ignore-unmatch -- ":(literal)$folder"
@@ -147,6 +156,7 @@ git update-ref --no-deref refs/shift/before "$(files_now)"
 `;
 const AFTER_SETUP = `${FILES}
 git update-ref --no-deref refs/shift/setup "$(files_now)"
+cp "$mine.submodules" "$(git rev-parse --git-path shift-submodules)"
 `;
 /** The first puts all work into git, so that the second can take it away. */
 const BASE_FILES = `${FILES}
@@ -164,31 +174,49 @@ git read-tree --reset "$now"
 git read-tree --reset -u "$work"
 git reset --quiet --mixed
 git update-ref --no-deref refs/shift/setup "$work"
+cp "$mine.submodules" "$(git rev-parse --git-path shift-submodules)"
 `;
 /**
  * Commits everything that is not a commit yet: with `$2` on the branch, otherwise beside it.
  * Files that are as the setup command left them go back to what they were before it: they are not
- * the agent's, even where it committed them with the rest.
+ * the agent's, even where it committed them with the rest. `$3` is the base branch.
  */
 const COMMIT = `${FILES}
 if [ -n "$2" ] && [ -n "$(GIT_INDEX_FILE=$theirs git ls-files --unmerged)" ]; then echo unmerged; exit 0; fi
 all=$(files_now) tree=$all
 out=$(git rev-parse HEAD)
 if setup=$(git rev-parse --quiet --verify refs/shift/setup) && [ "$setup" != "$(git rev-parse refs/shift/before)" ]; then
-  tree=$(apply refs/shift/setup "$all" refs/shift/before)
+  parent=$(git rev-parse refs/shift/parent) before=$(git rev-parse refs/shift/before)
+  base=$(git rev-parse --quiet --verify "refs/remotes/origin/$3") || base=$parent
+  # A newer base the agent brought in stays in history, or the host would go on seeing the conflict.
+  fork=$(git merge-base HEAD "$base") || fork=$parent
+  heads="$parent $fork"
+  if git merge-base --is-ancestor "$fork" "$parent"; then heads=$parent
+  elif git merge-base --is-ancestor "$parent" "$fork"; then heads=$fork; fi
+  # What setup changed goes back to the newer base where that changed it too.
+  if [ "$heads" != "$parent" ] && old=$(git merge-base "$parent" "$fork"); then
+    rm -f "$mine"; git read-tree "$before"
+    git diff --name-only --no-renames -z "$before" refs/shift/setup |
+      xargs -0 git --literal-pathspecs diff-tree -r --no-renames "$old" "$fork" -- |
+      sed -n "s/^:[0-7]* \\([0-7]*\\) [0-9a-f]* \\([0-9a-f]*\\) [A-Z]$tab/\\1 \\2$tab/p" | git update-index --index-info
+    before=$(git write-tree)
+  fi
+  tree=$(apply refs/shift/setup "$all" "$before")
   # A later deletion cannot remove setup output from an earlier commit or its mail patch.
-  parent=$(git rev-parse refs/shift/parent)
   if [ "$out" != "$parent" ]; then
     git diff --name-only --no-renames refs/shift/before refs/shift/setup > "$mine.setup"
-    git log --format= -m --name-only --no-renames "$parent..HEAD" > "$mine.history"
+    git log --format= -c --name-only --no-renames "$parent..HEAD" --not "$base" > "$mine.history"
     if grep -Fxf "$mine.setup" "$mine.history" >/dev/null; then
-      committed=$(apply refs/shift/setup HEAD refs/shift/before)
-      out=$parent
-      if [ "$committed" != "$(git rev-parse "$parent^{tree}")" ]; then
-        out=$(git log -1 --format=%B HEAD | git -c commit.gpgSign=false commit-tree "$committed" -p "$parent")
+      committed=$(apply refs/shift/setup HEAD "$before")
+      out=$heads
+      if [ "$heads" = "$parent $fork" ] || [ "$committed" != "$(git rev-parse "$out^{tree}")" ]; then
+        message=$(git log --reverse --no-merges --format=%B "$parent..HEAD" --not "$base")
+        out=$(printf '%s\\n' "\${message:-$(git log -1 --format=%B HEAD)}" |
+          git -c commit.gpgSign=false commit-tree "$committed" $(printf ' -p %s' $heads))
       fi
     fi
   fi
+  if [ -n "$2" ]; then git update-ref --no-deref refs/shift/before "$before"; fi
 fi
 if [ "$tree" != "$(git rev-parse "$out^{tree}")" ]; then
   out=$(printf '%s\\n' "$1" | git -c commit.gpgSign=false commit-tree "$tree" -p "$out")
@@ -199,6 +227,8 @@ if [ -n "$2" ]; then
   git update-ref --no-deref refs/shift/parent "$out"
 fi
 echo "$tree $(git rev-parse HEAD)"
+known=$(git rev-parse --git-path shift-submodules); [ -f "$known" ] || known=/dev/null
+grep -vxFf "$known" "$mine.submodules" | sed 's/^/submodule: /'
 if [ -n "$2" ]; then git diff --name-only --diff-filter=M "$tree" "$all" | sed 's/^/setup: /' | head -n 20; fi
 `;
 
@@ -251,6 +281,9 @@ export type Keeper = {
 const few = (files: string[]) =>
   files.slice(0, 5).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
 
+/** Files only this machine has are for a person to fetch. */
+const KEPT_DAYS = 14;
+
 /** One attempt's repository: the agent's folder in the sandbox and the supervisor's side of it. */
 export class Workspace {
   readonly #mirror: Mirror;
@@ -265,17 +298,23 @@ export class Workspace {
   get #signal(): AbortSignal {
     return this.#lease.signal;
   }
+  readonly #hurry: AbortSignal | undefined;
+  /** How long to wait for the code host. */
+  get #patience(): AbortSignal {
+    return this.#hurry ? AbortSignal.any([this.#signal, this.#hurry]) : this.#signal;
+  }
   readonly #ours: string;
   #start: Start | null = null;
   readonly #say: (message: string) => void;
   /** Commits whose large files the host has. */
   readonly #sent: string[] = [];
   readonly #stamped = new Map<string, string>();
-  /** Commits without what the host refused, by the whole one. */
   #checkpoints = 0;
   /** The host said no to a checkpoint. It is not asked again about every one. */
   #declined = false;
   #last = "";
+  /** People know of edits inside submodules. */
+  #warned = false;
   #saved: string | null = null;
 
   constructor(input: {
@@ -288,6 +327,8 @@ export class Workspace {
     dir: string;
     /** Aborts when the lease is gone. Nothing reaches the host after that. */
     signal: AbortSignal;
+    /** Aborts when this machine has no time left to wait for the code host: the hub then takes the work. */
+    hurry?: AbortSignal;
     /** Tells people what they should know about this checkout. */
     say?: (message: string) => void;
   }) {
@@ -299,6 +340,7 @@ export class Workspace {
     this.#keeper = input.keeper;
     this.#dir = input.dir;
     this.#lease = input;
+    this.#hurry = input.hurry;
     this.#ours = `refs/shift/${input.assignment.attemptId}`;
   }
 
@@ -452,11 +494,27 @@ export class Workspace {
     }
   }
 
+  /** Where a large file of this job waits that its host did not take. */
+  #beside(oid: string): string {
+    return join(this.#dir, `${this.#work.job.id}.${oid}`);
+  }
+  /** The folder for what only this machine has, without what nobody came for. */
+  async #folder(): Promise<string> {
+    await mkdir(this.#dir, { recursive: true, mode: 0o700 });
+    for (const name of await readdir(this.#dir)) {
+      const path = join(this.#dir, name);
+      const found = await stat(path).catch(() => null);
+      if (found && Date.now() - found.mtimeMs > KEPT_DAYS * 86_400_000)
+        await rm(path, { force: true });
+    }
+    return this.#dir;
+  }
+
   #lfs(purpose: "read" | "publish"): LfsHost {
     const url = this.#work.repository.cloneUrl;
     if (!/^https?:/.test(url))
       throw new NoLfs("Git LFS needs a repository at an https:// address.");
-    return new LfsHost(url, () => this.#credential(purpose), this.#signal);
+    return new LfsHost(url, () => this.#credential(purpose), this.#patience);
   }
   async #largeFiles(commit: string, signal: AbortSignal) {
     const wanted = await this.#mirror.pointers(commit);
@@ -482,9 +540,9 @@ export class Workspace {
   }
   /** A large file the agent made, or one that is still on this node. */
   async #largeFile({ oid, size }: Pointer) {
-    const kept = join(this.#mirror.dir, OBJECTS, objectPath(oid));
-    if ((await stat(kept).catch(() => null))?.size === size)
-      return output(["cat", kept], this.#signal, { PATH: process.env.PATH! });
+    for (const kept of [join(this.#mirror.dir, OBJECTS, objectPath(oid)), this.#beside(oid)])
+      if ((await stat(kept).catch(() => null))?.size === size)
+        return output(["cat", kept], this.#signal, { PATH: process.env.PATH! });
     if (!this.#sandbox) return null;
     const path = `${this.#sandbox.paths.workspace}/.git/lfs/objects/${objectPath(oid)}`;
     const { code, stdout } = await this.#sandbox.run(["stat", "-c", "%s", path], {
@@ -509,6 +567,7 @@ export class Workspace {
         if (error instanceof NoLfs) throw new JobError(error.message);
         throw error;
       }
+      for (const { oid } of fresh) await rm(this.#beside(oid), { force: true });
     }
     this.#sent.push(commit);
   }
@@ -578,53 +637,79 @@ export class Workspace {
     return sha;
   }
 
-  /** A failed filter or a dirty submodule can leave work that Git cannot represent. Keep the
-   * readable files on this machine only. Nothing here is ever unpacked by the supervisor. */
-  async #snapshot(message: string, final: string) {
+  /** Puts all work into a commit and gives what the script printed. */
+  async #snapshot(message: string, final: string): Promise<string[]> {
     try {
-      return (await this.#inside(COMMIT, [message, final])).split("\n");
+      const { baseBranch } = this.#work.repository;
+      return (await this.#inside(COMMIT, [message, final, baseBranch])).split("\n");
     } catch (error) {
       this.#signal.throwIfAborted();
-      const sandbox = this.#sandbox!;
-      const file = join(this.#dir, `${this.#work.attemptId}.tar.gz`);
-      let left = MAX_WORK;
-      const limit = new Transform({
-        transform(chunk, _, done) {
-          left -= chunk.length;
-          if (left < 0) return done(new Error("Recovery archive too large."));
-          done(null, chunk);
-        },
-      });
-      const script =
-        'cd "$1" && git ls-files -co --exclude-standard -z | tar --ignore-failed-read --exclude=.git -czf - --null -T -';
-      const part = file + ".part";
-      let recovery = "Could not keep a local copy.";
-      try {
-        await mkdir(this.#dir, { recursive: true, mode: 0o700 });
-        await pipeline(
-          output(
-            sandbox.command(["sh", "-ec", script, "sh", sandbox.paths.workspace]),
-            this.#signal,
-          ),
-          limit,
-          createWriteStream(part, { mode: 0o600 }),
-        );
-        await rename(part, file);
-        recovery = `Ask the machine operator for readable files in ${file}.`;
-      } catch {
-        await rm(part, { force: true }).catch(() => {});
-        this.#signal.throwIfAborted();
-      }
-      throw new JobError(`Work incomplete. ${(error as Error).message} ${recovery}`);
+      throw new JobError(`Work incomplete. ${(error as Error).message} ${await this.#archive()}`);
     }
+  }
+  /** Keeps the readable files on this machine and says where. Nothing here ever unpacks them. */
+  async #archive(): Promise<string> {
+    const sandbox = this.#sandbox!;
+    const file = join(this.#dir, `${this.#work.attemptId}.tar.gz`);
+    const part = file + ".part";
+    let left = MAX_WORK;
+    const limit = new Transform({
+      transform(chunk, _, done) {
+        left -= chunk.length;
+        if (left < 0) return done(new Error("Recovery archive too large."));
+        done(null, chunk);
+      },
+    });
+    const script =
+      'cd "$1" && git ls-files -co --exclude-standard -z | tar --ignore-failed-read --exclude=.git -czf - --null -T -';
+    try {
+      await this.#folder();
+      await pipeline(
+        output(sandbox.command(["sh", "-ec", script, "sh", sandbox.paths.workspace]), this.#signal),
+        limit,
+        createWriteStream(part, { mode: 0o600 }),
+      );
+      await rename(part, file);
+      return `Ask the machine operator for readable files in ${file} within ${KEPT_DAYS} days.`;
+    } catch {
+      await rm(part, { force: true }).catch(() => {});
+      this.#signal.throwIfAborted();
+      return "Could not keep a local copy.";
+    }
+  }
+  /** Edits inside submodules, which no commit of the parent holds. Null: none, or only what setup built. */
+  async #submoduleEdits(said: string[]): Promise<string | null> {
+    const folders = said.flatMap((line) =>
+      line.startsWith("submodule: ") ? [line.split(" ").slice(2).join(" ")] : [],
+    );
+    if (!folders.length) return null;
+    return `Uncommitted work in submodule ${few(folders)}. Shift saves and publishes only the parent repository. ${await this.#archive()}`;
+  }
+
+  /**
+   * Work that went back to a commit the branch is past would pass for older work at the next start,
+   * and what the agent took back would return. So it is saved as the files on top of the branch.
+   */
+  async #resumable(name: string): Promise<string> {
+    const sha = await this.#take(name);
+    const { branch } = this.#start!;
+    if (!branch || sha === branch || !(await this.#mirror.contains(branch, sha))) return sha;
+    const { tree } = await this.#mirror.commit(sha);
+    const back = await this.#mirror.commitTree(tree, [branch], DRAFT);
+    await this.#mirror.point(`${this.#ours}/${name}`, back);
+    return back;
   }
 
   /** Saves the work as it is, or returns null when nothing changed since the last time. */
   async checkpoint(): Promise<{ ref: string; sha: string } | null> {
     if (this.#work.job.reviewHeadSha || !this.#start || !this.#sandbox) return null;
-    const [state = ""] = await this.#snapshot(`Work in progress\n\n${UNCOMMITTED}`, "");
+    const said = await this.#snapshot(DRAFT, "");
+    const state = said.join("\n");
     if (state === this.#last) return null;
-    const sha = await this.#take("checkpoint");
+    const edits = await this.#submoduleEdits(said);
+    if (edits && !this.#warned) this.#say(edits);
+    this.#warned = !!edits;
+    const sha = await this.#resumable("checkpoint");
     // Nothing yet that the host does not have.
     if (!this.#last && sha === this.#start.start) {
       this.#last = state;
@@ -641,7 +726,7 @@ export class Workspace {
         await this.#sendLargeFiles(sha);
         // A number is never used twice: the push before may have arrived without us knowing.
         const ref = `refs/lictory-shift/${this.#work.job.id}/${this.#work.generation}/${++this.#checkpoints}`;
-        await this.#mirror.push(await this.#host("publish"), sha, ref, null, this.#signal);
+        await this.#mirror.push(await this.#host("publish"), sha, ref, null, this.#patience);
         return ref;
       } catch (error) {
         this.#signal.throwIfAborted();
@@ -653,30 +738,30 @@ export class Workspace {
   }
   async #keep(sha: string, name: string) {
     const { base } = this.#start!;
-    await mkdir(this.#dir, { recursive: true, mode: 0o700 });
-    const file = join(this.#dir, `${this.#work.job.id}.bundle`);
+    const file = join(await this.#folder(), `${this.#work.job.id}.bundle`);
     // Git cannot bundle an empty range. Supersede the old bundle with the exact ancestor instead.
     if (await this.#mirror.contains(base, sha)) await writeFile(file, "", { mode: 0o600 });
     else await this.#mirror.save(`${this.#ours}/${name}`, base, file);
     const unsent = await this.#mirror.pointers(sha, this.#sent);
-    if (unsent.length) {
-      for (const object of unsent) {
-        const content = await this.#largeFile(object);
-        if (!content) continue;
-        const to = join(this.#dir, `${this.#work.job.id}.${object.oid}`);
-        await pipeline(content, new Verified(object), createWriteStream(to, { mode: 0o600 }));
-      }
-      throw new JobError(
-        `Unconfirmed Git LFS content (${unsent[0]!.oid.slice(0, 12)}). Ask the machine operator for ${file} and any objects beside it.`,
-      );
+    for (const object of unsent) {
+      const content = await this.#largeFile(object);
+      if (!content) continue;
+      const to = this.#beside(object.oid);
+      const part = to + ".part";
+      await pipeline(content, new Verified(object), createWriteStream(part, { mode: 0o600 }));
+      await rename(part, to);
     }
     const { size } = await stat(file);
     if (size > MAX_WORK)
       throw new Error(
-        `The code host does not take this work and its ${Math.ceil(size / 2 ** 20)} MB are too much for the hub. It is on this node in ${file}.`,
+        `The code host does not take this work and its ${Math.ceil(size / 2 ** 20)} MB are too much for the hub. It is on this node in ${file} for ${KEPT_DAYS} days.`,
       );
     await this.#keeper.put({ base, head: sha }, file);
     await rm(file, { force: true });
+    if (unsent.length)
+      throw new JobError(
+        `The host has not confirmed Git LFS file ${unsent[0]!.oid.slice(0, 12)}. The commits are saved. What this machine has of such files is in ${this.#beside("*")} for ${KEPT_DAYS} days.`,
+      );
   }
 
   /** Commits what the agent left uncommitted. False when it stopped in the middle of a merge. */
@@ -687,6 +772,8 @@ export class Workspace {
     const setup = said.flatMap((line) => (line.startsWith("setup: ") ? [line.slice(7)] : []));
     if (setup.length)
       this.#say(`Left out, because only the setup command changed it: ${few(setup)}.`);
+    const edits = await this.#submoduleEdits(said);
+    if (edits) throw new JobError(edits);
     return true;
   }
 
@@ -748,15 +835,15 @@ export class Workspace {
     // Asking for the credential is also the last look at the lease.
     const host = await this.#host("publish");
     if (sha === branch) return;
-    const { defaultBranch } = await this.#mirror.look(host, [], this.#signal);
+    const { defaultBranch } = await this.#mirror.look(host, [], this.#patience);
     if (name === defaultBranch)
       throw new JobError(`${name} became the default branch. Choose another branch for the job.`);
-    await this.#mirror.push(host, sha, `refs/heads/${name}`, branch, this.#signal);
+    await this.#mirror.push(host, sha, `refs/heads/${name}`, branch, this.#patience);
   }
   /** Has the hub keep the finished work, for a person or a later attempt to publish. */
   async keep(): Promise<void> {
     if (!this.#sandbox) return;
-    await this.#keep(await this.#take("head"), "head");
+    await this.#keep(await this.#resumable("head"), "head");
   }
 
   /** The whole change up to `head`, for people to read. */
