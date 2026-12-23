@@ -165,7 +165,7 @@ export const manageProject = <T>(
       .select({ id: project.id })
       .from(project)
       .where(and(eq(project.id, id), eq(project.organizationId, w.organizationId)))
-      .for("update");
+      .for("no key update");
     const row = await requireProject(w.tx, now, id, capability);
     const result = await run(w, row, actor(now));
     await w.notify("project", id, id);

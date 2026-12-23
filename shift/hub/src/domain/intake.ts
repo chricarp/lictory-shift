@@ -185,7 +185,7 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
   }
   /** The project, while what this poll saw still counts. */
   const current = async (w: Write) => {
-    const [target] = await w.tx.select().from(project).where(where).for("update");
+    const [target] = await w.tx.select().from(project).where(where).for("no key update");
     return !target ||
       target.issuePoll !== ticket ||
       target.policyVersion !== p.policyVersion ||

@@ -386,7 +386,7 @@ export const handOver = (
       .select({ id: project.id })
       .from(project)
       .where(own(project, org, projectId))
-      .for("update");
+      .for("no key update");
     const target = await requireProject(w.tx, now, projectId, "manageProject");
     if (target.lictoryConnectionId)
       throw new ShiftError("conflict", "Lictory runs this project already.");

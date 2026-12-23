@@ -56,13 +56,14 @@ type Fact = typeof evidence.$inferSelect;
 const system: Actor = { kind: "system", id: "shift", name: "Shift" };
 const where = (w: Write, id: string) =>
   and(eq(change.organizationId, w.organizationId), eq(change.jobId, id));
+/** A project is locked with "no key update", so that whoever holds one of its jobs can still write. */
 export async function locked(w: Write, id: string): Promise<Context> {
   const [target] = await w.tx
     .select({ p: project })
     .from(project)
     .innerJoin(job, and(eq(job.projectId, project.id), eq(job.organizationId, w.organizationId)))
     .where(and(eq(project.organizationId, w.organizationId), eq(job.id, id)))
-    .for("update", { of: project });
+    .for("no key update", { of: project });
   if (!target) throw notFound("job");
   const j = await lockJob(w.tx, w.organizationId, id);
   const [c] = await w.tx.select().from(change).where(where(w, id)).for("update");

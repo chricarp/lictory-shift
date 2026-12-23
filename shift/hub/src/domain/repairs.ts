@@ -150,7 +150,7 @@ async function settle(hub: Hub, org: string, p: ProjectRow, host: Host, runs: Ru
   ) =>
     write(hub, org, async (w) => {
       const where = own(project, org, p.id);
-      const [target] = await w.tx.select().from(project).where(where).for("update");
+      const [target] = await w.tx.select().from(project).where(where).for("no key update");
       if (
         !target ||
         target.pausedAt ||
@@ -410,7 +410,7 @@ export async function repairLast(hub: Hub, principal: Principal, id: string) {
   return write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
     const where = own(project, w.organizationId, id);
-    await w.tx.select({ id: project.id }).from(project).where(where).for("update");
+    await w.tx.select({ id: project.id }).from(project).where(where).for("no key update");
     const target = await requireProject(w.tx, now, id, "startJob");
     if (keyOf(target, run.workflow) !== key)
       throw new ShiftError("conflict", "The repository was changed. Try again.");
@@ -482,7 +482,7 @@ export const repairFinished = (hub: Hub, org: string, jobId: string) =>
     const [found] = await w.tx.select({ projectId: job.projectId }).from(job).where(mine);
     if (!found) return;
     const where = own(project, org, found.projectId);
-    const [target] = await w.tx.select().from(project).where(where).for("update");
+    const [target] = await w.tx.select().from(project).where(where).for("no key update");
     const row = await lockJob(w.tx, org, jobId);
     const [made] = await w.tx
       .select({ state: change.state })

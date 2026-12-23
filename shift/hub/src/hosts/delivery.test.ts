@@ -717,6 +717,40 @@ test("approval is tenant-, capability- and commit-bound, including the final mer
   });
   expect(t.state.merges).toHaveLength(0);
 });
+test("a merge waits for whoever is removing the person who asked for it, holding nothing they need", async () => {
+  const t = await setup();
+  await t.push();
+  await t.sync();
+  await decideChange(hub, t.owner, t.id, A, "approve");
+  await decideChange(hub, t.owner, t.id, A, "merge");
+  let merge!: Promise<unknown>;
+  await hub.db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select 1 from member where organization_id = ${t.org} and user_id = ${t.owner.userId} for update`,
+    );
+    merge = t.effect("change.merge");
+    merge.catch(() => {});
+    await expect
+      .poll(
+        async () =>
+          (
+            await hub.db.execute(
+              sql`select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+            )
+          ).length,
+        { timeout: 10_000 },
+      )
+      .toBe(1);
+    await tx.select().from(job).where(eq(job.id, t.id)).for("update", { noWait: true });
+    await tx
+      .select()
+      .from(project)
+      .where(eq(project.id, t.p.id))
+      .for("key share", { noWait: true });
+  });
+  await merge;
+  expect(t.state.merges).toHaveLength(1);
+});
 test("an organization that requires a person stops even an already queued automatic merge", async () => {
   const t = await setup({ mergeBy: "shift" });
   await t.push();

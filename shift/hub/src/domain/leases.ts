@@ -79,7 +79,7 @@ import {
 import { withoutChange } from "./repairs.ts";
 import { withLictory } from "../lictory/mcp.ts";
 import { guidanceFor } from "../lictory/sessions.ts";
-import { assignEnvironment } from "./environment.ts";
+import { assignEnvironment, secretIdsFor } from "./environment.ts";
 import { grantHelpers } from "./helpers.ts";
 import { credentialProblem, grantModelAccess } from "./model-access.ts";
 import { organizationRules } from "./settings.ts";
@@ -338,7 +338,7 @@ export function claim(hub: Hub, by: NodeRow, shared = false): Promise<Assignment
             isNull(project.archivedAt),
           ),
         )
-        .for("update", projectLocked ? { skipLocked: true } : {});
+        .for("no key update", projectLocked ? { skipLocked: true } : {});
       if (!target) continue;
       projectLocked = true;
       const [now] = await tx
@@ -597,6 +597,7 @@ async function assign(
       attemptId,
       await assignEnvironment(w.tx, hub.config, target),
     ),
+    secretIds: await secretIdsFor(w.tx, target, chosen.agent.id),
     allowedHosts: target.policy.allowedHosts ?? null,
     inputCursor,
     deadline: deadline.toISOString(),

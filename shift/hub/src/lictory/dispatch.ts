@@ -47,7 +47,7 @@ export async function dispatch(
     .select()
     .from(project)
     .where(own(project, org, at.id))
-    .for("update");
+    .for("no key update");
   if (!target || target.lictoryConnectionId !== link.id)
     return later("The project has just changed.");
   if (access && !target.connectionId)

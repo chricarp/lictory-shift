@@ -84,7 +84,7 @@ async function lockProject(w: Write, id: string) {
     .select()
     .from(project)
     .where(and(eq(project.organizationId, w.organizationId), eq(project.id, id)))
-    .for("update");
+    .for("no key update");
   if (!p) throw notFound("project");
   return p;
 }
@@ -190,7 +190,7 @@ const clock: Actor = { kind: "system", id: "clock", name: "Schedule" };
 class NeedsPerson extends ShiftError {}
 export const ownerLeft = "Its owner left. Save it to become its owner.";
 
-/** Starts the job of one occurrence, or says why it starts none. The project is locked, and the owner before the schedule. */
+/** Starts the job of one occurrence, or says why it starts none. The owner is locked, then the project. */
 async function launch(w: Write, s: Row, at: Date, by: Actor): Promise<{ jobId: string } | string> {
   const owner = await loadPerson(w.tx, w.organizationId, s.ownerUserId, true);
   if (!owner) throw new NeedsPerson("forbidden", ownerLeft);
@@ -286,9 +286,9 @@ const runDue = (
   { id, projectId, ownerUserId }: Pick<Row, "id" | "projectId" | "ownerUserId">,
 ) =>
   write(hub, org, async (w) => {
-    await lockProject(w, projectId);
-    // Removing a member locks them first and their schedules then. So does this.
+    // Removing a member locks them first and what they own then. So does this.
     await loadPerson(w.tx, org, ownerUserId, true);
+    await lockProject(w, projectId);
     const [s] = await w.tx
       .select()
       .from(schedule)

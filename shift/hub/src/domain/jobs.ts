@@ -255,7 +255,7 @@ async function lockProject(w: Write, id: string): Promise<ProjectRow> {
     .select()
     .from(project)
     .where(and(eq(project.id, id), eq(project.organizationId, w.organizationId)))
-    .for("update");
+    .for("no key update");
   if (!target) throw notFound("project");
   return target;
 }

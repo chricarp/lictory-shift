@@ -2,6 +2,7 @@ import { changeMachine } from "@lictory/shift-contracts";
 import { and, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { organization } from "../db/auth-schema.ts";
 import { change, job, outbox, project, webhookDelivery } from "../db/schema.ts";
+import { loadPerson } from "../domain/access.ts";
 import {
   applyObservation,
   locked,
@@ -104,6 +105,9 @@ export async function syncChange(
     const host = await codeHost(hub, p, order ? "merge" : "observe");
     const save = (data: Snapshot, merge?: MergeOrder) =>
       write(hub, org, async (w) => {
+        // Removing a member locks them first and their jobs then. So does this.
+        const who = merge && c.mergeRequestedBy?.userId;
+        if (who) await loadPerson(w.tx, org, who, true);
         const current = await locked(w, id);
         if (
           current.c.hostLease !== lease ||
