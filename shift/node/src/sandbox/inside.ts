@@ -58,6 +58,15 @@ mux.onControl = (order) => {
       env: Record<string, string>;
       cwd: string;
     };
+    // Only the container parent inherits an image environment. Process jobs receive an explicit one.
+    if (container) {
+      const image = { ...process.env };
+      delete image.SHIFT_CONTAINER;
+      delete image.SHIFT_ATTEMPT;
+      delete image.SHIFT_PROXY_PORT;
+      for (const [name, value] of Object.entries(image))
+        if (value !== undefined && !(name in env)) env[name] = value;
+    }
     const child = spawn(argv[0]!, argv.slice(1), {
       cwd,
       env,

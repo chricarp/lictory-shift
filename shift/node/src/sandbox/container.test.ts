@@ -31,6 +31,26 @@ afterAll(async () => {
 }, 60_000);
 
 test.skipIf(!image)(
+  "image settings reach the engine without supervisor markers",
+  async () => {
+    const s = await host.open(id());
+    try {
+      const pre = "/shift/check.mjs";
+      await s.run(["sh", "-c", "cat > " + pre], {
+        stdin:
+          'import {writeFileSync} from "node:fs";writeFileSync("/shift/seen",JSON.stringify([process.env.COREPACK_ENABLE_DOWNLOAD_PROMPT,process.env.SHIFT_CONTAINER,process.env.SHIFT_ATTEMPT]));process.exit(0)',
+      });
+      await s.start(() => [], {}, pre);
+      await s.ended;
+      expect(JSON.parse((await s.run(["cat", "/shift/seen"])).stdout)).toEqual(["0", null, null]);
+    } finally {
+      await s.destroy();
+    }
+  },
+  60000,
+);
+
+test.skipIf(!image)(
   "two unfiltered jobs of one machine cannot reach each other",
   async () => {
     const [a, b] = await Promise.all([host.open(id()), host.open(id())]);

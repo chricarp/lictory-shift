@@ -247,8 +247,9 @@ export class Engine {
     this.#helpers = setup.helpers;
     this.#threadId = stable("thread", work.job.id);
     const projectId = stable("project", work.job.id);
-    const about = { harness: work.profile.harness, thread: this.#threadId };
+    const about = { harness: work.profile.harness, job: this.#threadId, thread: this.#threadId };
     const resumed = kept !== null && (await unpackSession(this.#sandbox, about, kept.archive));
+    if (resumed) this.#threadId = about.thread = resumed;
     await this.#write(`${paths.data}/userdata/settings.json`, JSON.stringify(setup.settings));
     for (const file of setup.files) await this.#write(`${paths.home}/${file.path}`, file.text);
     const changes = `${paths.data}/shift.mjs`;

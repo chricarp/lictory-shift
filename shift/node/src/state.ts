@@ -12,6 +12,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import type { SandboxHost } from "./sandbox/sandbox.ts";
 
 const identity = z.object({ url: z.string(), nodeId: z.string(), credential: z.string() });
 export type Identity = z.infer<typeof identity>;
@@ -147,8 +148,32 @@ export class State {
     return found;
   }
 
-  async freeDiskMb(): Promise<number> {
+  #volumeMb: number | null = Infinity;
+  #sampleAfter = 0;
+  /** Probe a throwaway volume, never the job's own tools or output. Refresh off the heartbeat path. */
+  async freeDiskMb(host?: Pick<SandboxHost, "isolation" | "probe">): Promise<number> {
+    if (host?.isolation === "container" && performance.now() >= this.#sampleAfter) {
+      this.#sampleAfter = Infinity;
+      const sample = host
+        .probe(["df", "-Pk", "/shift"])
+        .then(({ code, stdout }) => {
+          const kb = Number(stdout.trim().split("\n").at(-1)?.split(/\s+/)[3]);
+          this.#volumeMb =
+            code === 0 && Number.isFinite(kb) && kb >= 0 ? Math.floor(kb / 1024) : null;
+        })
+        .catch(() => {
+          this.#volumeMb = null;
+        })
+        .finally(() => {
+          this.#sampleAfter = performance.now() + 30_000;
+        });
+      if (this.#volumeMb === Infinity) await sample;
+    }
     const { bavail, bsize } = await statfs(this.dir);
-    return Math.floor((bavail * bsize) / 2 ** 20);
+    const local = Math.floor((bavail * bsize) / 2 ** 20);
+    return host ? Math.min(local, this.#volumeMb ?? 0) : local;
+  }
+  get volumeMb() {
+    return this.#volumeMb ?? Infinity;
   }
 }

@@ -126,7 +126,7 @@ export class Supervisor {
         (SHIFT_NODE_TOKEN_FILE &&
           (await readFile(SHIFT_NODE_TOKEN_FILE, "utf8").catch(() => "")).trim());
       secrets.add(token);
-      const machine = report(config, found, await state.freeDiskMb());
+      const machine = report(config, found, await state.freeDiskMb(host));
       // The installer ran again: with a token because the machine was removed, or with the hub's new address.
       if (identity && (token || identity.url !== config.SHIFT_URL)) {
         if (!(await known(config.SHIFT_URL, identity, machine))) identity = null;
@@ -294,7 +294,7 @@ export class Supervisor {
     while (!this.#stopped) {
       const sent = performance.now();
       try {
-        this.#freeDisk = await this.#state.freeDiskMb();
+        this.#freeDisk = await this.#state.freeDiskMb(this.#host);
         const running = [...this.#attempts.values()].map((a) => a.attempt);
         for (const { problem } of running) if (problem) this.#failed(problem);
         const answer = await this.#hub.heartbeat(
@@ -369,6 +369,7 @@ export class Supervisor {
       `Only ${this.#freeDisk} MB of disk are free. The node takes no work below ${limit} MB.`,
     );
     if (this.#freeDisk >= limit / 2 || this.#weighing) return;
+    if (this.#host.isolation === "container" && this.#state.volumeMb >= limit / 2) return;
     this.#weighing = true;
     // Counting takes a while and the next heartbeat does not wait for it.
     void Promise.all(
@@ -415,13 +416,13 @@ export class Supervisor {
     while (!signal.aborted) {
       const free = this.#config.SHIFT_NODE_SLOTS - this.#attempts.size;
       const disk = await this.#state.freeDiskMb();
-      if (free > 0 && disk < minDisk)
+      if (disk < minDisk && (free > 0 || disk < minDisk / 2))
         await this.#mirrors.evict(async () => (await this.#state.freeDiskMb()) >= minDisk);
       if (
         free <= 0 ||
         !this.#accepts ||
         this.#waiting ||
-        (await this.#state.freeDiskMb()) < minDisk ||
+        (await this.#state.freeDiskMb(this.#host)) < minDisk ||
         !(await this.#fit())
       ) {
         await Promise.race([

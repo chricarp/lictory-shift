@@ -297,7 +297,6 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       },
       command: (argv) => [...client, ...exec(argv)],
       async start(args, extra, preload) {
-        const path = (await call(["exec", name, "printenv", "PATH"])).trim();
         leash.start(
           [
             image.node,
@@ -305,7 +304,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
             image.engine,
             ...args(ENGINE_PORT, "127.0.0.1"),
           ],
-          { PATH: path, ...way, ...inside, ...extra },
+          { ...extra },
           paths.workspace,
         );
         await new Promise<void>((resolve, reject) =>

@@ -6,6 +6,16 @@ import { expect, onTestFinished, test } from "vitest";
 import { State } from "./state.ts";
 import { folder } from "./test/host.ts";
 
+test("admission uses the smaller of the node and volume filesystems", async () => {
+  const state = new State(folder());
+  const host = {
+    isolation: "container" as const,
+    probe: async () => ({ code: 0, stdout: "/dev/test 2048 1024 1024 50% /shift", stderr: "" }),
+  };
+  expect(await state.freeDiskMb(host)).toBe(1);
+  expect(await state.freeDiskMb()).toBeGreaterThan(1);
+});
+
 test("one folder holds one node, and a killed node's lock holds nobody back", async () => {
   const dir = folder();
   const lock = join(dir, "node.pid");

@@ -51,12 +51,16 @@ let kept = null;
 try {
   kept = JSON.parse(readFileSync("engine/kept.json", "utf8"));
 } catch {}
-if (status === 0 && kept && JSON.stringify(kept) === JSON.stringify(about)) process.exit(0);
-for (const path of [...folders, ...databases]) rmSync(path, { recursive: true, force: true });
-process.exit(1);
+if (status === 0 && kept && kept.harness === about.harness &&
+    (kept.job ?? kept.thread) === about.job && typeof kept.thread === "string" && /^[a-f0-9-]{36}$/.test(kept.thread)) {
+  process.stdout.write(kept.thread);
+} else {
+  for (const path of [...folders, ...databases]) rmSync(path, { recursive: true, force: true });
+  process.exit(1);
+}
 `;
 
-export type About = { harness: string; thread: string };
+export type About = { harness: string; job: string; thread: string };
 const call = (sandbox: Sandbox, script: string, about: About) => [
   sandbox.engine[0]!,
   "-e",
@@ -76,16 +80,16 @@ export async function packSession(sandbox: Sandbox, about: About): Promise<Buffe
   return stdout.length > MAX_SESSION ? null : Buffer.from(stdout, "latin1");
 }
 
-/** False: it is of no use here, and nothing of it stays. */
+/** The active thread, or null if this archive does not belong to this job and harness. */
 export async function unpackSession(
   sandbox: Sandbox,
   about: About,
   archive: Buffer,
-): Promise<boolean> {
-  const { code } = await sandbox.run(call(sandbox, unpack, about), {
+): Promise<string | null> {
+  const { code, stdout } = await sandbox.run(call(sandbox, unpack, about), {
     cwd: sandbox.paths.root,
     timeoutMs: 120_000,
     stdin: archive,
   });
-  return code === 0;
+  return code === 0 ? stdout.trim() : null;
 }
