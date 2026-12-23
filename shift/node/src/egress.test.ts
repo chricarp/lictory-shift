@@ -1,8 +1,6 @@
 import { once } from "node:events";
 import { createServer, request, type IncomingMessage } from "node:http";
 import { connect, createServer as listen, type AddressInfo } from "node:net";
-import { syncBuiltinESMExports } from "node:module";
-import os, { networkInterfaces } from "node:os";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { Egress, HUB_ALIAS, type EgressRules } from "./egress.ts";
 
