@@ -231,7 +231,7 @@ function document(routes: Route[]) {
         });
     if (
       access === delivery ||
-      (method === "POST" && (name === "/jobs" || name === "/jobs/{id}/messages"))
+      (method === "POST" && ["/jobs", "/jobs/{id}/messages", "/schedules"].includes(name))
     )
       parameters.push({
         name: "Idempotency-Key",
@@ -379,8 +379,8 @@ export function reference(routes: Route[]) {
               it. Some actions, including merges, require a browser session.
             </p>
             <p>
-              Repeat starts and messages with the same <code>Idempotency-Key</code> and body. A
-              different body returns 409.
+              Repeat starts, messages and schedule creation with the same
+              <code>Idempotency-Key</code> and body. A different body returns 409.
             </p>
             <p><a href="/openapi.json">OpenAPI 3.1</a> · <a href="/cli">Download the CLI</a></p>
             ${Object.entries(openapi().paths)

@@ -15,7 +15,7 @@ import {
 import {
   databaseNow,
   logError,
-  newId,
+  hash,
   notFound,
   ShiftError,
   write,
@@ -26,7 +26,7 @@ import {
 } from "./core.ts";
 import { signOnProblem } from "./settings.ts";
 import { availability } from "./eligibility.ts";
-import { createJob, jobName } from "./jobs.ts";
+import { checkKey, createJob, jobName } from "./jobs.ts";
 
 type Input = z.output<typeof scheduleInput>;
 type Row = typeof schedule.$inferSelect;
@@ -92,12 +92,35 @@ async function find(w: Write, id: string) {
   if (!row) throw notFound("schedule");
   return row;
 }
-export function saveSchedule(hub: Hub, principal: Principal, input: Input, id?: string) {
+export function saveSchedule(
+  hub: Hub,
+  principal: Principal,
+  input: Input,
+  id?: string,
+  key?: string,
+) {
   return write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
     const p = await lockProject(w, input.projectId);
     await requireProject(w.tx, now, p.id, "manageProject");
-    if (id && (await find(w, id)).projectId !== p.id) throw notFound("schedule");
+    const by = actor(now);
+    const scheduleId = id ?? "sch" + hash(JSON.stringify([p.id, checkKey(key) ?? [by.id, input]]));
+    if (id) {
+      if ((await find(w, id)).projectId !== p.id) throw notFound("schedule");
+    } else {
+      const [existing] = await w.tx
+        .select()
+        .from(schedule)
+        .where(and(where(w.organizationId, scheduleId), eq(schedule.projectId, p.id)));
+      if (existing) {
+        if (JSON.stringify(scheduleInput.parse(existing)) !== JSON.stringify(input))
+          throw new ShiftError(
+            "conflict",
+            "This schedule differs. Update it by ID or use a new key.",
+          );
+        return { ...existing, created: false };
+      }
+    }
     if (p.lictoryConnectionId || p.archivedAt)
       throw new ShiftError("conflict", "Choose an active project managed by Shift.");
     const chosen = input.agentId ?? p.defaultAgentId;
@@ -120,7 +143,6 @@ export function saveSchedule(hub: Hub, principal: Principal, input: Input, id?: 
         ),
       );
     if (!available) throw notFound("agent");
-    const by = actor(now);
     const { problem } = (await availability(w.tx, w.organizationId, [p.id]))(p, available, {
       sourceKind: "schedule",
       requestedBy: by.id,
@@ -139,7 +161,7 @@ export function saveSchedule(hub: Hub, principal: Principal, input: Input, id?: 
       ? await w.tx.update(schedule).set(data).where(where(w.organizationId, id)).returning()
       : await w.tx
           .insert(schedule)
-          .values({ ...data, id: newId("sch"), organizationId: w.organizationId })
+          .values({ ...data, id: scheduleId, organizationId: w.organizationId })
           .returning();
     await w.audit(
       by,
@@ -148,7 +170,7 @@ export function saveSchedule(hub: Hub, principal: Principal, input: Input, id?: 
       { projectId: p.id, enabled: input.enabled },
     );
     await w.notify("project", p.id, p.id);
-    return saved!;
+    return { ...saved!, created: !id };
   });
 }
 export function deleteSchedule(hub: Hub, principal: Principal, id: string) {

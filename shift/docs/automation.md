@@ -52,13 +52,13 @@ For a project with a code host, enable issue starts in its rules and select the 
 
 In **Rules → Automatic starts**, turn on default branch repairs to watch GitHub Actions or GitLab pipelines. Each failing workflow starts one job with the commit, run link and available failed checks. More failures join the same incident until a newer passing run stops the job. A finished change stays available for review. The switch is off by default. Choose a shared project agent first.
 
-Schedules, triggers and issue labels run independently. Turn off starts from issues to keep your labels for later. Repairs are on by default for up to three rounds. Set the limit to zero through the API or turn off repairs in Rules. Send more instructions with `say` whether the job is running or finished. Use **Run next** on a queued job to move it ahead of ordinary work.
+Identical schedule creates by one owner replay. Use distinct `Idempotency-Key` values for separate schedules. Turn off starts from issues to keep your labels for later. Repairs are on by default for up to three rounds. Set the limit to zero through the API or turn off repairs in Rules. Send more instructions with `say` whether the job is running or finished. Use **Run next** on a queued job to move it ahead of ordinary work.
 
 In **Rules → Who merges?**, choose a person, a second person who never started or steered the job, or Shift. The organization’s minimum always applies. Shift needs a required check and all required evidence for the current commit. Protected paths still need a person’s approval.
 
 A project runs on any admitted machine allowed by its pool, with the right coding tool and access to the project. Pools allow all projects by default. List the choices with `lictory-shift agents -p PAY` and `lictory-shift machines` (requires `machines:read`).
 
-For independent events, create a trigger in the project. Set a task and choose a shared agent. Save the secret as `SHIFT_TRIGGER_CI` and the address as `target`. Turn the trigger off to pause it or delete it to revoke its address. Send one JSON object per event. The following examples represent Sentry, Jira and Linear. Give each integration its own template and secret. For a provider that signs requests, verify its signature in your relay before forwarding selected fields. Never forward credentials. Payloads are untrusted task data. Identical bodies deduplicate unless you supply distinct delivery keys.
+For independent events, create a trigger in the project. Set a task and choose a shared agent. Save the secret as `SHIFT_TRIGGER_CI` and the address as `target`. Turn the trigger off to pause it or delete it to revoke its address. Send one JSON object per event. Use separate templates and secrets. For a provider that signs requests, verify its signature in your relay before forwarding selected fields. Never forward credentials. Payloads are untrusted task data. Identical bodies deduplicate unless you supply distinct delivery keys.
 
 ```sh
 for payload in '{"event_id":"e42","exception":"TypeError"}' '{"issue":{"key":"PAY-13","summary":"Round totals"}}' '{"action":"create","data":{"identifier":"PAY-14"}}'; do

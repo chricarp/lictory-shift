@@ -139,13 +139,8 @@ test("start and steer keys bind the input, even across a lost response and a sta
   ).toHaveLength(1);
   expect((await (await setup()).request("/jobs/pay-1")).status).toBe(404);
 });
-test("a trigger authenticates, deduplicates and never takes settings from the event", async () => {
-  const { projectId, request, agentId, organizationId, owner } = await setup();
-  const secret = newSecret("test");
-  const path = "/projects/" + projectId + "/triggers";
-  const config = { name: "ci", template: "Fix red CI", agentId };
-  expect((await request(path, { ...config, secret }, undefined, "PUT")).status).toBe(403);
-  const email = "maintainer@example.test",
+async function signIn(owner: Awaited<ReturnType<typeof setup>>["owner"]) {
+  const email = owner.organizationId + "@example.test",
     password = newSecret("test");
   const { link } = await invite(hub, owner, { email, role: "admin" });
   await acceptInvitation(hub, {
@@ -161,10 +156,37 @@ test("a trigger authenticates, deduplicates and never takes settings from the ev
     body: JSON.stringify({ email, password }),
   });
   const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+  return { ...headers, cookie };
+}
+test("a lost schedule response can be replayed without duplicating future runs", async () => {
+  const { projectId, owner } = await setup();
+  const headers = await signIn(owner);
+  const post = (key: string, task = "Run") =>
+    app.request("/api/v1/schedules", {
+      method: "POST",
+      headers: { ...headers, ...(key && { "Idempotency-Key": key }) },
+      body: JSON.stringify({ projectId, title: "Night", task, cron: "0 2 * * *" }),
+    });
+  const [first, again] = await Promise.all([post("pair-1"), post("pair-1")]);
+  expect([first.status, again.status].toSorted()).toEqual([200, 201]);
+  const { id } = (await first.json()) as { id: string };
+  expect(await again.json()).toMatchObject({ id });
+  const plain = (await (await post("")).json()) as { id: string };
+  expect(await (await post("")).json()).toMatchObject({ id: plain.id });
+  expect((await post("pair-1", "Changed")).status).toBe(409);
+  expect(await (await post("pair-2")).json()).not.toMatchObject({ id });
+});
+test("a trigger authenticates, deduplicates and never takes settings from the event", async () => {
+  const { projectId, request, agentId, organizationId, owner } = await setup();
+  const secret = newSecret("test");
+  const path = "/projects/" + projectId + "/triggers";
+  const config = { name: "ci", template: "Fix red CI", agentId };
+  expect((await request(path, { ...config, secret }, undefined, "PUT")).status).toBe(403);
+  const headers = await signIn(owner);
   const manage = (method: string, data?: object) =>
     app.request("/api/v1" + path + (method === "DELETE" ? "/ci" : ""), {
       method,
-      headers: { ...headers, cookie },
+      headers: headers,
       ...(data && { body: JSON.stringify(data) }),
     });
   const { address } = (await (await manage("PUT", { ...config, secret })).json()) as {

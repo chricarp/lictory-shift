@@ -153,18 +153,31 @@ export const connections = router()
       schedules: await listSchedules(c.var.hub, c.var.principal, c.req.valid("query").projectId),
     }),
   )
-  .post("/schedules", body(scheduleInput), async (c) =>
-    c.json(await saveSchedule(c.var.hub, c.var.principal, c.req.valid("json")), 201),
-  )
+  .post("/schedules", body(scheduleInput), async (c) => {
+    const { created, ...saved } = await saveSchedule(
+      c.var.hub,
+      c.var.principal,
+      c.req.valid("json"),
+      undefined,
+      c.req.header("idempotency-key"),
+    );
+    return c.json(saved, created ? 201 : 200);
+  })
   .post("/schedules/preview", body(scheduleInput.pick({ cron: true, timeZone: true })), (c) =>
     c.json({ runs: nextRuns(c.req.valid("json")) }),
   )
   .get("/schedules/:id", async (c) =>
     c.json(await readSchedule(c.var.hub, c.var.principal, c.req.param("id"))),
   )
-  .put("/schedules/:id", body(scheduleInput), async (c) =>
-    c.json(await saveSchedule(c.var.hub, c.var.principal, c.req.valid("json"), c.req.param("id"))),
-  )
+  .put("/schedules/:id", body(scheduleInput), async (c) => {
+    const { created: _, ...saved } = await saveSchedule(
+      c.var.hub,
+      c.var.principal,
+      c.req.valid("json"),
+      c.req.param("id"),
+    );
+    return c.json(saved);
+  })
   .delete("/schedules/:id", async (c) => {
     await deleteSchedule(c.var.hub, c.var.principal, c.req.param("id"));
     return c.json(done);
