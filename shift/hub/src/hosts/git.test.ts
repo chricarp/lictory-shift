@@ -235,7 +235,7 @@ test("correcting a project corrects its jobs that never began", async () => {
   const [begun, waiting] = [await start(), await start()];
   const base = async (id: string) =>
     (await hub.db.select().from(job).where(eq(job.id, id)))[0]!.baseBranch;
-  const point = (name: string, connectionId: string | null = null) =>
+  const point = (name: string, connectionId: string | null = null, defaultBranch = "main") =>
     updateProject(hub, org.owner, org.project.id, {
       name: org.project.name,
       key: org.project.key,
@@ -244,7 +244,7 @@ test("correcting a project corrects its jobs that never began", async () => {
         connectionId,
         fullName: `acme/${name}`,
         cloneUrl: `${at(host)}/acme/${name}.git`,
-        defaultBranch: "main",
+        defaultBranch,
       },
     });
   await expect(point("nothing")).rejects.toThrow("no public repository");
@@ -263,5 +263,7 @@ test("correcting a project corrects its jobs that never began", async () => {
     config: { baseUrl: at(host) },
     secret: randomUUID(),
   });
-  await expect(point("private", connection.id)).rejects.toMatchObject({ kind: "conflict" });
+  await expect(point("private", connection.id, "develop")).rejects.toMatchObject({
+    kind: "conflict",
+  });
 });

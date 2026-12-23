@@ -80,7 +80,7 @@ export async function seen(hub: Hub, p: Principal, r: Repository, moved = false)
     git ||= text.startsWith("001e# service=git-upload-pack\n");
     if (!git && text.length > 30) break;
     commits ||= / refs\/heads\//.test(text);
-    branch ??= / symref=HEAD:refs\/heads\/(\S+)/.exec(text)?.[1];
+    branch ??= /[ \0]symref=HEAD:refs\/heads\/(\S+)/.exec(text)?.[1];
     if ((branch && text.includes(` refs/heads/${branch}\n`)) || size > LIMIT)
       return { ...r, defaultBranch: branch! };
     // The rest of a line may come with the next part, and the first line says the default.
