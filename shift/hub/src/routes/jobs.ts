@@ -7,7 +7,7 @@ import {
   retryInput,
   startJobInput,
 } from "@lictory/shift-contracts/api";
-import { MAX_FILE, MAX_START_FILES } from "@lictory/shift-contracts/files";
+import { imageType, MAX_FILE, MAX_START_FILES } from "@lictory/shift-contracts/files";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { ShiftError } from "../domain/core.ts";
@@ -49,6 +49,8 @@ const listQuery = z.object({
   limit: z.coerce.number().int().min(1).max(100).optional(),
   search: z.string().max(200).optional(),
   mine: z.stringbool().optional(),
+  /** The ID of who started them. */
+  requestedBy: z.string().optional(),
   /** Jobs that changed state or merged since. */
   since: z.iso.datetime({ offset: true }).optional(),
 });
@@ -58,14 +60,6 @@ const eventsQuery = z.object({
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });
 const fileQuery = z.object({ name: z.string().min(1).max(300) });
-/** What a browser may show. Anything else is only downloaded: it could be a page. */
-const images: Record<string, string> = {
-  png: "image/png",
-  jpg: "image/jpeg",
-  jpeg: "image/jpeg",
-  gif: "image/gif",
-  webp: "image/webp",
-};
 const upTo = (maxSize: number, message: string) =>
   bodyLimit({
     maxSize,
@@ -168,7 +162,7 @@ export const jobs = router()
       c.req.param("id"),
       c.req.param("file"),
     );
-    const image = images[name.slice(name.lastIndexOf(".") + 1).toLowerCase()];
+    const image = imageType(name);
     return c.body(new Uint8Array(content), 200, {
       "Content-Type": image ?? "application/octet-stream",
       "Content-Disposition": `${image ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(name)}`,

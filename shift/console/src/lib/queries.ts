@@ -36,14 +36,16 @@ export type JobFilter = {
   changes?: readonly ChangeState[];
   search?: string;
   mine?: boolean;
+  requestedBy?: string;
   limit?: number;
 };
-const jobQuery = ({ states, changes, mine, limit, projectId, search }: JobFilter) => ({
+const jobQuery = ({ states, changes, mine, requestedBy, limit, projectId, search }: JobFilter) => ({
   ...(projectId && { projectId }),
   ...(search && { search }),
   ...(states && { states: states.join(",") }),
   ...(changes && { changes: changes.join(",") }),
   ...(mine && { mine: "true" }),
+  ...(requestedBy && { requestedBy }),
   ...(limit && { limit: String(limit) }),
 });
 

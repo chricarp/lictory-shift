@@ -181,6 +181,10 @@ export const jobDetail = jobView.extend({
   baseBranch: z.string(),
   summary: z.string().nullable(),
   error: z.string().nullable(),
+  /** Whether its requester is done with a change no code host can merge. Null: not theirs to say. */
+  settled: z.boolean().nullable(),
+  /** What the agent handed over, each name as it is now. */
+  files: z.array(z.object({ id: z.string(), name: z.string(), size: z.number() })),
   /** Accepted by POST /steps. Other actions have their own routes. */
   steps: z.array(jobStep),
   actions: z.array(jobAction),
@@ -282,11 +286,31 @@ export type AttentionItem = {
 export type Attention = {
   outages?: {
     /** `repository`: one without a code host, known by its project. `branch`: a project's default one. */
-    kind: "model" | "host" | "repository" | "branch" | "machine" | "hub";
+    kind:
+      | "model"
+      | "host"
+      | "repository"
+      | "branch"
+      | "machine"
+      | "hub"
+      /** Alerts reach nobody there: on a channel of the organization, or on one of the reader's own. */
+      | "channel"
+      | "own-channel"
+      | "audit"
+      | "deliveries";
     id: string;
     name: string;
     text: string;
     until?: string;
+  }[];
+  /** For who manages the organization: other people's failures of the last day. Nobody waits for them. */
+  others?: {
+    cause: string;
+    projectId: string;
+    count: number;
+    /** Of the newest. */
+    error: string | null;
+    jobs: JobView[];
   }[];
   items: AttentionItem[];
   counts: Record<AttentionKind, number>;

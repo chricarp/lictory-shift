@@ -27,6 +27,7 @@ export const barWords: Record<Bar["outcome"], string> = {
   merged: "Merged",
   done: "Finished",
   failed: "Failed",
+  lost: "Lost with the machine",
   stopped: "Stopped",
 };
 const paint: Record<Bar["outcome"], string> = {
@@ -34,6 +35,7 @@ const paint: Record<Bar["outcome"], string> = {
   merged: "bg-merged",
   done: "bg-bar-done",
   failed: "bg-destructive",
+  lost: "bg-bar-done opacity-55 ring-1 ring-destructive ring-inset",
   stopped: "bg-bar-done opacity-55",
 };
 
@@ -238,6 +240,20 @@ export function Lanes({
               className="relative border-b border-background/60 last:border-0"
               style={{ height: high }}
             >
+              {data.outages.map(
+                (o) =>
+                  o.machineId === lane.id && (
+                    <span
+                      key={o.from}
+                      aria-hidden
+                      className={cn("absolute inset-y-0 min-w-0.5", offline)}
+                      style={{
+                        left: x(Math.max(from, ms(o.from))),
+                        right: `${(1 - ((o.to ? ms(o.to) : now) - from) / span) * 100}%`,
+                      }}
+                    />
+                  ),
+              )}
               {lane.placed.map((p) => (
                 <a
                   key={p.bar.id}
@@ -295,7 +311,9 @@ export const summaryOf = ({ bars, machines }: BandData, hours = 24) =>
 
 const waits =
   "bg-[repeating-linear-gradient(135deg,var(--brand)_0_3px,color-mix(in_srgb,var(--brand)_30%,var(--sky))_3px_6px)]";
-export const BandKey = () => (
+const offline = "bg-destructive/30";
+/** `outages`: a machine was offline in this picture. */
+export const BandKey = ({ outages = false }: { outages?: boolean | undefined }) => (
   <ul aria-label="Colors" className="flex flex-wrap gap-x-3.5 text-xs text-muted-foreground">
     {[
       ["bg-ring", "Running"],
@@ -303,6 +321,7 @@ export const BandKey = () => (
       ["bg-merged", "Merged"],
       ["bg-bar-done", "Finished"],
       ["bg-destructive", "Failed"],
+      ...(outages ? [[offline, "Machine offline"]] : []),
     ].map(([look, name]) => (
       <li key={name} className="flex items-center gap-1.5">
         <span data-bar className={cn("h-2 w-3.5 rounded-[2px]", look)} aria-hidden />

@@ -199,6 +199,7 @@ export type JobFilter = {
   limit?: number;
   search?: string;
   mine?: boolean;
+  requestedBy?: string;
 };
 const jobPattern = /^([a-z0-9]+)-(\d{1,9})$/i;
 function byName(org: string, name: RegExpMatchArray) {
@@ -258,6 +259,7 @@ export async function listJobs(
           ? eq(job.requestedBy, principal.userId)
           : eq(job.requestedByToken, principal.token.id)
         : undefined,
+      filter.requestedBy ? eq(job.requestedBy, filter.requestedBy) : undefined,
       search,
       filter.since
         ? sql`(${job.stateSince} >= ${filter.since}::timestamptz or ${job.id} in (

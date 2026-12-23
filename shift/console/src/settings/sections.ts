@@ -9,6 +9,7 @@ import {
   FolderGit2,
   KeyRound,
   LogIn,
+  MailX,
   MessagesSquare,
   Plug,
   Scale,
@@ -27,6 +28,8 @@ export type SettingsSection = {
   icon: LucideIcon;
   /** Who sees it. Absent: everyone. The API decides again. */
   needs?: OrganizationCapability;
+  /** Reached from what it is about, such as an outage on Work. */
+  unlisted?: boolean;
   /** For tables and charts. */
   wide?: boolean;
   /** Loaded when opened. Build it from `Panel`, `Rows`, `FormDialog` and `SettingsForm`. */
@@ -98,7 +101,20 @@ export const settingsGroups: readonly SettingsGroup[] = [
       },
     ],
   },
-  { title: "Operations", sections: [{ ...usage, title: "Spend", needs: "readUsage" }] },
+  {
+    title: "Operations",
+    sections: [
+      { ...usage, title: "Spend", needs: "readUsage" },
+      {
+        id: "deliveries",
+        title: "Failed deliveries",
+        icon: MailX,
+        needs: "manageOrganization",
+        unlisted: true,
+        page: lazy(() => import("./deliveries.tsx")),
+      },
+    ],
+  },
   {
     title: "Access",
     sections: [
@@ -151,7 +167,6 @@ export const moved: Partial<Record<string, string>> = {
   appearance: "account",
   about: "account",
   models: "agents",
-  deliveries: "code-hosts",
   budgets: "usage",
   "single-sign-on": "security",
   retention: "rules",

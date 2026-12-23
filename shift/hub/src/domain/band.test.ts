@@ -24,6 +24,8 @@ test("the band shows attempts of the window with their waits, only to those who 
   await sql`update attempt set state='released', cause='hub', started_at=now()-interval '30 hours', ended_at=now()-interval '29 hours' where id=${parked.attemptId}`;
   await sql`insert into job_request(id,organization_id,job_id,generation,external_id,kind,title,options,created_at)
     values('q',${organizationId},${parked.jobId},1,'q','question','Which?','[]',now()-interval '29 hours')`;
+  const gone = await run("Gone");
+  await sql`update attempt set state='lost', started_at=now()-interval '3 hours', ended_at=now()-interval '2 hours' where id=${gone.attemptId}`;
   const live = await run("Live");
   await appendEvents(hub, node, live.attemptId, {
     leaseToken: live.leaseToken,
@@ -38,6 +40,7 @@ test("the band shows attempts of the window with their waits, only to those who 
   expect(machines).toHaveLength(1);
   expect(bars.map((b) => [b.title, b.outcome, b.to !== null, b.waits.map((w) => w.to)])).toEqual([
     ["Live", "running", false, []],
+    ["Gone", "lost", true, []],
     ["Parked", "stopped", true, [null]],
   ]);
   expect(await readDoing(hub, owner, {})).toMatchObject([

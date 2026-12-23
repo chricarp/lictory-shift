@@ -30,28 +30,30 @@ function Sections({ current }: { current: string | undefined }) {
         <div key={title}>
           <h2 className="px-2.5 pt-4 pb-1 text-xs font-semibold text-muted-foreground">{title}</h2>
           <ul className="space-y-0.5">
-            {sections.map(({ id, title, icon: Icon }) => (
-              <li key={id}>
-                <Link
-                  to="/settings/$section"
-                  params={{ section: id }}
-                  aria-current={id === current ? "page" : undefined}
-                  className={cn(
-                    "flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-muted-foreground transition-colors hover:text-foreground focus-inset touch:h-11 [&>svg]:size-4",
-                    id === current && "bg-accent font-medium text-foreground!",
-                  )}
-                >
-                  <Icon aria-hidden />
-                  <span className="flex-1">{title}</span>
-                  {id === "members" && undecided > 0 && (
-                    <span className="rounded-[4px] bg-brand px-1 text-[0.625rem] leading-4 font-bold text-brand-foreground">
-                      {undecided}
-                      <span className="sr-only"> need you</span>
-                    </span>
-                  )}
-                </Link>
-              </li>
-            ))}
+            {sections
+              .filter((s) => !s.unlisted || s.id === current)
+              .map(({ id, title, icon: Icon }) => (
+                <li key={id}>
+                  <Link
+                    to="/settings/$section"
+                    params={{ section: id }}
+                    aria-current={id === current ? "page" : undefined}
+                    className={cn(
+                      "flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-muted-foreground transition-colors hover:text-foreground focus-inset touch:h-11 [&>svg]:size-4",
+                      id === current && "bg-accent font-medium text-foreground!",
+                    )}
+                  >
+                    <Icon aria-hidden />
+                    <span className="flex-1">{title}</span>
+                    {id === "members" && undecided > 0 && (
+                      <span className="rounded-[4px] bg-brand px-1 text-[0.625rem] leading-4 font-bold text-brand-foreground">
+                        {undecided}
+                        <span className="sr-only"> need you</span>
+                      </span>
+                    )}
+                  </Link>
+                </li>
+              ))}
           </ul>
         </div>
       ))}

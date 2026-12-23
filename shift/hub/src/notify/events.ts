@@ -1,6 +1,6 @@
-import { and, eq, inArray, isNotNull, isNull, or, sql, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { ONLINE_SECONDS } from "@lictory/shift-contracts";
-import { events, type EventKind } from "@lictory/shift-contracts/notifications";
+import { deeds, events, methods, type EventKind } from "@lictory/shift-contracts/notifications";
 import {
   auditWebhook,
   breaker,
@@ -9,7 +9,6 @@ import {
   job,
   modelConnection,
   node,
-  notification,
   outbox,
   project,
   schedule,
@@ -20,13 +19,21 @@ import { listBudgets } from "../domain/budgets.ts";
 import { can, readableProjects, type Person } from "../domain/access.ts";
 import { branchTroubles } from "../domain/repairs.ts";
 import { hubTrouble } from "../domain/recovery.ts";
+import { failedOutside, failingChannels } from "../domain/outages.ts";
 import { own, type Hub } from "../domain/core.ts";
 import { jobName } from "../domain/jobs.ts";
 import { personal, type Channel } from "./channels.ts";
 import type { Notice } from "./send.ts";
 
 type Item = Notice["items"][number];
-export type Alert = { key: string; kind: EventKind; item: Item };
+export type Alert = {
+  /** It is told again when there is a new one. */
+  keys: string[];
+  kind: EventKind;
+  item: Item;
+  /** Set for what ends by itself or by a person's hand: the end is told once, under the same name. */
+  incident?: string;
+};
 const scope = (c: Channel) => ({ mine: c.preferences.mine, projectId: c.projectId ?? undefined });
 const url = (hub: Hub, path: string) => new URL(path, hub.config.SHIFT_URL).href;
 const about = (hub: Hub, jobId: string, name: string, projectId: string): Item => ({
@@ -42,10 +49,22 @@ export async function current(hub: Hub, p: Person, c: Channel) {
   const { mine, kinds } = c.preferences;
   const wants = (...choices: EventKind[]) => choices.some((k) => kinds.includes(k));
   const alerts: Alert[] = [];
-  const add = (kind: EventKind, key: string, item: Item) =>
-    alerts.push({ key: kind + ":" + key, kind, item });
-  const status = (kind: EventKind, key: string, name: string, path: string) =>
-    add(kind, key, { name, link: url(hub, path) });
+  /** What was looked at. Anything else that is missing here may still go on. */
+  const looked = new Set<EventKind>();
+  const add = (kind: EventKind, key: string | string[], item: Item, incident?: string) =>
+    alerts.push({
+      keys: [key].flat().map((k) => kind + ":" + k),
+      kind,
+      item,
+      ...(incident && { incident: kind + ":" + incident }),
+    });
+  const status = (
+    kind: EventKind,
+    key: string | string[],
+    name: string,
+    path: string,
+    incident = String(key),
+  ) => add(kind, key, { name, link: url(hub, path) }, incident);
   let count: number | undefined;
   if (wants("question", "permission", "change_ready", "change_blocked")) {
     const a = await attention(hub, p, {
@@ -76,7 +95,8 @@ export async function current(hub: Hub, p: Person, c: Channel) {
         add("failed", j.id + ":" + j.generation, { ...item, cause: j.cause ?? "agent" });
     }
   }
-  if (wants("pipeline"))
+  if (wants("pipeline")) {
+    looked.add("pipeline");
     for (const { key, project: r, text } of await branchTroubles(
       hub.db,
       and(readableProjects(p), c.projectId ? eq(project.id, c.projectId) : undefined),
@@ -87,7 +107,9 @@ export async function current(hub: Hub, p: Person, c: Channel) {
         r.key + " · " + text,
         "/projects/" + r.id + "/schedules",
       );
+  }
   if (wants("schedule")) {
+    looked.add("schedule");
     const rows = await hub.db
       .select({ id: schedule.id, projectId: schedule.projectId, key: project.key })
       .from(schedule)
@@ -118,17 +140,17 @@ export async function current(hub: Hub, p: Person, c: Channel) {
         (b.limitTokens !== null && b.spentTokens >= b.limitTokens * 0.8) ||
         (b.limitMicroUsd !== null && b.spentMicroUsd >= b.limitMicroUsd * 0.8)
       )
-        status(
-          "budget",
-          b.id + ":" + b.resetsAt + ":" + b.spent,
-          (b.project?.name ?? "Organization") +
+        add("budget", b.id + ":" + b.resetsAt + ":" + b.spent, {
+          name:
+            (b.project?.name ?? "Organization") +
             " · " +
             (b.spent ? "Budget spent" : "80% of budget used"),
-          "/settings/budgets",
-        );
+          link: url(hub, "/settings/budgets"),
+        });
     }
   }
   if (wants("machine") && can(p, "readFleet")) {
+    looked.add("machine");
     const jobs = await queued(
       hub.db,
       org,
@@ -154,7 +176,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
       for (const [key, { job: j, count }] of stuck) {
         const jobs = jobName(j.project.key, j.number) + (count > 1 ? ` and ${count - 1} more` : "");
         const text = key.slice(("queue:" + j.project.id + ":").length);
-        add("machine", key, about(hub, j.id, jobs + " · " + text, j.project.id));
+        add("machine", key, about(hub, j.id, jobs + " · " + text, j.project.id), "queue");
       }
     }
   }
@@ -179,48 +201,55 @@ export async function current(hub: Hub, p: Person, c: Channel) {
             "machine",
             n.id + ":" + n.offline,
             n.name + (n.offline ? " · Offline" : " · Refusing work"),
-            "/machines",
+            "/machines/" + n.id,
+            n.id,
           );
     }
     if (wants("delivery") && can(p, "manageOrganization")) {
+      looked.add("delivery");
       for (const line of await hubTrouble(hub)) status("delivery", line.id, line.text, "/");
       const [audit] = await hub.db
         .select({ at: auditWebhook.failingSince })
         .from(auditWebhook)
         .where(eq(auditWebhook.organizationId, org));
       if (audit?.at) status("delivery", "audit", "Audit webhook failing", "/settings/audit");
-      const [failed] = await hub.db
-        .select({ id: outbox.id })
+      const failed = await hub.db
+        .select({ id: outbox.id, kind: outbox.kind, state: outbox.state })
         .from(outbox)
         .where(
           and(
-            eq(outbox.organizationId, org),
-            ne(outbox.kind, "notify"),
+            failedOutside(org),
             or(
               eq(outbox.state, "failed"),
-              sql`${outbox.attempts} >= 3 and ${outbox.state} <> 'done'`,
+              sql`${outbox.attempts} >= 3 and ${outbox.state} in ('queued','running')`,
             ),
           ),
         )
-        .limit(1);
-      if (failed) status("delivery", "effects", "Delivery failing", "/settings/deliveries");
-      const [other] = await hub.db
-        .select({ id: notification.id })
-        .from(notification)
-        .where(
-          and(
-            eq(notification.organizationId, org),
-            ne(notification.id, c.id),
-            isNotNull(notification.problem),
-            sql`${notification.method} in ('teams','webhook','slack')`,
-          ),
-        )
-        .limit(1);
-      if (other)
-        status("delivery", "notifications", "Notification delivery failing", "/settings/channels");
+        .orderBy(desc(sql`${outbox.state} = 'failed'`), desc(outbox.runAt))
+        .limit(200);
+      if (failed.length)
+        status(
+          "delivery",
+          // What is still tried says so once for its kind, and once more when Shift gives up on it.
+          failed.map((f) => "effects:" + (f.state === "failed" ? f.id : f.kind)),
+          (deeds[failed[0]!.kind] ?? failed[0]!.kind) +
+            " · Failed" +
+            (failed.length > 1 ? ` and ${failed.length - 1} more` : ""),
+          "/settings/deliveries",
+          "effects",
+        );
+      for (const other of await failingChannels(hub, org))
+        if (other.id !== c.id)
+          status(
+            "delivery",
+            "channel:" + other.id,
+            methods[other.method] + " alerts failing",
+            "/settings/channels",
+          );
     }
   }
   if (wants("connection")) {
+    looked.add("connection");
     const down = await hub.db
       .select({ key: breaker.key })
       .from(breaker)
@@ -228,16 +257,8 @@ export async function current(hub: Hub, p: Person, c: Channel) {
     const ids = new Set(down.map((d) => d.key));
     const check = (r: { id: string; name: string; problem: boolean }, path: string) => {
       if (r.problem || ids.has(r.id)) status("connection", r.id, r.name + " · Down", path);
-      else if (c.seen.includes("connection:" + r.id))
-        status("connection", "back:" + r.id, r.name + " · Back online", path);
     };
-    const affected = [
-      ...ids,
-      ...c.seen
-        .filter((k) => k.startsWith("connection:"))
-        .map((k) => k.slice("connection:".length)),
-    ];
-    if (affected.length)
+    if (ids.size)
       for (const r of await hub.db
         .select({ id: project.id, name: project.name })
         .from(project)
@@ -247,11 +268,11 @@ export async function current(hub: Hub, p: Person, c: Channel) {
             isNull(project.connectionId),
             isNull(project.archivedAt),
             c.projectId ? eq(project.id, c.projectId) : undefined,
-            inArray(project.id, affected),
+            inArray(project.id, [...ids]),
           ),
         ))
         check({ ...r, problem: false }, "/projects/" + r.id);
-    if (c.projectId) return { alerts, count };
+    if (c.projectId) return { alerts, count, looked };
     const shared = can(p, "manageConnections");
     if (shared) {
       for (const r of await hub.db
@@ -284,7 +305,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
       ))
       check(r, "/settings/models");
   }
-  return { alerts, count };
+  return { alerts, count, looked };
 }
 
 function outcomes(hub: Hub, p: Person, c: Channel, since: Date, includeFailures: boolean) {
@@ -320,7 +341,7 @@ function outcomes(hub: Hub, p: Person, c: Channel, since: Date, includeFailures:
 }
 
 export function message(hub: Hub, items: Alert[], count?: number): Notice {
-  const { kind, item } = items[0]!;
+  const { kind, item, incident } = items[0]!;
   const title =
     kind === "failed"
       ? `${items.length} ${items.length === 1 ? "job" : "jobs"} failed · ${item.cause!.replaceAll("_", " ")}`
@@ -331,8 +352,22 @@ export function message(hub: Hub, items: Alert[], count?: number): Notice {
     items: items.map((i) => i.item),
     link: items.length === 1 ? item.link : url(hub, "/"),
     count,
+    ...(incident && { incident: { key: incident, state: "open" as const } }),
   };
 }
+
+/** An incident a channel was told of is over. */
+export type Over = { key: string; name: string; link: string };
+export const resolved = ({ key, ...item }: Over): Notice => {
+  const kind = key.slice(0, key.indexOf(":")) as EventKind;
+  return {
+    kind,
+    title: "Resolved · " + events[kind],
+    items: [item],
+    link: item.link,
+    incident: { key, state: "resolved" },
+  };
+};
 
 export async function morning(
   hub: Hub,

@@ -36,6 +36,7 @@ import {
   jobSession,
   jobWork,
   lictorySession,
+  machineOutage,
   notification,
   outbox,
   pool,
@@ -141,11 +142,12 @@ export async function cleanUp({ db, ...hub }: Hub): Promise<void> {
   const past = sql`(now() at time zone 'utc')`;
   await inBatches({ db, ...hub }, outbox, outbox.id, () =>
     or(
-      and(eq(outbox.state, "done"), lt(outbox.runAt, ago(7))),
+      and(inArray(outbox.state, ["done", "dismissed"]), lt(outbox.runAt, ago(7))),
       and(eq(outbox.state, "failed"), lt(outbox.runAt, ago(30))),
     ),
   );
   await db.delete(webhookDelivery).where(lt(webhookDelivery.receivedAt, ago(30)));
+  await db.delete(machineOutage).where(lt(machineOutage.to, ago(30)));
   await db.delete(gatewayKey).where(
     inArray(
       gatewayKey.attemptId,

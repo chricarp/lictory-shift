@@ -2,7 +2,7 @@ import { and, eq, inArray, or, isNull, exists, sql } from "drizzle-orm";
 import { type Preferences, type Receiver, receiver } from "@lictory/shift-contracts/notifications";
 import type { Executor } from "../db/client.ts";
 import { user, member } from "../db/auth-schema.ts";
-import { notification as channel, project } from "../db/schema.ts";
+import { notification as channel, outbox, project } from "../db/schema.ts";
 import {
   actor,
   loadPerson,
@@ -169,6 +169,7 @@ export async function changeChannel(
     if (update === "remove") {
       await w.tx.delete(channel).where(own(channel, w.organizationId, id));
       await deleteSecret(w.tx, w.organizationId, row.secretId);
+      await w.tx.delete(outbox).where(givenUp(w.organizationId, id));
     } else {
       await w.tx
         .update(channel)
@@ -239,4 +240,13 @@ export async function deliverNotice(hub: Hub, row: Channel, key: string, notice:
     .update(channel)
     .set({ deliveredAt: new Date(), problem: null })
     .where(own(channel, org, id));
+  // It works again. Nobody wants the old alerts, and what counts failures should stop.
+  if (row.problem) await hub.db.delete(outbox).where(givenUp(org, id));
 }
+const givenUp = (org: string, id: string) =>
+  and(
+    eq(outbox.organizationId, org),
+    eq(outbox.kind, "notify"),
+    eq(outbox.state, "failed"),
+    sql`${outbox.payload}->>'id' = ${id}`,
+  );

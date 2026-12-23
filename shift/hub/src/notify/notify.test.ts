@@ -344,7 +344,11 @@ test("delivery failures go to another channel once and disappear on recovery", a
   await fail();
   await changeChannel(hub, owner, slack.id, "test");
   await drain();
-  expect(received).toHaveLength(before + 3);
+  // Two tests, and the end of the first incident. The second was over before anybody heard of it.
+  expect(received).toHaveLength(before + 4);
+  expect(JSON.parse(received.at(-1)!.body.toString())).toMatchObject({
+    incident: { key: "delivery:channel:" + slack.id, state: "resolved" },
+  });
   for (const { id } of [observer, slack]) await changeChannel(hub, owner, id, "remove");
 });
 
@@ -373,8 +377,13 @@ test("fleet alerts distinguish updates, forgotten drains, missing tools and uncl
     const start = received.length;
     await scan();
     await drain();
-    return received.slice(start).map((r) => JSON.parse(r.body.toString()).items[0]);
+    return received.slice(start).flatMap((r) => {
+      const { incident, items } = JSON.parse(r.body.toString());
+      ended.push(...(incident.state === "resolved" ? [incident.key] : []));
+      return incident.state === "open" ? [items[0]] : [];
+    });
   };
+  const ended: string[] = [];
   await sql`update machine set machine=machine || '{"updating":"2"}', refusing=true where id=${node.id}`;
   expect(await alerts()).toEqual([]);
   await sql`update machine set machine=machine-'updating', refusing=false,state='draining' where id=${node.id}`;
@@ -403,6 +412,62 @@ test("fleet alerts distinguish updates, forgotten drains, missing tools and uncl
   expect(await alerts()).toEqual([]);
   await sql`delete from worker_pass where id='hub-back'`;
   expect(await alerts()).toEqual([]);
+  // Once for each. A restart of the hub ended none of them.
+  expect(ended).toEqual(["machine:draining", "machine:queue"]);
+  await sql`update machine set last_seen_at=now() where id=${node.id}`;
+  await alerts();
+  expect(ended.slice(2).toSorted()).toEqual(["machine:" + node.id, "machine:queue"]);
+  await changeChannel(hub, owner, id, "remove");
+});
+
+test("each new failed delivery is told, with one end for all of them", async () => {
+  const { owner, organizationId } = await addOrganization(hub);
+  const { id } = await addChannel(hub, owner, webhook, { ...prefs, kinds: ["delivery"] });
+  const told = async () => {
+    const start = received.length;
+    await scan();
+    await drain();
+    return received.slice(start).map((r) => JSON.parse(r.body.toString()));
+  };
+  const fail = (id: string, kind: string) =>
+    sql`insert into outbox(id,organization_id,kind,key,payload,state,attempts,error)
+      values(${id},${organizationId},${kind},${id},'{}','failed',12,'private')`;
+  await fail("refresh", "change.refresh");
+  const [first] = await told();
+  await fail("merge", "change.merge");
+  const [second, ...rest] = await told();
+  expect(rest).toEqual([]);
+  expect(second.incident).toEqual({ key: "delivery:effects", state: "open" });
+  expect(first.incident).toEqual(second.incident);
+  expect(second.items[0].name).toContain("Merge a change");
+  // The newest is settled. The older one is no news.
+  await sql`update outbox set state='dismissed' where id='merge'`;
+  expect(await told()).toEqual([]);
+  await sql`update outbox set state='dismissed' where id='refresh'`;
+  expect(await told()).toMatchObject([
+    { incident: { key: "delivery:effects", state: "resolved" } },
+  ]);
+  expect(await told()).toEqual([]);
+  // Whoever no longer asks for these alerts is not told that anything ended.
+  await fail("again", "change.merge");
+  await told();
+  await changeChannel(hub, owner, id, { ...prefs, kinds: ["machine"] });
+  expect(await told()).toEqual([]);
+  await changeChannel(hub, owner, id, "remove");
+});
+
+test("alerts a channel lost no longer count once it works again", async () => {
+  const { owner, organizationId } = await addOrganization(hub);
+  const { id } = await addChannel(hub, owner, webhook, prefs);
+  await sql`insert into outbox(id,organization_id,kind,key,payload,state)
+    values('lost',${organizationId},'notify','lost',${JSON.stringify({ id })}::jsonb,'failed')`;
+  vi.mocked(guardedFetch).mockRejectedValueOnce(new Error("private"));
+  await expect(changeChannel(hub, owner, id, "test")).rejects.toMatchObject({
+    kind: "unavailable",
+  });
+  expect(await sql`select id from outbox where id='lost'`).toHaveLength(1);
+  await changeChannel(hub, owner, id, "test");
+  expect(await sql`select id from outbox where id='lost'`).toHaveLength(0);
   await changeChannel(hub, owner, id, "remove");
 });
 

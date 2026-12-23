@@ -18,6 +18,8 @@ export type Notice = {
     cause?: string;
   }[];
   count?: number;
+  /** The same key while it lasts and when it is over, so a paging service can open and close its own. */
+  incident?: { key: string; state: "open" | "resolved" };
 };
 export async function send(
   hub: Hub,

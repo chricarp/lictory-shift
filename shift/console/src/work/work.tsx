@@ -16,8 +16,9 @@ import {
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
-import { clock, plural } from "../lib/format.ts";
+import { clock, plural, visibleText } from "../lib/format.ts";
 import { useShortcuts } from "../lib/keys.ts";
+import { causeWords, jobStateLabel } from "../lib/labels.ts";
 import { usePhone } from "../lib/media.ts";
 import { queries, refreshJob, useProjects, type JobFilter } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
@@ -47,6 +48,7 @@ const route = getRouteApi("/");
 const active = ["assigned", "running"] as const;
 const ended = ["completed", "failed", "canceled"] as const;
 const pending = ["queued", "held", "waiting"] as const;
+type Outcome = "all" | (typeof ended)[number];
 
 export function Work() {
   const { q, project: projectId, mine = false } = route.useSearch();
@@ -180,7 +182,16 @@ function Overview({
   const wide = !usePhone();
   const running = useInfiniteQuery(queries.jobPages({ ...filter, states: active, limit: 50 }));
   const waiting = useInfiniteQuery(queries.jobPages({ ...filter, states: pending, limit: 50 }));
-  const recent = useInfiniteQuery(queries.jobPages({ ...filter, states: ended, limit: 30 }));
+  const [outcome, setOutcome] = useState<Outcome>("all");
+  const [by, setBy] = useState("all");
+  const recent = useInfiniteQuery(
+    queries.jobPages({
+      ...filter,
+      states: outcome === "all" ? ended : [outcome],
+      ...(by !== "all" && !filter.mine && { requestedBy: by }),
+      limit: 30,
+    }),
+  );
   const { query: needs, items, count, failed: failures } = useNeedsYou(filter);
   const { data: doing } = useQuery({
     ...queries.doing({
@@ -247,7 +258,7 @@ function Overview({
         {(counts || (wide && ran)) && (
           <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-6 gap-y-1">
             {counts}
-            {wide && ran && <BandKey />}
+            {wide && ran && <BandKey outages={ran.outages.length > 0} />}
           </div>
         )}
         {wide && ran && <WorkBand data={ran} />}
@@ -264,10 +275,14 @@ function Overview({
   const decisions = items.filter((i) => unique(i.job));
   const live = running.data.pages.flatMap((p) => p.jobs).filter(unique);
   const { queued, stuck } = byCause(waiting.data.pages.flatMap((p) => p.jobs).filter(unique));
+  const others = (needs.data.pages[0]?.others ?? [])
+    .map((g) => ({ ...g, jobs: g.jobs.filter(unique) }))
+    .filter((g) => g.jobs.length);
   const past = recent.data.pages.flatMap((p) => p.jobs).filter(unique);
   const stuckJobs = stuck.reduce((sum, g) => sum + g.jobs.length, 0);
   const pendingJobs = queued.length + stuckJobs;
-  const begun = count + failures + live.length + past.length > 0;
+  const filtered = outcome !== "all" || by !== "all";
+  const begun = filtered || count + failures + others.length + live.length + past.length > 0;
   const held = stuckJobs > 0 && (
     <Section id="stuck" title="Stuck" count={counted(stuckJobs, waiting.hasNextPage)}>
       {stuck.map((group) => (
@@ -355,11 +370,37 @@ function Overview({
         items={decisions.filter((i) => i.kind === "failed")}
       />
       <More query={needs} />
+      {others.length > 0 && (
+        <Section
+          id="others"
+          title="Failed for others in the last day"
+          count={others.reduce((sum, g) => sum + g.count, 0)}
+        >
+          {others.map((g) => (
+            <Others
+              key={g.cause + g.projectId}
+              {...g}
+              all={() => {
+                setOutcome("failed");
+                setBy("all");
+                jump("history");
+              }}
+            />
+          ))}
+        </Section>
+      )}
       {held}
       {working}
-      {(past.length > 0 || recent.hasNextPage) && (
-        <Section id="history" title="History">
+      {(filtered || past.length > 0 || recent.hasNextPage) && (
+        <Section
+          id="history"
+          title="History"
+          action={<HistoryFilter {...{ outcome, setOutcome, by, setBy }} mine={!!filter.mine} />}
+        >
           <List jobs={past} />
+          {!past.length && !recent.hasNextPage && (
+            <p className="px-4 py-3 text-muted-foreground md:px-5">None.</p>
+          )}
           <More query={recent} />
         </Section>
       )}
@@ -414,6 +455,90 @@ const Outages = ({ all }: { all: NonNullable<Attention["outages"]> }) => (
     ))}
   </div>
 );
+
+/** Which jobs of the past. Whose: for who may see the list of people. */
+function HistoryFilter({
+  outcome,
+  setOutcome,
+  by,
+  setBy,
+  mine,
+}: {
+  outcome: Outcome;
+  setOutcome: (outcome: Outcome) => void;
+  by: string;
+  setBy: (by: string) => void;
+  mine: boolean;
+}) {
+  const { can } = useMe();
+  const people = useQuery({ ...queries.members(), enabled: can("manageMembers") && !mine });
+  return (
+    <>
+      <Select
+        look="quiet"
+        label="Outcome"
+        value={outcome}
+        onChange={setOutcome}
+        options={[
+          { value: "all", label: "All outcomes" },
+          ...ended.map((value) => ({ value, label: jobStateLabel[value] })),
+        ]}
+      />
+      {!mine && (people.data?.length ?? 0) > 1 && (
+        <Select
+          look="quiet"
+          label="Person"
+          value={by}
+          onChange={setBy}
+          options={[
+            { value: "all", label: "Everyone" },
+            ...people.data!.map((m) => ({ value: m.id, label: m.name })),
+          ]}
+        />
+      )}
+    </>
+  );
+}
+
+/** What failed for other people from one cause: who keeps the platform looks there. */
+function Others({
+  cause,
+  projectId,
+  count,
+  error,
+  jobs,
+  all,
+}: NonNullable<Attention["others"]>[number] & { all: () => void }) {
+  const { can } = useMe();
+  const { byId } = useProjects();
+  const fix = remedy[cause as keyof typeof remedy];
+  return (
+    <div className="border-b last:border-b-0">
+      <div className="flex items-center gap-3 px-4 pt-2.5 pb-1 md:px-5">
+        <p className="min-w-0 flex-1 wrap-anywhere">
+          {byId(projectId)?.name}: {causeWords(cause)}
+          {error && (
+            <span className="line-clamp-1 text-xs text-muted-foreground">
+              {visibleText(error.split("\n")[0]!)}
+            </span>
+          )}
+        </p>
+        {fix && can(fix.needs) && (
+          <Link to={fix.to} className={buttonClass("ghost", "sm", "-mr-2")}>
+            {fix.label}
+            <ArrowRight aria-hidden />
+          </Link>
+        )}
+      </div>
+      <List jobs={jobs} quiet />
+      {count > jobs.length && (
+        <Button variant="ghost" size="sm" className="mx-2 mb-1.5" onClick={all}>
+          {plural(count - jobs.length, "more job")}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 const FEW = 3;
 /** What holds these jobs, once, and where to end it. */

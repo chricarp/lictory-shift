@@ -2,8 +2,11 @@ import type { Cause } from "./causes.ts";
 
 // What the machines did lately, as a picture: one bar for each attempt, with the waits in it.
 
-export const barOutcomes = ["running", "merged", "done", "failed", "stopped"] as const;
-/** `stopped`: a person or something passing ended it, and the work itself did not fail. */
+export const barOutcomes = ["running", "merged", "done", "failed", "lost", "stopped"] as const;
+/**
+ * `lost`: its machine went away with it. `stopped`: a person or something passing ended it. In both
+ * the work itself did not fail.
+ */
 export type BarOutcome = (typeof barOutcomes)[number];
 export type Bar = {
   id: string;
@@ -25,6 +28,8 @@ export type Band = {
   to: string;
   machines: { id: string; name: string }[];
   bars: Bar[];
+  /** When a machine that was in service did not answer. Null: it still does not. */
+  outages: { machineId: string; from: string; to: string | null }[];
   /** Older bars were left out. */
   more: boolean;
 };

@@ -20,6 +20,7 @@ const deeds: Record<string, string> = {
   "connection.delete": "disconnected *",
   "connection.manifest": "began to connect *",
   "connection.update": "changed the connection *",
+  "delivery.dismiss": "dismissed *",
   "delivery.retry": "sent * again",
   "diff.read": "read the change of *",
   "directory.join": "added * from the directory",

@@ -469,6 +469,14 @@ CREATE TABLE "lictory_session" (
 	CONSTRAINT "lictory_session_connection_id_session_id_pk" PRIMARY KEY("connection_id","session_id")
 );
 --> statement-breakpoint
+CREATE TABLE "machine_outage" (
+	"organization_id" text NOT NULL,
+	"machine_id" text NOT NULL,
+	"from" timestamp with time zone NOT NULL,
+	"to" timestamp with time zone,
+	CONSTRAINT "machine_outage_machine_id_from_pk" PRIMARY KEY("machine_id","from")
+);
+--> statement-breakpoint
 CREATE TABLE "message_receipt" (
 	"organization_id" text NOT NULL,
 	"job_id" text NOT NULL,
@@ -532,7 +540,7 @@ CREATE TABLE "notification" (
 	"fingerprint" text NOT NULL,
 	"secret_id" text NOT NULL,
 	"preferences" jsonb NOT NULL,
-	"seen" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"seen" jsonb DEFAULT '{"keys":[],"open":{}}'::jsonb NOT NULL,
 	"since" timestamp with time zone DEFAULT now() NOT NULL,
 	"report_day" text,
 	"delivered_at" timestamp with time zone,
@@ -784,6 +792,8 @@ ALTER TABLE "lictory_session" ADD CONSTRAINT "lictory_session_connection_id_conn
 ALTER TABLE "lictory_session" ADD CONSTRAINT "lictory_session_job_id_job_id_fk" FOREIGN KEY ("job_id") REFERENCES "public"."job"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "lictory_session" ADD CONSTRAINT "lictory_session_lease_id_secret_id_fk" FOREIGN KEY ("lease_id") REFERENCES "public"."secret"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "lictory_session" ADD CONSTRAINT "lictory_session_git_id_secret_id_fk" FOREIGN KEY ("git_id") REFERENCES "public"."secret"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "machine_outage" ADD CONSTRAINT "machine_outage_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "machine_outage" ADD CONSTRAINT "machine_outage_machine_id_machine_id_fk" FOREIGN KEY ("machine_id") REFERENCES "public"."machine"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "message_receipt" ADD CONSTRAINT "message_receipt_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "message_receipt" ADD CONSTRAINT "message_receipt_job_id_job_id_fk" FOREIGN KEY ("job_id") REFERENCES "public"."job"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "model_call" ADD CONSTRAINT "model_call_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -862,6 +872,7 @@ CREATE INDEX "job_file_job" ON "job_file" USING btree ("job_id");--> statement-b
 CREATE UNIQUE INDEX "job_request_external" ON "job_request" USING btree ("job_id","generation","external_id");--> statement-breakpoint
 CREATE INDEX "job_request_open" ON "job_request" USING btree ("organization_id") WHERE "job_request"."state" = 'open';--> statement-breakpoint
 CREATE UNIQUE INDEX "lictory_job" ON "lictory_session" USING btree ("job_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "machine_outage_open" ON "machine_outage" USING btree ("machine_id") WHERE "machine_outage"."to" is null;--> statement-breakpoint
 CREATE INDEX "model_call_org" ON "model_call" USING btree ("organization_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "model_connection_name" ON "model_connection" USING btree ("organization_id","name") WHERE "model_connection"."removed_at" is null;--> statement-breakpoint
 CREATE INDEX "machine_org" ON "machine" USING btree ("organization_id");--> statement-breakpoint

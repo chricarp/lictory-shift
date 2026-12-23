@@ -11,11 +11,26 @@ export const events = {
   pipeline: "Default branch broken outside its code",
   schedule: "Schedule problem",
   machine: "Machine or queue problem",
-  connection: "Connection down or back",
+  connection: "Connection down",
   budget: "Budget at 80% or spent",
   delivery: "Hub disk, backup or delivery problem",
 };
 export type EventKind = keyof typeof events;
+/** What the hub does outside, in a person's words. */
+export const deeds: Record<string, string> = {
+  "change.publish": "Open or update a pull request",
+  "change.merge": "Merge a change",
+  "change.refresh": "Read checks and reviews",
+  "checkpoint.delete": "Delete a saved branch",
+  "host.poll": "Look for news on the code host",
+  "issue.comment": "Comment on an issue",
+  "issue.poll": "Look for new issues",
+  "job.finished": "Finish a job",
+  "pull.comment": "Comment on a pull request",
+  "pull.refuse": "Refuse a pull request",
+};
+/** What a channel was told: every alert that still stands, and the incidents whose end it will hear of. */
+export type Seen = { keys: string[]; open: Record<string, { name: string; link: string }> };
 /** What a new channel tells: whatever waits for a person, and whatever stops the work of many. */
 export const usual: EventKind[] = (Object.keys(events) as EventKind[]).filter(
   (kind) => !["completed", "merged"].includes(kind),

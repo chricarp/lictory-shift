@@ -2,8 +2,8 @@ import type { Band, Bar, BarOutcome, Doing } from "@lictory/shift-contracts/band
 import type { JobEventType } from "@lictory/shift-contracts/events";
 import { passes } from "@lictory/shift-contracts/causes";
 import { and, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
-import { attempt, change, job, jobRequest, node, project } from "../db/schema.ts";
-import { readableProjects, type Principal } from "./access.ts";
+import { attempt, change, job, jobRequest, machineOutage, node, project } from "../db/schema.ts";
+import { can, readableProjects, type Principal } from "./access.ts";
 import { own, type Hub } from "./core.ts";
 import { jobName } from "./jobs.ts";
 
@@ -90,10 +90,26 @@ export async function readBand(
           ),
         )
     : [];
+  // Who may not read the machines sees only what the runs say of them.
+  const silent = can(p, "readFleet")
+    ? await hub.db
+        .select({ machineId: machineOutage.nodeId, from: machineOutage.from, to: machineOutage.to })
+        .from(machineOutage)
+        .where(
+          and(
+            eq(machineOutage.organizationId, p.organizationId),
+            f.machineId ? eq(machineOutage.nodeId, f.machineId) : undefined,
+            or(isNull(machineOutage.to), gte(machineOutage.to, from)),
+          ),
+        )
+        .orderBy(machineOutage.from)
+        .limit(MOST)
+    : [];
   const of = (id: string, generation: number) => `${id} ${generation}`;
   const waits = Map.groupBy(asked, (r) => of(r.jobId, r.generation));
   const outcome = (r: (typeof rows)[number]): BarOutcome => {
     if (!r.to) return "running";
+    if (r.state === "lost") return "lost";
     if (r.latest && r.jobState === "failed") return "failed";
     if (r.state === "failed") return r.cause && passes(r.cause) ? "stopped" : "failed";
     if (r.state !== "completed") return "stopped";
@@ -129,6 +145,11 @@ export async function readBand(
         waits: here,
       };
     }),
+    outages: silent.map((o) => ({
+      machineId: o.machineId,
+      from: o.from.toISOString(),
+      to: o.to && o.to.toISOString(),
+    })),
     more,
   };
 }

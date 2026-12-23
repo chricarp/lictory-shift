@@ -1,9 +1,9 @@
 import { CronExpressionParser } from "cron-parser";
 import { and, eq, lte, sql } from "drizzle-orm";
-import type { Preferences } from "@lictory/shift-contracts/notifications";
+import type { EventKind, Preferences, Seen } from "@lictory/shift-contracts/notifications";
 import { notification } from "../db/schema.ts";
 import { deliverNotice, recipient } from "../notify/channels.ts";
-import { current, message, morning } from "../notify/events.ts";
+import { current, message, morning, resolved, type Over } from "../notify/events.ts";
 import { PermanentError, type Effect } from "../worker/outbox.ts";
 import { hubWasAway } from "./recovery.ts";
 import { databaseNow, hash, logError, own, ShiftError, write, type Hub } from "./core.ts";
@@ -60,20 +60,27 @@ async function scan(hub: Hub, org: string, id: string) {
   const created = localTime(new Date(row.createdAt.getTime() - 1), row.preferences);
   const report =
     clock.due && clock.day !== row.reportDay && (created.day !== clock.day || !created.due);
-  const seen = new Set(row.seen);
+  const seen = new Set(row.seen.keys);
+  const known = (a: { keys: string[] }) => a.keys.every((k) => seen.has(k));
   const early = await hubWasAway(hub);
+  const { alerts: all, looked } = await current(hub, person, row);
   // Right after a restart no machine had the time to say that it is here.
-  const alerts = (await current(hub, person, row)).alerts.filter(
-    (a) => !early || a.kind !== "machine" || seen.has(a.key),
+  const alerts = all.filter((a) => !early || a.kind !== "machine" || known(a));
+  const groups = Map.groupBy(
+    alerts.filter((a) => !known(a)),
+    (a) => a.incident ?? (a.kind === "failed" ? "failed:" + a.item.cause : a.keys[0]!),
   );
-  const fresh = alerts.filter((a) => !seen.has(a.key));
-  const groups = Map.groupBy(fresh, (a) =>
-    a.kind === "failed"
-      ? "failed:" + a.item.cause
-      : a.key.startsWith("machine:queue:")
-        ? "queue"
-        : a.key,
-  );
+  const open: Seen["open"] = {};
+  for (const { incident, item } of alerts)
+    if (incident) open[incident] ??= { name: item.name, link: item.link };
+  const over: Over[] = [];
+  for (const [key, was] of Object.entries(row.seen.open)) {
+    if (key in open) continue;
+    const kind = key.slice(0, key.indexOf(":")) as EventKind;
+    if (early && kind === "machine") open[key] = was;
+    // No longer asked for, or no longer allowed, is not over.
+    else if (looked.has(kind)) over.push({ key, ...was });
+  }
   await write(hub, org, async (w) => {
     const [held] = await w.tx
       .update(notification)
@@ -81,26 +88,30 @@ async function scan(hub: Hub, org: string, id: string) {
         runAt: sql`now()+interval '12 seconds'`,
         // Overlap slow commits. Active keys suppress duplicates across the overlap.
         since: new Date(Math.max(row.createdAt.getTime(), now.getTime() - 60000)),
-        seen: alerts.map((a) => a.key),
+        seen: { keys: alerts.flatMap((a) => a.keys), open },
         ...(report && { reportDay: clock.day }),
       })
       .where(and(where, eq(notification.runAt, row.runAt)))
       .returning({ id: notification.id });
     if (!held) return;
     for (const group of groups.values()) {
-      const keys = group.map((a) => a.key);
-      const repeat = ["connection", "machine", "delivery", "schedule", "pipeline"].includes(
-        group[0]!.kind,
-      );
+      const keys = group.flatMap((a) => a.keys).filter((k) => !seen.has(k));
       const since = row.since.toISOString();
-      const key = hash(JSON.stringify([id, keys.toSorted(), repeat ? now.toISOString() : null]));
+      // An incident can come back. Everything else is told once.
+      const again = group[0]!.incident ? now.toISOString() : null;
+      const key = hash(JSON.stringify([id, keys.toSorted(), again]));
       await w.enqueue("notify", "notify:" + key, { id, keys, since });
     }
+    for (const one of over)
+      await w.enqueue("notify", `over:${id}:${one.key}:${now.toISOString()}`, { id, over: one });
     if (report) await w.enqueue("notify", "report:" + id + ":" + clock.day, { id, day: clock.day });
   });
 }
 
-type Pending = { id: string; day: string } | { id: string; keys: string[]; since: string };
+type Pending =
+  | { id: string; day: string }
+  | { id: string; keys: string[]; since: string }
+  | { id: string; over: Over };
 export async function notify(hub: Hub, effect: Effect) {
   const pending = effect.payload as Pending;
   const [row] = await hub.db
@@ -136,17 +147,12 @@ export async function notify(hub: Hub, effect: Effect) {
     });
     cron.prev();
     notice = await morning(hub, person, row, cron.prev().toDate());
-  } else {
-    const back = pending.keys
-      .filter((k) => k.startsWith("connection:back:"))
-      .map((k) => k.replace(":back:", ":"));
-    const { alerts, count } = await current(hub, person, {
-      ...row,
-      seen: back,
-      since: new Date(pending.since),
-    });
+  } else if ("over" in pending) notice = resolved(pending.over);
+  else {
+    const since = new Date(pending.since);
+    const { alerts, count } = await current(hub, person, { ...row, since });
     const keys = new Set(pending.keys);
-    const stillOpen = alerts.filter((a) => keys.has(a.key));
+    const stillOpen = alerts.filter((a) => a.keys.some((k) => keys.has(k)));
     if (stillOpen.length) notice = message(hub, stillOpen, count);
   }
   if (!notice) return;

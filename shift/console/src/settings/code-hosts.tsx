@@ -19,7 +19,6 @@ import { Empty } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
 import { freeName, useCredential } from "./model-form.ts";
 import { openForm } from "./open-form.ts";
-import Deliveries from "./deliveries.tsx";
 import { SettingsActions } from "./settings.tsx";
 
 export type Host = Awaited<
@@ -28,7 +27,6 @@ export type Host = Awaited<
 type HostInput = (typeof hostInput)["_input"];
 
 export default function CodeHosts() {
-  const { can } = useMe();
   const query = useQuery(queries.connections());
   // GitHub leads back here, also those who came from a new project.
   const [left] = useState(() => leftAt() !== null);
@@ -110,7 +108,6 @@ export default function CodeHosts() {
           )}
         </Rows>
       </Panel>
-      {can("manageOrganization") && <Deliveries />}
       {editing && (
         <EditHost host={editing === "new" ? null : editing} onClose={() => setEditing(null)} />
       )}

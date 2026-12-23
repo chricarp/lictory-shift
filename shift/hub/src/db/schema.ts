@@ -805,6 +805,8 @@ export const jobFile = pgTable(
       .references(() => job.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     size: integer("size").notNull(),
+    /** Of what an agent handed over: its machine may send it twice. Null: a person sent it. */
+    digest: text("digest"),
     content: bytea("content").notNull(),
     createdAt: created(),
   },

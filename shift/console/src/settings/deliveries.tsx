@@ -1,60 +1,96 @@
+import { deeds } from "@lictory/shift-contracts/notifications";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { api, read } from "../lib/api.ts";
-import { plural } from "../lib/format.ts";
+import { plural, visibleText } from "../lib/format.ts";
+import { client } from "../lib/queries.ts";
 import { Time } from "../ui/bits.tsx";
 import { Button } from "../ui/button.tsx";
 import { Panel } from "../ui/form.tsx";
 import { Rows, Row } from "../ui/rows.tsx";
 import { act } from "../ui/toast.tsx";
+import { SettingsActions } from "./settings.tsx";
 
-/** The hub's own words for what it does outside, in a person's. */
-const deeds: Record<string, string> = {
-  "change.publish": "Open or update a pull request",
-  "change.merge": "Merge a change",
-  "change.refresh": "Read checks and reviews",
-  "checkpoint.delete": "Delete a saved branch",
-  "host.poll": "Look for news on the code host",
-  "issue.comment": "Comment on an issue",
-  "issue.poll": "Look for new issues",
-  "job.finished": "Finish a job",
-  notify: "Send a notification",
-};
-
-/** What the hub could not do outside after several tries. Mostly there is nothing to say. */
+/** What the hub could not do outside after several tries, and why. */
 export default function Deliveries() {
   const query = useQuery({
     queryKey: ["deliveries"],
     queryFn: () => read(api.deliveries.$get()).then((r) => r.failed),
     refetchInterval: 15_000,
   });
-  if (!query.data?.length) return null;
+  const take = (step: "retry" | "dismiss", id?: string) =>
+    act(
+      async () => {
+        await read(api.deliveries.steps.$post({ json: { step, ...(id && { id }) } }));
+        await Promise.all([query.refetch(), client.invalidateQueries({ queryKey: ["attention"] })]);
+      },
+      step === "retry" ? "Trying again" : "Dismissed",
+    );
   return (
-    <Panel title="Failed deliveries">
-      <Rows query={query} empty="">
-        {(row) => (
-          <Row
-            key={row.id}
-            title={deeds[row.kind] ?? row.kind}
-            meta={
-              <>
-                Gave up after {plural(row.attempts, "try", "tries")}, <Time at={row.failedAt} /> ago
-              </>
-            }
-          >
-            <Button
-              size="sm"
-              onClick={() =>
-                act(async () => {
-                  await read(api.deliveries[":id"].retry.$post({ param: { id: row.id } }));
-                  await query.refetch();
-                }, "Trying again")
-              }
-            >
-              Try again
-            </Button>
-          </Row>
-        )}
-      </Rows>
-    </Panel>
+    <>
+      {(query.data?.length ?? 0) > 1 && (
+        <SettingsActions>
+          <Button variant="ghost" onClick={() => take("dismiss")}>
+            Dismiss all
+          </Button>
+          <Button onClick={() => take("retry")}>Try all again</Button>
+        </SettingsActions>
+      )}
+      <Panel>
+        <Rows query={query} empty="Nothing failed.">
+          {({ id, kind, attempts, failedAt, error, job, project }) => {
+            const deed = deeds[kind] ?? kind;
+            return (
+              <Row
+                key={id}
+                title={
+                  <>
+                    {deed}
+                    {(job || project) && " · "}
+                    {job ? (
+                      <Link
+                        to="/jobs/$jobId"
+                        params={{ jobId: job.id }}
+                        className="underline underline-offset-3"
+                      >
+                        {job.name}
+                      </Link>
+                    ) : (
+                      project?.name
+                    )}
+                  </>
+                }
+                meta={
+                  <>
+                    {error && (
+                      <span className="block wrap-anywhere text-destructive">
+                        {visibleText(error)}
+                      </span>
+                    )}
+                    Gave up after {plural(attempts, "try", "tries")}, <Time at={failedAt} /> ago
+                  </>
+                }
+              >
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label={`Dismiss: ${deed} ${job?.name ?? ""}`}
+                  onClick={() => take("dismiss", id)}
+                >
+                  Dismiss
+                </Button>
+                <Button
+                  size="sm"
+                  aria-label={`Try again: ${deed} ${job?.name ?? ""}`}
+                  onClick={() => take("retry", id)}
+                >
+                  Try again
+                </Button>
+              </Row>
+            );
+          }}
+        </Rows>
+      </Panel>
+    </>
   );
 }

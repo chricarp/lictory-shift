@@ -208,7 +208,7 @@ test("without a code host, a finished change waits for its requester until they 
   });
   await sql`update project set connection_id=null where id=${project.id}`;
   await sql`update job set state='completed',generation=1 where id=${made.id}`;
-  await sql`update change set state='pushed',head_sha=repeat('a',40) where job_id=${made.id}`;
+  await sql`update change set state='pushed',head_sha=repeat('a',40),files='["a.ts"]' where job_id=${made.id}`;
   expect((await attention(hub, owner)).items).toMatchObject([
     { kind: "change_ready", action: "take" },
   ]);
@@ -272,4 +272,56 @@ test("only managers see a missing, late or failed nightly backup until it recove
   await sql`insert into worker_pass (id) values ('backup-failed')`;
   expect(await lines()).toMatchObject([{ id: "backup" }]);
   await sql`delete from worker_pass where id like 'backup%'`;
+});
+
+test("whoever manages the organization sees what failed for others, by cause, and nobody waits for them", async () => {
+  const { owner, organizationId, project } = await addOrganization(hub);
+  const admin = await addMember(hub, organizationId, "admin");
+  const member = await addMember(hub, organizationId, "member");
+  const fail = async (cause: string, ago = "1 minute") => {
+    const { job } = await startJob(hub, member, {
+      projectId: project.id,
+      title: cause,
+      task: "Run",
+    });
+    await sql`update job set state='failed',generation=1,cause=${cause} where id=${job.id}`;
+    await sql`update job set state_since=now()-${ago}::interval where id=${job.id}`;
+    return job.id;
+  };
+  await fail("setup", "2 days");
+  for (let i = 0; i < 4; i++) await fail("setup");
+  const agent = await fail("agent");
+  const seen = await attention(hub, admin);
+  expect(seen).toMatchObject({ total: 0, counts: { failed: 0 } });
+  expect(seen.others!.map((g) => [g.cause, g.count, g.jobs.length])).toEqual([
+    ["setup", 4, 3],
+    ["agent", 1, 1],
+  ]);
+  expect((await attention(hub, admin, { mine: true })).others).toBeUndefined();
+  // Their own stay theirs, and what its requester has settled is no news.
+  expect(await attention(hub, member)).toMatchObject({ counts: { failed: 6 }, others: [] });
+  await sql`update job set dismissed_generation=1 where id=${agent}`;
+  expect((await attention(hub, admin)).others).toHaveLength(1);
+  await sql`update project set visibility='private' where id=${project.id}`;
+  expect((await attention(hub, admin)).others).toEqual([]);
+  expect((await attention(hub, owner)).others).toHaveLength(1);
+});
+
+test("a dead channel, a failing audit webhook and failed deliveries stand on the administrators' Work", async () => {
+  const { owner, organizationId } = await addOrganization(hub);
+  const member = await addMember(hub, organizationId, "member");
+  await sql`insert into secret(id,organization_id,purpose,ciphertext) values('dead',${organizationId},'x','x')`;
+  await sql`insert into notification(id,organization_id,method,fingerprint,secret_id,preferences,problem)
+    values('dead',${organizationId},'slack','dead','dead','{"kinds":[]}','Gone.')`;
+  await sql`insert into audit_webhook(organization_id,secret_id,url,delivered_seq,failing_since)
+    values(${organizationId},'dead','https://audit.test',0,now())`;
+  await sql`insert into outbox(id,organization_id,kind,key,payload,state) values
+    ('merge',${organizationId},'change.merge','merge','{}','failed'),
+    ('told',${organizationId},'notify','told','{}','failed')`;
+  expect((await attention(hub, owner)).outages).toMatchObject([
+    { kind: "channel", id: "dead" },
+    { kind: "audit" },
+    { kind: "deliveries", text: expect.stringMatching(/^1,/) },
+  ]);
+  expect((await attention(hub, member)).outages).toEqual([]);
 });

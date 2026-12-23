@@ -14,6 +14,7 @@ import {
 } from "../db/schema.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
 import { attention } from "./attention.ts";
+import { readBand } from "./band.ts";
 import { callFailed, callWorked, closeBreaker, reportFailure } from "./breaker.ts";
 import { write } from "./core.ts";
 import { MODEL_SECRET } from "./model-access.ts";
@@ -167,7 +168,6 @@ describe("what passes by itself", () => {
       await (await run()).release({ cause: "memory", reason: "It ran out of memory." });
     }
     expect(await status(row.id)).toMatchObject({ state: "failed", cause: "memory" });
-    const { readBand } = await import("./band.ts");
     const bars = (await readBand(hub, org.owner, { hours: 1 })).bars;
     expect(bars.filter((b) => b.outcome === "failed").map((b) => b.jobId)).toEqual([row.id]);
   });
@@ -791,6 +791,16 @@ describe("a hub or a node that was away", () => {
     await beat(await seen());
     await beat(await seen());
     expect(said).toEqual(["Machine lost node-1", "Machine back node-1"]);
+    const outages = async () => (await readBand(hub, org.owner, { hours: 24 })).outages;
+    expect(await outages()).toMatchObject([{ machineId: first.id, to: null }]);
+    await recoverLost(hub);
+    await recoverLost(hub);
+    const [over, ...more] = await outages();
+    expect(more).toEqual([]);
+    expect(Date.parse(over!.to!)).toBeGreaterThan(Date.parse(over!.from));
+    expect(
+      (await readBand(hub, (await addOrganization(hub)).owner, { hours: 24 })).outages,
+    ).toEqual([]);
   });
 
   test("a node declared lost has its attempt again while nobody else began", async () => {

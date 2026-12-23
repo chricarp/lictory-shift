@@ -8,6 +8,7 @@ import { addOrganization, addMember, openWorld } from "../test/world.ts";
 import { deliveryPool } from "./worker.ts";
 import { passed } from "./health.ts";
 import { deliveries } from "../routes/deliveries.ts";
+import { startJob } from "../domain/jobs.ts";
 import { router, failed } from "../routes/kit.ts";
 import { outbox } from "../db/schema.ts";
 import type { Principal } from "../domain/access.ts";
@@ -78,17 +79,66 @@ test("only organization managers can requeue a failed delivery; metrics never di
   for (const name of asked)
     if (!/^shift_(?:budget|backup_age)_/.test(name)) expect(families).toContain(name);
   expect(text).not.toContain("confidential");
-  const retry = async (p: Principal) =>
-    (await by(p).request("/deliveries/one/retry", { method: "POST" })).status;
-  expect(await retry((await addOrganization(hub)).owner)).toBe(404);
-  expect(await retry(await addMember(hub, organizationId, "member"))).toBe(403);
-  const result = await by(owner).request("/deliveries");
-  expect(await result.text()).not.toContain("confidential");
-  expect(await retry(owner)).toBe(200);
-  expect(await retry(owner)).toBe(404);
+  const take = async (p: Principal, step: string, id?: string) =>
+    (
+      await by(p).request("/deliveries/steps", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ step, id }),
+      })
+    ).status;
+  const stranger = (await addOrganization(hub)).owner;
+  expect(await take(stranger, "retry", "one")).toBe(404);
+  expect(await take(stranger, "dismiss")).toBe(404);
+  const member = await addMember(hub, organizationId, "member");
+  expect(await take(member, "retry", "one")).toBe(403);
+  expect((await by(member).request("/deliveries")).status).toBe(403);
+  expect(await take(owner, "retry", "one")).toBe(200);
+  expect(await take(owner, "retry", "one")).toBe(404);
   expect(await sql`select state,attempts from outbox where id='one'`).toMatchObject([
     { state: "queued", attempts: 0 },
   ]);
+  await sql`update outbox set state='failed' where id='one'`;
+  expect(await take(owner, "dismiss")).toBe(200);
+  expect(await sql`select state from outbox where id='one'`).toMatchObject([
+    { state: "dismissed" },
+  ]);
+  expect(await (await by(owner).request("/deliveries")).json()).toEqual({ failed: [] });
+});
+
+test("a failed delivery names its job and its reason, without secrets or private projects", async () => {
+  const { organizationId, owner, project } = await addOrganization(hub);
+  const admin = await addMember(hub, organizationId, "admin");
+  const { job } = await startJob(hub, owner, { projectId: project.id, title: "One", task: "Run" });
+  await hub.db.insert(outbox).values({
+    id: "why",
+    organizationId,
+    kind: "change.merge",
+    key: "why",
+    state: "failed",
+    attempts: 12,
+    payload: { jobId: job.id, intent: "confidential" },
+    error: "403 for https://bot:confidential@code.test/a.git",
+  });
+  const list = async (p: Principal) => {
+    const text = await (
+      await router()
+        .use(async (c, next) => {
+          c.set("principal", p);
+          c.set("hub", hub);
+          await next();
+        })
+        .route("/", deliveries)
+        .request("/deliveries")
+    ).text();
+    expect(text).not.toContain("confidential");
+    return JSON.parse(text).failed;
+  };
+  expect(await list(admin)).toMatchObject([
+    { id: "why", job: { id: job.id, name: "PAY-1" }, error: expect.stringContaining("403") },
+  ]);
+  await sql`update project set visibility='private' where id=${project.id}`;
+  expect(await list(admin)).toMatchObject([{ id: "why", job: null, project: null }]);
 });
 
 test("one new job wakes only one matching claimant", async () => {

@@ -248,13 +248,17 @@ export async function recoverLost(hub: Hub, limit = 50): Promise<number> {
       });
       recovered++;
       const { organizationId, jobId, node: machine } = found;
-      logLine("warn", "Job lease expired", { organizationId, jobId, machine });
+      logLine("warn", "Job lost its machine", { organizationId, jobId, machine });
     });
   }
   return recovered;
 }
-/** Says once of each machine in service that it went silent. */
+/** Says once of each machine in service that it went silent, and notes for how long it was. */
 async function noticeSilent(hub: Hub): Promise<void> {
+  const silent = sql`n.last_seen_at + make_interval(secs => ${ONLINE_SECONDS})`;
+  await hub.db
+    .execute(sql`update machine_outage o set "to" = least(now(), greatest(n.last_seen_at, o."from"))
+    from machine n where n.id = o.machine_id and o."to" is null and (${silent} > now() or n.state = 'removed')`);
   // As above, `before` is what was there. Not while the hub was away: this then looks back over that time.
   const rows = await hub.db.execute<{
     organizationId: string;
@@ -262,10 +266,14 @@ async function noticeSilent(hub: Hub): Promise<void> {
   }>(sql`with looked as (
       insert into worker_pass (id, at) values ('machines', now())
       on conflict (id) do update set at = now()
-      returning (select p.at from worker_pass p where p.id = 'machines') as before)
-    select n.organization_id as "organizationId", n.name as machine from machine n, looked
-    where n.state = 'active' and n.last_seen_at + make_interval(secs => ${ONLINE_SECONDS}) <= now()
-      and n.last_seen_at + make_interval(secs => ${ONLINE_SECONDS}) > before`);
+      returning (select p.at from worker_pass p where p.id = 'machines') as before),
+    lost as (
+      select n.id, n.organization_id, n.name, n.last_seen_at from machine n, looked
+      where n.state = 'active' and ${silent} <= now() and ${silent} > before),
+    noted as (
+      insert into machine_outage (organization_id, machine_id, "from")
+      select organization_id, id, last_seen_at from lost on conflict do nothing)
+    select organization_id as "organizationId", name as machine from lost`);
   for (const row of rows) logLine("warn", "Machine lost", row);
 }
 async function noticeBack(hub: Hub, by: NodeRow): Promise<void> {
