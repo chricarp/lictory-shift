@@ -80,16 +80,23 @@ const Command = ({ does, children }: { does: string; children: string }) => (
   </div>
 );
 
-export function TakeAlong({ job, main = false }: { job: JobDetail; main?: boolean }) {
+export function TakeAlong({
+  job,
+  main = false,
+  size,
+}: {
+  job: JobDetail;
+  main?: boolean;
+  size?: "sm";
+}) {
   const [open, setOpen] = useState(false);
   const what = takes(job, useProjects().byId(job.projectId)?.repository.cloneUrl);
   const variant = main ? "primary" : "secondary";
-  const size = main ? "md" : "sm";
   if (!what) return null;
   if (what === "patch") return <Patch id={job.id} look={[variant, size]} />;
   return (
     <>
-      <Button size={size} variant={variant} onClick={() => setOpen(true)}>
+      <Button {...(size && { size })} variant={variant} onClick={() => setOpen(true)}>
         <Terminal aria-hidden />
         Check out
       </Button>

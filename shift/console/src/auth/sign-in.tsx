@@ -19,7 +19,7 @@ export function AuthFrame({ title, children }: { title: string; children: ReactN
       <div className="w-full max-w-sm">
         <Logo className="mx-auto mb-8 h-7 w-auto" />
         <div className="rounded-xl bg-background p-6 shadow-panel">
-          <h1 className="mb-5 text-base font-semibold">{away ? "Another address" : title}</h1>
+          <h1 className="mb-5 text-base font-semibold">{away ? "Wrong address" : title}</h1>
           {away ? (
             <a href={away} className={buttonClass("primary", "lg", "w-full whitespace-normal")}>
               Open Shift at {instance.origin}

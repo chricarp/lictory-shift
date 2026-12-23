@@ -8,8 +8,9 @@ On a machine with Docker, Docker Desktop on a Mac included:
 curl -fsSL https://github.com/chricarp/lictory-shift/releases/latest/download/try.sh | sh
 ```
 
-It starts everything in containers and prints a link. Create the first account, give it a model key and start the job
-it suggests for a small sample repository. [Your first change](first-change.md) shows what you see.
+It starts everything in containers and prints a link. Create the first account, give it a model key and let an agent
+repair a small sample repository, whose tests fail. Approve and merge its change, and they pass again.
+[Your first change](first-change.md) shows what you see.
 
 A trial is for trying: the container that runs the agents controls this machine's Docker, which on Linux is as good as
 root. The agents never see Docker. The console answers only on this machine.
@@ -75,33 +76,6 @@ A machine keeps 1 GB for itself. Each job wants 4 GB of memory and two cores.
 
 `SHIFT_NODE_SLOTS` in `/etc/lictory-shift-node/node.env` changes the number. The jobs then share the memory: a job never gets
 more than its part, nor more than 8 GB. `SHIFT_NODE_MEMORY_MB` sets the limit of one job by hand.
-
-## Hub capacity
-
-On a shared 8-core ARM server with PostgreSQL 17, [the load driver](../scripts/scale.ts) measured these response
-times with 50,000 past jobs, 190 running, 1,000 queued, 200 machines and 300 signed-in live streams.
-
-| Request        | Four hubs p95 | Four hubs repeat p95 | Five hubs p95 |
-| -------------- | ------------: | -------------------: | ------------: |
-| Running        |         77 ms |               178 ms |        280 ms |
-| Waiting        |        127 ms |               187 ms |        438 ms |
-| Recent         |        108 ms |               180 ms |        470 ms |
-| Needs you      |        191 ms |               176 ms |        293 ms |
-| Search by name |        138 ms |               287 ms |        387 ms |
-| Append events  |        111 ms |               300 ms |        540 ms |
-| Check for work |         61 ms |               154 ms |        268 ms |
-
-All three samples completed without request errors. Other builds and tests shared the server. The last two runs included
-checkpoint path search and a batched evidence query. Load varied between runs, so these numbers cannot isolate the effect
-of adding a process. Measure on your own hardware before sizing the installation.
-
-Run `node scripts/scale.ts 300 45` from `shift` against a disposable test server. It creates and drops its own database.
-Two processes share machine traffic. One also runs the worker. A third serves live streams and transcripts, and a fourth serves
-lists. Set `SCALE_HUBS=5` to add another process for machine traffic. See [running several hubs](operate.md#several-hubs).
-
-Each 45-second sample covers steady traffic with 90 open transcripts and each list sampled every 1.5 seconds.
-The queue was at its project limit, so checks for work returned no assignment. The test excludes simultaneous
-page loads, real model traffic and builds.
 
 Next: [operate it](operate.md), [companies' networks](networks.md), [company sign-in](sign-in.md),
 [security](security.md).

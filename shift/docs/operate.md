@@ -107,4 +107,6 @@ Run at least one `SHIFT_ROLE=worker`, and send browser and machine traffic to `S
 both. To isolate model traffic, route `/gateway/*` to `SHIFT_ROLE=gateway`. Stream responses without buffering.
 Only live workspaces need the direct address of each API process in `SHIFT_TUNNEL_HUBS`.
 
-See [measured response times](install.md#hub-capacity).
+With 50,000 past jobs, 200 machines and 300 people watching, four processes on a shared 8-core server answered 95% of
+requests within 0.3 seconds. To measure your own hardware, run [`node scripts/scale.ts 300 45`](../scripts/scale.ts) from
+`shift` against a disposable PostgreSQL server.

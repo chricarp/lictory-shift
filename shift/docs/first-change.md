@@ -6,8 +6,8 @@
    browser. If it needs an answer, the job waits for you and says so.
 3. **Look at the change.** When the job is done it shows what changed, file by file, and what the agent says about it.
 4. **Send it back or take it.** Write what is missing and the same agent goes on. With a connected code host the change
-   is a pull request with your checks and your reviewers. Without one it is a branch, or a patch to download when Shift
-   may not push.
+   is a pull request with your checks and your reviewers. Without one it is a patch to download. Connect a code host
+   later, choose it for the project, and the same job can still publish it.
 
 Shift never merges by itself unless you allow that for a project.
 

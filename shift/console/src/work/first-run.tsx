@@ -8,12 +8,11 @@ import { plural } from "../lib/format.ts";
 import { nodeStateLabel } from "../lib/labels.ts";
 import { queries, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
-import { storage } from "../lib/store.ts";
 import { leftAt } from "../projects/form.ts";
 import { tryRepair } from "../projects/try-repair.ts";
 import { newJob } from "../shell/new-job-state.ts";
 import { Column } from "../shell/page.tsx";
-import { Button, IconButton } from "../ui/button.tsx";
+import { Button } from "../ui/button.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
 import { SetUp, type Missing } from "./set-up.tsx";
 
@@ -97,7 +96,9 @@ export function FirstRun({ started }: { started: boolean }) {
   const repair = (label: string) => ({
     label,
     run: () =>
-      tryRepair(project!.id, (jobId) => navigate({ to: "/jobs/$jobId", params: { jobId } })),
+      agent
+        ? tryRepair(project!.id, (jobId) => navigate({ to: "/jobs/$jobId", params: { jobId } }))
+        : setOpen({ form: "model" }),
   });
   const steps: Step[] = [
     {
@@ -234,11 +235,9 @@ export function FirstRun({ started }: { started: boolean }) {
   );
 }
 
-const ALERTS = "no-alerts.dismissed";
 /** What is worth doing once the first job has run, one thing at a time. */
 export function NextUp() {
   const [open, setOpen] = useState<Missing | null>(null);
-  const [silent, setSilent] = useState(() => storage.read(ALERTS, false));
   const navigate = useNavigate();
   const projects = useProjects();
   const may = useMaySetUp();
@@ -255,7 +254,7 @@ export function NextUp() {
         <SetUp missing={open} onClose={() => setOpen(null)} />
       </Next>
     );
-  if (!alerts.data?.noAlerts || silent || !projects.list.length) return null;
+  if (!alerts.data?.noAlerts || !projects.list.length) return null;
   return (
     <Next text="Nobody gets alerts yet">
       <Button
@@ -264,15 +263,6 @@ export function NextUp() {
       >
         Set up
       </Button>
-      <IconButton
-        label="Dismiss"
-        onClick={() => {
-          storage.write(ALERTS, true);
-          setSilent(true);
-        }}
-      >
-        <X aria-hidden />
-      </IconButton>
     </Next>
   );
 }
