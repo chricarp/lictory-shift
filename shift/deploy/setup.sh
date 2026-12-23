@@ -122,7 +122,7 @@ if [ -n "$own" ]; then
   state=$(sh database.sh check 2>&1) || fail "$state"
   bundled=$(docker compose --profile database ps --all --quiet postgres)
   # Otherwise everybody would find an empty Shift.
-  [ "$state" != empty ] || [ -z "$bundled" ] || fail "It is empty, and Shift's data is still in the PostgreSQL here. Move it first, see 'Your own PostgreSQL' in docs/operate.md."
+  [ "$state" != empty ] || [ -z "$bundled" ] || fail "It is empty, and Shift's data is still in the PostgreSQL here. Move it first, see 'Your own PostgreSQL' in the guide to operating Shift."
 fi
 
 [ -n "$proxy" ] || docker compose --profile proxy rm --stop --force proxy >/dev/null 2>&1 || true
@@ -150,6 +150,8 @@ After=docker.service
 
 [Service]
 Type=oneshot
+# Without a limit, a copy that hangs once is the last backup: systemd starts no second one beside it.
+TimeoutStartSec=12h
 WorkingDirectory=$(pwd | sed 's/%/%%/g')
 ExecStart=/bin/sh backup.sh
 UNIT
@@ -166,7 +168,7 @@ WantedBy=timers.target
 UNIT
   systemctl daemon-reload && systemctl enable --now lictory-shift-backup.timer
 }
-nightly || say "No nightly timer installed. Run setup with sudo on a systemd server or schedule sh $(pwd)/backup.sh nightly."
+nightly || say "No nightly timer installed. Run setup with sudo on a systemd server, or have this run every night: sh $(pwd)/backup.sh"
 
 # From here on Shift runs. A server may not reach its own public address while everybody else does.
 if ! ready=$(curl -fsS --max-time 20 --retry 3 --retry-all-errors "$url/readyz") || [ "$ready" != '{"ok":true}' ]; then

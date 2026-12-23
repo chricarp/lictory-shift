@@ -9,7 +9,7 @@ Run all of this in the folder with `setup.sh`, `/opt/lictory-shift`, as whoever 
 - **Another address:** `sh setup.sh https://work.example.com`. Then run the install command again on each machine, and
   give the new address to your code hosts' webhooks and your identity provider.
 - **The proxy:** `--proxy` and `--no-proxy` are remembered.
-- **Settings:** edit `.env`. These scripts use the bundled PostgreSQL and reject `SHIFT_DATABASE_URL`. What each does is in [`hub/src/config.ts`](../hub/src/config.ts). Your own changes to the
+- **Settings:** edit `.env`. What each does is in [`hub/src/config.ts`](../hub/src/config.ts). Your own changes to the
   containers go into `compose.override.yaml`, which updates leave alone.
 
 ## Back up
@@ -42,6 +42,8 @@ database stay unreadable. Keep them somewhere else, once: without them no backup
 
 Machines need no backup. They keep only running work, whose checkpoints are in your repositories.
 
+With [your own PostgreSQL](#your-own-postgresql) you back up the database, and this saves only the settings.
+
 ## Restore
 
 ```sh
@@ -70,6 +72,65 @@ An older version does not start on the database of a newer one. To go back, rest
 Without access to GitHub: `sh update.sh ./lictory-shift.tar.gz`, with `SHA256SUMS` and `attestation.json` next to it.
 `cosign` and `gh` ask Sigstore for its keys. If this server cannot reach it either, check the file where you downloaded it,
 [as for a first installation](install.md#on-a-server), and add `--unverified` here.
+
+## Your own PostgreSQL
+
+Shift runs on PostgreSQL 17 of your own, a managed one included, in place of the one it brings. It needs a database for
+itself, with a user who may create in it:
+
+```sql
+create role shift login password '…';
+create database shift encoding 'UTF8';
+grant create on database shift to shift;
+\c shift
+grant create on schema public to shift;
+```
+
+Before the first `setup.sh`, write its address into `.env` in the folder with `setup.sh`, and `chmod 600 .env`:
+
+```sh
+SHIFT_DATABASE_URL=postgres://shift:password@db.example.com:5432/shift?sslmode=verify-full
+```
+
+- Special characters in the password are written as in a web address: `@` is `%40`, `$` is `%24`. `SHIFT_DATABASE_URL_FILE`
+  names a file with the address instead, which user 1000 has to be able to read.
+- The connection is always encrypted and the server's certificate checked. An authority of your own goes into `ca.pem`,
+  next to `.env`. Many managed servers need the provider's there.
+- The hub holds up to 22 connections, and they have to be direct. A pooler works only in session mode.
+
+`setup.sh` checks all of it and starts nothing if something is missing.
+
+**You back up the database.** The nightly backup holds only the settings, and a restore of it leaves the database alone.
+`sh backup.sh file.tar --with-database` puts the database in as well; restoring that replaces what Shift keeps in yours.
+
+**Updates** save the database from here first and put it back if the new version does not start. If it is too large for
+that, take a snapshot and run `sh update.sh --snapshot-taken`. The files and settings then go back by themselves. If the
+new version had already changed the database, you put your snapshot back and run `sh setup.sh`.
+
+### Move there from the one that came with Shift
+
+```sh
+docker compose stop hub
+sh backup.sh move.tar
+# Now write the new SHIFT_DATABASE_URL into .env, in place of the line there.
+sh restore.sh move.tar
+```
+
+People and machines notice only the pause. The old database stays in its Docker volume until you delete that.
+
+### When the hub's server is lost
+
+Any other server can take over, with the settings from the last nightly backup and the two keys:
+
+```sh
+sudo tar xzf lictory-shift.tar.gz -C /opt && cd /opt/lictory-shift   # the same version
+sudo sh -c 'umask 077; cat > .env'                                   # SHIFT_ENCRYPTION_KEY=… and SHIFT_SECRET=…
+sudo sh restore.sh lictory-shift-2027-01-31-030000.tar
+```
+
+Then point the name at it. In our trial the new hub answered 9 seconds after `restore.sh` began, with the image already
+there, and a running job went on with the same agent. Nobody signs in again. One hub at a time: if the old server comes back, run
+`docker compose down` there.
 
 ## Look inside
 
@@ -110,10 +171,8 @@ SHIFT_WORKSPACE_TLS=/etc/lictory-shift/tls   # holds fullchain.pem and privkey.p
 
 Then `sh setup.sh`. Without this, everything else works.
 
-## Several hubs
+## How far one hub goes
 
-The scripts here set up, back up and update one hub with its own PostgreSQL. They do not support more hubs on one database.
-
-With 50,000 past jobs, 200 machines and 300 people watching, four processes on a shared 8-core server answered 95% of
-requests within 0.3 seconds. To measure your own hardware, run [`node scripts/scale.ts 300 45`](../scripts/scale.ts) from
+One hub per database is what we support. We measured four processes on a shared 8-core server: with 50,000 past jobs,
+200 machines and 300 people watching, they answered 95% of requests within 0.3 seconds. To measure your own hardware, run [`node scripts/scale.ts 300 45`](../scripts/scale.ts) from
 `shift` against a disposable PostgreSQL server.

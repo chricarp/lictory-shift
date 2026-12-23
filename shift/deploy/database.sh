@@ -33,6 +33,7 @@ if [ "$does" = client ]; then
         cat <<SQL
 begin;
 set local lock_timeout = '30s';
+set local client_min_messages = warning;
 do \$\$ declare it text; begin
   for it in select format('table if exists %s', oid::regclass) from pg_class
     where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and relowner = current_user::regrole loop

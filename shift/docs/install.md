@@ -48,6 +48,7 @@ for the first owner. It schedules a nightly backup at 03:00. [Copy backups off t
 **Save `SHIFT_ENCRYPTION_KEY` and `SHIFT_SECRET` from `.env` now**, away from this server. Backups need them and leave them
 out.
 
+- **Your own PostgreSQL**, managed or not: [name it in `.env` first](operate.md#your-own-postgresql).
 - **Your own proxy:** leave out `--proxy` and send traffic to `127.0.0.1:4800`. It must stream answers without
   buffering, allow WebSocket upgrades and set `X-Forwarded-For`.
 - **A private network without HTTPS:** `sh setup.sh http://192.168.1.20:4800`. Whoever is on that network can read
