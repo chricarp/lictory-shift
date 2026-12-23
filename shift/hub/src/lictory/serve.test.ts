@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { job } from "../db/schema.ts";
+import { job, lictorySession } from "../db/schema.ts";
+import { write } from "../domain/core.ts";
 import { addNode, addOrganization, openWorld } from "../test/world.ts";
 import { connect, handOver, listConnections } from "./connections.ts";
 import { lictoryServers, runConnection } from "./effects.ts";
+import { readAssignment, remember } from "./sessions.ts";
 
 const { hub } = await openWorld({ SHIFT_URL: "https://shift.example.test" });
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -85,14 +87,14 @@ async function many(fleetAgentId: string) {
       return send({ ...next, leaseExpiresAt: expires() });
     }
     const [, sessionId, what] = path.split("/");
-    const task = given.get(sessionId!)!;
-    const failing = state.failing.get(task.title) ?? 0;
-    if (failing > 0 && what === "inputs") {
+    const task = given.get(sessionId!);
+    const failing = (task && state.failing.get(task.title)) ?? 0;
+    if (task && failing > 0 && what === "inputs") {
       state.failing.set(task.title, failing - 1);
       return send({ error: {} }, 400);
     }
-    if (what === "workspace") return send({ repository: { ...task.repository, auth: null } });
-    if (what === "start") state.starts.push(task.title);
+    if (what === "workspace") return send({ repository: { ...task?.repository, auth: null } });
+    if (what === "start") state.starts.push(task!.title);
     if (what === "inputs") await until(() => res.destroyed);
     return send({
       status: "running",
@@ -175,6 +177,40 @@ test("one failed request restarts nobody's fresh job", async () => {
     log.mockRestore();
   }
 });
+
+test("sessions that wait for a person leave the room to others", async () => {
+  remote.queue("first");
+  await running(1);
+  await links.stop();
+  const { id } = await shown();
+  const [first] = await hub.db
+    .select()
+    .from(lictorySession)
+    .where(eq(lictorySession.connectionId, id));
+  const a = await readAssignment(hub, first!);
+  await write(hub, org.organizationId, async (w) => {
+    for (let i = 1; i <= 64; i++) {
+      const copy = `${first!.jobId}-${i}`;
+      await w.tx.execute(sql`insert into job select (jsonb_populate_record(j, jsonb_build_object(
+        'id', ${copy}::text, 'number', ${1000 + i}::int, 'source_key', ${copy}::text,
+        'state', 'waiting', 'parked_at', now()))).* from job j where j.id = ${first!.jobId}`);
+      await w.tx.execute(sql`insert into change select (jsonb_populate_record(c, jsonb_build_object(
+        'job_id', ${copy}::text))).* from change c where c.job_id = ${first!.jobId}`);
+      const sessionId = `parked-${i}`;
+      const given = { ...a, sessionId };
+      await remember(hub, w, id, given, new Date(Date.now() + 80_000));
+      await w.tx
+        .update(lictorySession)
+        .set({ jobId: copy })
+        .where(eq(lictorySession.sessionId, sessionId));
+    }
+  });
+  remote.queue("more");
+  links = lictoryServers(hub);
+  await links.run();
+  await vi.waitFor(async () => expect(await jobs()).toHaveLength(66), { timeout: 25_000 });
+  expect(await shown()).toMatchObject({ health: "online", problem: null });
+}, 45_000);
 
 test("what keeps Lictory from being reached is shown and logged as what it is", async () => {
   await links.stop();

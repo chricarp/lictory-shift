@@ -295,7 +295,7 @@ export async function server() {
             fleet,
             sessions: z
               .array(z.strictObject({ sessionId: z.literal(sessionId), leaseToken: str(200) }))
-              .max(64),
+              .max(256),
           })
           .parse(body);
         state.beats.push(beat);

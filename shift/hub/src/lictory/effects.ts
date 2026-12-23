@@ -1,5 +1,5 @@
 import { jobMachine } from "@lictory/shift-contracts";
-import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { organization } from "../db/auth-schema.ts";
 import type { Executor } from "../db/client.ts";
@@ -88,8 +88,18 @@ function bridge(hub: Hub, link: Link, credential: string) {
 }
 type Bridge = ReturnType<typeof bridge>;
 
-/** Lictory writes down why each queued session waits here, so it is asked while it may be given more. */
-const MOST = 64;
+/** So many sessions work here at once, and so many leases a heartbeat renews with those that wait for a person. */
+const [MOST, LEASES] = [64, 256];
+/** What this connection holds. Lictory, too, counts no session that waits for a person. */
+async function holds(hub: Hub, org: string, id: string) {
+  const rows = await hub.db
+    .select({ s: session, parked: isNotNull(job.parkedAt) })
+    .from(session)
+    .leftJoin(job, and(eq(job.id, session.jobId), eq(job.organizationId, session.organizationId)))
+    .where(active(org, id));
+  const working = rows.filter((r) => !r.parked).length;
+  return { rows, working, full: working >= MOST || rows.length >= LEASES };
+}
 /** Lictory reads 256 KiB of a heartbeat. */
 const HEARTBEAT = 255 * 1024;
 /** What a long poll was given. The round that stores it takes it out, so no session is stored twice. */
@@ -99,23 +109,13 @@ async function cycle(b: Bridge, given?: Given) {
   const { hub, link, save, send } = b;
   const { organizationId: org, id } = link;
   const now = await databaseNow(hub.db);
-  const rows = await hub.db.select().from(session).where(active(org, id));
-  const held = await Promise.all(rows.map(async (s) => ({ s, a: await readAssignment(hub, s) })));
-  const runs = await fleet(hub, hub.db, org);
-  // Lictory, too, counts no session that waits for a person.
-  const parked = await hub.db.$count(
-    job,
-    and(
-      eq(job.organizationId, org),
-      isNotNull(job.parkedAt),
-      inArray(
-        job.id,
-        rows.flatMap((s) => s.jobId ?? []),
-      ),
-    ),
+  const { rows, working, full } = await holds(hub, org, id);
+  const held = await Promise.all(
+    rows.map(async ({ s }) => ({ s, a: await readAssignment(hub, s) })),
   );
+  const runs = await fleet(hub, hub.db, org);
   const kept = {
-    ...runs.report(held.length - parked),
+    ...runs.report(working),
     sessions: held.map(({ a }) => ({ sessionId: a.sessionId, leaseToken: a.leaseToken })),
   };
   const room = HEARTBEAT - Buffer.byteLength(JSON.stringify(kept));
@@ -150,7 +150,7 @@ async function cycle(b: Bridge, given?: Given) {
   const rounds = await Promise.allSettled(live.map(({ s, a, status }) => go(s, a, status)));
   const ended = rounds.find((r) => r.status === "rejected");
   if (ended) throw ended.reason;
-  if (given ? !given.claimed : held.length >= MOST || live.some(({ s }) => !s.jobId)) return;
+  if (given ? !given.claimed : full || live.some(({ s }) => !s.jobId)) return;
   const a = given?.claimed ?? (await send("/claim", { wait: 0 }, wire.assignment.nullable()));
   if (!a) return;
   if (a.organizationId !== configOf(link).organizationId) throw new wire.RunnerError("revoked");
@@ -528,14 +528,14 @@ async function serve(hub: Hub, org: string, id: string, signal: AbortSignal) {
             ms: (POLL_SECONDS + 10) * 1000,
             signal,
           });
-        const held = await hub.db.select().from(session).where(active(org, id));
-        jobs = new Set(held.map((s) => s.jobId));
-        if (held.length < MOST && !given.claimed)
+        const { rows, full } = await holds(hub, org, id);
+        jobs = new Set(rows.map(({ s }) => s.jobId));
+        if (!full && !given.claimed)
           void listen("", async () => {
             given.claimed = await poll("/claim", {}, wire.assignment.nullable());
             return given.claimed !== null;
           });
-        for (const s of held)
+        for (const { s } of rows)
           void listen(s.sessionId, async () => {
             const { leaseToken } = await readAssignment(hub, s);
             const data = { leaseToken, after: s.inputCursor };
@@ -549,8 +549,8 @@ async function serve(hub: Hub, org: string, id: string, signal: AbortSignal) {
           wake = () => (clearTimeout(timer), resolve());
           if (signal.aborted) wake();
         });
-      // v1 allows 20 requests a second, and a round makes two for each session.
-      const soonest = began + Math.max(1000, jobs.size * 125) - Date.now();
+      // Lictory allows a fleet 80 requests a second. A round makes two for each session.
+      const soonest = began + Math.max(1000, jobs.size * 40) - Date.now();
       if (!woken) await rest(next);
       if (!signal.aborted && soonest > 0) await rest(soonest);
     }
