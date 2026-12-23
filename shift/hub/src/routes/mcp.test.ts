@@ -60,7 +60,7 @@ test("a refusal is an answer the agent can read", async () => {
   const { result } = (await (await rpc("tools/list")).json()) as {
     result: { tools: { name: string }[] };
   };
-  expect(result.tools.map((t) => t.name).sort()).toEqual([
+  expect(result.tools.map((t) => t.name).toSorted()).toEqual([
     "diff_job",
     "list_jobs",
     "list_projects",

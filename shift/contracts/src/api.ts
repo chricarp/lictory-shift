@@ -156,6 +156,7 @@ export const jobStep = z.enum([
   "finish",
   "publish",
 ]);
+export const jobAction = z.enum(["runNext", "keepOpen", "message", "followUp", "openWorkspace"]);
 export const jobDetail = jobView.extend({
   task: z.string(),
   /** When task, transcript and diffs were deleted because the organization keeps them no longer. */
@@ -165,7 +166,7 @@ export const jobDetail = jobView.extend({
   error: z.string().nullable(),
   /** Accepted by POST /steps. Other actions have their own routes. */
   steps: z.array(jobStep),
-  actions: z.array(z.enum(["runNext", "keepOpen", "message", "followUp", "openWorkspace"])),
+  actions: z.array(jobAction),
   attempts: z.array(
     z.object({
       id: z.string(),

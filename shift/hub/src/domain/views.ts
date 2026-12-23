@@ -1,11 +1,13 @@
 import {
   type Wait,
+  changeMachine,
   jobMachine,
   jobStates,
   type ChangeState,
   type JobState,
 } from "@lictory/shift-contracts";
 import {
+  jobAction,
   jobStep,
   type JobDetail,
   type JobEventView,
@@ -366,42 +368,27 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
           memberRole: added?.role ?? null,
         })
       : [];
-  const publishable =
-    jobMachine.allows(j.state, "publish") &&
-    (await mayPublish(hub.db, principal.organizationId, id));
-  const steps: JobDetail["steps"] = [];
-  const actions: JobDetail["actions"] = [];
-  if (may.includes("steerJob")) {
-    for (const choice of jobMachine.available(j.state)) {
-      if (choice === "publish" && !publishable) continue;
-      if (p.archivedAt && ["retry", "resume", "followUp"].includes(choice)) continue;
-      if (choice === "followUp" && ["merged", "merging"].includes(found.row.change.state)) continue;
-      if (choice === "message" && found.view.openRequests && !may.includes("answerRequest"))
-        continue;
-      if (
-        choice === "message" ||
-        choice === "followUp" ||
-        choice === "runNext" ||
-        choice === "keepOpen"
-      )
-        actions.push(choice);
-      else {
-        const step = jobStep.options.find((s) => s === choice);
-        if (step) steps.push(step);
-      }
-    }
-    if (jobMachine.allows(j.state, "finish")) {
-      if (j.interactive || (j.state === "waiting" && !found.view.openRequests))
-        steps.push("finish");
-      if (
-        may.includes("openWorkspace") &&
-        hub.config.SHIFT_WORKSPACE_DOMAIN &&
-        j.sourceKind !== "review" &&
-        principal.kind === "person" &&
-        !principal.token
-      )
-        actions.push("openWorkspace");
-    }
+  const offered = new Set<string>(may.includes("steerJob") ? jobMachine.available(j.state) : []);
+  if (p.archivedAt)
+    for (const step of ["retry", "resume", "followUp", "publish"]) offered.delete(step);
+  if (offered.has("publish") && !(await mayPublish(hub.db, principal.organizationId, id)))
+    offered.delete("publish");
+  if (!changeMachine.allows(found.row.change.state, "push")) offered.delete("followUp");
+  if (found.view.openRequests && !may.includes("answerRequest")) offered.delete("message");
+  if (jobMachine.allows(j.state, "finish")) {
+    if (
+      may.includes("steerJob") &&
+      (j.interactive || (j.state === "waiting" && !found.view.openRequests))
+    )
+      offered.add("finish");
+    if (
+      may.includes("openWorkspace") &&
+      hub.config.SHIFT_WORKSPACE_DOMAIN &&
+      j.sourceKind !== "review" &&
+      principal.kind === "person" &&
+      !principal.token
+    )
+      offered.add("openWorkspace");
   }
   // An approval is stored under who gave it. People read a name.
   const { evidence } = found.view.change;
@@ -444,8 +431,8 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
       startSha: a.startSha,
       headSha: a.headSha,
     })),
-    steps,
-    actions,
+    steps: jobStep.options.filter((s) => offered.has(s)),
+    actions: jobAction.options.filter((s) => offered.has(s)),
   };
 }
 

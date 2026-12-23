@@ -240,7 +240,7 @@ test("the project report includes other producers across pages without changing 
     JSON.parse((await cli([...args, ...extra], env)).out);
   const result = await report();
   expect(result.failed).toEqual({ agent: 1 });
-  expect(result.jobs.map((j: { id: string }) => j.id).sort()).toEqual([
+  expect(result.jobs.map((j: { id: string }) => j.id).toSorted()).toEqual([
     "report1",
     "report2",
     "report3",

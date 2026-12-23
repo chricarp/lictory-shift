@@ -272,6 +272,13 @@ describe("running", () => {
       ],
     });
     expect(await status(row.id)).toMatchObject({ state: "waiting", openRequests: 1 });
+    const writer = {
+      kind: "service",
+      name: "CI",
+      organizationId: org.organizationId,
+      token: { id: "ci", scopes: ["jobs:write"], projectIds: [org.project.id] },
+    } as const;
+    expect((await readJob(hub, writer, row.id)).actions).not.toContain("message");
     const [request] = await listRequests(hub, org.owner, { open: true });
     const answers = await Promise.allSettled([
       answerRequest(hub, org.owner, request!.id, { decision: "approve" }),
@@ -279,6 +286,7 @@ describe("running", () => {
     ]);
     expect(answers.filter((a) => a.status === "fulfilled")).toHaveLength(1);
     expect(await status(row.id)).toMatchObject({ state: "running", openRequests: 0 });
+    expect((await readJob(hub, writer, row.id)).actions).toContain("message");
     const { inputs } = await readInputs(hub, runner, given.attemptId, given.leaseToken, 0);
     expect(inputs).toMatchObject([{ kind: "answer", requestId: "r1" }]);
   });

@@ -107,7 +107,7 @@ const supported: Record<string, [z.ZodType, string, string]> = {
   "POST /jobs": [
     jobDetail,
     write,
-    `Queue a job for a project. Omit agentId to use its default. Each file needs a name and base64 content. Before encoding, files may be up to ${MAX_FILE / 2 ** 20} MB each and ${MAX_START_FILES / 2 ** 20} MB together. Returns 201 on creation or 200 on replay.`,
+    `Queue a job for a project. Omit agentId to use its default. Each file needs a name and base64 content. Before encoding, files may be up to ${MAX_FILE / 2 ** 20} MB each and ${MAX_START_FILES / 2 ** 20} MB together. Returns 201 on creation or 200 on replay. Service tokens share keys per project. Prefix keys by service.`,
   ],
   "GET /jobs/{id}": [
     jobDetail,
@@ -160,7 +160,7 @@ const supported: Record<string, [z.ZodType, string, string]> = {
   "POST /schedules": [
     schedule,
     manage,
-    "Create a schedule using five cron fields and an IANA time zone.",
+    "Use five cron fields and an IANA time zone. Returns 201 on creation or 200 on replay. Without a key, requests match by owner and input.",
   ],
   "PUT /schedules/{id}": [
     schedule,

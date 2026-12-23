@@ -34,7 +34,7 @@ Use `--timeout` and `--exit-on-request` with `watch` or `start --watch`. An unsu
 
 Use `lictory-shift watch PAY-1 --until ready --timeout 3600` to wait through publication, checks and repairs. Read `change.readiness` alongside `change.headSha` in the HTTP response, JSON result or MCP `read_job`. Watch continues for `waiting` and `repairing`. It exits 0 for `ready`, 3 for `needs_person` with a reason, or 6 for `unsupported` (for example, no host). Failed and canceled work still exits 1 and 2. Readiness follows project policy. It never approves or merges.
 
-Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Changed input returns 409. Replaying a start returns the job even after failure. Use `retry JOB` to rerun it. `report --since DATE -p PAY` (`GET /summary`) lists failures and waiting work across producers. `attention` stays personal. Page with `next` as `--cursor` (`before` over HTTP).
+Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Changed input returns 409. Replaying a start returns the job even after failure. Use `retry JOB` to rerun it. `report --since DATE -p PAY` (`GET /summary`) lists failures and waiting work across producers. `attention` stays personal. For report pages use `next` as `--cursor` (`before` over HTTP).
 
 ## Queue several jobs
 
@@ -50,9 +50,9 @@ done
 
 Without a code host, issue starts, repairs and agent reviews stay inactive. Check `hostProblem` and `effectivePolicy` after saving. Select issue labels in Automation. Labels can override the default agent.
 
-In **Rules → Automatic starts**, turn on default branch repairs to watch GitHub Actions or GitLab pipelines. Each failing workflow starts one job with the commit, run link and available failed checks. More failures join the same incident until a newer passing run stops the job. A finished change stays available for review. The switch is off by default. Choose a shared project agent first.
+In **Automation**, turn on default branch repairs to watch GitHub Actions or GitLab pipelines. Each failing workflow starts one job with the commit, run link and available failed checks. More failures join the same incident until a newer passing run stops the job. A finished change stays available for review. The switch is off by default. Choose a shared project agent first.
 
-Identical schedule creates by one owner replay. Use distinct `Idempotency-Key` values for separate schedules. Turn off starts from issues to keep your labels for later. Repairs are on by default for up to three rounds. Set the limit to zero through the API or turn off repairs in Rules. Send more instructions with `say` whether the job is running or finished. Use **Run next** on a queued job to move it ahead of ordinary work.
+Creating the same schedule twice returns the original. Unkeyed requests match by owner and input. Use distinct `Idempotency-Key` values for separate schedules. Turn off starts from issues to keep your labels for later. Repairs are on by default for up to three rounds. Set the limit to zero through the API or turn off repairs in Automation. Send more instructions with `say` whether the job is running or finished. Use **Run next** on a queued job to move it ahead of ordinary work.
 
 In **Rules → Who merges?**, choose a person, a second person who never started or steered the job, or Shift. The organization’s minimum always applies. Shift needs a required check and all required evidence for the current commit. Protected paths still need a person’s approval.
 
@@ -66,7 +66,7 @@ for payload in '{"event_id":"e42","exception":"TypeError"}' '{"issue":{"key":"PA
 done
 ```
 
-Open `/api` for the HTTP reference or `/openapi.json` for tools. MCP clients POST to `/mcp` with a bearer token. `jobs:read` offers `list_projects`, `list_jobs`, `read_job` and `diff_job`. Inspect head evidence with `read_job`. MCP cannot approve or merge.
+See `/api` or `/openapi.json`. MCP clients POST to `/mcp` with a bearer token. `jobs:read` offers `list_projects`, `list_jobs`, `read_job` and `diff_job`. Inspect head evidence with `read_job`. MCP cannot approve or merge.
 
 ## Notifications
 
