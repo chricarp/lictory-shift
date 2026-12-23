@@ -1,19 +1,22 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
+import { assignedEnvironment } from "@lictory/shift-contracts/environment";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { readConfig } from "../config.ts";
 import { inspect } from "../machine.ts";
 import { Egress } from "../egress.ts";
 import { busy } from "../engine/leftovers.ts";
+import { servicesOf } from "../setup.ts";
 import { containerHost } from "./container.ts";
 import type { Sandbox } from "./sandbox.ts";
 
 /** The engine image, from `node deploy/engine/build.ts`. */
 const image = process.env.SHIFT_E2E_IMAGE;
-const node = () =>
+const node = (over: Record<string, string> = {}) =>
   containerHost({
     nodeId: `test-${randomBytes(4).toString("hex")}`,
     config: readConfig({
@@ -21,6 +24,7 @@ const node = () =>
       SHIFT_NODE_IMAGE: image,
       SHIFT_NODE_MEMORY_MB: "600",
       SHIFT_NODE_CPUS: "1",
+      ...over,
     }),
   });
 const id = () => randomBytes(8).toString("hex");
@@ -77,6 +81,58 @@ test.skipIf(!image)(
     }
   },
   60000,
+);
+
+test.skipIf(!image)(
+  "services run under the same runtime and limits as their job",
+  async () => {
+    // Docker knows this one beside its default, so what it says is what this node asked for.
+    const runtime = "io.containerd.runc.v2";
+    const strict = node({ SHIFT_NODE_OCI_RUNTIME: runtime });
+    const environment = assignedEnvironment.parse({
+      services: [
+        { kind: "postgres" },
+        { kind: "mysql" },
+        { kind: "redis" },
+        // One a project names starts as root, as it is used to.
+        {
+          kind: "postgres",
+          image: "postgres:17-alpine",
+          port: 5544,
+          environment: { PGPORT: "5544" },
+        },
+      ],
+    });
+    const attemptId = id();
+    const needs = { image: null, services: servicesOf(environment) };
+    const s = await strict.open(attemptId, null, { ...needs, say: () => {} });
+    try {
+      const names = execFileSync(
+        "docker",
+        ["ps", `--filter=label=sh.lictory.shift.attempt=${attemptId}`, "--format={{.Names}}"],
+        { encoding: "utf8" },
+      );
+      const of = (name: string, ...command: string[]) =>
+        execFileSync("docker", [...command, name], { encoding: "utf8" });
+      const all = names.trim().split("\n").toSorted();
+      expect(all).toHaveLength(5);
+      for (const [i, name] of all.entries()) {
+        const [{ HostConfig: held }] = JSON.parse(of(name, "inspect"));
+        expect(held).toMatchObject({ Runtime: runtime, NanoCpus: 1e9, CapDrop: ["ALL"] });
+        expect(held.SecurityOpt).toEqual(["no-new-privileges"]);
+        if (i === 4) continue;
+        expect(held).toMatchObject({ ReadonlyRootfs: true, CapAdd: null });
+        const status = execFileSync("docker", ["exec", name, "cat", "/proc/1/status"], {
+          encoding: "utf8",
+        });
+        expect(status).toMatch(/^Uid:\s+[1-9]/m);
+        expect(status).toMatch(/^CapEff:\s+0+$/m);
+      }
+    } finally {
+      await s.destroy();
+    }
+  },
+  10 * 60_000,
 );
 
 test.skipIf(!image)(

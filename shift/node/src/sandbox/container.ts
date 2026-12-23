@@ -86,24 +86,28 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
   const ofAttempt = (attemptId: string) => `${LABEL}.attempt=${attemptId}`;
   const labels = (attemptId: string) => [`--label=${mine}`, `--label=${ofAttempt(attemptId)}`];
 
-  const confined = [
+  /** For a job and for each of its services. */
+  const held = [
     ...(config.SHIFT_NODE_OCI_RUNTIME ? [`--runtime=${config.SHIFT_NODE_OCI_RUNTIME}`] : []),
     "--init",
-    "--read-only",
     "--cap-drop=ALL",
     "--security-opt=no-new-privileges",
-    `--pids-limit=${config.SHIFT_NODE_PIDS}`,
-    `--memory=${config.SHIFT_NODE_MEMORY_MB}m`,
-    // No swap on top, or the limit would only make the machine slow.
-    `--memory-swap=${config.SHIFT_NODE_MEMORY_MB}m`,
     `--cpus=${config.SHIFT_NODE_CPUS}`,
-    // Java loads its native libraries from here, so what is in it may run, as anywhere else inside.
-    "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=1g,mode=1777",
-    "--log-driver=none",
     // The machine's own handler would keep a crashed agent's memory, keys included.
     "--ulimit=core=0",
     // When the machine runs out of memory, jobs go before what else runs on it.
     "--oom-score-adj=500",
+  ];
+  const confined = [
+    ...held,
+    "--read-only",
+    `--pids-limit=${config.SHIFT_NODE_PIDS}`,
+    `--memory=${config.SHIFT_NODE_MEMORY_MB}m`,
+    // No swap on top, or the limit would only make the machine slow.
+    `--memory-swap=${config.SHIFT_NODE_MEMORY_MB}m`,
+    // Java loads its native libraries from here, so what is in it may run, as anywhere else inside.
+    "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=1g,mode=1777",
+    "--log-driver=none",
   ];
 
   /**
@@ -437,6 +441,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
             run: theirs.run,
             refresh: (image) => refresh(theirs, image),
             job: `lictory-shift-${attemptId}`,
+            held,
             labels: labels(attemptId),
             sandbox,
           },

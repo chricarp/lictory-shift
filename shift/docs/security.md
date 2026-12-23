@@ -28,7 +28,8 @@ machine is trusted with the code of every job that runs there.
 - **A subscription is readable by its job.** The sign-in of an agent, such as a personal Claude plan, goes into
   the job as it is, because only that agent can use it. A hostile repository can take it. Use API keys for code you do
   not trust, and turn off personal connections under **Settings, Rules**. [What its vendor allows](#subscriptions).
-- **A project's own secrets are readable by its jobs** too. Give them only what a test needs.
+- **A project's secrets for the agent are readable by its jobs** too. Give them only what a test needs. Those for
+  [setup only](environment.md#secrets) meet no code but that of the project's base branch, and what it installs.
 - **Transcripts, instructions and diffs are not encrypted by Shift.** Whoever reads the database or a backup reads them,
   and some of the code with them. Encrypt the disks of the hub, of PostgreSQL and of the backups, and keep them for a
   shorter time under **Settings, Rules**. Credentials, files given to jobs and saved conversations are encrypted.
@@ -38,8 +39,9 @@ machine is trusted with the code of every job that runs there.
   secrets of value out of workflows that run on every branch, and require approval for deployments. Protected paths
   stop the merge, not the run.
 - **Containers share the machine's kernel.** A hole in the kernel is a way out. Use machines that hold nothing else, and
-  separate pools for projects that must not meet. Shift brings no gVisor or Kata, but uses them where Docker knows them:
-  `SHIFT_NODE_OCI_RUNTIME=runsc` in `node.env`.
+  separate pools for projects that must not meet. Shift brings no gVisor or Kata, but runs jobs and their services under
+  the runtime you name: `SHIFT_NODE_OCI_RUNTIME=runsc` in `node.env`. We have not tried either. If a service cannot
+  be reached there, the job fails and says so.
 - **Jobs have no identity of their own at a cloud.** There is no workload identity to exchange for its credentials.
 - **Agents reach the internet** unless the machine, the project or the organization names the hosts. Until then a hostile
   repository can send out what the agent may read.

@@ -10,11 +10,13 @@ test("a slow service cannot create a container after another one failed and clea
     label: image,
     port: 9,
     environment: {},
+    user: null,
   }));
   const result = startServices(
     {
       sandbox: {} as Sandbox,
       job: "job",
+      held: [],
       labels: [],
       refresh: async (image) => {
         if (image === "slow") return pull.promise;

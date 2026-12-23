@@ -1,23 +1,24 @@
 import type { RunResult } from "../proc.ts";
 import type { Sandbox, Service } from "./sandbox.ts";
 
-/**
- * A service starts as root and becomes a user of its own, as the usual images do, and needs these few
- * rights for it. It has the job's network, so it reaches what the job reaches and nobody else sees it.
- */
-const confined = [
-  "--init",
-  "--cap-drop=ALL",
-  ...["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"].map((cap) => `--cap-add=${cap}`),
-  "--security-opt=no-new-privileges",
+const limits = [
   "--pids-limit=512",
   "--memory=1g",
   "--memory-swap=1g",
   "--log-driver=json-file",
   "--log-opt=max-size=1m",
-  "--ulimit=core=0",
-  "--oom-score-adj=500",
 ];
+/** The images Shift chose need no more rights than an agent. Their data goes to the volume each declares. */
+const usual = [
+  "--read-only",
+  ...["/tmp", "/var/run/postgresql", "/var/run/mysqld"].map(
+    (path) => `--tmpfs=${path}:rw,nosuid,nodev,noexec,size=256m,mode=1777`,
+  ),
+];
+/** Any other may start as root, become a user of its own and write where it likes in its container. */
+const named = ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"].map(
+  (right) => `--cap-add=${right}`,
+);
 const READY_MS = 90_000;
 const answers = `
 const net = require("node:net");
@@ -35,12 +36,14 @@ export async function startServices(
     refresh(image: string): Promise<void>;
     /** The job's container. */
     job: string;
+    /** What holds the job holds these too. */
+    held: string[];
     labels: string[];
     sandbox: Sandbox;
   },
   services: Service[],
 ): Promise<void> {
-  const { run, refresh, job, labels, sandbox } = input;
+  const { run, refresh, job, held, labels, sandbox } = input;
   // No slow pull can start a container after another service failed and cleanup ran.
   await Promise.all(
     services.map(({ image, label }) =>
@@ -52,7 +55,7 @@ export async function startServices(
   // Wait for all creates before releasing the sandbox.
 
   const results = await Promise.allSettled(
-    services.map(async ({ label, image, port, environment }, i) => {
+    services.map(async ({ label, image, port, environment, user }, i) => {
       const name = `${job}-service-${i + 1}`;
       const fail = (why: string) => new Error(`The service ${label} (${image}) ${why}`);
       const variables = Object.entries(environment).map(([k, v]) => `--env=${k}=${v}`);
@@ -61,8 +64,11 @@ export async function startServices(
           "run",
           "--detach",
           `--name=${name}`,
+          // It reaches what the job reaches, and nobody else sees it.
           `--network=container:${job}`,
-          ...confined,
+          ...held,
+          ...limits,
+          ...(user ? [`--user=${user}`, ...usual] : named),
           ...labels,
           ...variables,
           image,
