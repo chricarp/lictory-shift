@@ -5,10 +5,12 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { Check, X } from "lucide-react";
 import { Suspense, useState, type ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
+import { plural } from "../lib/format.ts";
 import { nodeStateLabel } from "../lib/labels.ts";
 import { queries, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { leftAt } from "../projects/form.ts";
+import { tryRepair } from "../projects/try-repair.ts";
 import type { Host } from "../settings/code-hosts.tsx";
 import type { Connection } from "../settings/models.tsx";
 import { newJob } from "../shell/new-job-state.ts";
@@ -57,8 +59,9 @@ export function FirstRun({ started }: { started: boolean }) {
   const fleet = useQuery({ ...queries.fleet(), refetchInterval: 15_000 });
   const projects = useProjects();
   const [project] = projects.startable;
+  const lictory = useQuery(queries.lictory());
   const agents = useQuery(queries.agents(false, project?.id));
-  const all = [models, hosts, fleet, agents];
+  const all = [models, hosts, fleet, agents, lictory];
   const failed = all.find((q) => q.isError && !q.data);
   if (failed)
     return (
@@ -67,7 +70,14 @@ export function FirstRun({ started }: { started: boolean }) {
         retry={() => all.filter((q) => q.isError).forEach((q) => void q.refetch())}
       />
     );
-  if (!models.data || !hosts.data || !fleet.data || !agents.data || !projects.ready)
+  if (
+    !models.data ||
+    !hosts.data ||
+    !fleet.data ||
+    !agents.data ||
+    !lictory.data ||
+    !projects.ready
+  )
     return <RowsLoading rows={4} />;
 
   const enabled = models.data.filter((m) => m.enabled);
@@ -81,6 +91,15 @@ export function FirstRun({ started }: { started: boolean }) {
   const machine = agent?.wait?.on === "machine" ? undefined : online.find((n) => !n.refusing);
   const [away] = fleet.data.machines.filter((n) => !online.includes(n));
   const pool = fleet.data.pools.find((p) => p.isDefault);
+
+  // Work that Lictory sends needs no project of Shift's own, which would only stand in its way.
+  const sender = project
+    ? undefined
+    : lictory.data.find((c) => c.health !== "disconnected" && c.repositories.length > 0);
+  const toLictory = {
+    label: "From Lictory",
+    run: () => navigate({ to: "/settings/$section", params: { section: "lictory" } }),
+  };
 
   const trial = fleet.data.trialMachine;
   const steps: Step[] = [
@@ -106,14 +125,17 @@ export function FirstRun({ started }: { started: boolean }) {
       title: "Choose a repository",
       meta: project
         ? `${project.name} · ${project.repository.fullName}`
-        : host
-          ? `${host.name} is connected`
-          : "From GitHub or GitLab, or a public one by its address",
-      done: project !== undefined,
-      problem: project || host ? null : brokenHost?.problem,
+        : sender
+          ? `From Lictory · ${sender.name} · ${plural(sender.repositories.length, "repository", "repositories")}`
+          : host
+            ? `${host.name} is connected`
+            : "From GitHub or GitLab, or a public one by its address",
+      done: project !== undefined || sender !== undefined,
+      problem: project || sender || host ? null : brokenHost?.problem,
       actions: host
-        ? [{ label: "Choose", run: () => setOpen({ form: "project" }) }]
+        ? [toLictory, { label: "Choose", run: () => setOpen({ form: "project" }) }]
         : [
+            toLictory,
             { label: "By address", run: () => setOpen({ form: "project" }) },
             brokenHost
               ? { label: "Fix", run: () => setOpen({ form: "host", host: brokenHost }) }
@@ -164,23 +186,43 @@ export function FirstRun({ started }: { started: boolean }) {
               : []),
           ],
         },
-    {
-      title: "Start the first job",
-      meta: (online.length > 0 && agent?.wait?.text) || "Say what an agent should do",
-      done: started,
-      actions: project
-        ? [
-            {
-              label: agent?.wait ? "Queue" : "Start",
-              run: () =>
-                newJob.set({
-                  projectId: project.id,
-                  ...(project.repository.fullName === sample.fullName && { task: sample.task }),
-                }),
-            },
-          ]
-        : [],
-    },
+    sender
+      ? {
+          title: "Start an agent in Lictory",
+          meta: agent?.wait?.text ?? "Choose an agent of Shift for one there",
+          done: started,
+          actions: [
+            { label: "Open Lictory", run: () => window.open(sender.url, "_blank", "noopener") },
+          ],
+        }
+      : {
+          title: "Start the first job",
+          meta: (online.length > 0 && agent?.wait?.text) || "Say what an agent should do",
+          done: started,
+          actions: project
+            ? [
+                ...(project.policy.repairDefaultBranch
+                  ? [
+                      {
+                        label: "Repair the last red run",
+                        run: () =>
+                          tryRepair(project.id, (jobId) =>
+                            navigate({ to: "/jobs/$jobId", params: { jobId } }),
+                          ),
+                      },
+                    ]
+                  : []),
+                {
+                  label: agent?.wait ? "Queue" : "Start",
+                  run: () =>
+                    newJob.set({
+                      projectId: project.id,
+                      ...(project.repository.fullName === sample.fullName && { task: sample.task }),
+                    }),
+                },
+              ]
+            : [],
+        },
   ];
   const next = steps.findIndex((s) => !s.done);
   return (

@@ -67,14 +67,26 @@ export async function listConnections(hub: Hub, p: Principal): Promise<LictoryCo
     .from(connection)
     .where(and(eq(connection.organizationId, p.organizationId), eq(connection.kind, "lictory")));
   if (!links.length) return [];
-  const runs = await fleet(hub, hub.db, p.organizationId);
+  const [runs, working] = await Promise.all([
+    fleet(hub, hub.db, p.organizationId),
+    hub.db
+      .selectDistinct({ id: job.projectId })
+      .from(job)
+      .where(
+        and(
+          eq(job.organizationId, p.organizationId),
+          inArray(job.state, [...jobMachine.steps.cancel.from]),
+        ),
+      ),
+  ]);
+  const busy = new Set(working.map((t) => t.id));
   return links.map((row) => {
     const link = listOf(row);
     const placed = runs.projects.flatMap((t) => {
       const key = address(t.cloneUrl);
       const managed = t.lictoryConnectionId === row.id;
       return key && allows(link, key) && t.cloneUrl !== nowhere(hub)
-        ? [{ key, project: { id: t.id, name: t.name, managed } }]
+        ? [{ key, project: { id: t.id, name: t.name, managed, busy: busy.has(t.id) } }]
         : [];
     });
     const at = (key: string) =>

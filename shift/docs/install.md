@@ -57,7 +57,7 @@ The console then lists four steps, in any order. A step is done when the other s
 1. **Connect a model.** A key, [a server of your own](networks.md#model-servers-of-your-own) or
    [a subscription](security.md#subscriptions). It makes an agent too.
 2. **Choose a repository.** Connect GitHub or GitLab, or name a public repository by its address. Shift asks it for its
-   default branch.
+   default branch. If [Lictory](lictory.md) sends the work, connect that instead: it brings its repositories.
 3. **Add a machine.** The console shows the command to run on it. [More about machines](../node/README.md).
 4. **Start the first job.**
 

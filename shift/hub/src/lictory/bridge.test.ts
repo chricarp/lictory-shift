@@ -954,10 +954,17 @@ test("a repository taken off the list stops at once, is saved and is Shift's own
   expect((await listProjects(hub, org.owner))[0]?.managedBy).toBe("shift");
   // Naming it again does not take over what is Shift's own.
   await allow("git.example.test/acme/payments");
-  expect((await shown()).repositories).toMatchObject([{ project: { managed: false } }]);
+  expect((await shown()).repositories).toMatchObject([
+    { project: { managed: false, busy: false } },
+  ]);
   await again();
   expect(remote.returned[1]?.text).toContain("Hand it over");
   expect(await listProjects(hub, org.owner)).toHaveLength(1);
+  // Only an idle one can be handed over, so only that is offered.
+  const own = { projectId: org.project.id, title: "Totals", task: "Round them" };
+  await startJob(hub, org.owner, own);
+  expect((await shown()).repositories).toMatchObject([{ project: { busy: true } }]);
+  await expect(handOver(hub, org.owner, id, own)).rejects.toMatchObject({ kind: "conflict" });
 });
 
 test("Shift's own access is for a repository an administrator named, never for all a rule lets in", async () => {

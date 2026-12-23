@@ -68,7 +68,7 @@ In **Automation**, turn on default branch repairs to watch GitHub Actions or Git
 
 Create a schedule with an `Idempotency-Key` to replay it safely. Turn off starts from issues to keep your labels for later. Repairs are on by default for up to three rounds. Set the limit to zero through the API or turn off repairs in Automation. Send more instructions with `say` whether the job is running or finished. Use **Run next** on a queued job to move it ahead of ordinary work.
 
-In **Rules → Who merges?**, choose a person, a second person who never started or steered the job, or Shift. The organization’s minimum applies to every merge in Shift. For work that Lictory gave, a person merges in Lictory and [its rules](lictory.md) apply. Shift needs a required check and all required evidence for the current commit. Protected paths still need a person’s approval.
+In **Rules → Who merges?**, choose a person, a second person who never started or steered the job, or Shift. The organization’s minimum applies to every merge in Shift. Work that Lictory gave is merged in Lictory, [by these rules](lictory.md#who-merges). Shift needs a required check and all required evidence for the current commit. Protected paths still need a person’s approval.
 
 A project runs on any admitted machine allowed by its pool, with the right coding tool and access to the project. Pools allow all projects by default. List the choices with `lictory-shift agents -p PAY` and `lictory-shift machines` (requires `machines:read`).
 A service account with `machines:write` can run `lictory-shift machines drain <id>` and `lictory-shift machines resume <id>`

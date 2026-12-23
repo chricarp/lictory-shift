@@ -64,6 +64,8 @@ export const lictoryConnection = z.object({
           name: z.string(),
           /** False: Shift's own. It takes no work from Lictory until it is handed over. */
           managed: z.boolean(),
+          /** Has jobs that did not end, so it cannot be handed over yet. */
+          busy: z.boolean(),
         })
         .nullable(),
     }),

@@ -18,11 +18,18 @@ Shift refuses a server too old to say whose the token is, and then registers not
 
 Remove a repository, and Lictory's work there stops, is saved and goes back to Lictory's queue. The project is then Shift's own.
 
-If Shift already has a project of its own for a repository, Lictory's sessions wait until you press Hand over there. It must be idle. Schedules, triggers, issue labels and autopilot for new work stop; changes that are open are still reviewed and merged in Shift.
-
-**Rules.** Lictory merges what its sessions make. It applies the approval that Shift's organization requires, or its own rule if that is stricter. With four eyes, nobody who started, messaged, answered or retried the agent can approve. Its Autopilot merges only when every check Shift requires passed on the commit, and not at all by itself when Shift protects a path: a person approves or merges. Shift's checks and paths do not stop that person. Set them on the code host too if they must.
+If Shift already has a project of its own for a repository, Lictory's sessions wait until you hand it over: Shift offers that when you connect, and in Settings → Lictory. It must be idle. Its schedules, triggers, issue labels, automatic merges and own merge rules end for new work, and the dialog names them; changes that are open are still reviewed and merged in Shift.
 
 **Git access.** Lictory sends a credential with the session, for any host it is connected to. Shift keeps it encrypted on the hub and renews it while the job runs. If Lictory has none, Shift uses its own code host connection, but only for a repository the list names; one that only `*` lets in waits. The machine gets a ticket for one repository and one branch, never the credential.
+
+## Who merges
+
+Lictory merges what its sessions make, by its own rules and those Shift's organization sets for every project. A project's own merge rules do not go along.
+
+- **Required checks:** Lictory's Autopilot waits until each has passed on the commit, also after a person approved.
+- **Protected paths:** Lictory cannot see whether a change touches one, so with any set, Autopilot merges only what a person approved.
+- **Four eyes:** the approval has to come from somebody who neither opened the pull request nor started, messaged, answered or retried the agent.
+- **A person who merges by hand** needs the approval too, but is not held by checks and paths. Set those on the code host as well if they must be.
 
 ## What an agent can do in Lictory
 
@@ -50,11 +57,11 @@ A job that has not begun goes back after 20 seconds in any case, so that another
 
 What a job saved stays. When Lictory hands the session out again, or someone retries it there, Shift goes on in the same job from there.
 
-If Lictory cannot be reached, a job works on for up to 80 seconds after the last confirmed lease. Then its machine stops it, and it goes on from its last save when Lictory confirms the lease again. Events wait in the job's log and are sent in order, each once.
+If Lictory cannot be reached, a job works on for up to 80 seconds after the last confirmed lease. Then its machine stops it, and it goes on from its last save when Lictory confirms the lease again. Shift tries again whatever answers instead of Lictory, a sign-in page included; only Lictory's own word that the runner was revoked ends the connection. Events wait in the job's log and are sent in order, each once.
 
 ## Disconnect
 
-Disconnect in Settings → Lictory stops its running jobs, erases the credentials and ends the runner in Lictory. Its projects wait, so that nothing else starts work there meanwhile. Reconnect takes a new token of the same organization. To have a project back, remove its repository from the list.
+Disconnect in Settings → Lictory stops its running jobs, erases the credentials and ends the runner in Lictory. Its projects wait, so that nothing else starts work there meanwhile, and Lictory no longer keeps to Shift's rules. Reconnect takes a new token of the same organization. To have a project back, remove its repository from the list.
 
 ## API
 

@@ -82,8 +82,8 @@ export default function Rules() {
               <div className="space-y-4 p-4">
                 {lictory.length > 0 && (
                   <p className="text-muted-foreground">
-                    Lictory merges its own jobs, by its rules. A person there can merge without
-                    these checks and paths.
+                    Lictory&rsquo;s Autopilot keeps to these too. A person who merges there by hand
+                    is not held by the checks and paths.
                   </p>
                 )}
                 <Field

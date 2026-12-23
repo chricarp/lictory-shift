@@ -7,6 +7,7 @@ import { api, read } from "../lib/api.ts";
 import { plural, since } from "../lib/format.ts";
 import type { Tone } from "../lib/labels.ts";
 import { client, queries, refreshSettings } from "../lib/queries.ts";
+import { useMe } from "../lib/session.ts";
 import { Chip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
@@ -14,6 +15,7 @@ import { Field, lines, Panel, TextArea, TextInput } from "../ui/form.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
 import { Row } from "../ui/rows.tsx";
 import { Empty, Failed, Problem, RowsLoading } from "../ui/states.tsx";
+import { endingRules } from "./hand-over.ts";
 
 const health: Record<LictoryConnection["health"], { label: string; tone: Tone }> = {
   connecting: { label: "Connecting", tone: "info" },
@@ -26,10 +28,16 @@ export default function Lictory() {
   const { data, error, refetch } = useQuery(queries.lictory());
   const [filled] = useState(fromLictory);
   const [connecting, setConnecting] = useState(filled !== null);
+  /** What was just connected, and which of Shift's own projects there somebody has decided about. */
+  const [fresh, setFresh] = useState<{ id: string; decided: string[] } | null>(null);
   useEffect(() => {
     if (filled) history.replaceState(history.state, "", location.pathname + location.search);
   }, [filled]);
   if (!data) return error ? <Failed error={error} retry={refetch} /> : <RowsLoading rows={3} />;
+  const offer = data
+    .find((c) => c.id === fresh?.id)
+    ?.repositories.map((r) => r.project)
+    .find((p) => p && !p.managed && !p.busy && !fresh!.decided.includes(p.id));
   return (
     <>
       {data.map((c) => (
@@ -51,12 +59,27 @@ export default function Lictory() {
           </Empty>
         </Panel>
       )}
-      {connecting && <Connect filled={filled} onClose={() => setConnecting(false)} />}
+      {connecting && (
+        <Connect
+          filled={filled}
+          onClose={() => setConnecting(false)}
+          onConnected={(id) => setFresh({ id, decided: [] })}
+        />
+      )}
+      {fresh && offer && (
+        <HandOver
+          key={offer.id}
+          id={fresh.id}
+          project={offer}
+          onClose={() => setFresh({ ...fresh, decided: [...fresh.decided, offer.id] })}
+        />
+      )}
     </>
   );
 }
 
 type Repository = LictoryConnection["repositories"][number];
+type Own = { id: string; name: string };
 const saveList = async (id: string, repositories: string[]) => {
   await read(
     api.lictory.connections[":id"].repositories.$put({ param: { id }, json: { repositories } }),
@@ -68,7 +91,7 @@ const refresh = () =>
 
 function Connection({ connection: c }: { connection: LictoryConnection }) {
   const [asking, setAsking] = useState<"disconnect" | "reconnect" | "add" | null>(null);
-  const [handing, setHanding] = useState<{ id: string; name: string } | null>(null);
+  const [handing, setHanding] = useState<Own | null>(null);
   const [removing, setRemoving] = useState<Repository | null>(null);
   const off = c.health === "disconnected";
   const listed = c.repositories.filter((r) => r.listed).map((r) => r.address);
@@ -199,31 +222,35 @@ function Connection({ connection: c }: { connection: LictoryConnection }) {
 
 const heading = "text-xs font-semibold text-muted-foreground";
 
-/** Says what of the project's own stops, so that nobody finds out from a schedule that did not run. */
-function HandOver({
-  id,
-  project,
-  onClose,
-}: {
-  id: string;
-  project: { id: string; name: string };
-  onClose: () => void;
-}) {
-  const { data: detail } = useQuery(queries.project(project.id));
-  const { data: schedules } = useQuery(queries.schedules(project.id));
-  const { data: triggers } = useQuery(queries.triggers(project.id));
-  const { data: open } = useQuery(
+/** Says what of the project's own ends, so that nobody finds out from a merge or a schedule. */
+function HandOver({ id, project, onClose }: { id: string; project: Own; onClose: () => void }) {
+  const { can } = useMe();
+  const detail = useQuery(queries.project(project.id));
+  const schedules = useQuery(queries.schedules(project.id));
+  const triggers = useQuery(queries.triggers(project.id));
+  const open = useQuery(
     queries.jobs({ projectId: project.id, changes: ["open", "merging"], limit: 100 }),
   );
-  const { mergeBy, intake } = detail?.effectivePolicy ?? {};
+  const rules = useQuery({
+    ...queries.organizationSettings(),
+    enabled: can("manageOrganization"),
+  });
+  if ([detail, schedules, triggers, open, rules].some((q) => q.isLoading)) return null;
+  const { mergeBy, intake, reviewAgentId } = detail.data?.effectivePolicy ?? {};
   const stops = [
-    schedules?.length && plural(schedules.length, "schedule"),
-    triggers?.length && plural(triggers.length, "trigger"),
+    schedules.data?.length && plural(schedules.data.length, "schedule"),
+    triggers.data?.length && plural(triggers.data.length, "trigger"),
     intake?.enabled &&
       intake.labels.length &&
       `jobs from issues labeled ${intake.labels.join(", ")}`,
-    mergeBy === "shift" && "automatic merges for new work",
+    mergeBy === "shift" && "automatic merges",
   ].filter((one) => !!one);
+  const ends = detail.data
+    ? endingRules(
+        { ...detail.data.policy, reviewAgentId: reviewAgentId ?? null },
+        rules.data?.settings.floor,
+      )
+    : [];
   return (
     <Confirm
       open
@@ -241,10 +268,17 @@ function HandOver({
         await refresh();
       }}
     >
-      New work comes from Lictory alone.
-      {stops.length > 0 && ` This stops: ${stops.join(", ")}.`}
-      {!!open?.jobs.length &&
-        ` ${plural(open.jobs.length, "open change")} can still be reviewed and merged here.`}
+      <p>
+        New work comes from Lictory alone, and is merged there.
+        {!!open.data?.jobs.length &&
+          ` ${plural(open.data.jobs.length, "open change")} can still be reviewed and merged here.`}
+      </p>
+      {stops.length > 0 && <p className="mt-2">This stops: {stops.join(", ")}.</p>}
+      {ends.length > 0 && (
+        <p className="mt-2">
+          These merge rules end for new work: {ends.join(", ")}. The rules for every project stay.
+        </p>
+      )}
     </Confirm>
   );
 }
@@ -339,9 +373,11 @@ function fromLictory() {
 function Connect({
   filled,
   onClose,
+  onConnected,
 }: {
   filled: { url: string; token: string } | null;
   onClose: () => void;
+  onConnected: (id: string) => void;
 }) {
   const [at, setAt] = useState(filled ?? { url: "", token: "" });
   const [found, setFound] = useState<{ organizationName: string } | null>(null);
@@ -368,13 +404,14 @@ function Connect({
       onClose={onClose}
       run={async () => {
         if (!found) return check(at);
-        await read(
+        const { id } = await read(
           api.lictory.connections.$post({
             json: { url: at.url.trim(), token: at.token, repositories: lines(allowed) },
           }),
         );
         await refresh();
         onClose();
+        onConnected(id);
       }}
     >
       <Field label="Address">

@@ -83,9 +83,7 @@ export function ProjectRules() {
     <Column>
       {lictory && (
         <p className="rounded-xl bg-muted px-4 py-3">
-          Lictory decides who merges here.
-          {(fixed.requiredChecks.length > 0 || fixed.protectedPaths.length > 0) &&
-            " Required checks and protected paths do not apply there: set them on the code host."}
+          Lictory merges here, by its own rules and Shift&rsquo;s rules for every project.
         </p>
       )}
       <SettingsForm
