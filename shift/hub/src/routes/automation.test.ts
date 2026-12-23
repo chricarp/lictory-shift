@@ -43,7 +43,15 @@ test("the public reference describes validated requests and the job result", asy
       requestBody: {
         content: {
           "application/json": {
-            schema: { required: expect.arrayContaining(["projectId", "title", "task"]) },
+            schema: {
+              required: expect.arrayContaining(["projectId", "title", "task"]),
+              properties: {
+                files: {
+                  type: "array",
+                  items: { required: expect.arrayContaining(["name", "content"]) },
+                },
+              },
+            },
           },
         },
       },

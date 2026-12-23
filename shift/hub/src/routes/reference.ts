@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { MAX_FILE, MAX_START_FILES } from "@lictory/shift-contracts/files";
 import { jobDetail, jobEventView, jobView, requestView } from "@lictory/shift-contracts/api";
 import {
   projectInput,
@@ -101,7 +102,7 @@ const supported: Record<string, [z.ZodType, string, string]> = {
   "POST /jobs": [
     jobDetail,
     write,
-    "Queue a job using project and agent IDs. Returns 201 on creation or 200 on replay.",
+    `Queue a job for a project. Omit agentId to use its default. Each file needs a name and base64 content. Before encoding, files may be up to ${MAX_FILE / 2 ** 20} MB each and ${MAX_START_FILES / 2 ** 20} MB together. Returns 201 on creation or 200 on replay.`,
   ],
   "GET /jobs/{id}": [
     jobDetail,
