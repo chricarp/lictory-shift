@@ -346,7 +346,6 @@ export class Workspace {
   /** Commits whose large files the host has. */
   readonly #sent: string[] = [];
   readonly #stamped = new Map<string, string>();
-  readonly #added = new Map<string, string>();
   /** Which copy of the repository holds what this attempt started from. */
   #version = 0;
   #checkpoints = 0;
@@ -830,37 +829,18 @@ export class Workspace {
   async #resumable(name: string): Promise<string> {
     const sha = await this.#take(name);
     const { branch } = this.#start!;
-    if (!branch || sha === branch || !(await this.#mirror.contains(branch, sha)))
-      return this.#onTop(name, sha, DRAFT);
+    if (
+      this.#work.repository.shared ||
+      !branch ||
+      sha === branch ||
+      !(await this.#mirror.contains(branch, sha))
+    )
+      return sha;
     const { tree } = await this.#mirror.commit(sha);
     const back = await this.#mirror.commitTree(tree, [branch], DRAFT);
     await this.#mirror.point(`${this.#ours}/${name}`, back);
     return back;
   }
-  /** People's commits stay: where the agent rewrote them, its files become one more commit on top. */
-  async #onTop(name: string, sha: string, message = this.#message): Promise<string> {
-    const { branch } = this.#start!;
-    if (!this.#work.repository.shared || !branch || (await this.#mirror.contains(sha, branch)))
-      return sha;
-    // Asked again after a lost answer, it is the same commit.
-    const at = `${sha} ${message}`;
-    let on = this.#added.get(at);
-    if (!on) {
-      const { tree, parents, uncommitted } = await this.#mirror.commit(sha);
-      const head = uncommitted && parents.length === 1 ? parents[0]! : sha;
-      const back = await this.#mirror.contains(branch, head);
-      on = await this.#mirror.commitTree(
-        tree,
-        // What else it is built on, such as a newer base, stays in history.
-        back ? [branch] : [branch, head],
-        back ? message : this.#message,
-      );
-      this.#added.set(at, on);
-    }
-    await this.#mirror.point(`${this.#ours}/${name}`, on);
-    return on;
-  }
-
   async tree(head: string | null): Promise<string> {
     return (await this.#mirror.commit(head ?? this.#start!.start)).tree;
   }
@@ -953,8 +933,13 @@ export class Workspace {
     const { base, branch } = this.#start!;
     const mirror = this.#mirror;
     const headSha = this.#sandbox
-      ? await this.#onTop("head", await this.#take("head"))
+      ? await this.#take("head")
       : (this.#saved ??= await this.#whole());
+    // Reparenting a rewritten tree would silently undo the commits the agent dropped.
+    if (this.#work.repository.shared && (!branch || !(await mirror.contains(headSha, branch))))
+      throw new JobError(
+        "The agent rewrote the pull request. Retry and add commits to the original branch.",
+      );
     const fork = await mirror.mergeBase(base, headSha);
     if (!fork)
       throw new JobError(

@@ -1080,49 +1080,30 @@ describe("on a branch of people", () => {
   });
 
   test.each(["squash", "rebase", "drop"])(
-    "what the agent rewrote with a %s goes on top, also when it was cut off",
+    "the agent cannot publish a %s of people's commits, even after recovery",
     async (how) => {
       const repo = repository();
       repo.commit(BRANCH, "one.txt", "1");
       const tip = repo.commit(BRANCH, "two.txt", "2", BRANCH);
-      const main = repo.commit("main", "base.txt", "new");
-      const rewrite = (a: Awaited<ReturnType<typeof attempt>>) => {
-        if (how === "rebase") a.git("rebase", "--quiet", "origin/main");
-        else a.git("reset", "--quiet", how === "drop" ? "--hard" : "--soft", "HEAD~1");
-        a.write("fix.txt", "fixed");
-      };
-      const lost = await attempt(repo, theirs);
-      await lost.workspace.prepare(signal);
-      rewrite(lost);
-      const { ref, sha } = (await lost.workspace.checkpoint())!;
-      expect(git(repo.bare, "merge-base", tip, sha)).toBe(tip);
-
-      const a = await attempt(repo, {
+      repo.commit("main", "base.txt", "new");
+      const a = await attempt(repo, theirs);
+      await a.workspace.prepare(signal);
+      if (how === "rebase") a.git("rebase", "--quiet", "origin/main");
+      else a.git("reset", "--quiet", how === "drop" ? "--hard" : "--soft", "HEAD~1");
+      a.write("fix.txt", "fixed");
+      const { ref, sha } = (await a.workspace.checkpoint())!;
+      await expect(a.publish()).rejects.toThrow(JobError);
+      expect(git(repo.bare, "rev-parse", BRANCH)).toBe(tip);
+      const again = await attempt(repo, {
         ...theirs,
         generation: 2,
         resumeRef: ref,
         resumeSha: sha,
         branchSha: tip,
       });
-      expect(await a.workspace.prepare(signal)).toMatchObject({ start: sha });
-      expect(a.has("fix.txt")).toBe(true);
-      const outcome = await a.publish();
-      expect(await a.workspace.publish()).toEqual(outcome);
-
-      const once = await attempt(repo, { ...theirs, branch: "again" });
-      git(repo.bare, "update-ref", "refs/heads/again", tip);
-      await once.workspace.prepare(signal);
-      rewrite(once);
-      await once.publish();
-      for (const branch of [BRANCH, "again"]) {
-        expect(git(repo.bare, "merge-base", tip, branch)).toBe(tip);
-        expect(git(repo.bare, "log", "--format=%B", branch)).not.toContain("Work in progress");
-        const files = ["README.md", "fix.txt", "one.txt"]
-          .concat(how === "rebase" ? ["base.txt"] : [], how === "drop" ? [] : ["two.txt"])
-          .toSorted();
-        expect(git(repo.bare, "ls-tree", "--name-only", branch).split("\n")).toEqual(files);
-        if (how === "rebase") expect(git(repo.bare, "merge-base", main, branch)).toBe(main);
-      }
+      expect(await again.workspace.prepare(signal)).toMatchObject({ start: tip, earlier: sha });
+      expect(again.has("two.txt")).toBe(true);
+      expect(git(repo.bare, "show", sha + ":fix.txt")).toBe("fixed");
     },
   );
 

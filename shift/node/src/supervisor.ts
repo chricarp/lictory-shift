@@ -442,7 +442,10 @@ export class Supervisor {
         // Short against the lease, which counts from before the poll.
         const wait = Math.min(MAX_POLL_SECONDS, Math.floor(this.#leaseMs / 3000));
         this.#starting = true;
-        const { assignment } = await this.#hub.claim({ freeSlots: free, wait }, signal);
+        const { assignment } = await this.#hub.claim(
+          { freeSlots: free, wait, shared: true },
+          signal,
+        );
         if (assignment) await this.#start(assignment, sent);
         this.#starting = false;
       } catch (error) {

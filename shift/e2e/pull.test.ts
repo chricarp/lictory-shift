@@ -80,13 +80,13 @@ test.each(["github", "gitlab"] as const)(
       policy: { requiredChecks: ["unit"], mergeBy: "shift" },
     });
 
-    // The first round rewrites what is there and is still wrong. The second is sent back by CI.
+    // The first round is still wrong. The second is sent back by CI.
     const { job } = await start(hub, org.owner, {
       projectId: project.id,
       pull: pull.number,
       task: script([
         {
-          run: `if [ "$(cat sum.txt)" = 2 ]; then echo 4 > sum.txt; git commit -qam Mine --amend
+          run: `if [ "$(cat sum.txt)" = 2 ]; then echo 4 > sum.txt; git commit -qam Mine
             else echo 3 > sum.txt; git commit -qam Fix; fi`,
         },
       ]),

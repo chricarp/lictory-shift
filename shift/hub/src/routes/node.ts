@@ -71,7 +71,7 @@ export const nodeRoutes = router()
     c.json(await heartbeat(c.var.hub, c.var.node, c.req.valid("json"))),
   )
   .post("/claim", body(claimRequest), async (c) => {
-    const { wait, freeSlots } = c.req.valid("json");
+    const { wait, freeSlots, shared } = c.req.valid("json");
     const { hub, node } = c.var;
     if (!freeSlots) return c.json({ assignment: null });
     const until = Date.now() + wait * 1000;
@@ -86,7 +86,7 @@ export const nodeRoutes = router()
         Math.max(0, until - Date.now()),
         signal,
       );
-      const assignment = await claim(hub, node).finally(() => null);
+      const assignment = await claim(hub, node, shared).finally(() => null);
       if (assignment || Date.now() >= until) {
         ready.abort();
         return c.json({ assignment });

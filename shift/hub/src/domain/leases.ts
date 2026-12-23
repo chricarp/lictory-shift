@@ -255,7 +255,7 @@ async function yielding(hub: Hub, w: Write, mine: string[]) {
 }
 
 /** Hands the node the next job it can run, or null. */
-export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
+export function claim(hub: Hub, by: NodeRow, shared = false): Promise<Assignment | null> {
   return write(hub, by.organizationId, async (w) => {
     const { tx } = w;
     const [self] = await tx
@@ -295,6 +295,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
         and(
           eq(job.organizationId, by.organizationId),
           eq(job.state, "queued"),
+          shared ? undefined : sql`${job.sourceKind} <> 'pull'`,
           executionAuthorized,
           or(isNull(job.notBefore), lt(job.notBefore, sql`now()`)),
           settled,
@@ -359,6 +360,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
             eq(job.organizationId, by.organizationId),
             eq(job.agentId, candidate.agentId),
             eq(job.state, "queued"),
+            shared ? undefined : sql`${job.sourceKind} <> 'pull'`,
             settled,
             or(isNull(job.notBefore), lt(job.notBefore, sql`now()`)),
             executionAuthorized,

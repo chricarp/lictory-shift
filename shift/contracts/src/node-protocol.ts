@@ -82,6 +82,7 @@ export const heartbeatResponse = z.object({
 });
 
 export const claimRequest = z.object({
+  shared: z.boolean().default(false),
   wait: z.number().int().min(0).max(MAX_POLL_SECONDS).default(MAX_POLL_SECONDS),
   freeSlots: z.number().int().min(0).max(128),
 });
