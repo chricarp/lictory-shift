@@ -39,6 +39,8 @@ case "$*" in
     if [ -e "${root}/signal" ]; then signal=$(cat "${root}/signal"); rm "${root}/signal"; kill -"$signal" "$(ps -o ppid= -p $PPID | tr -d ' ')"; fi
     [ ! -e "${root}/broken" ] || ! grep -q "^SHIFT_IMAGE=.*:$(cat "${root}/broken")$" .env ;;
   *pg_dump*|*"client dump"*) [ ! -e "${root}/no-dump" ] && echo "dump of $(cat VERSION)" ;;
+  # Another hub notes a new time whenever one looks.
+  *"client sql select at"*) if [ -e "${root}/other-hub" ]; then wc -l < "${root}/asked"; else echo then; fi ;;
   *"client load"*) [ ! -e "${root}/damaged" ] && cat > "${root}/restored" ;;
   *db/check.ts*) if [ -e "${root}/unfit" ]; then echo "Use another one." >&2; exit 1; elif [ -e "${root}/restored" ]; then echo ready; else echo empty; fi ;;
   *"ps --all --quiet postgres"*) [ ! -e "${root}/bundled" ] || echo postgres ;;
@@ -46,7 +48,7 @@ case "$*" in
   *pg_restore*) cat > "${root}/restored"; [ ! -e "${root}/damaged" ] ;;
   *"exec -T hub node"*) if [ -e "${root}/owner" ]; then echo '{"needsSetup":false}'; else echo '{"needsSetup":true}'; fi ;;
   *"logs hub"*) echo "Set up Lictory Shift at $(sed -n 's/^SHIFT_URL=//p' .env)/setup#token=t0k" ;;
-  *"ps --quiet"*) echo running ;;
+  *"ps --quiet"*) [ -e "${root}/stopped" ] || echo running ;;
   *"up --detach --wait postgres"*) [ ! -e "${root}/no-database" ] ;;
   *"select 1 from pg_database"*) echo 1 ;;
   *"select count(*) from pg_class"*) if [ -e "${root}/earlier" ]; then echo 7; else echo 0; fi ;;
@@ -54,6 +56,7 @@ esac
 `,
   );
   program("id", "echo 0");
+  program("sleep", "");
   program("cosign", `echo "$*" >> "${root}/asked"; [ ! -e "${root}/forged" ]`);
   program("systemctl", `echo "$*" >> "${root}/asked"`);
   // Units go to /etc.
@@ -544,7 +547,7 @@ test("two backups in the same second do not break each other, and one in any fol
   };
   program("date", "echo 2026-12-23-030000");
   // Both have written theirs before one of them is done.
-  program("tar", `/bin/tar "$@" && sleep 0.5`);
+  program("tar", `/bin/tar "$@" && /bin/sleep 0.5`);
   const { stdout } = spawnSync(
     "sh",
     ["-c", `sh backup.sh & first=$!; sh backup.sh; second=$?; wait $first; echo "$? $second"`],
@@ -721,6 +724,54 @@ test("an update saves a database of your own, or leaves it to your snapshot, and
   rmSync(join(root, "broken"));
   expect(update("--snapshot-taken").status).toBe(0);
   expect(version()).toBe("1.1.0");
+});
+test("while another hub uses a database of your own, nothing here starts on it or replaces it", () => {
+  name(address);
+  sh("setup.sh", "https://shift.example.com");
+  const all = join(root, "all.tar");
+  expect(sh("backup.sh", all, "--with-database").status).toBe(0);
+  // It is ready now, as `check` says after this.
+  expect(sh("restore.sh", all, "--yes").status).toBe(0);
+  const before = env();
+  writeFileSync(join(root, "other-hub"), "");
+  for (const [script, ...args] of [
+    ["restore.sh", all, "--yes"],
+    ["update.sh", next("1.1.0")],
+  ]) {
+    writeFileSync(join(root, "asked"), "");
+    const { status, said } = sh(script!, ...args);
+    expect(status, script).toBe(1);
+    expect(said).toContain("docker compose down");
+    // The hub from here goes on as it was.
+    expect(asked()).not.toMatch(/client (dump$|load)|--wait-timeout/m);
+    expect(asked()).toMatch(/start hub\n$/);
+  }
+  expect(env()).toEqual(before);
+  expect(readFileSync(join(home, "VERSION"), "utf8").trim()).toBe("1.0.0");
+  // The hub that runs here is no other one.
+  expect(sh("setup.sh").status).toBe(0);
+  writeFileSync(join(root, "stopped"), "");
+  writeFileSync(join(root, "asked"), "");
+  expect(sh("setup.sh").status).toBe(1);
+  expect(asked()).not.toContain("up --detach");
+});
+test("where going back fails too, the next run only finishes that", () => {
+  const { before } = backup();
+  const file = next("1.1.0");
+  writeFileSync(join(root, "broken"), "1.1.0");
+  writeFileSync(join(root, "damaged"), "");
+  const failed = sh("update.sh", file);
+  expect(failed.status).toBe(1);
+  const [saved] = readdirSync(join(home, "backups")).filter((f) => f.startsWith("before-1.1.0"));
+  expect(failed.said).toContain(saved);
+  expect(failed.said).toMatch(/sh update\.sh$/m);
+  expect(sh("update.sh", file).status).toBe(1);
+  rmSync(join(root, "damaged"));
+  writeFileSync(join(root, "asked"), "");
+  expect(sh("update.sh", file).status).toBe(0);
+  expect(readFileSync(join(home, "VERSION"), "utf8").trim()).toBe("1.0.0");
+  expect(env()).toEqual(before);
+  expect(asked()).not.toContain("pull --quiet");
 });
 test("--snapshot-taken is not for the database that comes with Shift", () => {
   backup();

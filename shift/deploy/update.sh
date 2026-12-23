@@ -68,6 +68,7 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
       say "The files and settings of $from are back. Version $to has changed your database, if the lines above say so. Then put your snapshot back and run: sh setup.sh"
     else return 1; fi
   }
+  stuck() { say "Going back failed too. Your data is in $(pwd)/$backup. When the cause above is gone, go on with: sh update.sh"; }
   ended() {
     status=$?
     trap '' INT TERM HUP PIPE
@@ -78,7 +79,7 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
       changing)
         if [ -e "$stage/VERSION.next" ]; then
           say "Version $to did not start. Going back to $from."
-          rollback || say "That failed too. Your data is in $(pwd)/$backup."
+          rollback || stuck
           status=1
         fi ;;
     esac
@@ -105,7 +106,12 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
   trap 'exec >/dev/null 2>&1; exit 129' HUP PIPE
   if [ -e "$stage/backup" ] && [ -e "$stage/VERSION.next" ]; then
     backup=$(cat "$stage/backup") from=$(cat VERSION) to=$(cat "$stage/VERSION.next")
-    if [ -e "$stage/rollback" ]; then rollback; else install; fi
+    if [ -e "$stage/rollback" ]; then
+      rollback && exit
+      stuck
+      exit 1
+    fi
+    install
   elif [ -d "$stage" ]; then
     [ ! -e "$stage/saving" ] || docker compose start hub
     rm -rf "$stage"
@@ -164,6 +170,7 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
   [ -z "$snapshot" ] || touch "$stage/snapshot"
   at=saving
   docker compose stop hub
+  if [ -n "$own" ]; then sh database.sh alone; export SHIFT_ALONE=1; fi
   sh backup.sh "$backup" $with || fail "No backup, so no update.${with:+ With a snapshot that you took: sh update.sh --snapshot-taken}"
   mv "$stage/saving" "$stage/backup"
   record "$from -> $to sha256:$want $by"

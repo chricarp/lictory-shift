@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,6 +69,18 @@ function broken(version: string, command: string[]) {
   });
   return file;
 }
+/** A version that changes the database and ends. */
+const change = [
+  "node",
+  "-e",
+  `const { default: postgres } = await import("/app/hub/node_modules/postgres/src/index.js");
+const sql = postgres(process.env.SHIFT_DATABASE_URL);
+await sql.begin(async (tx) => {
+  await tx\`create table if not exists of_the_next_version (organization_id text references organization)\`;
+  await tx\`insert into drizzle.__drizzle_migrations (hash, created_at) select 'next', max(created_at) + 1 from drizzle.__drizzle_migrations\`;
+});
+process.exit(1);`,
+];
 
 beforeAll(() => {
   if (!image) return;
@@ -112,19 +124,10 @@ test.skipIf(!image)(
         encoding: "utf8",
         stdio: "pipe",
       });
+    const sql = (statement: string) =>
+      compose("exec", "-T", "postgres", "psql", "-qtAU", "shift", "-c", statement).trim();
     const databases = () =>
-      compose(
-        "exec",
-        "-T",
-        "postgres",
-        "psql",
-        "-qtAU",
-        "shift",
-        "-c",
-        "select datname from pg_database where datname like 'shift%'",
-      )
-        .trim()
-        .split("\n");
+      sql("select datname from pg_database where datname like 'shift%'").split("\n");
     const damaged = join(root, "damaged");
     execFileSync("sh", ["-c", 'mkdir "$1" && tar -xf "$2" -C "$1"', "sh", damaged, saved]);
     const dump = readFileSync(join(damaged, "shift.dump"));
@@ -145,11 +148,12 @@ test.skipIf(!image)(
     expect(databases()).toEqual(["shift"]);
     expect(await signIn()).toBe(200);
 
-    // A release whose hub ends at once.
-    const updated = sh("update.sh", "--unverified", broken("1.1.0", ["false"]));
+    const updated = sh("update.sh", "--unverified", broken("1.1.0", change));
     expect(updated.status, updated.said).toBe(1);
     expect(readFileSync(join(home, "VERSION"), "utf8").trim()).toBe("1.0.0");
     expect(await signIn(), updated.said).toBe(200);
+    expect(sql("select to_regclass('of_the_next_version')")).toBe("");
+    expect(databases()).toEqual(["shift"]);
     expect(readFileSync(join(home, "updates.log"), "utf8")).toMatch(/went back\n$/);
   },
   300_000,
@@ -227,10 +231,10 @@ chmod 644 own.key`,
         statement,
       );
     await expect.poll(() => sqlStatus(own), { timeout: 30_000 }).toBe(0);
-    sql("postgres", "create role shift login password 'p@ss$w%rd'");
+    sql("postgres", "create role \"Shift.App\" login password 'p@ss$w%rd'");
     sql("postgres", "create database work");
-    sql("postgres", "grant create on database work to shift");
-    sql("work", "grant create on schema public to shift");
+    sql("postgres", 'grant create on database work to "Shift.App"');
+    sql("work", 'grant create on schema public to "Shift.App"');
     writeFileSync(
       join(home, "compose.override.yaml"),
       `services: { hub: { networks: [default, db] }, client: { networks: [default, db] } }
@@ -248,7 +252,8 @@ networks: { db: { external: true, name: ${own} } }
     docker("compose", "stop", "hub");
     const moving = join(folder, "move.tar");
     expect(sh("backup.sh", moving).status).toBe(0);
-    const address = "postgres://shift:p%40ss%24w%25rd@db.northwind.test/work?sslmode=verify-full";
+    const address =
+      "postgres://Shift.App:p%40ss%24w%25rd@db.northwind.test/work?sslmode=verify-full";
     writeFileSync(
       file,
       readFileSync(file, "utf8").replace(
@@ -263,6 +268,16 @@ networks: { db: { external: true, name: ${own} } }
     expect(await signIn(url)).toBe(200);
     expect(docker("compose", "ps", "--all", "--services")).toBe("hub");
 
+    // Another server that takes over too early.
+    const second = join(folder, "second");
+    cpSync(home, second, { recursive: true });
+    const other = { ...env, COMPOSE_PROJECT_NAME: `${project}-2` };
+    const refusedToo = run(second, other, "setup.sh");
+    spawnSync("docker", ["compose", "down"], { cwd: second, env: other });
+    expect(refusedToo.status, refusedToo.said).toBe(1);
+    expect(refusedToo.said).toContain("docker compose down");
+    expect(await signIn(url)).toBe(200);
+
     // Every night the settings, and nothing that looks like more.
     const nightly = sh("backup.sh");
     expect(nightly.status, nightly.said).toBe(0);
@@ -274,30 +289,21 @@ networks: { db: { external: true, name: ${own} } }
     expect(inside).not.toContain("shift.dump");
     expect(sql("work", "select id from worker_pass where id = 'backup'")).toBe("backup");
 
-    // Versions that change the database and end.
-    const change = `const { default: postgres } = await import("/app/hub/node_modules/postgres/src/index.js");
-const sql = postgres(process.env.SHIFT_DATABASE_URL);
-await sql.begin(async (tx) => {
-  await tx\`create table if not exists of_the_next_version (organization_id text references organization)\`;
-  await tx\`insert into drizzle.__drizzle_migrations (hash, created_at) select 'next', max(created_at) + 1 from drizzle.__drizzle_migrations\`;
-});
-process.exit(1);`;
-    const command = ["node", "-e", change];
     const version = () => readFileSync(join(home, "VERSION"), "utf8").trim();
     const changed = () => sql("work", "select to_regclass('of_the_next_version')");
-    const failed = sh("update.sh", "--unverified", broken("1.1.0", command));
+    const failed = sh("update.sh", "--unverified", broken("1.1.0", change));
     expect(failed.status, failed.said).toBe(1);
     expect(failed.said).toContain("Going back to 1.0.0");
     expect([version(), changed()], failed.said).toEqual(["1.0.0", ""]);
     expect(await signIn(url)).toBe(200);
 
     // With their snapshot, putting the database back is theirs.
-    sql("postgres", "alter role shift connection limit 0");
-    const refused = sh("update.sh", "--unverified", broken("1.1.0", command));
+    sql("postgres", 'alter role "Shift.App" connection limit 0');
+    const refused = sh("update.sh", "--unverified", broken("1.1.0", change));
     expect(refused.status).toBe(1);
     expect(refused.said).toContain("--snapshot-taken");
     expect(await signIn(url)).toBe(200);
-    sql("postgres", "alter role shift connection limit -1");
+    sql("postgres", 'alter role "Shift.App" connection limit -1');
     const snapshot = docker(
       "exec",
       own,
@@ -310,14 +316,14 @@ process.exit(1);`;
       "work",
     );
     expect(snapshot).toBe("");
-    const left = sh("update.sh", "--unverified", "--snapshot-taken", broken("1.1.0", command));
+    const left = sh("update.sh", "--unverified", "--snapshot-taken", broken("1.1.0", change));
     expect(left.status).toBe(1);
     expect([version(), changed()], left.said).toEqual(["1.0.0", "of_the_next_version"]);
     docker("compose", "stop", "hub");
     sql("postgres", "drop database work with (force)");
     sql("postgres", "create database work");
     docker("exec", own, "pg_restore", "-U", "postgres", "-d", "work", "/tmp/s");
-    sql("postgres", "grant create on database work to shift");
+    sql("postgres", 'grant create on database work to "Shift.App"');
     const again = sh("setup.sh");
     expect(again.status, again.said).toBe(0);
     expect(await signIn(url)).toBe(200);

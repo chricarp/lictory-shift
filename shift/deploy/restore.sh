@@ -76,7 +76,9 @@ if [ -n "$own" ]; then
     docker compose stop hub || stay "Could not stop the hub."
   else settle; fi
   if [ -n "$dump" ]; then
-    sh database.sh check >/dev/null || stay "Shift cannot use this PostgreSQL."
+    state=$(sh database.sh check) || stay "Shift cannot use this PostgreSQL."
+    if [ "$state" = ready ]; then sh database.sh alone || stay "This would replace its data."; fi
+    export SHIFT_ALONE=1
     sh backup.sh "$saved" --with-keys --with-database || stay "Could not save what is there."
     sh database.sh load < "$work/shift.dump" || stay "The backup does not go in completely."
     echo "Restored the database of $(basename "$file")."

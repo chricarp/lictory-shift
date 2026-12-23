@@ -6,6 +6,7 @@
 #   database.sh dump [option]    writes Shift's data as pg_dump does
 #   database.sh load             puts such a dump in the place of what your own holds, all of it or nothing
 #   database.sh sql <statement>
+#   database.sh alone            fails while another hub uses your own
 set -eu
 fail() { echo "$*" >&2; exit 1; }
 does=${1:-}
@@ -36,11 +37,13 @@ set local lock_timeout = '30s';
 set local client_min_messages = warning;
 do \$\$ declare it text; begin
   for it in select format('table if exists %s', oid::regclass) from pg_class
-    where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and relowner = current_user::regrole loop
+    where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and pg_has_role(relowner, 'USAGE')
+      and not exists (select from pg_depend where classid = 'pg_class'::regclass and objid = pg_class.oid and deptype = 'e') loop
     execute 'drop ' || it || ' cascade';
   end loop;
   for it in select format('routine if exists %s', oid::regprocedure) from pg_proc
-    where pronamespace = 'public'::regnamespace and proowner = current_user::regrole loop
+    where pronamespace = 'public'::regnamespace and pg_has_role(proowner, 'USAGE')
+      and not exists (select from pg_depend where classid = 'pg_proc'::regclass and objid = pg_proc.oid and deptype = 'e') loop
     execute 'drop ' || it || ' cascade';
   end loop;
 end \$\$;
@@ -73,8 +76,17 @@ case "$does" in
     if own .; then client dump "$@" </dev/null
     else docker compose exec -T postgres pg_dump -U shift -Fc "$@" shift </dev/null; fi ;;
   load) client load ;;
+  # Each hub notes every five seconds that it is there. The one that just stopped here did so too.
+  alone)
+    [ -z "${SHIFT_ALONE:-}" ] || exit 0
+    beat() { client sql "select at from worker_pass where id = 'hub' and at > now() - interval '1 minute'" </dev/null; }
+    before=$(beat)
+    [ -n "$before" ] || exit 0
+    sleep 9
+    [ "$(beat)" = "$before" ] ||
+      fail "Another hub uses this database. Stop it first, in its folder: docker compose down" ;;
   sql)
     if own .; then client sql "$1" </dev/null
     else docker compose exec -T postgres psql -qtAU shift -v ON_ERROR_STOP=1 shift -c "$1" </dev/null; fi ;;
-  *) sed -n '3,8s/^#  *//p' "$0" >&2; exit 64 ;;
+  *) sed -n '3,9s/^#  *//p' "$0" >&2; exit 64 ;;
 esac

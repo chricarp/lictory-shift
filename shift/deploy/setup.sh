@@ -123,6 +123,7 @@ if [ -n "$own" ]; then
   bundled=$(docker compose --profile database ps --all --quiet postgres)
   # Otherwise everybody would find an empty Shift.
   [ "$state" != empty ] || [ -z "$bundled" ] || fail "It is empty, and Shift's data is still in the PostgreSQL here. Move it first, see 'Your own PostgreSQL' in the guide to operating Shift."
+  [ "$state" != ready ] || [ -n "$(docker compose ps --quiet --status running hub)" ] || sh database.sh alone
 fi
 
 [ -n "$proxy" ] || docker compose --profile proxy rm --stop --force proxy >/dev/null 2>&1 || true
