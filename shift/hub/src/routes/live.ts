@@ -3,6 +3,7 @@ import { streamSSE } from "hono/streaming";
 import { principalOf } from "../auth/principal.ts";
 import { project } from "../db/schema.ts";
 import { readableProjects } from "../domain/access.ts";
+import { databaseAway } from "../domain/core.ts";
 import { router } from "./kit.ts";
 
 const topics = new Set<string>([
@@ -15,6 +16,8 @@ const topics = new Set<string>([
   "settings",
 ] satisfies LiveEvent["topic"][]);
 
+const PING_MS = 20_000;
+
 /** One frame per flush. A console watches only the transcript it has open. */
 export const live = router().get("/live", (c) =>
   streamSSE(c, async (stream) => {
@@ -24,6 +27,7 @@ export const live = router().get("/live", (c) =>
     const pending = new Map<string, LiveEvent>();
     let wake = () => {};
     let checked = Date.now();
+    let said = Date.now();
     let readable: Set<string> | undefined;
     const stop = hub.bus.subscribe((n) => {
       if (n.organizationId !== principal.organizationId || !topics.has(n.topic)) return;
@@ -52,10 +56,14 @@ export const live = router().get("/live", (c) =>
       while (!stream.aborted) {
         if (!pending.size)
           await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, 20_000);
+            const timer = setTimeout(resolve, PING_MS / 10);
             wake = () => (clearTimeout(timer), resolve());
           });
-        if (stream.aborted) break;
+        // No notice comes without the database. A console that lost its stream says so, and reads
+        // everything again once it has another.
+        if (stream.aborted || databaseAway()) break;
+        if (!pending.size && Date.now() - said < PING_MS) continue;
+        said = Date.now();
         if (pending.size) await stream.sleep(250);
         const events = [...pending.values()];
         pending.clear();

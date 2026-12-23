@@ -1287,6 +1287,8 @@ export const released = (
         cause: input.cause ?? null,
         text: input.reason,
         done: !!input.done,
+        // The machine only guesses that it was the hub. We know what its model said last.
+        ...(input.cause === "hub" && held.trouble && because(held.trouble)),
       });
     },
     (held) => (held.state === "released" || held.stopping ? (null as unknown as void) : undefined),

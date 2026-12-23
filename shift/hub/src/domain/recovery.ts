@@ -134,12 +134,20 @@ export async function giveBack(
     if (row.sourceKind === "review") await w.enqueue("job.finished", key, { jobId: row.id });
     return;
   }
-  const until = new Date(Date.now() + backoffMs(hub.config, recoveries - 1));
+  // A machine that went silent once says nothing about the next one.
+  const until =
+    how.state === "lost" && recoveries === 1
+      ? null
+      : new Date(Date.now() + backoffMs(hub.config, recoveries - 1));
   await moveJob(w, row, "requeue", "queued", {
     recoveries,
     nextReason,
     notBefore: until,
-    wait: { on: cause ?? "node", text: how.text, until: until.toISOString() },
+    wait: {
+      on: cause ?? "node",
+      text: how.text,
+      ...(until && { until: until.toISOString() }),
+    },
   });
 }
 

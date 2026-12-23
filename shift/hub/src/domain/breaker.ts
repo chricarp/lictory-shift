@@ -2,7 +2,7 @@ import type { Cause, Wait } from "@lictory/shift-contracts";
 import { and, eq, gt, sql } from "drizzle-orm";
 import type { Config } from "../config.ts";
 import type { Executor } from "../db/client.ts";
-import { attempt, breaker, job, agent, project } from "../db/schema.ts";
+import { attempt, breaker, job, agent, modelConnection, project } from "../db/schema.ts";
 import { logLine, writer, write, type Hub, type Write } from "./core.ts";
 
 // A model connection or code host that keeps failing is left alone. Jobs that need it wait in the
@@ -81,8 +81,10 @@ export async function reportFailure(
     })
     .where(where(service));
   const { organizationId, kind, key } = service;
-  if (down && !row.until) {
-    logLine("warn", "Connection down", { organizationId, kind, key, cause: failure.cause });
+  if (down) {
+    if (!row.until)
+      logLine("warn", "Connection down", { organizationId, kind, key, cause: failure.cause });
+    // Also each time it tries again: people see when.
     await tx.execute(
       sql`select pg_notify('shift', ${JSON.stringify({ organizationId, topic: "settings", id: key })})`,
     );
@@ -255,14 +257,20 @@ export async function callWorked(hub: Pick<Hub, "db">, call: Call): Promise<void
     kind: "model",
     key: call.connection.id,
   };
+  const theConnection = and(
+    eq(modelConnection.id, service.key),
+    eq(modelConnection.organizationId, service.organizationId),
+  );
   const [row] = await hub.db
     .select({
       jobId: attempt.jobId,
       troubled: sql<boolean>`${attempt.trouble} is not null and ${ownModel(service.key)}`,
       breaker: breaker.key,
+      problem: modelConnection.problem,
     })
     .from(attempt)
     .leftJoin(breaker, where(service))
+    .leftJoin(modelConnection, theConnection)
     .where(and(eq(attempt.id, call.attemptId), eq(attempt.organizationId, call.organizationId)));
   if (row?.troubled)
     await write(hub, call.organizationId, async (w) => {
@@ -271,6 +279,12 @@ export async function callWorked(hub: Pick<Hub, "db">, call: Call): Promise<void
         .set({ trouble: null })
         .where(and(eq(attempt.id, call.attemptId), eq(attempt.organizationId, w.organizationId)));
       if (call.projectId) await w.notify("job", row.jobId, call.projectId);
+    });
+  // What the last check found is over as well.
+  if (row?.problem)
+    await write(hub, call.organizationId, async (w) => {
+      await w.tx.update(modelConnection).set({ problem: null }).where(theConnection);
+      await w.notify("settings", service.key);
     });
   if (row?.breaker) await reportSuccess(hub, service);
 }

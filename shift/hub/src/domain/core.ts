@@ -187,6 +187,7 @@ export function databaseBack() {
   logLine("info", "The database is back.");
   lastDisconnect = undefined;
 }
+export const databaseAway = () => lastDisconnect !== undefined;
 /** Logs a failure we did not expect. */
 export function logError(error: unknown, facts: Record<string, unknown>): void {
   const cause = rootCause(error);

@@ -150,6 +150,12 @@ describe("what passes by itself", () => {
     },
   );
 
+  test("the first machine a job loses costs it no pause", async () => {
+    const row = await start();
+    await lose((await run()).given);
+    expect((await claim(hub, second))?.job.id).toBe(row.id);
+  });
+
   test("a job that keeps saving something new may lose any number of machines", async () => {
     const row = await start();
     for (let i = 1; i <= MAX_RECOVERIES + 2; i++) {
@@ -281,12 +287,43 @@ describe("a connection that is down", () => {
     expect(await claim(hub, first)).toMatchObject({ attemptId: expect.any(String) });
   });
 
+  test("each time it is tried again, people hear when the next time is", async () => {
+    const connection = await connect();
+    await start();
+    const a = await run();
+    let heard = 0;
+    const stop = hub.bus.subscribe((n) => {
+      if (n.topic === "settings" && n.id === connection.id) heard++;
+    });
+    onTestFinished(stop);
+    for (const times of [1, 2]) {
+      await callFailed(hub, call(a.given, connection), { ...down, sure: true });
+      await expect.poll(() => heard).toBe(times);
+      await hub.db.update(breaker).set({ until: sql`now() - interval '1 second'` });
+    }
+  });
+
+  test("a turn that the provider ended is not put on a hub that was away before it", async () => {
+    const connection = await connect();
+    const row = await start();
+    const a = await run();
+    const refused = { cause: "provider", text: "The key was refused." } as const;
+    await callFailed(hub, call(a.given, connection), refused);
+    await a.release({ cause: "hub", reason: "The hub was away." });
+    expect((await status(row.id)).wait).toMatchObject({ on: "provider", text: refused.text });
+  });
+
   test("a call that works again leaves the failure to the agent", async () => {
     const connection = await connect();
     const row = await start();
     const a = await run();
     await callFailed(hub, call(a.given, connection), down);
+    const found = eq(modelConnection.id, connection.id);
+    await hub.db.update(modelConnection).set({ problem: "The key was refused." }).where(found);
     await callWorked(hub, call(a.given, connection));
+    expect(await hub.db.select().from(modelConnection).where(found)).toMatchObject([
+      { problem: null },
+    ]);
     await a.end("failed", "I give up.");
     expect(await status(row.id)).toMatchObject({ state: "failed", cause: "agent" });
   });

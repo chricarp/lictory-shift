@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { expect, test, vi } from "vitest";
 import { session } from "../db/auth-schema.ts";
-import { hash, newSecret, write } from "../domain/core.ts";
+import { hash, logError, newSecret, write } from "../domain/core.ts";
 import { configureSso } from "./oidc.ts";
 import { createEnrollment, enroll } from "../domain/fleet.ts";
 import { acceptInvitation, changeMember, invite } from "../domain/organizations.ts";
@@ -157,4 +157,14 @@ test("only an owner chooses who vouches for people, owners among them", async ()
   const admin = await addMember(hub, organizationId, "admin");
   await expect(configureSso(hub, admin, null)).rejects.toMatchObject({ kind: "forbidden" });
   await expect(configureSso(hub, owner, null)).resolves.not.toThrow();
+});
+
+// The last one here: from then on this process takes the database for gone.
+test("a live stream ends when the database goes, so that the console says so", async () => {
+  const person = await signedIn("member");
+  const response = await app.request("/api/v1/live", { headers: { cookie: person.cookie } });
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  expect((await reader.read()).value).toContain("ready");
+  logError(Object.assign(new Error("away"), { code: "ECONNREFUSED", query: "" }), {});
+  expect(await reader.read()).toMatchObject({ done: true });
 });
