@@ -32,22 +32,15 @@ Watch retries interruptions. JSON lines contain events followed by the job. Ques
 
 Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Keep the same input on retry. Changed input returns 409. Repeating a failed CLI start retries the job. For pages, pass the returned `next` to `--cursor`.
 
-## A batch
+## Queue several jobs
 
-Use one Markdown list item or JSON object per line, up to 100. Optional `after` waits for an earlier task number to complete. Each job has its own branch. The budget in USD includes calls in flight and can overshoot by one call. The worker cancels remaining jobs at the limit or end time.
+Give each task a stable key. Rerun the loop after an interruption. Each start returns its own job and branch. Project and organization budgets still apply.
 
 ```sh
-printf '%s\n' '{"title":"Ledger","task":"Check rounding"}' '{"title":"Docs","task":"Document webhooks","after":1}' > tasks.jsonl
-batch=$(lictory-shift batch tasks.jsonl -p PAY --budget 5 --until 2027-01-01T06:00:00Z)
-lictory-shift watch "$batch" --timeout 180
-lictory-shift collect "$batch" --json
-lictory-shift retry "$batch"
-printf '%s\n' '- Check ledger' '- Check docs' > tasks.md
-batch=$(lictory-shift batch tasks.md -p PAY)
-lictory-shift cancel "$batch"
+for area in ledger webhooks; do
+  lictory-shift start "Check $area" "Review the $area tests" -p PAY --once "build-27-$area" --json || exit
+done
 ```
-
-Use a future end time. Retry visits failures only. Dependents stay held until the earlier job succeeds.
 
 ## Configure the factory
 

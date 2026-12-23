@@ -3,7 +3,6 @@ const deeds: Record<string, string> = {
   "audit.export": "exported the audit log",
   "audit.webhook.remove": "removed the audit webhook",
   "audit.webhook.set": "set the audit webhook",
-  "batch.start": "started the batch *",
   "budget.create": "set a budget",
   "budget.remove": "removed a budget",
   "budget.update": "changed a budget",

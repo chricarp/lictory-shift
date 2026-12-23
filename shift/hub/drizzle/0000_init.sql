@@ -175,14 +175,6 @@ CREATE TABLE "auth_limit" (
 	"expires_at" timestamp with time zone NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "batch" (
-	"id" text PRIMARY KEY NOT NULL,
-	"organization_id" text NOT NULL,
-	"project_id" text NOT NULL,
-	"end_at" timestamp with time zone,
-	"limit_micro_usd" bigint
-);
---> statement-breakpoint
 CREATE TABLE "breaker" (
 	"organization_id" text NOT NULL,
 	"kind" text NOT NULL,
@@ -321,8 +313,6 @@ CREATE TABLE "job" (
 	"source_kind" text NOT NULL,
 	"source_key" text,
 	"source_hash" text,
-	"batch_id" text,
-	"after_job_id" text,
 	"source_url" text,
 	"source_label" text,
 	"requested_by" text,
@@ -472,7 +462,6 @@ CREATE TABLE "message_receipt" (
 );
 --> statement-breakpoint
 CREATE TABLE "model_call" (
-	"batch_id" text,
 	"id" text PRIMARY KEY NOT NULL,
 	"organization_id" text NOT NULL,
 	"project_id" text NOT NULL,
@@ -750,8 +739,6 @@ ALTER TABLE "attempt" ADD CONSTRAINT "attempt_job_id_job_id_fk" FOREIGN KEY ("jo
 ALTER TABLE "attempt" ADD CONSTRAINT "attempt_node_id_node_id_fk" FOREIGN KEY ("node_id") REFERENCES "public"."node"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "audit_webhook" ADD CONSTRAINT "audit_webhook_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "audit_webhook" ADD CONSTRAINT "audit_webhook_secret_id_secret_id_fk" FOREIGN KEY ("secret_id") REFERENCES "public"."secret"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "batch" ADD CONSTRAINT "batch_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "batch" ADD CONSTRAINT "batch_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "breaker" ADD CONSTRAINT "breaker_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "budget" ADD CONSTRAINT "budget_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "budget" ADD CONSTRAINT "budget_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -774,7 +761,6 @@ ALTER TABLE "gateway_key" ADD CONSTRAINT "gateway_key_attempt_id_attempt_id_fk" 
 ALTER TABLE "gateway_key" ADD CONSTRAINT "gateway_key_connection_id_model_connection_id_fk" FOREIGN KEY ("connection_id") REFERENCES "public"."model_connection"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "job" ADD CONSTRAINT "job_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "job" ADD CONSTRAINT "job_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "job" ADD CONSTRAINT "job_batch_id_batch_id_fk" FOREIGN KEY ("batch_id") REFERENCES "public"."batch"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "job" ADD CONSTRAINT "job_requested_by_user_id_fk" FOREIGN KEY ("requested_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "job" ADD CONSTRAINT "job_run_by_user_id_fk" FOREIGN KEY ("run_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "job" ADD CONSTRAINT "job_requested_by_token_api_token_id_fk" FOREIGN KEY ("requested_by_token") REFERENCES "public"."api_token"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
@@ -870,7 +856,6 @@ CREATE UNIQUE INDEX "federated_subject" ON "federated_identity" USING btree ("or
 CREATE INDEX "gateway_attempt" ON "gateway_key" USING btree ("attempt_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "job_number" ON "job" USING btree ("project_id","number");--> statement-breakpoint
 CREATE UNIQUE INDEX "job_source" ON "job" USING btree ("project_id","source_kind","source_key") WHERE "job"."source_key" is not null;--> statement-breakpoint
-CREATE INDEX "job_batch" ON "job" USING btree ("batch_id") WHERE "job"."batch_id" is not null;--> statement-breakpoint
 CREATE INDEX "job_queue" ON "job" USING btree ("organization_id","created_at") WHERE "job"."state" = 'queued';--> statement-breakpoint
 CREATE INDEX "job_created" ON "job" USING btree ("organization_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint
 CREATE INDEX "job_project_created" ON "job" USING btree ("organization_id","project_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST);--> statement-breakpoint

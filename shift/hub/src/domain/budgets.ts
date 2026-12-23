@@ -4,16 +4,7 @@ import type { BudgetView } from "@lictory/shift-contracts/usage";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
-import {
-  batch,
-  job,
-  budget,
-  modelCall,
-  modelConnection,
-  profile,
-  project,
-  usageDay,
-} from "../db/schema.ts";
+import { budget, modelCall, modelConnection, profile, project, usageDay } from "../db/schema.ts";
 import {
   actor,
   can,
@@ -170,7 +161,7 @@ export type Reservation = { refused: string; until?: Date } | { wait: true } | {
  */
 export async function reserve(
   hub: Pick<Hub, "db">,
-  call: { id: string; organizationId: string; projectId: string; batchId?: string | null },
+  call: { id: string; organizationId: string; projectId: string },
   most: Estimate,
 ): Promise<Reservation> {
   const scope = appliesTo(call.organizationId, call.projectId);
@@ -182,34 +173,7 @@ export async function reserve(
       .where(scope)
       .orderBy(budget.id)
       .for("update");
-    let limited = false;
-    if (call.batchId) {
-      const org = call.organizationId,
-        id = call.batchId;
-      const [b] = await tx
-        .select()
-        .from(batch)
-        .where(and(eq(batch.organizationId, org), eq(batch.id, id)))
-        .for("update");
-      if (!b || (b.endAt && b.endAt <= new Date()))
-        return { refused: "Batch ended.", until: new Date(Date.now() + 60_000) };
-      if (b.limitMicroUsd !== null) {
-        limited = true;
-        if ("unknown" in most) return { refused: costLimited(most.unknown) };
-        const [totals] = await tx
-          .select({
-            spent: sql<number>`coalesce(sum(${job.costMicroUsd}),0)`,
-            unknown: sql<boolean>`bool_or(${job.costMicroUsd} is null)`,
-            held: sql<number>`(select coalesce(sum(micro_usd),0) from model_call where organization_id=${org} and batch_id=${id} and expires_at>now())`,
-          })
-          .from(job)
-          .where(and(eq(job.organizationId, org), eq(job.batchId, id)));
-        if (totals!.unknown || Number(totals!.spent) >= b.limitMicroUsd)
-          return { refused: "Batch budget reached.", until: new Date(Date.now() + 60_000) };
-        if (Number(totals!.spent) + Number(totals!.held) >= b.limitMicroUsd) return { wait: true };
-      }
-    }
-    if (!locked.length && !limited) return { held: false };
+    if (!locked.length) return { held: false };
     const all = await spending(tx, scope);
     const spent = all.find((s) => reached(s));
     if (spent) return { refused: spentText(spent), until: new Date(resetsAt(spent.budget.period)) };

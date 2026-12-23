@@ -296,7 +296,6 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     .filter(
       (s) =>
         (j.groupChoice !== "dropped" || !["followUp", "retry"].includes(s)) &&
-        (!["resume", "retry"].includes(s) || !j.afterJobId) &&
         (s !== "publish" || publishable) &&
         (s !== "followUp" || !["merged", "merging"].includes(found.row.change.state)),
     );

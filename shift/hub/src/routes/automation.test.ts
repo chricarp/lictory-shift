@@ -1,12 +1,9 @@
 import { and, eq } from "drizzle-orm";
 import { expect, test } from "vitest";
 import { createToken } from "../auth/tokens.ts";
-import { batch, job, jobInput } from "../db/schema.ts";
-import { advanceBatches } from "../domain/batches.ts";
-import { reserve } from "../domain/budgets.ts";
-import { newSecret, own } from "../domain/core.ts";
-import { claim, finished } from "../domain/leases.ts";
-import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
+import { job, jobInput } from "../db/schema.ts";
+import { newSecret } from "../domain/core.ts";
+import { addMember, addOrganization, openWorld } from "../test/world.ts";
 
 const { app, hub } = await openWorld();
 async function setup() {
@@ -127,47 +124,4 @@ test("a trigger authenticates, deduplicates and never takes settings from the ev
   });
   await request(path, { ...config, enabled: false }, undefined, "PUT");
   expect((await call(secret)).status).toBe(404);
-});
-test("batches are atomic, release dependencies on success and stop at limits", async () => {
-  const { projectId, owner, poolId, request, organizationId } = await setup();
-  const { node } = await addNode(hub, owner, poolId);
-  const task = { title: "one", task: "one" };
-  const start = (after: number) =>
-    request("/batches", { projectId, tasks: [task, { ...task, after }] });
-  expect((await start(2)).status).toBe(400);
-  expect(await claim(hub, node)).toBeNull();
-  const { id } = (await (await start(1)).json()) as { id: string };
-  const first = (await claim(hub, node))!;
-  expect(await claim(hub, node)).toBeNull();
-  await finished(hub, node, first.attemptId, {
-    leaseToken: first.leaseToken,
-    outcome: "completed",
-    summary: "done",
-    error: null,
-    pushed: null,
-    lastSeq: 0,
-    usage: null,
-  });
-  await advanceBatches(hub);
-  expect(await claim(hub, node)).toBeTruthy();
-  const scope = { organizationId, projectId, batchId: id };
-  await hub.db
-    .update(batch)
-    .set({ limitMicroUsd: 100 })
-    .where(own(batch, organizationId, id));
-  expect(await reserve(hub, { id: "first", ...scope }, { tokens: 30, microUsd: 100 })).toEqual({
-    held: true,
-  });
-  expect(await reserve(hub, { id: "second", ...scope }, { tokens: 30, microUsd: 50 })).toEqual({
-    wait: true,
-  });
-  await hub.db
-    .update(batch)
-    .set({ endAt: new Date(0) })
-    .where(own(batch, organizationId, id));
-  await advanceBatches(hub);
-  expect(await (await request("/batches/" + id)).json()).toMatchObject({
-    jobs: [{ state: "completed" }, { state: "canceled" }],
-  });
-  expect((await (await setup()).request("/batches/" + id)).status).toBe(404);
 });

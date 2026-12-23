@@ -1,5 +1,5 @@
 {
-  "id": "90183aa6-34ef-41a5-bf1c-6792daf2ef73",
+  "id": "7d517d86-e3b8-4b17-96c7-223d838c087d",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -1445,68 +1445,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.batch": {
-      "name": "batch",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "organization_id": {
-          "name": "organization_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "project_id": {
-          "name": "project_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "end_at": {
-          "name": "end_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "limit_micro_usd": {
-          "name": "limit_micro_usd",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "batch_organization_id_organization_id_fk": {
-          "name": "batch_organization_id_organization_id_fk",
-          "tableFrom": "batch",
-          "tableTo": "organization",
-          "columnsFrom": ["organization_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "batch_project_id_project_id_fk": {
-          "name": "batch_project_id_project_id_fk",
-          "tableFrom": "batch",
-          "tableTo": "project",
-          "columnsFrom": ["project_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.breaker": {
       "name": "breaker",
       "schema": "",
@@ -2703,18 +2641,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "batch_id": {
-          "name": "batch_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "after_job_id": {
-          "name": "after_job_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "source_url": {
           "name": "source_url",
           "type": "text",
@@ -2989,22 +2915,6 @@
           "method": "btree",
           "with": {}
         },
-        "job_batch": {
-          "name": "job_batch",
-          "columns": [
-            {
-              "expression": "batch_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"job\".\"batch_id\" is not null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "job_queue": {
           "name": "job_queue",
           "columns": [
@@ -3214,15 +3124,6 @@
           "columnsFrom": ["project_id"],
           "columnsTo": ["id"],
           "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "job_batch_id_batch_id_fk": {
-          "name": "job_batch_id_batch_id_fk",
-          "tableFrom": "job",
-          "tableTo": "batch",
-          "columnsFrom": ["batch_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
           "onUpdate": "no action"
         },
         "job_requested_by_user_id_fk": {
@@ -4192,12 +4093,6 @@
       "name": "model_call",
       "schema": "",
       "columns": {
-        "batch_id": {
-          "name": "batch_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "id": {
           "name": "id",
           "type": "text",

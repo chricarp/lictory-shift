@@ -20,7 +20,6 @@ export type Grant = {
   hash: string;
   organizationId: string;
   projectId: string;
-  batchId: string | null;
   jobId: string;
   attemptId: string;
   models: string[];
@@ -50,7 +49,6 @@ const keys = (hub: Hub) =>
   hub.db
     .select({
       key: gatewayKey,
-      batchId: job.batchId,
       jobId: attempt.jobId,
       projectId: job.projectId,
       connection: modelConnection,
@@ -99,8 +97,7 @@ export async function grantOf(hub: Hub, key: string): Promise<Grant | null> {
         attemptId: found.key.attemptId,
         models: found.key.models,
         hostsLimited: found.key.hostsLimited,
-        batchId: found.batchId,
-        budgeted: found.budgeted || !!found.batchId,
+        budgeted: found.budgeted,
         jobId: found.jobId,
         projectId: found.projectId,
         connection: found.connection,

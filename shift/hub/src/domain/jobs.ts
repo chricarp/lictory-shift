@@ -46,7 +46,6 @@ import {
   type Write,
   own,
 } from "./core.ts";
-import { priceProblem } from "./budgets.ts";
 import { availability } from "./eligibility.ts";
 import { requireOwnCredential } from "./model-access.ts";
 
@@ -225,9 +224,6 @@ export type NewJob = {
   readOnly?: boolean;
   groupId?: string;
   sourceHash?: string;
-  batchId?: string;
-  priced?: boolean;
-  afterJobId?: string;
 };
 
 /** Creates a job, or returns the one this source already started. Authorization is the caller's. */
@@ -270,15 +266,13 @@ export async function createJob(
 
   const profileId = input.profileId ?? target.defaultProfileId;
   if (!profileId) throw new ShiftError("invalid", "Choose an agent, or set the project's own.");
-  const chosen = await requireProfile(w, target, profileId, {
+  await requireProfile(w, target, profileId, {
     sourceKind: input.source.kind,
     requestedBy: input.requestedBy,
     runBy: input.requestedBy,
     requestedByToken: input.requestedByToken ?? null,
   });
 
-  const unknown = input.priced && priceProblem(chosen);
-  if (unknown) throw new ShiftError("invalid", unknown);
   const baseBranch = input.baseBranch ?? target.defaultBranch;
   const number = target.nextJobNumber;
   const branch =
@@ -307,8 +301,6 @@ export async function createJob(
       sourceKind: input.source.kind,
       sourceKey: input.source.key,
       sourceHash: input.sourceHash,
-      batchId: input.batchId,
-      afterJobId: input.afterJobId,
       sourceUrl: input.source.url ?? null,
       sourceLabel: input.source.label ?? null,
       requestedBy: input.requestedBy,
@@ -598,7 +590,6 @@ async function takeOver(
 export const resumeJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
     requireStartable(target);
-    if (row.afterJobId) throw new ShiftError("conflict", "Finish the earlier batch job first.");
     const taken = await takeOver(w, row, target, by);
     await moveJob(
       w,
@@ -757,11 +748,6 @@ export const retryJob = (
     requireShift(row);
     requireStartable(target);
     requireStep(jobMachine, row.state, "retry");
-    if (row.afterJobId)
-      throw new ShiftError(
-        "conflict",
-        "This task was canceled before its dependency completed. Start a new batch.",
-      );
     const taken = await takeOver(w, row, target, by);
     const profileId = input.profileId ?? row.profileId;
     if (input.profileId)

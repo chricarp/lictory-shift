@@ -5,7 +5,6 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { jobRow, plain, table } from "./print.ts";
 import { connect, forget, read, save, UserError } from "./session.ts";
-import { batch, submit } from "./batch.ts";
 import { factory } from "./factory.ts";
 import { local, matches, remote } from "./git.ts";
 import { question, timeout, watch } from "./watch.ts";
@@ -13,8 +12,6 @@ import { question, timeout, watch } from "./watch.ts";
 const help = `Lictory Shift
   login <hub> | logout
   projects | agents | fleet
-  batch <tasks.jsonl|tasks.md>    --budget USD --until ISO-time --watch
-  collect | watch | cancel | retry <batch>
   export | plan | apply           -f shift.yml
   start <title> [task|-]          Use - to read stdin (50,000 characters)
       -p, --project <key>  --agent <name>  --base <branch>
@@ -35,8 +32,6 @@ Exit 0 success, 1 failed, 2 canceled, 3 needs answer, 4 timeout, 5 unreachable,
 const str = { type: "string" } as const;
 const flag = { type: "boolean" } as const;
 const options = {
-  budget: str,
-  until: str,
   file: { ...str, short: "f" },
   project: { ...str, short: "p" },
   agent: str,
@@ -169,11 +164,7 @@ async function main() {
     if (next && !f.json) console.error("More results. Continue with --cursor " + next);
   };
   const cost = (n: number | null) => (n === null ? "unpriced" : "$" + (n / 1e6).toFixed(4));
-  if (args[0]?.startsWith("batch") && ["collect", "watch", "cancel", "retry"].includes(cmd))
-    return batch(client, args[0], cmd, f);
   switch (cmd) {
-    case "batch":
-      return submit(client, (await project()).id, need(args[0], "task file"), f);
     case "export":
     case "plan":
     case "apply":

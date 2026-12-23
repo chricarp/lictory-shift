@@ -320,7 +320,6 @@ export const gatewayKey = pgTable(
 export const modelCall = pgTable(
   "model_call",
   {
-    batchId: text("batch_id"),
     id: text("id").primaryKey(),
     organizationId: org(),
     projectId: text("project_id").notNull(),
@@ -535,16 +534,6 @@ export const trigger = pgTable(
   (t) => [uniqueIndex("trigger_name").on(t.projectId, t.name)],
 );
 
-export const batch = pgTable("batch", {
-  id: text("id").primaryKey(),
-  organizationId: org(),
-  projectId: text("project_id")
-    .notNull()
-    .references(() => project.id, { onDelete: "cascade" }),
-  endAt: at("end_at"),
-  limitMicroUsd: bigint("limit_micro_usd", { mode: "number" }),
-});
-
 export const job = pgTable(
   "job",
   {
@@ -575,8 +564,6 @@ export const job = pgTable(
     /** Unique per project, so the same issue, delivery or occurrence never starts two jobs. */
     sourceKey: text("source_key"),
     sourceHash: text("source_hash"),
-    batchId: text("batch_id").references(() => batch.id),
-    afterJobId: text("after_job_id"),
     sourceUrl: text("source_url"),
     sourceLabel: text("source_label"),
     /** The person accountable for this job. */
@@ -630,9 +617,7 @@ export const job = pgTable(
     uniqueIndex("job_source")
       .on(t.projectId, t.sourceKind, t.sourceKey)
       .where(sql`${t.sourceKey} is not null`),
-    index("job_batch")
-      .on(t.batchId)
-      .where(sql`${t.batchId} is not null`),
+
     index("job_queue")
       .on(t.organizationId, t.createdAt)
       .where(sql`${t.state} = 'queued'`),

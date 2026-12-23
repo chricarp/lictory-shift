@@ -170,11 +170,7 @@ async function holdBudget(
   for (let pause = 250; ; pause = Math.min(2000, pause * 1.5)) {
     signal.throwIfAborted();
     const { organizationId, projectId } = grant;
-    const answer = await reserve(
-      hub,
-      { id, organizationId, projectId, batchId: grant.batchId },
-      most,
-    );
+    const answer = await reserve(hub, { id, organizationId, projectId }, most);
     if ("held" in answer) return answer.held;
     // Neither client retries a 402, and both show its message.
     if ("refused" in answer) {
