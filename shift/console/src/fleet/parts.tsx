@@ -171,7 +171,8 @@ export function Slots({ node, bars }: { node: Node; bars: readonly Bar[] }) {
   const live = bars.filter((b) => !b.to);
   const hidden = Math.max(0, node.running - live.length);
   const free = Math.max(0, node.machine.slots - live.length - hidden);
-  const cell = "grid h-6 min-w-6 place-items-center rounded-[4px] font-mono text-[11px] touch:h-9";
+  const cell =
+    "grid h-6 min-w-6 place-items-center rounded-[4px] font-mono text-[0.6875rem] touch:h-9";
   return (
     <ul aria-label={`Slots of ${node.name}`} className="flex flex-wrap gap-1">
       {live.map((b) => (

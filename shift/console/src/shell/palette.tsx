@@ -27,7 +27,7 @@ import { client, queries, useProjects } from "../lib/queries.ts";
 import { signOut, useMe } from "../lib/session.ts";
 import { theme } from "../lib/theme.ts";
 import { act } from "../ui/toast.tsx";
-import { newJob, palette } from "./new-job-state.ts";
+import { composeJob, palette } from "./new-job-state.ts";
 import { useSettingsPages } from "../settings/sections.ts";
 import { KeyTile } from "./sidebar.tsx";
 import { resumeEverything, stopping } from "./stopped.tsx";
@@ -115,7 +115,7 @@ export default function Palette() {
               label: "New job",
               hint: "N",
               icon: <Plus aria-hidden />,
-              run: () => newJob.set({}),
+              run: composeJob,
             },
           ]
         : []),
@@ -213,6 +213,15 @@ export default function Palette() {
       icon: <StateIcon state={j.state} />,
       run: () => navigate({ to: "/jobs/$jobId", params: { jobId: j.id } }),
     }));
+    if (words.length && found?.next)
+      jobs.push({
+        id: "all",
+        group: "Jobs",
+        label: `All jobs with “${term.trim()}”`,
+        hint: "",
+        icon: <Search aria-hidden />,
+        run: () => navigate({ to: "/", search: { q: term.trim() } }),
+      });
     const projectCommands = projects.list
       .filter((p) => matches(`${p.name} ${p.key} project`))
       .map((p) => ({
@@ -220,7 +229,7 @@ export default function Palette() {
         group: "Projects",
         label: p.name,
         icon: <KeyTile name={p.key} />,
-        run: () => navigate({ to: "/projects/$projectId", params: { projectId: p.id } }),
+        run: () => navigate({ to: "/", search: { project: p.id } }),
       }));
     const machines = (fleet?.machines ?? []).flatMap((n): Command[] => {
       const icon = <Server aria-hidden />;

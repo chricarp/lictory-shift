@@ -33,7 +33,7 @@ export function Page({
 }) {
   useTitle(title);
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex h-full min-h-0 flex-col short:h-auto short:min-h-full">
       <header className="shrink-0 border-b">
         <div className="flex min-h-12 items-center touch:min-h-14 gap-2 px-4 pt-[env(safe-area-inset-top)] md:px-5">
           {back}
@@ -44,7 +44,14 @@ export function Page({
         </div>
         {toolbar}
       </header>
-      <div className={cn("min-h-0 flex-1", scroll && "overflow-y-auto overscroll-contain")}>
+      <div
+        className={cn(
+          "min-h-0 flex-1",
+          scroll
+            ? "overflow-y-auto overscroll-contain short:overflow-visible"
+            : "short:h-96 short:flex-none",
+        )}
+      >
         {children}
       </div>
     </div>

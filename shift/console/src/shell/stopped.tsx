@@ -39,7 +39,7 @@ export function Stopped() {
               </span>
             </p>
             {can("manageOrganization") && (
-              <Button variant="solid" size="sm" onClick={resumeEverything}>
+              <Button variant="primary" size="sm" onClick={resumeEverything}>
                 <Play aria-hidden />
                 Resume everything
               </Button>

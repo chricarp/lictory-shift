@@ -3,10 +3,10 @@ import type { JobView } from "@lictory/shift-contracts/api";
 import { Link } from "@tanstack/react-router";
 import { ArrowUp } from "lucide-react";
 import { memo, type KeyboardEvent, type ReactNode } from "react";
-import { StateIcon } from "../job/state-icon.tsx";
+import { StateIcon, toneText } from "../job/state-icon.tsx";
 import { cn } from "../lib/cn.ts";
 import { cost, duration, visibleText } from "../lib/format.ts";
-import { causeWords, type Tone } from "../lib/labels.ts";
+import { causeWords } from "../lib/labels.ts";
 import { statusOf } from "../review/standing.ts";
 import { Avatar, Time, useNow } from "../ui/bits.tsx";
 
@@ -26,14 +26,6 @@ export const rowKeys = (event: KeyboardEvent) => {
   moveRow(event.key === "ArrowDown" ? 1 : -1);
 };
 
-const toneText: Record<Tone, string> = {
-  neutral: "text-muted-foreground",
-  info: "text-ring",
-  attention: "text-warning",
-  success: "text-success",
-  danger: "text-destructive",
-  merged: "text-merged",
-};
 const Ticking = ({ since }: { since: string }) => (
   <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
     {duration(useNow(true, 10_000) - Date.parse(since))}
@@ -82,7 +74,7 @@ export const JobRow = memo(function JobRow({
       : (job.wait?.text ?? null);
   const running = !ended && !note && job.startedAt;
   return (
-    <li className="flex items-center border-b last:border-b-0">
+    <li className="relative flex items-center border-b last:border-b-0">
       <Link
         data-row
         to="/jobs/$jobId"
@@ -91,20 +83,21 @@ export const JobRow = memo(function JobRow({
       >
         <StateIcon
           state={job.state}
-          className={cn("size-3.5! max-md:mt-0.5 max-md:self-start", ended && toneText[tone])}
+          {...(ended && { tone })}
+          className="size-3.5! max-md:mt-0.5 max-md:self-start"
         />
         <span className="truncate font-mono text-xs text-muted-foreground max-md:hidden">
           {job.name}
         </span>
         <span className="flex min-w-0 gap-x-3 max-md:flex-col max-md:gap-y-0.5 md:items-baseline">
           <span className="flex min-w-0 items-center gap-1.5 md:shrink-[0.2]">
-            {job.runNext && <ArrowUp className="size-3.5 shrink-0" aria-label="Run next" />}
             <span
               className="min-w-0 font-medium max-md:line-clamp-2 md:truncate"
               title={visibleText(job.title)}
             >
               {visibleText(job.title)}
             </span>
+            {job.runNext && <ArrowUp className="size-3.5 shrink-0" aria-label="Run next" />}
           </span>
           <span className="flex min-w-0 items-baseline gap-1.5 text-xs text-muted-foreground md:flex-1">
             <span className="shrink-0 font-mono md:hidden">{job.name}</span>
@@ -134,12 +127,18 @@ export const JobRow = memo(function JobRow({
               {doing.plan.done}/{doing.plan.of}
             </span>
           )}
-          <span className="w-14 text-right text-xs text-muted-foreground tabular-nums max-lg:hidden">
-            {(job.usage.costMicroUsd ?? 0) > 0 && cost(job.usage.costMicroUsd)}
-          </span>
-          <span className="w-28 truncate text-xs text-muted-foreground max-xl:hidden">
-            {job.agent?.name}
-          </span>
+          {action ? (
+            <span className="w-24 max-md:hidden" />
+          ) : (
+            <>
+              <span className="w-14 text-right text-xs text-muted-foreground tabular-nums max-lg:hidden">
+                {(job.usage.costMicroUsd ?? 0) > 0 && cost(job.usage.costMicroUsd)}
+              </span>
+              <span className="w-28 truncate text-xs text-muted-foreground max-xl:hidden">
+                {job.agent?.name}
+              </span>
+            </>
+          )}
           <span className="max-lg:hidden">
             {job.requestedBy ? (
               <Avatar name={job.requestedBy.name} />
@@ -156,7 +155,11 @@ export const JobRow = memo(function JobRow({
           </span>
         </span>
       </Link>
-      {action && <span className="shrink-0 pr-4 md:pr-5">{action}</span>}
+      {action && (
+        <span className="flex shrink-0 items-center pr-4 md:absolute md:inset-y-0 md:right-21 md:pr-0 lg:right-30">
+          {action}
+        </span>
+      )}
     </li>
   );
 });

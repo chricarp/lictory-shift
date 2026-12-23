@@ -18,7 +18,9 @@ export function useNeedsYou({ projectId, mine }: JobFilter = {}) {
   const first = query.data?.pages[0];
   return {
     query,
-    count: first?.total ?? 0,
+    /** Without what failed: that stands apart. */
+    count: first ? first.total - first.counts.failed : 0,
+    failed: first?.counts.failed ?? 0,
     items: query.data?.pages.flatMap((page) => page.items) ?? [],
     causes: first?.causes ?? [],
   };

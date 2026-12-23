@@ -3,6 +3,8 @@
 @custom-variant dark (&:is(.dark *));
 /* Text fields are 16px on touch devices, or iOS zooms the page when they take focus. */
 @custom-variant touch (@media (any-pointer: coarse));
+/* A phone on its side, or 400 % zoom: the page scrolls as a whole, or its header leaves no room. */
+@custom-variant short (@media (max-height: 30rem));
 
 /* Drawn to be told apart when tired: 0 and O, 1, l and I never look alike, also in a job's name. */
 @font-face {
@@ -170,7 +172,7 @@
     height: 100%;
   }
   body {
-    @apply overflow-hidden bg-shell font-sans text-[13px] leading-5 text-foreground antialiased;
+    @apply overflow-hidden bg-shell font-sans text-[0.8125rem] leading-5 text-foreground antialiased;
     /* Whole-pixel glyph advances make words run together in Chromium on Linux. */
     text-rendering: geometricPrecision;
   }
@@ -210,7 +212,7 @@
   }
 }
 @utility field {
-  @apply w-full rounded-md border border-input bg-card px-2.5 text-[13px] text-foreground transition-[border-color,box-shadow] duration-150 touch:text-base;
+  @apply w-full rounded-md border border-input bg-card px-2.5 text-[0.8125rem] text-foreground transition-[border-color,box-shadow] duration-150 touch:text-base;
   &:hover:not(:disabled) {
     border-color: var(--muted-foreground);
   }
@@ -236,7 +238,7 @@
   }
 }
 @utility popup-item {
-  @apply flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] outline-none select-none touch:min-h-10;
+  @apply flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[0.8125rem] outline-none select-none touch:min-h-10;
   &[data-highlighted] {
     background: var(--accent);
   }

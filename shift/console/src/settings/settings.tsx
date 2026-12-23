@@ -30,7 +30,7 @@ export function SettingsPage() {
   const mark = (sections: readonly { id: string }[]) =>
     undecided > 0 &&
     sections.some((s) => s.id === "members") && (
-      <span className="ml-auto rounded-[4px] bg-brand px-1 text-[10px] leading-4 font-bold text-brand-foreground">
+      <span className="ml-auto rounded-[4px] bg-brand px-1 text-[0.625rem] leading-4 font-bold text-brand-foreground">
         {undecided}
         <span className="sr-only"> need you</span>
       </span>

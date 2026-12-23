@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import {
   Boxes,
   ChevronsUpDown,
@@ -21,12 +21,13 @@ import { signOut, useMe } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
 import { theme } from "../lib/theme.ts";
 import { Avatar, Kbd } from "../ui/bits.tsx";
-import { IconButton } from "../ui/button.tsx";
+import { Button } from "../ui/button.tsx";
 import { Menu, MenuChoice, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { act } from "../ui/toast.tsx";
 import { useNeedsYou } from "../work/needs.ts";
+import type { WorkSearch } from "../router.tsx";
 import { connection } from "./connection.ts";
-import { newJob, palette } from "./new-job-state.ts";
+import { composeJob, palette } from "./new-job-state.ts";
 
 /** Stands on the frame, which is night in both themes. */
 export const Logo = ({ className }: { className?: string }) => (
@@ -40,17 +41,26 @@ export const Logo = ({ className }: { className?: string }) => (
 
 const pages = [
   { to: "/", label: "Work", icon: LayoutList },
-  { to: "/projects", label: "Projects", icon: Boxes },
+  // Beside the page they stand in a list of their own.
+  { to: "/projects", label: "Projects", icon: Boxes, small: true },
   { to: "/machines", label: "Machines", icon: Server },
   { to: "/settings", label: "Settings", icon: Settings },
 ] as const;
 
 const row =
-  "flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[13px] text-muted-foreground transition-colors hover:text-foreground focus-inset [&>svg]:size-4 [&>svg]:shrink-0";
+  "flex h-8 items-center gap-2.5 rounded-lg px-2.5 text-[0.8125rem] text-muted-foreground transition-colors hover:text-foreground focus-inset [&>svg]:size-4 [&>svg]:shrink-0";
 const activeRow = {
   className: "bg-selected font-medium text-foreground! shadow-edge",
   "aria-current": "page",
 } as const;
+
+/** A link that filters Work is where the filter says so. */
+const place = (here: boolean) =>
+  ({
+    className: cn(row, here && activeRow.className),
+    activeProps: {},
+    "aria-current": here ? "page" : undefined,
+  }) as const;
 
 const usePages = () => {
   const { can } = useMe();
@@ -61,75 +71,76 @@ export function Sidebar() {
   const shown = usePages();
   const waiting = useNeedsYou().count;
   const projects = useProjects();
+  const here = useRouterState({
+    select: ({ location }) =>
+      location.pathname === "/" ? ((location.search as WorkSearch).project ?? "") : null,
+  });
   return (
-    <aside className="dark hidden text-foreground w-58 shrink-0 flex-col md:flex">
+    <aside className="dark hidden text-foreground w-58 shrink-0 flex-col md:flex short:overflow-y-auto">
       <div className="flex h-14 items-center px-4 pt-1">
         <Link to="/" aria-label="Lictory Shift, work" className="rounded-md">
           <Logo className="h-[18px] w-auto" />
         </Link>
       </div>
-      <div className="flex gap-1.5 px-2 pb-3">
+      <div className="space-y-1.5 px-2 pb-3">
         <button
           type="button"
           onClick={() => palette.set(true)}
           aria-keyshortcuts="Control+K Meta+K"
-          className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg bg-card pr-2 pl-3 text-muted-foreground shadow-edge transition-shadow hover:shadow-edge-hover"
+          className="flex h-8 w-full items-center gap-2 rounded-lg bg-card pr-2 pl-3 text-muted-foreground shadow-edge transition-shadow hover:shadow-edge-hover"
         >
           <Search className="size-3.5" aria-hidden />
           <span className="flex-1 text-left">Search</span>
           <Kbd keys="mod+K" />
         </button>
         {projects.startable.length > 0 && (
-          <IconButton
-            label="New job (N)"
-            variant="secondary"
-            className="size-8!"
-            onClick={() => newJob.set({})}
-          >
+          <Button variant="primary" className="w-full" aria-keyshortcuts="n" onClick={composeJob}>
             <Plus aria-hidden />
-          </IconButton>
+            New job
+          </Button>
         )}
       </div>
       <nav aria-label="Main" className="space-y-0.5 px-2">
-        {shown.map(({ to, label, icon: Icon }) => (
-          <Link
-            key={to}
-            to={to}
-            className={row}
-            activeProps={activeRow}
-            activeOptions={{ exact: to === "/", includeSearch: false }}
-          >
-            <Icon aria-hidden />
-            <span className="flex-1">{label}</span>
-            {to === "/" && waiting > 0 && (
-              <span className="rounded-[5px] bg-brand px-1.5 text-[11px] leading-[18px] font-bold text-brand-foreground tabular-nums">
-                {waiting}
-                <span className="sr-only"> need you</span>
-              </span>
-            )}
-          </Link>
-        ))}
+        {shown.map(({ to, label, icon: Icon, ...page }) =>
+          "small" in page ? null : (
+            <Link
+              key={to}
+              to={to}
+              {...(to === "/" ? place(here === "") : { className: row, activeProps: activeRow })}
+            >
+              <Icon aria-hidden />
+              <span className="flex-1">{label}</span>
+              {to === "/" && waiting > 0 && (
+                <span className="rounded-[5px] bg-brand px-1.5 text-[0.6875rem] leading-[18px] font-bold text-brand-foreground tabular-nums">
+                  {waiting}
+                  <span className="sr-only"> need you</span>
+                </span>
+              )}
+            </Link>
+          ),
+        )}
       </nav>
-      {projects.list.length > 0 && (
-        <nav aria-label="Projects" className="mt-5 flex min-h-0 flex-1 flex-col">
-          <h2 className="px-4.5 pb-1.5 text-xs font-semibold text-muted-foreground">Projects</h2>
-          <div className="min-h-0 space-y-0.5 overflow-y-auto px-2 pb-2">
-            {projects.list.map((p) => (
-              <Link
-                key={p.id}
-                to="/projects/$projectId"
-                params={{ projectId: p.id }}
-                className={row}
-                activeProps={activeRow}
-              >
-                <KeyTile name={p.key} />
-                <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                {p.paused && <PauseCircle aria-label="Paused" className="text-warning" />}
-              </Link>
-            ))}
-          </div>
-        </nav>
-      )}
+      <nav aria-label="Projects" className="mt-5 flex min-h-0 flex-1 flex-col">
+        <h2 className="px-2 pb-0.5">
+          <Link
+            to="/projects"
+            className={cn(row, "text-xs font-semibold")}
+            activeProps={activeRow}
+            activeOptions={{ exact: true }}
+          >
+            Projects
+          </Link>
+        </h2>
+        <div className="min-h-0 space-y-0.5 overflow-y-auto px-2 pb-2">
+          {projects.list.map((p) => (
+            <Link key={p.id} to="/" search={{ project: p.id }} {...place(here === p.id)}>
+              <KeyTile name={p.key} />
+              <span className="min-w-0 flex-1 truncate">{p.name}</span>
+              {p.paused && <PauseCircle aria-label="Paused" className="text-warning" />}
+            </Link>
+          ))}
+        </div>
+      </nav>
       <div className="mt-auto space-y-1 border-t p-2">
         <Connection />
         <PersonMenu />
@@ -140,7 +151,7 @@ export function Sidebar() {
 export const KeyTile = ({ name }: { name: string }) => (
   <span
     aria-hidden
-    className="inline-grid h-[18px] min-w-9 shrink-0 place-items-center rounded-[5px] bg-card px-1 font-mono text-[10px] font-medium text-muted-foreground shadow-edge"
+    className="inline-grid h-[18px] min-w-9 shrink-0 place-items-center rounded-[5px] bg-card px-1 font-mono text-[0.625rem] font-medium text-muted-foreground shadow-edge"
   >
     {name}
   </span>
@@ -221,14 +232,14 @@ export function BottomBar() {
           <Link
             key={to}
             to={to}
-            className="relative flex h-14 flex-col items-center justify-center gap-1 text-[11px] leading-4 font-medium text-muted-foreground focus-inset"
+            className="relative flex h-14 flex-col items-center justify-center gap-1 text-[0.6875rem] short:h-11 leading-4 font-medium text-muted-foreground focus-inset"
             activeProps={{ className: "text-foreground!", "aria-current": "page" }}
             activeOptions={{ exact: to === "/", includeSearch: false }}
           >
             <Icon className="size-5" aria-hidden />
             {label}
             {to === "/" && waiting > 0 && (
-              <span className="absolute top-1.5 left-1/2 ml-1.5 rounded-[4px] bg-brand px-1 text-[10px] leading-4 font-bold text-brand-foreground">
+              <span className="absolute top-1.5 left-1/2 ml-1.5 rounded-[4px] bg-brand px-1 text-[0.625rem] leading-4 font-bold text-brand-foreground">
                 {waiting}
                 <span className="sr-only"> need you</span>
               </span>
@@ -238,7 +249,7 @@ export function BottomBar() {
         <button
           type="button"
           onClick={() => palette.set(true)}
-          className="flex h-14 flex-col items-center justify-center gap-1 text-[11px] leading-4 font-medium text-muted-foreground focus-inset"
+          className="flex h-14 flex-col items-center justify-center gap-1 text-[0.6875rem] short:h-11 leading-4 font-medium text-muted-foreground focus-inset"
         >
           <Search className="size-5" aria-hidden />
           Search

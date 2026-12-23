@@ -52,14 +52,14 @@ export function CommentEditor({ comment, draft }: { comment: Comment; draft: Sto
             // Words are not thrown away with a key.
             if (e.key === "Escape" && !comment.text.trim()) cancel();
           }}
-          className="block field-sizing-content max-h-60 min-h-14 w-full resize-none bg-transparent px-3 py-2 text-[13px] leading-5 outline-none! touch:text-base"
+          className="block field-sizing-content max-h-60 min-h-14 w-full resize-none bg-transparent px-3 py-2 text-[0.8125rem] leading-5 outline-none! touch:text-base"
         />
         <div className="flex items-center gap-2 px-2 pb-2">
           <span className="flex-1 pl-1 text-xs text-muted-foreground">{lines(comment)}</span>
           <Button size="sm" variant="ghost" onClick={cancel}>
             Cancel
           </Button>
-          <Button size="sm" variant="solid" disabled={!comment.text.trim()} onClick={add}>
+          <Button size="sm" variant="primary" disabled={!comment.text.trim()} onClick={add}>
             Add comment
           </Button>
         </div>
@@ -84,7 +84,7 @@ export const CommentNote = ({
         {lines(comment)}
         {moved && " · changed since"} · not sent yet
       </p>
-      <p className="whitespace-pre-wrap wrap-anywhere text-[13px] leading-5">
+      <p className="whitespace-pre-wrap wrap-anywhere text-[0.8125rem] leading-5">
         {visibleText(comment.text)}
       </p>
     </div>

@@ -2,6 +2,7 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  redirect,
   lazyRouteComponent,
 } from "@tanstack/react-router";
 import { client, queries } from "./lib/queries.ts";
@@ -51,10 +52,12 @@ const project = createRoute({
   component: lazyRouteComponent(() => import("./projects/project.tsx"), "ProjectPage"),
   loader: ({ params }) => void client.prefetchQuery(queries.project(params.projectId)),
 });
-const projectJobs = createRoute({
+const projectIndex = createRoute({
   getParentRoute: () => project,
   path: "/",
-  component: lazyRouteComponent(() => import("./projects/project.tsx"), "ProjectJobs"),
+  beforeLoad: ({ params }) => {
+    throw redirect({ to: "/projects/$projectId/rules", params, replace: true });
+  },
 });
 const projectRules = createRoute({
   getParentRoute: () => project,
@@ -112,9 +115,9 @@ export const router = createRouter({
     job,
     projects,
     project.addChildren([
-      projectJobs,
-      projectSchedules,
+      projectIndex,
       projectRules,
+      projectSchedules,
       projectEnvironment,
       projectAccess,
     ]),

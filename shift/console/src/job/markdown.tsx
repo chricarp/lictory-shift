@@ -82,11 +82,11 @@ const inline = (tokens: readonly Token[] | undefined): ReactNode =>
 
 const headings = [
   "text-base",
-  "text-[15px]",
+  "text-[0.9375rem]",
   "text-sm",
-  "text-[13px]",
-  "text-[13px]",
-  "text-[13px]",
+  "text-[0.8125rem]",
+  "text-[0.8125rem]",
+  "text-[0.8125rem]",
 ];
 function block(token: Token, key: number): ReactNode {
   switch (token.type) {

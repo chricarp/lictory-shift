@@ -40,7 +40,7 @@ export function MergeButton({ job }: { job: JobDetail }) {
   ] as const;
   return (
     <>
-      <Button variant="primary" onClick={() => setAsked(change.headSha)}>
+      <Button variant="decide" onClick={() => setAsked(change.headSha)}>
         <GitMerge aria-hidden />
         Merge
       </Button>

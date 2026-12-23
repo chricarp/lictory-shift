@@ -180,7 +180,7 @@ export default function NewJob() {
           aria-label="Task"
           aria-invalid={problem && !draft.task.trim() ? true : undefined}
           placeholder="What should the agent do?"
-          className="block field-sizing-content max-h-[46dvh] min-h-36 w-full resize-none bg-transparent px-5 pt-5 pb-3 text-[15px] leading-6 outline-none! touch:text-base"
+          className="block field-sizing-content max-h-[46dvh] min-h-36 w-full resize-none bg-transparent px-5 pt-5 pb-3 text-[0.9375rem] leading-6 outline-none! touch:text-base"
         />
         <div className="space-y-2.5 px-4 pb-3">
           <div className="flex flex-wrap items-center gap-1.5">

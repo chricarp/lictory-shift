@@ -79,7 +79,7 @@ export function ProjectAccess() {
               <Select label="Role" value={role} onChange={setRole} options={roles} />
             </div>
             <Button
-              variant="solid"
+              variant="primary"
               disabled={!person}
               onClick={async () => {
                 if (person && (await set(person, role, "Added"))) setPerson(null);

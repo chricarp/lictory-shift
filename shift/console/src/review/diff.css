@@ -26,8 +26,8 @@
   table-layout: fixed;
   border-collapse: collapse;
   font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 20px;
+  font-size: 0.75rem;
+  line-height: 1.5rem;
   tab-size: 4;
 }
 .diff td {
@@ -66,10 +66,10 @@
 .diff .number button {
   display: block;
   width: 100%;
-  height: 20px;
+  height: 1.5rem;
   padding-right: 6px;
   text-align: right;
-  font-size: 11px;
+  font-size: 0.6875rem;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
@@ -121,6 +121,10 @@
 .diff [data-hl="quote"],
 .diff [data-hl="meta"] {
   color: var(--muted-foreground);
+}
+/* On the darker ground of a changed word, the colors of code are too faint. */
+.diff mark [data-hl] {
+  color: inherit;
 }
 @media (forced-colors: active) {
   .diff .code[data-kind="add"],

@@ -129,7 +129,7 @@ export default function Usage() {
       )}
       <Panel className={daily.data?.total.calls === 0 && !total?.jobs ? "hidden" : ""}>
         <div className="flex min-h-11 flex-wrap items-center gap-2 border-b px-4 py-2">
-          <h2 className="text-[13px] font-semibold max-sm:sr-only">By</h2>
+          <h2 className="text-[0.8125rem] font-semibold max-sm:sr-only">By</h2>
           <Segmented label="By" value={group} onChange={setGroup} options={groupings} />
         </div>
         {!grouped.data ? (

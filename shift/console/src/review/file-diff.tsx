@@ -199,7 +199,7 @@ export function FileDiff({
               <td
                 colSpan={wide}
                 className={cn(
-                  "truncate bg-muted/70 pl-16! text-[11px] text-muted-foreground",
+                  "truncate bg-muted/70 pl-16! text-[0.6875rem] text-muted-foreground",
                   !hunk.header && "h-1.5",
                 )}
               >

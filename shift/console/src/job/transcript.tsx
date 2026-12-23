@@ -384,7 +384,7 @@ function StepDetail({ step }: { step: Step }) {
     return (
       <Markdown
         text={step.output!}
-        className="pb-2 pl-5.5 text-[13px]! leading-5! text-muted-foreground"
+        className="pb-2 pl-5.5 text-[0.8125rem]! leading-5! text-muted-foreground"
       />
     );
   if (step.diff) return <Edits diff={step.diff} path={step.files?.[0]?.path ?? ""} />;
@@ -569,7 +569,7 @@ function EntryView({
             <ListTodo className="size-3.5" aria-hidden />
             Plan
           </p>
-          <Markdown text={entry.text} className="text-[13px]!" />
+          <Markdown text={entry.text} className="text-[0.8125rem]!" />
         </section>
       );
     case "error":

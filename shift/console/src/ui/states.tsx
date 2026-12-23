@@ -6,7 +6,10 @@ import { Button } from "./button.tsx";
 
 /** What went wrong, next to what caused it. */
 export const Problem = ({ children, className }: { children: ReactNode; className?: string }) => (
-  <p role="alert" className={cn("flex items-start gap-2 text-[13px] text-destructive", className)}>
+  <p
+    role="alert"
+    className={cn("flex items-start gap-2 text-[0.8125rem] text-destructive", className)}
+  >
     <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
     <span className="min-w-0 break-words">{children}</span>
   </p>

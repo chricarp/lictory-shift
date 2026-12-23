@@ -55,7 +55,7 @@ export function UsageChart({ days, measure }: { days: readonly Day[]; measure: M
   ];
   const middle = at === null ? 0 : ((at + 0.5) / days.length) * 100;
   return (
-    <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-[11px] leading-4 text-muted-foreground tabular-nums">
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 text-[0.6875rem] leading-4 text-muted-foreground tabular-nums">
       <div className="relative h-44 min-w-9 text-right" aria-hidden>
         {[0, ...lines].map((value) => (
           <span

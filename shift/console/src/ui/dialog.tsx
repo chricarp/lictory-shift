@@ -179,7 +179,7 @@ export function Confirm({
             {children && (
               <AlertDialog.Description
                 render={<div />}
-                className="text-[13px] leading-5 text-muted-foreground"
+                className="text-[0.8125rem] leading-5 text-muted-foreground"
               >
                 {children}
               </AlertDialog.Description>

@@ -25,6 +25,24 @@ export function details({ title, detail, action }: RequestView) {
   };
 }
 
+/** The engine writes what an option means as a list below the reason: it belongs to the option. */
+export function choicesOf(request: RequestView) {
+  const about = new Map<string, string>();
+  const reason = details(request)
+    .reason?.split("\n")
+    .filter((line) => {
+      const option = request.options.find((o) => line.trim().startsWith(`- ${o.label}: `));
+      if (option) about.set(option.id, line.trim().slice(option.label.length + 4));
+      return !option;
+    })
+    .join("\n")
+    .trim();
+  return {
+    reason: reason || null,
+    options: request.options.map((o) => ({ ...o, about: about.get(o.id) ?? null })),
+  };
+}
+
 const SHORT = 12;
 /** Too long to take in at a glance, so that a harmful end cannot hide below a harmless start. */
 export const isLong = (code: string) => code.split("\n").length > SHORT || code.length > 900;
@@ -64,7 +82,11 @@ export function useAnswer<T extends HTMLElement>(request: RequestView) {
   return { send, busy, missed, steady };
 }
 export const Moved = () => (
-  <span role="status" className="self-center text-xs text-warning">
+  // Over what follows: beside the buttons it would move them once more.
+  <span
+    role="status"
+    className="popup pointer-events-none absolute top-full right-0 mt-1 px-2.5 py-1 text-xs whitespace-nowrap text-warning"
+  >
     It just moved. Press again.
   </span>
 );
@@ -95,7 +117,8 @@ export function RequestAnswer({
   };
   const { send, busy, missed, steady } = useAnswer<HTMLDivElement>(request);
   const allow = once(request.options);
-  const { reason, code } = details(request);
+  const { code } = details(request);
+  const { reason, options } = choicesOf(request);
   const [read, setRead] = useState(!code || question || !isLong(code));
   const answer =
     (decision: "approve" | "deny" | "answer", optionId: string | null) =>
@@ -107,7 +130,7 @@ export function RequestAnswer({
         document.querySelector<HTMLElement>("#main h1")?.focus({ preventScroll: true });
     };
   const allowed = may(request.projectId, "answerRequest");
-  const choices = question ? request.options : [];
+  const choices = question ? options : [];
   return (
     <div
       ref={steady.box}
@@ -159,7 +182,14 @@ export function RequestAnswer({
                       setText("");
                     }}
                   />
-                  <span className="min-w-0 wrap-anywhere">{visibleText(o.label)}</span>
+                  <span className="min-w-0 wrap-anywhere">
+                    {visibleText(o.label)}
+                    {o.about && (
+                      <span className="block text-xs leading-4 text-muted-foreground">
+                        {visibleText(o.about)}
+                      </span>
+                    )}
+                  </span>
                 </label>
               ))}
             </div>
@@ -181,11 +211,11 @@ export function RequestAnswer({
           <div
             role="group"
             aria-label={visibleText(request.title)}
-            className="flex flex-wrap gap-2"
+            className="relative flex flex-wrap gap-2"
           >
             {question ? (
               <Button
-                variant="solid"
+                variant="decide"
                 size="sm"
                 disabled={busy || (!option && !text.trim())}
                 onClick={answer("answer", option)}
@@ -201,7 +231,7 @@ export function RequestAnswer({
                 )}
                 {allow !== undefined && (
                   <Button
-                    variant="solid"
+                    variant="decide"
                     size="sm"
                     disabled={busy || !read}
                     title={read ? undefined : "Show all of it first"}

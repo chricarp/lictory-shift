@@ -200,7 +200,7 @@ export function Composer({
           )}
           <Button
             type="submit"
-            variant="solid"
+            variant="primary"
             disabled={nothing}
             busy={busy}
             className="px-3"

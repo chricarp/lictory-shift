@@ -3,14 +3,13 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { cn } from "../lib/cn.ts";
-import { duration, plural, visibleText } from "../lib/format.ts";
-import { usePhone } from "../lib/media.ts";
+import { clock, duration, plural, visibleText } from "../lib/format.ts";
 import { queries, type JobFilter } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { useNow } from "../ui/bits.tsx";
 
-// The last hours of every machine: a lane for each, a bar for each run, dotted where it waited for
-// a person. The sky behind is darker where it was night.
+// The last hours of every machine: a lane for each, a bar for each run, hatched where it waited
+// for a person. The sky behind is darker where it was night.
 
 const HOUR = 3600_000;
 /** On Work, where the decisions must stay in view. */
@@ -57,8 +56,8 @@ function ticks(from: number, to: number, every: number) {
   const found: { x: number; label: string }[] = [];
   for (; at.getTime() <= to; at.setHours(at.getHours() + 1)) {
     const x = (at.getTime() - from) / (to - from);
-    if (at.getHours() % every === 0 && x > 0.01 && x < 0.96)
-      found.push({ x, label: String(at.getHours()).padStart(2, "0") });
+    if (at.getHours() % every === 0 && x > 0.02 && x < 0.93)
+      found.push({ x, label: clock(at.toISOString()) });
   }
   return found;
 }
@@ -84,9 +83,6 @@ function place(bars: readonly Bar[], from: number, now: number) {
 /** Busy machines get thinner bars, not a taller picture. */
 const stepOf = (tracks: number) => (tracks > 3 ? 27 / tracks : 9);
 const heightOf = (tracks: number) => Math.max(17, tracks * stepOf(tracks) + 8);
-/** For what stands beside a lane. */
-export const laneHeight = (bars: readonly Bar[], { from, to }: BandData) =>
-  heightOf(place(bars, ms(from), ms(to)).tracks);
 /** What of a run was work and what was waiting. */
 function pieces(p: Placed, now: number) {
   const end = p.bar.to ? ms(p.bar.to) : now;
@@ -125,7 +121,7 @@ function says(bar: Bar, now: number): [string, string] {
 export const Axis = ({ from, to, every = 4 }: { from: number; to: number; every?: number }) => (
   <div
     aria-hidden
-    className="relative h-5 font-mono text-[11px] leading-5 text-muted-foreground tabular-nums"
+    className="relative h-5 font-mono text-[0.6875rem] leading-5 text-muted-foreground tabular-nums"
   >
     {ticks(from, to, every).map((t) => (
       <span key={t.x} className="absolute -translate-x-1/2" style={{ left: `${t.x * 100}%` }}>
@@ -141,6 +137,7 @@ export function Lanes({
   lanes,
   every = 4,
   axis = true,
+  height,
   label,
 }: {
   data: BandData;
@@ -148,6 +145,8 @@ export function Lanes({
   lanes: readonly { id: string; name: string; bars: readonly Bar[] }[];
   every?: number;
   axis?: boolean;
+  /** Of all lanes together. Absent: as high as they need. */
+  height?: number;
   label: string;
 }) {
   const navigate = useNavigate();
@@ -210,12 +209,14 @@ export function Lanes({
     >
       <div className="relative overflow-hidden rounded-md" style={{ background: sky(from, now) }}>
         {placed.map((lane) => {
-          const step = stepOf(lane.tracks);
+          const high = height ? height / placed.length : heightOf(lane.tracks);
+          const step = height ? Math.min(11, (high - 7) / lane.tracks) : stepOf(lane.tracks);
+          const top = (high - lane.tracks * step) / 2;
           return (
             <div
               key={lane.id}
               className="relative border-b border-background/60 last:border-0"
-              style={{ height: heightOf(lane.tracks) }}
+              style={{ height: high }}
             >
               {lane.placed.map((p) => (
                 <a
@@ -228,7 +229,7 @@ export function Lanes({
                   style={{
                     left: x(p.from),
                     width: `max(4px, calc(${((p.to - p.from) / span) * 100}% - 1px))`,
-                    top: 4 + p.track * step,
+                    top: top + p.track * step,
                     height: Math.max(2, step - (step < 6 ? 1 : 2)),
                   }}
                 >
@@ -236,10 +237,8 @@ export function Lanes({
                     <span
                       key={piece.from}
                       className={cn(
-                        "absolute block rounded-[2px]",
-                        piece.wait
-                          ? "top-1/2 h-0.5 -translate-y-1/2 bg-[repeating-linear-gradient(90deg,var(--brand)_0_3px,transparent_3px_6px)]"
-                          : `inset-y-0 min-w-1 ${paint[p.bar.outcome]}`,
+                        "absolute inset-y-0 block min-w-1 rounded-[2px]",
+                        piece.wait ? `z-1 min-w-2 ${waits}` : paint[p.bar.outcome],
                       )}
                       style={{
                         left: `${((piece.from - p.from) / Math.max(1, p.to - p.from)) * 100}%`,
@@ -271,55 +270,81 @@ export function Lanes({
 export const summaryOf = ({ bars, machines }: BandData, hours = 24) =>
   `Last ${hours} hours: ${plural(bars.length, "run")} on ${plural(machines.length, "machine")}, ${bars.filter((b) => b.outcome === "failed").length} failed`;
 
-/** The busiest machines of the last day, above the work. Nothing when nothing ran. */
+const waits =
+  "bg-[repeating-linear-gradient(135deg,var(--brand)_0_3px,color-mix(in_srgb,var(--brand)_30%,var(--sky))_3px_6px)]";
+export const BandKey = () => (
+  <ul aria-label="Colors" className="flex flex-wrap gap-x-3.5 text-xs text-muted-foreground">
+    {[
+      ["bg-ring", "Running"],
+      [waits, "Waits for a person"],
+      ["bg-merged", "Merged"],
+      ["bg-bar-done", "Finished"],
+      ["bg-destructive", "Failed"],
+    ].map(([look, name]) => (
+      <li key={name} className="flex items-center gap-1.5">
+        <span data-bar className={cn("h-2 w-3.5 rounded-[2px]", look)} aria-hidden />
+        {name}
+      </li>
+    ))}
+  </ul>
+);
+
+/** The sky of Work. Always this high, so that nothing below it moves when the runs arrive. */
+const SKY = 75;
+/** The busiest machines of the last day, above the work. */
 export function WorkBand({ projectId, mine }: JobFilter) {
   const { can } = useMe();
-  const phone = usePhone();
-  const { data } = useQuery(
+  const { data = nothing(), isPending } = useQuery(
     queries.band({ ...(projectId && { projectId }), ...(mine && { mine: "true" }) }),
   );
   const lanes = useMemo(() => {
-    if (!data) return [];
-    if (phone) return [{ id: "all", name: "All machines", bars: data.bars }];
     const byMachine = Map.groupBy(data.bars, (b) => b.machineId);
-    return data.machines
+    const busiest = data.machines
       .map(({ id, name }) => ({ id, name, bars: byMachine.get(id) ?? [] }))
       .toSorted((a, b) => b.bars.length - a.bars.length)
       .slice(0, MOST_LANES)
       .toSorted((a, b) => a.name.localeCompare(b.name));
-  }, [data, phone]);
-  if (!data?.bars.length) return null;
-  const others = phone ? 0 : data.machines.length - lanes.length;
+    return busiest.length ? busiest : [{ id: "", name: "", bars: [] }];
+  }, [data]);
+  const others = data.machines.length - lanes.length;
   return (
-    <section aria-label="The last 24 hours" className="px-4 pt-3 pb-1.5 md:px-5">
-      <p className="sr-only">{summaryOf(data)}</p>
-      <div className="flex">
-        <div className="w-24 shrink-0 max-lg:hidden">
-          {lanes.map((l) => (
-            <p
-              key={l.id}
-              aria-hidden
-              className="flex items-center truncate pr-3 text-xs text-muted-foreground"
-              style={{ height: laneHeight(l.bars, data) }}
-            >
-              {l.name}
-            </p>
-          ))}
-          {others > 0 && can("readFleet") && (
-            <Link to="/machines" className="text-xs leading-5 text-muted-foreground underline">
-              {others} more<span className="sr-only"> machines</span>
-            </Link>
-          )}
-        </div>
-        <div className="min-w-0 flex-1">
-          <Lanes
-            data={data}
-            lanes={lanes}
-            every={phone ? 6 : 4}
-            label="Runs of the last 24 hours"
-          />
-        </div>
+    <div className="flex">
+      <p className="sr-only">{!isPending && summaryOf(data)}</p>
+      <div className="w-24 shrink-0 max-lg:hidden">
+        {lanes.map((l) => (
+          <p
+            key={l.id}
+            aria-hidden
+            className="flex items-center pr-3 text-xs text-muted-foreground"
+            style={{ height: SKY / lanes.length }}
+          >
+            <span className="truncate">{l.name}</span>
+          </p>
+        ))}
+        {others > 0 && can("readFleet") && (
+          <Link to="/machines" className="text-xs leading-5 text-muted-foreground underline">
+            {others} more<span className="sr-only"> machines</span>
+          </Link>
+        )}
       </div>
-    </section>
+      <div className="relative min-w-0 flex-1">
+        <Lanes data={data} lanes={lanes} height={SKY} label="Runs of the last 24 hours" />
+        {!isPending && !data.bars.length && (
+          <p
+            className="absolute inset-x-0 top-0 grid place-items-center text-xs text-muted-foreground"
+            style={{ height: SKY }}
+          >
+            Nothing ran in the last 24 hours
+          </p>
+        )}
+      </div>
+    </div>
   );
 }
+const nothing = (): BandData => ({
+  from: new Date(Date.now() - 24 * HOUR).toISOString(),
+  to: new Date().toISOString(),
+  bars: [],
+  machines: [],
+  more: false,
+});

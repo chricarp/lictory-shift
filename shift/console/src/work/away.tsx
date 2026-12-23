@@ -53,7 +53,14 @@ export function Away({ projectId, mine }: JobFilter) {
     }),
     enabled: since !== null,
   });
-  if (since === null || !data) return null;
+  if (since === null) return null;
+  // Its line is there before what it says.
+  if (!data)
+    return (
+      <div className="flex h-8 items-center px-4 pt-3 md:px-5">
+        <span className="skeleton h-3 w-64" />
+      </div>
+    );
   const failed = Object.entries(data.failed);
   const failures = failed.reduce((sum, [, n]) => sum + n, 0);
   const facts = [
@@ -70,7 +77,7 @@ export function Away({ projectId, mine }: JobFilter) {
     ],
   ].filter((f): f is [string, string] => Boolean(f));
   return (
-    <div className="flex items-center gap-2 px-4 pt-3 text-muted-foreground md:px-5">
+    <div className="flex min-h-8 items-center gap-2 px-4 pt-3 text-muted-foreground md:px-5">
       <p className="min-w-0 flex-1">
         Since {day(new Date(since))}:{" "}
         {facts.length

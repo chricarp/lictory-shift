@@ -95,7 +95,7 @@ export function Toggle({
   return (
     <div className="flex items-start gap-3">
       <div className="min-w-0 flex-1">
-        <label htmlFor={id} className="text-[13px] font-medium">
+        <label htmlFor={id} className="text-[0.8125rem] font-medium">
           {label}
         </label>
         {hint && (
@@ -171,7 +171,7 @@ export function Panel({
     <section className={cn("overflow-hidden rounded-xl bg-card shadow-edge", className)}>
       {title && (
         <div className="flex min-h-11 items-center gap-2 border-b px-4 py-1.5">
-          <h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold">{title}</h2>
+          <h2 className="min-w-0 flex-1 truncate text-[0.8125rem] font-semibold">{title}</h2>
           {action}
         </div>
       )}

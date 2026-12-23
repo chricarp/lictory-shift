@@ -1,25 +1,29 @@
 import type { AttentionItem, RequestView } from "@lictory/shift-contracts/api";
 import { requestedAction } from "@lictory/shift-contracts/requests";
+import { passes, type Cause } from "@lictory/shift-contracts/causes";
 import { Link } from "@tanstack/react-router";
 import { ChevronDown } from "lucide-react";
-import {
-  useId,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type MouseEvent,
-  type ReactNode,
-} from "react";
+import { useId, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { api, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { plural, visibleText } from "../lib/format.ts";
 import { causeLabel } from "../lib/labels.ts";
 import { refreshJob } from "../lib/queries.ts";
+import { retrying } from "../shell/new-job-state.ts";
 import { letters } from "../shell/shortcuts.ts";
 import { Time } from "../ui/bits.tsx";
 import { Button, buttonClass, type ButtonProps } from "../ui/button.tsx";
 import { act } from "../ui/toast.tsx";
-import { details, isLong, Moved, once, RequestAnswer, useAnswer } from "./request-card.tsx";
+import {
+  choicesOf,
+  details,
+  isLong,
+  Moved,
+  once,
+  RequestAnswer,
+  useAnswer,
+} from "./request-card.tsx";
+import { Section } from "./section.tsx";
 
 // What waits for a person: a row each, the answer in the row. After an answer the next one has the
 // focus, so a queue is worked off without the mouse.
@@ -67,7 +71,7 @@ const Act = ({ n, children, ...props }: ButtonProps & { n: number }) => (
 const Digit = ({ n }: { n: number }) => (
   <span
     aria-hidden
-    className="hidden font-mono text-[11px] opacity-70 group-focus-within/row:inline touch:hidden!"
+    className="hidden font-mono text-[0.6875rem] opacity-70 group-focus-within/row:inline touch:hidden!"
   >
     {n}
   </span>
@@ -78,7 +82,7 @@ function Row({
   what,
   code = false,
   about,
-  tone,
+  whole = false,
   children,
   below,
   box,
@@ -88,7 +92,8 @@ function Row({
   what: string;
   code?: boolean;
   about?: ReactNode;
-  tone?: "danger";
+  /** Not cut off: it is decided right here. */
+  whole?: boolean;
   children: ReactNode;
   below?: ReactNode;
   box?: React.Ref<HTMLLIElement>;
@@ -100,16 +105,9 @@ function Row({
       ref={box}
       data-decision={job.id}
       onPointerDownCapture={onPointerDownCapture}
-      className="group/row lamplit border-b px-4 py-2.5 last:border-b-0 md:px-5"
+      className="group/row border-b px-4 py-2.5 last:border-b-0 md:px-5"
     >
-      <div className="grid grid-cols-[0.5rem_minmax(0,1fr)_auto] items-center gap-x-3.5 gap-y-2.5 lg:grid-cols-[0.5rem_minmax(0,1fr)_auto_2.5rem]">
-        <span
-          className={cn(
-            "lamp self-start mt-1.5",
-            tone === "danger" && "[--brand:var(--destructive)]",
-          )}
-          aria-hidden
-        />
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3.5 gap-y-2.5 lg:grid-cols-[minmax(0,1fr)_auto_2.5rem]">
         <Link
           data-row
           to="/jobs/$jobId"
@@ -119,42 +117,47 @@ function Row({
           <span
             className={cn(
               "block font-medium wrap-anywhere whitespace-pre-line",
-              code && "font-mono text-[12.5px]",
+              code && "font-mono text-[0.78125rem]",
               isLong(what) && "line-clamp-3",
             )}
           >
             {visibleText(what)}
           </span>
-          <span className="mt-0.5 line-clamp-2 text-xs leading-4.5 text-muted-foreground">
+          <span
+            className={cn(
+              "mt-0.5 block text-xs leading-4.5 wrap-anywhere text-muted-foreground",
+              !whole && "line-clamp-2",
+            )}
+          >
             <span className="mr-1.5 font-mono">{job.name}</span>
             {about}
           </span>
         </Link>
-        <div className="flex flex-wrap items-center gap-2 max-lg:order-1 max-lg:col-span-2 max-lg:col-start-2">
+        <div className="relative flex flex-wrap items-center gap-2 max-lg:order-1 max-lg:col-span-2">
           {children}
         </div>
         <Time at={item.since} className="self-start text-right text-xs leading-5" />
       </div>
-      {below && <div className="mt-3 ml-5.5 max-w-3xl">{below}</div>}
+      {below && <div className="mt-3 max-w-3xl">{below}</div>}
     </li>
   );
 }
 
-/** What stands beside each option comes as a list. */
-const inOneLine = (text: string) => text.replace(/^\s*- /gm, "").replace(/\s*\n+\s*/g, " · ");
 const SHORT_LABEL = 24;
 function Request({ item, request }: { item: AttentionItem; request: RequestView }) {
   const { send, busy, missed, steady } = useAnswer<HTMLLIElement>(request);
-  const { reason, code } = details(request);
+  const { code } = details(request);
+  const { reason, options } = choicesOf(request);
   const [open, setOpen] = useState(false);
   const body = useId();
   const permission = request.kind === "permission";
   const allow = once(request.options);
   const long = isLong(code ?? "") || (reason?.length ?? 0) > 300;
   const plain =
-    request.options.length > 0 &&
-    request.options.length <= 3 &&
-    request.options.every((o) => o.label.length <= SHORT_LABEL);
+    !long &&
+    options.length > 0 &&
+    options.length <= 3 &&
+    options.every((o) => o.label.length <= SHORT_LABEL && !o.about);
   const decide = async (
     event: MouseEvent,
     decision: "approve" | "deny" | "answer",
@@ -181,10 +184,11 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
       onPointerDownCapture={steady.onPointerDownCapture}
       what={permission && code ? code : request.title}
       code={permission && requestedAction(request.action) !== null}
+      whole={!long}
       about={
         <>
           {visibleText(item.job.title)}
-          {reason && ` · ${visibleText(inOneLine(reason))}`}
+          {reason && !open && ` · ${visibleText(reason.replace(/\s*\n+\s*/g, " · "))}`}
         </>
       }
       below={
@@ -195,12 +199,11 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
         )
       }
     >
-      {missed && <Moved />}
       {permission && !long && allow !== undefined ? (
         <>
           <Act
             n={1}
-            variant="primary"
+            variant="decide"
             disabled={busy}
             aria-label={`Allow once: ${visibleText(code ?? request.title)}`}
             onClick={(e) => decide(e, "approve", allow)}
@@ -234,6 +237,7 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
       ) : (
         expand(1, open ? "Close" : permission ? "Read all" : "Answer")
       )}
+      {missed && <Moved />}
     </Row>
   );
 }
@@ -286,7 +290,6 @@ function Failure({
   return (
     <Row
       item={first!}
-      tone="danger"
       what={many ? `${items.length} jobs failed: ${causeLabel(first!.cause)}` : first!.job.title}
       about={
         many
@@ -297,9 +300,23 @@ function Failure({
           : visibleText(first!.reason ?? "Failed")
       }
     >
-      <Act n={1} onClick={retry}>
-        {many ? "Try all again" : "Try again"}
-      </Act>
+      {many || passes(first!.cause as Cause) ? (
+        <Act n={1} onClick={retry}>
+          {many ? "Try all again" : "Try again"}
+        </Act>
+      ) : (
+        // It would fail the same way: something has to change first.
+        <Link
+          data-act
+          to="/jobs/$jobId"
+          params={{ jobId: first!.job.id }}
+          className={buttonClass("secondary", "sm")}
+          onClick={() => retrying.set(first!.job.id)}
+        >
+          <Digit n={1} />
+          Change and retry
+        </Link>
+      )}
       <Act n={2} variant="ghost" onClick={dismiss}>
         Dismiss
       </Act>
@@ -331,7 +348,7 @@ function Job({
       to="/jobs/$jobId"
       params={{ jobId: job.id }}
       search={item.action === "message" ? {} : { view: "review" }}
-      className={buttonClass(ready ? "primary" : "secondary", "sm")}
+      className={buttonClass(ready ? "decide" : "secondary", "sm")}
     >
       <Digit n={1} />
       {reviewLabel[item.action] ?? "Open"}
@@ -342,8 +359,7 @@ function Job({
     <Row
       item={item}
       what={job.title}
-      {...(item.cause === "checks" && { tone: "danger" as const })}
-      about={visibleText(item.reason ?? (take ? "Ready to take" : ready ? "Ready to merge" : ""))}
+      about={visibleText(item.reason ?? (take ? "Ready to take" : ready ? proven(job) : ""))}
     >
       {item.action === "publish" ? (
         <Act
@@ -371,20 +387,53 @@ function Job({
   );
 }
 
+const checkedWords = {
+  none: "Not checked",
+  pending: "Optional checks still run",
+  passed: "Checks passed",
+  failed: "Optional checks failed",
+};
+/** What speaks for a change that can be merged. */
+const proven = ({ change }: AttentionItem["job"]) =>
+  [
+    change.number && `#${change.number}`,
+    checkedWords[change.checks],
+    change.review === "approved" ? "approved" : "not reviewed",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
 /** Three or more that failed for the same reason are one thing to decide. */
 const TOGETHER = 3;
-export function Decisions({ items }: { items: readonly AttentionItem[] }) {
+/** What waits, or what failed. A group stays when it is empty, so that undoing has a place. */
+export function Decisions({
+  id,
+  title,
+  mark,
+  count,
+  items,
+  empty,
+}: {
+  id: string;
+  title: string;
+  mark: ReactNode;
+  count: number;
+  items: readonly AttentionItem[];
+  /** Said when there is nothing. Absent: the group goes away. */
+  empty?: string;
+}) {
   const [gone, setGone] = useState<AttentionItem[]>([]);
-  const list = useRef<HTMLUListElement>(null);
   const causes = Map.groupBy(
     items.filter((i) => i.kind === "failed"),
     (i) => i.cause,
   );
   const together = [...causes.values()].filter((all) => all.length >= TOGETHER);
   const inGroup = new Set(together.flat().map((i) => i.job.id));
+  if (!count && !empty && !gone.length) return null;
   return (
-    <>
-      <ul ref={list} onKeyDown={decisionKeys}>
+    <Section id={id} title={title} mark={mark} count={count}>
+      {!count && empty && <p className="px-4 py-3 text-muted-foreground md:px-5">{empty}</p>}
+      <ul onKeyDown={decisionKeys}>
         {together.map((all) => (
           <Failure key={all[0]!.cause} items={all} onDismissed={setGone} />
         ))}
@@ -413,6 +462,6 @@ export function Decisions({ items }: { items: readonly AttentionItem[] }) {
           </Button>
         </p>
       )}
-    </>
+    </Section>
   );
 }

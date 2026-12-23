@@ -1,37 +1,30 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Archive,
   ArchiveRestore,
+  ChevronLeft,
   Ellipsis,
-  ListPlus,
   Pause,
   Pencil,
   Play,
-  Plus,
   Trash2,
 } from "lucide-react";
 import { useState } from "react";
 import type { ProjectInput } from "@lictory/shift-contracts";
 import { api, read } from "../lib/api.ts";
-import { cost, plural } from "../lib/format.ts";
 import { client, queries } from "../lib/queries.ts";
-import { newJob } from "../shell/new-job-state.ts";
-import { BackLink, Page, PageLoading } from "../shell/page.tsx";
+import { Page, PageLoading } from "../shell/page.tsx";
 import { KeyTile } from "../shell/sidebar.tsx";
 import { Chip } from "../ui/bits.tsx";
-import { Button, IconButton } from "../ui/button.tsx";
+import { Button, buttonClass, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
 import { Field, TextInput } from "../ui/form.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
 import { tabClass } from "../ui/tabs.ts";
-import { WorkBand } from "../work/band.tsx";
-import { lastDays } from "../settings/usage-days.ts";
 import { Menu, MenuItem } from "../ui/menu.tsx";
-import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
+import { Failed } from "../ui/states.tsx";
 import { act } from "../ui/toast.tsx";
-import { JobRow, rowKeys } from "../work/job-row.tsx";
-import { More } from "../ui/more.tsx";
 import { inputOf } from "./form.ts";
 import { RepositoryFields } from "./repository-fields.tsx";
 
@@ -58,9 +51,8 @@ export function useProject() {
 }
 
 const tabs = [
-  { to: "/projects/$projectId", label: "Jobs" },
-  { to: "/projects/$projectId/schedules", label: "Schedules", ours: true },
   { to: "/projects/$projectId/rules", label: "Rules" },
+  { to: "/projects/$projectId/schedules", label: "Automation", ours: true },
   { to: "/projects/$projectId/environment", label: "Environment" },
   { to: "/projects/$projectId/access", label: "Access" },
 ] as const;
@@ -69,6 +61,7 @@ const tabs = [
 const tabsOf = (project: { managedBy: "shift" | "lictory" }) =>
   tabs.filter((t) => project.managedBy === "shift" || !("ours" in t));
 
+/** What is configured for a project. Its jobs are Work, filtered by it. */
 export function ProjectPage() {
   const { projectId } = route.useParams();
   const { data: project, error, refetch } = useQuery(queries.project(projectId));
@@ -77,7 +70,17 @@ export function ProjectPage() {
   const [editing, setEditing] = useState(false);
   const pathname = useRouterState({ select: (s) => s.location.pathname.replace(/\/$/, "") });
   const navigate = useNavigate();
-  const back = <BackLink to="/projects" label="Back to projects" />;
+  const back = (
+    <Link
+      to="/"
+      search={{ project: projectId }}
+      aria-label="Jobs of this project"
+      title="Jobs of this project"
+      className={buttonClass("ghost", "icon", "-ml-1.5")}
+    >
+      <ChevronLeft aria-hidden />
+    </Link>
+  );
   if (!project)
     return error ? (
       <Page title="Project" back={back}>
@@ -92,8 +95,6 @@ export function ProjectPage() {
       await refreshProject(projectId);
     }, done);
   const managed = project.capabilities.includes("manageProject");
-  const canStart =
-    project.capabilities.includes("startJob") && !project.archived && project.managedBy === "shift";
   return (
     <Page
       title={project.name}
@@ -116,12 +117,6 @@ export function ProjectPage() {
             <Button onClick={() => take("resume", "Resumed")}>
               <Play aria-hidden />
               Resume
-            </Button>
-          )}
-          {canStart && (
-            <Button variant="primary" onClick={() => newJob.set({ projectId })}>
-              <Plus aria-hidden />
-              <span className="max-sm:sr-only">New job</span>
             </Button>
           )}
           {managed && (
@@ -211,86 +206,6 @@ export function ProjectPage() {
         on the code host stay. This cannot be undone.
       </Confirm>
     </Page>
-  );
-}
-
-export function ProjectJobs() {
-  const { projectId } = route.useParams();
-  const jobs = useInfiniteQuery(queries.jobPages({ projectId, limit: 50 }));
-  if (jobs.isError && !jobs.data) return <Failed error={jobs.error} retry={jobs.refetch} />;
-  if (!jobs.data) return <RowsLoading label="Loading jobs" />;
-  const all = jobs.data.pages.flatMap((p) => p.jobs);
-  if (!all.length)
-    return (
-      <>
-        <Health />
-        <Empty icon={<ListPlus />} title="No jobs yet" />
-      </>
-    );
-  return (
-    <div onKeyDown={rowKeys}>
-      <WorkBand projectId={projectId} />
-      <Health />
-      <ul className="border-y">
-        {all.map((job) => (
-          <JobRow key={job.id} job={job} />
-        ))}
-      </ul>
-      <More query={jobs} />
-    </div>
-  );
-}
-
-/** What would keep a job here from starting or merging, and what a month of work came to. */
-function Health() {
-  const { project, managed } = useProject();
-  const { data: agents } = useQuery(queries.agents(false));
-  const { data: got } = useQuery(queries.outcomes({ ...lastDays(30), projectId: project.id }));
-  const agent = agents?.find((a) => a.id === project.defaultAgentId);
-  const month = got?.projects[0];
-  const wrong = [
-    managed &&
-      project.managedBy === "shift" &&
-      agents &&
-      !agent &&
-      ({ text: "No agent is chosen for jobs here.", to: "rules" } as const),
-    agent?.problem && ({ text: `${agent.name}: ${agent.problem}`, to: "rules" } as const),
-    managed &&
-      project.managedBy === "shift" &&
-      project.effectivePolicy.mergeBy === "shift" &&
-      !project.effectivePolicy.requiredChecks.length &&
-      ({ text: "Require at least one check for Shift to merge.", to: "rules" } as const),
-  ].filter((w) => !!w);
-  return (
-    <div className="space-y-2 px-4 py-3 md:px-5">
-      {wrong.map((w) => (
-        <p
-          key={w.text}
-          className="tone flex items-center gap-3 rounded-md px-3 py-1.5 text-xs [--tone:var(--warning)]"
-        >
-          <span className="min-w-0 flex-1 wrap-anywhere">{w.text}</span>
-          {managed && (
-            <Link
-              to={`/projects/$projectId/${w.to}`}
-              params={{ projectId: project.id }}
-              className="font-medium underline"
-            >
-              Open
-            </Link>
-          )}
-        </p>
-      ))}
-      <p className="text-muted-foreground">
-        <span className="font-mono text-xs">{project.repository.fullName}</span>
-        {month && month.jobs > 0 && (
-          <>
-            {" · "}
-            {plural(month.merged, "change")} merged from {plural(month.jobs, "job")} in 30 days
-            {month.costMicroUsd ? `, ${cost(month.costMicroUsd)}` : ""}
-          </>
-        )}
-      </p>
-    </div>
   );
 }
 

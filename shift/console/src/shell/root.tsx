@@ -94,7 +94,7 @@ function Shell() {
         <main
           id="main"
           tabIndex={-1}
-          className="min-h-0 min-w-0 flex-1 overflow-hidden bg-background outline-none md:my-1.5 md:mr-1.5 md:rounded-xl"
+          className="min-h-0 min-w-0 flex-1 overflow-hidden bg-background outline-none short:overflow-y-auto md:my-1.5 md:mr-1.5 md:rounded-xl"
         >
           <Outlet />
         </main>

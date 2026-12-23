@@ -46,7 +46,7 @@ const palette = [
   "#087f5b",
   "#c2255c",
   "#7048e8",
-  "#c2410c",
+  "#4d6a1e",
   "#862e9c",
   "#5f6b7a",
 ];
@@ -71,7 +71,7 @@ export const Avatar = ({
     data-initials={initials(name)}
     className={cn(
       "inline-grid shrink-0 place-items-center rounded-full font-semibold text-white before:content-[attr(data-initials)]",
-      size === "sm" ? "size-5 text-[9px]" : "size-6 text-[10px]",
+      size === "sm" ? "size-5 text-[0.5625rem]" : "size-6 text-[0.625rem]",
     )}
   />
 );
@@ -104,7 +104,7 @@ export function useNow(active: boolean, ms = 1000): number {
 }
 
 export const Kbd = ({ keys }: { keys: string }) => (
-  <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[5px] bg-card px-1 font-sans text-[11px] font-medium text-muted-foreground shadow-edge">
+  <kbd className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[5px] bg-card px-1 font-sans text-[0.6875rem] font-medium text-muted-foreground shadow-edge">
     {keys.replace("mod", modKey).replaceAll("+", " ")}
   </kbd>
 );

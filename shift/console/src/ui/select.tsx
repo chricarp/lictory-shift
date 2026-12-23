@@ -54,7 +54,7 @@ export function Select<T extends string>({
         aria-describedby={describedBy}
         className={
           look === "field"
-            ? "field flex h-9 items-center gap-2 text-left touch:h-10 touch:text-[13px]!"
+            ? "field flex h-9 items-center gap-2 text-left touch:h-10 touch:text-[0.8125rem]!"
             : buttonClass(look === "pill" ? "secondary" : "ghost", "sm", "max-w-52 min-w-0 px-2.5")
         }
       >

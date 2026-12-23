@@ -4,7 +4,7 @@ import { cn } from "../lib/cn.ts";
 import { jobStateLabel, jobStateTone, type Tone } from "../lib/labels.ts";
 import { Chip } from "../ui/bits.tsx";
 
-const color: Record<Tone, string> = {
+export const toneText: Record<Tone, string> = {
   neutral: "text-muted-foreground",
   info: "text-ring",
   attention: "text-warning",
@@ -38,18 +38,23 @@ const icons = {
   canceled: CircleSlash,
 } satisfies Record<JobState, unknown>;
 
-export function StateIcon({ state, className }: { state: JobState; className?: string }) {
+export function StateIcon({
+  state,
+  tone = jobStateTone[state],
+  className,
+}: {
+  state: JobState;
+  /** Where what became of its change says more. */
+  tone?: Tone;
+  className?: string;
+}) {
   const Icon = icons[state];
   return (
     <span
       role="img"
       aria-label={jobStateLabel[state]}
       title={jobStateLabel[state]}
-      className={cn(
-        "inline-grid size-4 shrink-0 place-items-center",
-        color[jobStateTone[state]],
-        className,
-      )}
+      className={cn("inline-grid size-4 shrink-0 place-items-center", toneText[tone], className)}
     >
       <Icon className="size-full" />
     </span>
