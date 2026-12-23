@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -30,6 +30,7 @@ import { Packages } from "./packages.ts";
 import { OBJECTS, type Pointer } from "./pointer.ts";
 import type { RunOptions } from "./proc.ts";
 import type { Sandbox } from "./sandbox/sandbox.ts";
+import { expire, KEPT_DAYS } from "./state.ts";
 
 /** How many paths one change may touch. The hub checks each against the project's protected paths. */
 const MAX_FILES = 3000;
@@ -307,8 +308,6 @@ const moved = (branch: string) =>
 const few = (files: string[]) =>
   files.slice(0, 5).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
 
-/** Files only this machine has are for a person to fetch. */
-const KEPT_DAYS = 14;
 /** Beyond this the oldest of ended jobs go earlier. */
 const KEPT_BYTES = 2 * 2 ** 30;
 
@@ -550,14 +549,7 @@ export class Workspace {
   /** The folder for what only this machine has, without what nobody came for. */
   async #folder(): Promise<string> {
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
-    const files = [];
-    for (const name of await readdir(this.#dir)) {
-      const path = join(this.#dir, name);
-      const found = await stat(path).catch(() => null);
-      if (!found) continue;
-      if (Date.now() - found.mtimeMs > KEPT_DAYS * 86_400_000) await rm(path, { force: true });
-      else files.push({ path, job: name.split(".")[0]!, size: found.size, at: found.mtimeMs });
-    }
+    const files = await expire(this.#dir);
     let over = files.reduce((sum, f) => sum + f.size, 0) - KEPT_BYTES;
     if (over <= 0) return this.#dir;
     // Whoever does not know which jobs are over deletes nothing.

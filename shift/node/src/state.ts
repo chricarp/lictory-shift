@@ -5,6 +5,7 @@ import {
   readFile,
   rename,
   rm,
+  stat,
   statfs,
   type FileHandle,
 } from "node:fs/promises";
@@ -18,6 +19,22 @@ const identity = z.object({ url: z.string(), nodeId: z.string(), credential: z.s
 export type Identity = z.infer<typeof identity>;
 const lease = z.object({ attemptId: z.string(), leaseToken: z.string() });
 export type LeaseRecord = z.infer<typeof lease>;
+
+/** How long work waits here for a person when nobody else could take it. */
+export const KEPT_DAYS = 14;
+/** Drops what nobody came for and the parts a killed node left, and gives the rest. */
+export async function expire(dir: string) {
+  const left = [];
+  for (const name of await readdir(dir).catch((): string[] => [])) {
+    const path = join(dir, name);
+    const found = await stat(path).catch(() => null);
+    if (!found) continue;
+    const days = name.endsWith(".part") ? 1 / 24 : KEPT_DAYS;
+    if (Date.now() - found.mtimeMs > days * 86_400_000) await rm(path, { force: true });
+    else left.push({ path, job: name.split(".")[0]!, size: found.size, at: found.mtimeMs });
+  }
+  return left;
+}
 
 /** Tells a process from a later one that got the same number. */
 function startOf(pid: number): string | null {
@@ -56,6 +73,8 @@ export class State {
   readonly dir: string;
   readonly attempts: string;
   readonly mirrors: string;
+  /** Work that only this machine has. */
+  readonly kept: string;
   readonly #leases: string;
   readonly #identity: string;
   readonly #lock: string;
@@ -65,6 +84,7 @@ export class State {
     this.dir = dir;
     this.attempts = join(dir, "attempts");
     this.mirrors = join(dir, "mirrors");
+    this.kept = join(dir, "kept");
     this.#leases = join(dir, "leases");
     this.#identity = join(dir, "node.json");
     this.#lock = join(dir, "node.pid");
@@ -96,6 +116,8 @@ export class State {
         throw new Error(
           `A node already runs on ${this.dir}${other?.pid ? ` (process ${other.pid})` : ""}. Stop it, or set SHIFT_NODE_DIR.`,
         );
+      // On a full disk the first file could not be written.
+      await expire(this.kept);
       await this.#write(
         this.#lock,
         JSON.stringify({ pid: process.pid, start: startOf(process.pid) }),

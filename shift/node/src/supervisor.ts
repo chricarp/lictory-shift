@@ -18,7 +18,7 @@ import { containerHost, ENGINE_IN_IMAGE } from "./sandbox/container.ts";
 import { processHost } from "./sandbox/process.ts";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
 import { readFile, rm } from "node:fs/promises";
-import { State, type Identity } from "./state.ts";
+import { expire, State, type Identity } from "./state.ts";
 import { Installation } from "./update.ts";
 
 /** Whether this hub still knows the machine. One that is away does, unless its address is another. */
@@ -418,8 +418,10 @@ export class Supervisor {
     while (!signal.aborted) {
       const free = this.#config.SHIFT_NODE_SLOTS - this.#attempts.size;
       const disk = await this.#state.freeDiskMb();
-      if (disk < minDisk && (free > 0 || disk < minDisk / 2))
+      if (disk < minDisk && (free > 0 || disk < minDisk / 2)) {
+        await expire(this.#state.kept);
         await this.#mirrors.evict(async () => (await this.#state.freeDiskMb()) >= minDisk);
+      }
       if (
         free <= 0 ||
         !this.#accepts ||

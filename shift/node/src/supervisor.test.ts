@@ -1,4 +1,4 @@
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { Attempt } from "./attempt.ts";
 import { readConfig } from "./config.ts";
+import { State } from "./state.ts";
 import { Supervisor } from "./supervisor.ts";
 import { engine as fakeEngine, folder, repository } from "./test/host.ts";
 
@@ -71,6 +72,35 @@ test("a machine short of disk takes no work and says why", async () => {
   expect(calls.findLast((c) => c.path === "heartbeat")!.body.lastError).toMatchObject({
     message: expect.stringContaining("disk"),
   });
+});
+
+test("a full disk loses what nobody came for, also while no job ends here", async () => {
+  const over = { SHIFT_NODE_MIN_DISK_MB: String(2 ** 40) };
+  const { supervisor, config } = await node(over, fine);
+  const kept = join(config.SHIFT_NODE_DIR, "kept");
+  mkdirSync(kept);
+  const leave = () => {
+    for (const [name, days] of [
+      ["old.a.tar.gz", 15],
+      ["cut.a.tar.gz.part", 1],
+      ["new.a.tar.gz", 13],
+    ] as const) {
+      writeFileSync(join(kept, name), "");
+      const at = new Date(Date.now() - days * 86_400_000);
+      utimesSync(join(kept, name), at, at);
+    }
+  };
+  leave();
+  const ended = supervisor.run();
+  await vi.waitFor(() => expect(readdirSync(kept)).toEqual(["new.a.tar.gz"]), 3000);
+  supervisor.drain();
+  await ended;
+  // And before a node starts, which itself needs a little.
+  leave();
+  const state = new State(config.SHIFT_NODE_DIR);
+  await state.open();
+  await state.close();
+  expect(readdirSync(kept)).toEqual(["new.a.tar.gz"]);
 });
 
 test("a paused node keeps in touch and takes nothing", async () => {
