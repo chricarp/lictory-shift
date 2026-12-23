@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { type GitCredential, Mirror } from "./git.ts";
 import { processHost } from "./sandbox/process.ts";
 import { folder, git, repository, serve } from "./test/host.ts";
@@ -472,6 +472,39 @@ test("a host that takes no checkpoints leaves them with the hub, and the job goe
   expect((await second.publish()).pushed!.files).toEqual(["one.txt", "two.txt"]);
 });
 
+test("returning to base replaces the old bundle, even across machines", async () => {
+  const repo = repository(),
+    keeper = hub();
+  const first = await attempt(repo, { readOnly: true, keeper });
+  const { base } = await first.workspace.prepare(signal);
+  first.write("discard", "draft");
+  await first.workspace.checkpoint();
+  expect(keeper.head).not.toBe(base);
+  first.remove("discard");
+  expect(await first.workspace.checkpoint()).toEqual({ sha: base, ref: "hub" });
+  expect(keeper.head).toBe(base);
+  const next = await attempt(repo, { keeper, resumeSha: keeper.head });
+  expect(await next.workspace.prepare(signal)).toMatchObject({ start: base, missing: null });
+  expect(next.has("discard")).toBe(false);
+});
+
+test("a ref moved during fetch cannot replace the recorded checkpoint", async () => {
+  const repo = repository();
+  const first = await attempt(repo);
+  await first.workspace.prepare(signal);
+  first.write("keep", "mine");
+  const saved = (await first.workspace.checkpoint())!;
+  const next = await attempt(repo, { resumeRef: saved.ref, resumeSha: saved.sha }, first.mirror);
+  const fetch = first.mirror.fetch.bind(first.mirror);
+  vi.spyOn(first.mirror, "fetch").mockImplementationOnce((...args) => {
+    git(repo.bare, "update-ref", saved.ref, "main");
+    return fetch(...args);
+  });
+  expect(await next.workspace.prepare(signal)).toMatchObject({ start: saved.sha, missing: null });
+  expect(next.read("keep")).toBe("mine");
+  expect(next.said.join()).toContain(saved.sha.slice(0, 7));
+});
+
 test("saved work that is gone or not what it was is said, never taken", async () => {
   const repo = repository();
   const first = await attempt(repo);
@@ -492,6 +525,7 @@ test("saved work that is gone or not what it was is said, never taken", async ()
     expect(a.has("one.txt")).toBe(false);
   };
   git(repo.bare, "update-ref", saved.ref, "main");
+  git(repo.bare, "prune", "--expire=now");
   await again();
   git(repo.bare, "update-ref", "-d", saved.ref);
   await again();

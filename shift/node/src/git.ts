@@ -205,8 +205,16 @@ export class Mirror {
       });
       const result = await this.#remote(args, host, signal);
       if (result.code === 0) break;
-      // The host just answered, so the copy itself may be damaged. It holds nothing unique.
-      if (again || this.users > 1)
+      // A transport error says nothing about the mirror. Repair only a demonstrably broken HEAD.
+      if (
+        again ||
+        this.users > 1 ||
+        !result.stderr.includes("not a git repository") ||
+        (await this.#git(["rev-parse", "--is-bare-repository"]).then(
+          () => true,
+          () => false,
+        ))
+      )
         throw new HostError("Cannot fetch the repository.", saying(result.stderr, 600));
       this.#ready = null;
       await rm(this.dir, { recursive: true, force: true });

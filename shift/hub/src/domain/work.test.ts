@@ -162,6 +162,17 @@ test("a host that is away has the job wait, then publish what the agent finished
   expect((await take()).job).not.toHaveProperty("publishOnly");
 });
 
+test("a checkpoint back at base supersedes the last work bundle", async () => {
+  await start();
+  const a = await take();
+  await keep(a, A, "discard");
+  expect((await keep(a, C, "")).status).toBe(200);
+  await call(a, "release", { reason: "Restart.", cause: "node", lastSeq: 0 });
+  const next = await take();
+  expect(next.repository).toMatchObject({ resumeRef: null, resumeSha: C });
+  expect((await call(next, "work/read", {})).body).toHaveLength(0);
+});
+
 test("a later checkpoint on the host replaces what the hub kept", async () => {
   const { job: row } = await start();
   const first = await take();

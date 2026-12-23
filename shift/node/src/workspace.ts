@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { mkdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -336,12 +336,34 @@ export class Workspace {
       found.includes(name) ? mirror.resolve(`${this.#ours}/${name}`) : null;
     await mirror.keep(baseBranch, (await at("base"))!);
     let missing: string | null = null;
-    if (resumeSha && !resumeRef) missing = await this.#fromHub(resumeSha, signal);
-    else if (resumeRef && !found.includes("resume"))
+    const saved = `${this.#ours}/resume`;
+    if (resumeSha && !resumeRef) {
+      missing = await this.#fromHub(resumeSha, signal);
+      if (!missing) found.push("resume");
+    } else if (
+      resumeRef &&
+      (!found.includes("resume") || (resumeSha && (await at("resume")) !== resumeSha))
+    ) {
       missing = refs.has(resumeRef)
         ? "Someone changed it on the code host."
         : "The code host no longer has it.";
-    if (!resumeRef && !missing && resumeSha) found.push("resume");
+      if (found.includes("resume")) found.splice(found.indexOf("resume"), 1);
+      if (resumeSha) {
+        // The advertised ref can move during fetch. Accept only the recorded object.
+        try {
+          await mirror
+            .point(saved, resumeSha)
+            .catch(() => mirror.fetch(host, [{ from: resumeSha, to: saved }], sample, signal));
+          if ((await mirror.resolve(saved)) === resumeSha) {
+            found.push("resume");
+            this.#say(`${missing} Using the saved commit ${resumeSha.slice(0, 7)}.`);
+            missing = null;
+          }
+        } catch {
+          signal.throwIfAborted();
+        }
+      }
+    }
     const start = {
       ...(await chooseStart(mirror, {
         base: (await at("base"))!,
@@ -401,7 +423,9 @@ export class Workspace {
     const file = join(this.#mirror.dir, `kept.${randomUUID()}`);
     try {
       await this.#keeper.get(file);
-      await this.#mirror.receive(file, sha, `${this.#ours}/resume`, signal);
+      const ref = `${this.#ours}/resume`;
+      if ((await stat(file)).size) await this.#mirror.receive(file, sha, ref, signal);
+      else await this.#mirror.point(ref, sha);
       return null;
     } catch (error) {
       signal.throwIfAborted();
@@ -586,7 +610,7 @@ export class Workspace {
     if (state === this.#last) return null;
     const sha = await this.#take("checkpoint");
     // Nothing yet that the host does not have.
-    if (!this.#last && (sha === this.#start.start || sha === this.#start.base)) {
+    if (!this.#last && sha === this.#start.start) {
       this.#last = state;
       return null;
     }
@@ -613,10 +637,11 @@ export class Workspace {
   }
   async #keep(sha: string, name: string) {
     const { base } = this.#start!;
-    if (await this.#mirror.contains(base, sha)) return;
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
     const file = join(this.#dir, `${this.#work.job.id}.bundle`);
-    await this.#mirror.save(`${this.#ours}/${name}`, base, file);
+    // Git cannot bundle an empty range. Supersede the old bundle with the exact ancestor instead.
+    if (await this.#mirror.contains(base, sha)) await writeFile(file, "", { mode: 0o600 });
+    else await this.#mirror.save(`${this.#ours}/${name}`, base, file);
     const unsent = await this.#mirror.pointers(sha, this.#sent);
     if (unsent.length) {
       for (const object of unsent) {
