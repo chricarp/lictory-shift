@@ -16,6 +16,7 @@ import {
 } from "./http.ts";
 import {
   combineChecks,
+  latestChecks,
   comparison,
   isOurs,
   marker,
@@ -386,6 +387,7 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
             check_runs: z.array(
               z.object({
                 id: z.int().positive().optional(),
+                check_suite: z.object({ id: z.int().positive() }).nullish(),
                 app: z.object({ slug: z.string().nullish() }).nullish(),
                 name: checkName,
                 head_sha: sha,
@@ -402,8 +404,41 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
           .transform((x) => x.check_runs),
       );
       const checks: Proof[] = [];
-      for (const r of runs) {
-        if (r.head_sha !== head) throw invalidResponse();
+      if (runs.some((r) => r.head_sha !== head)) throw invalidResponse();
+      const latest = await latestChecks(
+        runs,
+        (r) => (r.status === "completed" ? (r.conclusion ?? "failure") : "pending"),
+        async (jobs) => {
+          const found = new Map<number, { workflow: string; run: number }>();
+          if (!jobs.some((r) => r.check_suite)) return found;
+          const workflows = await optionalDetail(() =>
+            pages(
+              path + "/actions/runs?head_sha=" + head,
+              z
+                .object({
+                  workflow_runs: z.array(
+                    z.object({
+                      id: z.int(),
+                      workflow_id: z.int(),
+                      check_suite_id: z.int().nullish(),
+                      head_sha: sha,
+                    }),
+                  ),
+                })
+                .transform((x) => x.workflow_runs),
+            ),
+          );
+          const suites = new Map(
+            workflows?.filter((w) => w.head_sha === head).map((w) => [w.check_suite_id, w]),
+          );
+          for (const job of jobs) {
+            const w = job.check_suite && suites.get(job.check_suite.id);
+            if (w) found.set(job.id!, { workflow: String(w.workflow_id), run: w.id });
+          }
+          return found;
+        },
+      );
+      for (const r of latest) {
         let detail = excerpt(r.output?.summary || r.output?.text);
         if (
           r.id &&

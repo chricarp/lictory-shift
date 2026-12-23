@@ -110,6 +110,34 @@ export const people = (accounts: unknown[], emails: (string | null | undefined)[
   accounts: [...new Set(accounts.filter(Boolean).map(String))],
   emails: [...new Set(emails.filter((e) => !!e).map((e) => e!.toLowerCase()))],
 });
+/** Resolve conflicting results before reading logs. An unrecognized job still counts:
+ * its failure may belong to a different workflow with the same check name. */
+export async function latestChecks<T extends { id?: number | undefined; name: string }>(
+  rows: T[],
+  result: (row: T) => string,
+  identify: (jobs: T[]) => Promise<Map<number, { workflow: string; run: number }>>,
+) {
+  const last = new Map(rows.map((r) => [r.name, result(r)]));
+  const mixed = new Set(rows.filter((r) => last.get(r.name) !== result(r)).map((r) => r.name));
+  if (!mixed.size) return rows;
+  const jobs = rows.filter((r) => mixed.has(r.name) && r.id);
+  const runs = await identify(jobs);
+  const newest = new Map<string, T>();
+  const keep: T[] = [];
+  for (const row of rows) {
+    const run = row.id && runs.get(row.id);
+    if (!run) {
+      keep.push(row);
+      continue;
+    }
+    const key = run.workflow + ":" + row.name;
+    const prior = newest.get(key);
+    const before = prior && runs.get(prior.id!)!;
+    if (!before || run.run > before.run || (run.run === before.run && row.id! > prior!.id!))
+      newest.set(key, row);
+  }
+  return [...keep, ...newest.values()];
+}
 export function combineChecks(rows: Proof[]) {
   const severity = { success: 0, neutral: 1, pending: 2, failure: 3 };
   const names = new Map<string, Proof>();

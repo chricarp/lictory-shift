@@ -15,6 +15,7 @@ import {
 } from "./http.ts";
 import {
   combineChecks,
+  latestChecks,
   comparison,
   isOurs,
   marker,
@@ -242,8 +243,38 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
         ),
       );
       const proof: Proof[] = [];
-      for (const r of rows) {
-        if (r.sha !== head) throw invalidResponse();
+      if (rows.some((r) => r.sha !== head)) throw invalidResponse();
+      const latest = await latestChecks(
+        rows,
+        (r) => r.status + ":" + !!r.allow_failure,
+        async (jobs) => {
+          const found = new Map<number, { workflow: string; run: number }>();
+          if (!jobs.length) return found;
+          const pipelines = await optionalDetail(() =>
+            pages(
+              path + "/pipelines?sha=" + head,
+              z.array(z.object({ id: z.int(), sha, ref: z.string(), source: z.string() })),
+            ),
+          );
+          // The commit status omits its pipeline. Keep branch and merge request pipelines separate.
+          const missing = new Set(jobs.map((j) => j.id));
+          for (const pipeline of pipelines?.slice(0, 20) ?? []) {
+            if (pipeline.sha !== head) continue;
+            const list = await optionalDetail(() =>
+              pages(
+                path + "/pipelines/" + pipeline.id + "/jobs?include_retried=true",
+                z.array(z.object({ id: z.int() })),
+              ),
+            );
+            for (const { id } of list ?? [])
+              if (missing.delete(id))
+                found.set(id, { workflow: pipeline.source + ":" + pipeline.ref, run: pipeline.id });
+            if (!missing.size) break;
+          }
+          return found;
+        },
+      );
+      for (const r of latest) {
         if (r.name === "Lictory Shift") {
           ownStatus = r.status;
           continue;

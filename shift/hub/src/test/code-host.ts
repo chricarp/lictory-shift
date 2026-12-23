@@ -30,14 +30,26 @@ export type HostGit = {
   /** What CI says about a commit. */
   checks(sha: string): HostCheck[];
 };
-export type HostCheck = { name: string; conclusion: "success" | "failure"; text?: string };
+export type HostCheck = {
+  name: string;
+  conclusion: "success" | "failure" | "pending";
+  text?: string;
+  id?: number;
+  run?: number;
+  workflow?: number;
+};
 
 export async function openCodeHost(
   kind: "github" | "gitlab",
   git: HostGit,
   {
     repository = "acme/demo",
-    otherwise = (_, res) => {
+    otherwise = (req, res) => {
+      if (req.method === "POST") {
+        res.setHeader("Content-Type", "application/x-git-receive-pack-result");
+        res.end("0000");
+        return;
+      }
       res.setHeader("Content-Type", "application/x-git-upload-pack-advertisement");
       const sha = git.head("main");
       res.end(
@@ -53,6 +65,7 @@ export async function openCodeHost(
   const at = "2026-01-02T00:00:00.000Z";
   const state = {
     calls: 0,
+    lookups: 0,
     branchTip: null as string | null,
     users: [
       { id: 1, login: "token", email: "token@example.test", write: true },
@@ -165,16 +178,30 @@ export async function openCodeHost(
     if (what === "statuses") return [];
     if (what)
       return {
-        check_runs: git.checks(sha).map(({ name, conclusion, text }) => ({
+        check_runs: git.checks(sha).map(({ name, conclusion, text, id, run }) => ({
+          id,
+          check_suite: run ? { id: run } : null,
           name,
           conclusion,
-          status: "completed",
+          status: conclusion === "pending" ? "in_progress" : "completed",
           head_sha: sha,
           output: { summary: text ?? null },
         })),
       };
     const login = path.match(/^\/collaborators\/(\w+)\/permission$/)?.[1];
     if (login) return { permission: user(login).write ? "write" : "read" };
+    if (path === "/actions/runs" && query.has("head_sha")) {
+      state.lookups++;
+      const head = query.get("head_sha")!;
+      return {
+        workflow_runs: git.checks(head).map(({ run, workflow }) => ({
+          id: run,
+          check_suite_id: run,
+          workflow_id: workflow,
+          head_sha: head,
+        })),
+      };
+    }
     if (path === "/actions/runs") return { workflow_runs: [] };
     return null;
   }
@@ -225,15 +252,32 @@ export async function openCodeHost(
     if (branch) return { commit: { id: git.head(decodeURIComponent(branch)) } };
     const sha = path.match(/^\/repository\/commits\/(\w+)\/statuses$/)?.[1];
     if (sha)
-      return git.checks(sha).map(({ name, conclusion, text }) => ({
+      return git.checks(sha).map(({ name, conclusion, text, id }) => ({
+        id,
         name,
         sha,
-        status: conclusion === "success" ? "success" : "failed",
+        status: conclusion === "failure" ? "failed" : conclusion,
         description: text ?? null,
       }));
     const member = path.match(/^\/members\/all\/(\d+)$/)?.[1];
     if (member && state.users.find((u) => u.id === Number(member))?.write)
       return { access_level: 30, state: "active" };
+    if (path === "/pipelines" && query.has("sha")) {
+      state.lookups++;
+      const head = query.get("sha")!;
+      return git.checks(head).map(({ run, workflow }) => ({
+        id: run,
+        ref: "refunds",
+        source: workflow === 1 ? "push" : "merge_request_event",
+        sha: head,
+      }));
+    }
+    const pipeline = path.match(/^\/pipelines\/(\d+)\/jobs$/)?.[1];
+    if (pipeline)
+      return git
+        .checks(git.head("refunds")!)
+        .filter((c) => c.run === Number(pipeline))
+        .map(({ id }) => ({ id }));
     if (path === "/pipelines") return [];
     if (path === "") return { merge_method: "merge" };
     return null;
