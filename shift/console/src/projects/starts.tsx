@@ -18,12 +18,6 @@ type Draft = Pick<Policy, "repairDefaultBranch" | "maxFollowUps"> & {
 export function Starts() {
   const { project, managed, save } = useProject();
   const { policy } = project;
-  if (project.hostProblem)
-    return (
-      <Panel title="From the code host">
-        <p className="p-4 text-muted-foreground">{project.hostProblem}</p>
-      </Panel>
-    );
   return (
     <SettingsForm<Draft>
       value={{
@@ -59,6 +53,7 @@ export function Starts() {
       {(draft, change) => (
         <Panel title="From the code host">
           <div className="space-y-4 p-4">
+            {project.hostProblem && <p className="text-muted-foreground">{project.hostProblem}</p>}
             <Toggle
               label="Repair the change when checks fail or a reviewer asks for changes"
               checked={draft.maxFollowUps > 0}
