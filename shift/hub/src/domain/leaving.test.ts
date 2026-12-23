@@ -3,12 +3,14 @@ import { and, eq } from "drizzle-orm";
 import { expect, test } from "vitest";
 import { listAudit } from "../auth/audit.ts";
 import { createToken } from "../auth/tokens.ts";
-import { auditEntry, modelConnection, secret, trigger } from "../db/schema.ts";
+import { auditEntry, job, modelConnection, secret, trigger } from "../db/schema.ts";
 import { apiOf } from "../gateway/test/attempt.ts";
-import { addMember, addOrganization, machine, openWorld } from "../test/world.ts";
-import { can, loadPerson } from "./access.ts";
+import { addMember, addNode, addOrganization, machine, openWorld } from "../test/world.ts";
+import { can, loadPerson, type Person } from "./access.ts";
 import { hash, newId } from "./core.ts";
 import { createEnrollment, enroll } from "./fleet.ts";
+import { retryJob, startJob } from "./jobs.ts";
+import { claim, readInputs, started } from "./leases.ts";
 import { changeMember, members, setAuditReader } from "./organizations.ts";
 
 const { hub, app } = await openWorld();
@@ -83,6 +85,49 @@ test("what somebody made for others ends with them, and so does their own model 
     await hub.db.select().from(secret).where(eq(secret.organizationId, organizationId)),
   ).toEqual([]);
   expect(await removal(organizationId)).toMatchObject({ ended: ["token Deploys", "trigger ci"] });
+});
+
+test("what their agents still do stops with them, and somebody else retries it", async () => {
+  const { organizationId, owner, agentId, project, poolId } = await addOrganization(hub);
+  const ada = await addMember(hub, organizationId, "member", "Ada");
+  const { node } = await addNode(hub, owner, poolId);
+  const begin = async (by: Person) => {
+    const input = { projectId: project.id, agentId, title: "Rounding", task: "Fix it" };
+    return (await startJob(hub, by, input)).job;
+  };
+  const running = await begin(ada);
+  const work = (await claim(hub, node))!;
+  await started(hub, node, work.attemptId, {
+    leaseToken: work.leaseToken,
+    baseSha: "a".repeat(40),
+  });
+  const queued = await begin(ada);
+  const others = await begin(owner);
+  expect((await members(hub, owner)).map((m) => [m.name, m.openJobs])).toEqual([
+    ["Ada", 2],
+    ["Olivia Owner", 1],
+  ]);
+
+  await changeMember(hub, owner, ada.userId, null);
+  const states = Object.fromEntries(
+    (await hub.db.select().from(job).where(eq(job.organizationId, organizationId))).map((j) => [
+      j.id,
+      j.state,
+    ]),
+  );
+  expect(states).toEqual({
+    [running.id]: "canceled",
+    [queued.id]: "canceled",
+    [others.id]: "queued",
+  });
+  // The machine is told to stop, and still may save.
+  const { inputs } = await readInputs(hub, node, work.attemptId, work.leaseToken, work.inputCursor);
+  expect(inputs.at(-1)).toMatchObject({ kind: "stop" });
+  expect(await removal(organizationId)).toMatchObject({ jobs: 2 });
+
+  await retryJob(hub, owner, running.id);
+  const [taken] = await hub.db.select().from(job).where(eq(job.id, running.id));
+  expect(taken).toMatchObject({ state: "queued", requestedBy: owner.userId });
 });
 
 test("kept, it works on and somebody else answers for it", async () => {

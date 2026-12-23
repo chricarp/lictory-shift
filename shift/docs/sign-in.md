@@ -64,7 +64,7 @@ To end it at once, turn on **Accounts from the directory** and give the provider
   `userName`. If your OIDC integration does not offer SCIM, use a second one for it.
 
 Removed from Shift, by you or the directory, somebody loses their access, tokens, join commands, model credentials and
-schedules at once. Service tokens and triggers they made work for others, so somebody decides: end them, or keep them in
+schedules at once. Their open jobs stop with the work saved, and whoever retries one takes it over. Service tokens and triggers they made work for others, so somebody decides: end them, or keep them in
 your name. The dialog lists them. After the directory removed someone they go on until you decide under
 **Settings, People, Former members**; a number at **People** says so.
 

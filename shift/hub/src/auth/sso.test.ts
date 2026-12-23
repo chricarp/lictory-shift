@@ -2,7 +2,7 @@ import { oidcInput } from "@lictory/shift-contracts";
 import { and, desc, eq } from "drizzle-orm";
 import { beforeEach, expect, test, vi } from "vitest";
 import { member, session, user } from "../db/auth-schema.ts";
-import { auditEntry, schedule, signInProvider } from "../db/schema.ts";
+import { agent, auditEntry, schedule, signInProvider } from "../db/schema.ts";
 import { loadPerson } from "../domain/access.ts";
 import { newId, newSecret } from "../domain/core.ts";
 import {
@@ -12,9 +12,11 @@ import {
   settleFormer,
   setup,
 } from "../domain/organizations.ts";
+import { startJob } from "../domain/jobs.ts";
 import { createProject, setProjectMember } from "../domain/projects.ts";
 import { erasePerson, formerMembers } from "../domain/retention.ts";
 import { signOnProblem, updateSettings } from "../domain/settings.ts";
+import { readJob } from "../domain/views.ts";
 import { identityProvider } from "../test/provider.ts";
 import { addOrganization, openWorld } from "../test/world.ts";
 import { guardedFetch } from "./network.ts";
@@ -435,10 +437,24 @@ test("a directory adds people, takes everything they hold when they leave, and b
   const asService = () =>
     app.request("/api/v1/jobs", { headers: { authorization: `Bearer ${service.token}` } });
 
+  const agentId = newId("prof");
+  await hub.db.insert(agent).values({
+    id: agentId,
+    organizationId,
+    name: "Default",
+    codingTool: "claude",
+    runtimeMode: "auto-accept-edits",
+  });
+  const { job: theirs } = await startJob(
+    hub,
+    { ...person, role: "admin" },
+    { projectId: shared!.id, agentId, title: "Nightly", task: "Run" },
+  );
   const off = await scim(token, `Users/${id}`, "PATCH", {
     Operations: [{ op: "Replace", path: "active", value: "False" }],
   });
   expect(off).toMatchObject({ status: 200, body: { active: false } });
+  expect((await readJob(hub, owner, theirs.id)).state).toBe("canceled");
   expect((await call("me", cookieOf(signed))).status).toBe(401);
   expect(
     await sql`select 1 from api_token where user_id = ${id} and revoked_at is null`,

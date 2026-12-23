@@ -34,7 +34,12 @@ export default function Members() {
   const former = useQuery(queries.formerMembers());
   const [erasing, setErasing] = useState<{ id: string; name: string } | null>(null);
   const [inviting, setInviting] = useState(false);
-  const [removing, setRemoving] = useState<{ id: string; name: string; made: Made } | null>(null);
+  const [removing, setRemoving] = useState<{
+    id: string;
+    name: string;
+    made: Made;
+    openJobs: number;
+  } | null>(null);
   const [keep, setKeep] = useState(false);
   const [settling, setSettling] = useState<{ id: string; name: string; made: Made } | null>(null);
   const [link, setLink] = useState<Link | null>(null);
@@ -279,8 +284,9 @@ export default function Members() {
             await refresh();
           }}
         >
-          Their access, tokens, join commands, model credentials and schedules stop now. Their jobs
-          stay.
+          Their access, tokens, join commands, model credentials and schedules stop now.
+          {removing.openJobs > 0 &&
+            ` So ${removing.openJobs === 1 ? "does their open job" : `do their ${removing.openJobs} open jobs`}: the work is saved and can be retried.`}
           {removing.made.length > 0 && <Fate made={removing.made} keep={keep} onKeep={setKeep} />}
         </Confirm>
       )}

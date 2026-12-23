@@ -41,7 +41,7 @@ import {
   type Hub,
   type Write,
 } from "./core.ts";
-import { names, secretsMadeBy, settleSecrets } from "./leaving.ts";
+import { names, openJobsOf, secretsMadeBy, settleSecrets, stopJobsOf } from "./leaving.ts";
 import { dropOwnConnections } from "./models.ts";
 import { ownerLeft } from "./schedules.ts";
 import { prepareTrial } from "./trial.ts";
@@ -229,9 +229,16 @@ export async function members(hub: Hub, p: Principal) {
     .where(eq(member.organizationId, p.organizationId))
     .orderBy(user.name);
   const ids = rows.map((r) => r.id);
-  const made = await secretsMadeBy(hub.db, p.organizationId, ids);
-  /** `made`: secrets that go on working without them. */
-  return rows.map((row) => ({ ...row, made: made.get(row.id) ?? [] }));
+  const [made, open] = await Promise.all([
+    secretsMadeBy(hub.db, p.organizationId, ids),
+    openJobsOf(hub.db, p.organizationId, ids),
+  ]);
+  /** `made`: secrets that go on working without them. `openJobs`: what stops with them. */
+  return rows.map((row) => ({
+    ...row,
+    made: made.get(row.id) ?? [],
+    openJobs: open.get(row.id) ?? 0,
+  }));
 }
 async function target(w: Write, userId: string, by: Principal) {
   const [person] = await memberQuery(w.tx)
@@ -342,6 +349,8 @@ export async function removeMember(
       : await settleSecrets(w, userId, secrets.keptBy);
   const fate = secrets === "undecided" ? "undecided" : secrets.keptBy ? "kept" : "ended";
   await tx.delete(member).where(membership(org, userId));
+  // After the membership is gone, so that nothing they start meanwhile is missed.
+  const jobs = await stopJobsOf(w, userId, by);
   await tx
     .insert(federatedIdentity)
     .values({ organizationId: org, userId, blocked: true })
@@ -395,6 +404,7 @@ export async function removeMember(
     {
       previous: person.role,
       ...(made.length && { [fate]: made }),
+      ...(jobs && { jobs }),
     },
   );
   await w.notify("settings", userId);
