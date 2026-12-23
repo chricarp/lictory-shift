@@ -1,18 +1,20 @@
 import { CircleAlert, CircleCheck, X } from "lucide-react";
 import { createStore, useStore } from "../lib/store.ts";
-import { messageOf } from "../lib/api.ts";
+import { Failure, messageOf } from "../lib/api.ts";
 import { IconButton } from "./button.tsx";
 
-type Item = { id: number; text: string; failed: boolean };
+type Item = { id: number; text: string; failed: boolean; unsure: boolean };
 const said = createStore("");
-const items = createStore<readonly Item[]>([]);
+export const items = createStore<readonly Item[]>([]);
 let last = 0;
 const drop = (id: number) => items.set((all) => all.filter((t) => t.id !== id));
 
 /** Says what happened, on screen and to assistive technology. A failure stays until it is closed. */
-export function toast(text: string, failed = false) {
+export function toast(text: string, failed = false, unsure = false) {
   const id = ++last;
-  items.set((all) => [...all.filter((t) => t.text !== text), { id, text, failed }].slice(-2));
+  items.set((all) =>
+    [...all.filter((t) => t.text !== text), { id, text, failed, unsure }].slice(-2),
+  );
   if (!failed) setTimeout(() => drop(id), 4000);
 }
 /** For assistive technology only: the screen shows it already. */
@@ -25,7 +27,7 @@ export async function act(run: () => Promise<unknown>, done?: string): Promise<b
     if (done) toast(done);
     return true;
   } catch (error) {
-    toast(messageOf(error), true);
+    toast(messageOf(error), true, error instanceof Failure && error.unsure);
     return false;
   }
 }
@@ -36,8 +38,8 @@ export const copy = (text: string, done: string) =>
     () => toast("The browser did not allow copying.", true),
   );
 
-/** What failed because the hub was away is no news once it is back. */
-export const clearFailures = () => items.set((all) => all.filter((t) => !t.failed));
+/** What failed because the hub was away is no news once it is back. What may have happened is. */
+export const clearFailures = () => items.set((all) => all.filter((t) => !t.failed || t.unsure));
 
 /** In the frame, over nothing one presses next: beside the page, or on a phone over its header. */
 export function Toasts() {
