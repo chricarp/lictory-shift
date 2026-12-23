@@ -568,3 +568,21 @@ test("the parking timer waits for delivery, and starts again on a real wait", as
   expect(a.said.filter((e) => e.data.phase === "idle")).toHaveLength(2);
   expect(a.ends).toEqual([["release", expect.any(String)]]);
 });
+test("an engine killed at startup leaves the machine available", async () => {
+  const a = attempt({
+    host: (host) => ({
+      ...host,
+      open: async (...args) => {
+        const sandbox = await host.open(...args);
+        return {
+          ...sandbox,
+          start: async () => "http://127.0.0.1:1",
+          ended: Promise.resolve({ code: 137, signal: null }),
+        };
+      },
+    }),
+  });
+  await a.running.run();
+  expect(a.ends).toMatchObject([["release", expect.any(String)]]);
+  expect(a.running.unfit).toBe(false);
+});

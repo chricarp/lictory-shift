@@ -14,7 +14,7 @@ import { REGISTRIES } from "@lictory/shift-contracts/network";
 import { Clock } from "./clock.ts";
 import type { Config } from "./config.ts";
 import { Egress } from "./egress.ts";
-import { Engine, type Result } from "./engine/engine.ts";
+import { Engine, EngineKilled, type Result } from "./engine/engine.ts";
 import {
   authorization,
   diskFailed,
@@ -240,6 +240,7 @@ export class Attempt {
 
     if (isHubError(error, "lease_lost")) this.lease.lose(said);
     if (this.lease.signal.aborted) return { kind: "release", reason: said };
+    if (error instanceof EngineKilled) this.#unfit = false;
     if (error instanceof JobError) {
       if (error.cause instanceof Error)
         this.#outbox.add("error", { message: said, detail: error.cause.message.slice(-600) });

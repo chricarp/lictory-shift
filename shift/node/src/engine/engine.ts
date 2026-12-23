@@ -40,13 +40,15 @@ const said = (output: string) =>
     )
     .join("\n")
     .slice(-600);
-const ended = (exit: Exit, output: string) =>
-  new Error(
-    exit.signal === "SIGKILL" || exit.code === 137
-      ? "The agent was killed. It may need more memory."
-      : "The agent stopped unexpectedly.",
-    { cause: new Error(said([exit.error, exit.signal ?? `Exit ${exit.code}`, output].join("\n"))) },
+export class EngineKilled extends Error {}
+const ended = (exit: Exit, output: string) => {
+  const cause = new Error(
+    said([exit.error, exit.signal ?? `Exit ${exit.code}`, output].join("\n")),
   );
+  return exit.signal === "SIGKILL" || exit.code === 137
+    ? new EngineKilled("The agent was killed. It may need more memory.", { cause })
+    : new Error("The agent stopped unexpectedly.", { cause });
+};
 
 /** Agents' conversations from an earlier attempt, and what to say to go on with them. */
 export type Kept = { archive: Buffer; prompt: string };
