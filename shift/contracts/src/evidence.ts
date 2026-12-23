@@ -66,7 +66,8 @@ export function agentRuns(events: readonly JobEventView[], codingTool?: string):
   const denied = new Map<string, number>();
   for (const { type, data, at, generation } of events) {
     const mine = () => [...runs.values()].filter((run) => run.generation === generation);
-    if (type === "file_change") for (const run of mine()) run.beforeLastEdit = true;
+    if (type === "file_change" && data.failed === undefined)
+      for (const run of mine()) run.beforeLastEdit = true;
     // The machine compared the files. That also sees what a command wrote, and an edit taken back.
     if (type === "checked")
       for (const run of mine()) {

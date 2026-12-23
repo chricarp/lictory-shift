@@ -57,7 +57,15 @@ const start = async (over: Partial<Parameters<typeof startJob>[2]> = {}, key?: s
 const status = (jobId: string) => readJob(hub, org.owner, jobId);
 const event = (
   seq: number,
-  type: "message" | "status" | "request" | "request_withdrawn" | "checkpoint" | "command" | "tool",
+  type:
+    | "message"
+    | "status"
+    | "request"
+    | "request_withdrawn"
+    | "checkpoint"
+    | "command"
+    | "tool"
+    | "error",
   data: Record<string, unknown>,
 ) => ({ seq, type, at: new Date().toISOString(), data });
 async function run(jobId?: string, by = runner) {
@@ -317,10 +325,51 @@ describe("running", () => {
     const [request] = await listRequests(hub, org.owner, { open: true });
     expect(request!.options.map((o) => o.id)).toEqual(["accept", "decline"]);
     const answer = (optionId: string) =>
-      answerRequest(hub, org.owner, request!.id, { decision: "approve", optionId });
+      answerRequest(hub, org.owner, request!.id, { decision: "approve", optionIds: [optionId] });
     for (const id of ["acceptForSession", "acceptAlways"])
       await expect(answer(id)).rejects.toMatchObject({ kind: "invalid" });
     await answer("accept");
+  });
+  test("a question takes several options only where it says so", async () => {
+    const row = await start();
+    const given = await run(row.id);
+    const options = ["Email", "Slack"].map((label, id) => ({ id: String(id), label }));
+    const ask = { kind: "question", title: "Where to?", options };
+    await appendEvents(hub, runner, given.attemptId, {
+      leaseToken: given.leaseToken,
+      events: [
+        event(1, "request", { ...ask, requestId: "one" }),
+        event(2, "request", { ...ask, requestId: "many", multiple: true }),
+      ],
+    });
+    const open = await listRequests(hub, org.owner, { open: true });
+    const [one, many] = [false, true].map((multiple) => open.find((r) => r.multiple === multiple)!);
+    const both = { decision: "answer" as const, optionIds: ["0", "1"] };
+    await expect(answerRequest(hub, org.owner, one!.id, both)).rejects.toMatchObject({
+      kind: "invalid",
+    });
+    await answerRequest(hub, org.owner, many!.id, both);
+    const { inputs } = await readInputs(hub, runner, given.attemptId, given.leaseToken, 0);
+    expect(inputs).toMatchObject([{ kind: "answer", requestId: "many", optionIds: ["0", "1"] }]);
+  });
+  test("a canceled job hears nothing of the models that are closed to it", async () => {
+    const row = await start();
+    const given = await run(row.id);
+    await cancelJob(hub, org.owner, row.id);
+    const { acked } = await appendEvents(hub, runner, given.attemptId, {
+      leaseToken: given.leaseToken,
+      events: [
+        event(1, "error", { message: "The agent's sign-in was refused.", signInRefused: true }),
+        event(2, "message", { itemId: "m", text: "API Error: 401 This attempt is over." }),
+        event(3, "error", { message: "API Error: 401" }),
+        event(4, "error", { message: "Its newest work could not be saved." }),
+      ],
+    });
+    expect(acked).toBe(4);
+    const said = await readJobEvents(hub, org.owner, row.id, {});
+    expect(
+      said.flatMap((e) => (["error", "message"].includes(e.type) ? [e.data.message] : [])),
+    ).toEqual(["Its newest work could not be saved."]);
   });
   test("a request the agent takes back expires, and the job goes on", async () => {
     const row = await start();

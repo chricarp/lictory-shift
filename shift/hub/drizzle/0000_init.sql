@@ -422,6 +422,7 @@ CREATE TABLE "job_request" (
 	"detail" text,
 	"action" jsonb,
 	"options" jsonb NOT NULL,
+	"multiple" boolean DEFAULT false NOT NULL,
 	"state" text DEFAULT 'open' NOT NULL,
 	"answer" jsonb,
 	"answered_by" text,

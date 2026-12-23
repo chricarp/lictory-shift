@@ -42,13 +42,13 @@ export const keepOpen = (id: string, open: boolean) =>
     () => read(api.jobs[":id"]["keep-open"].$put({ param: { id }, json: { open } })),
     open ? "Stays open until you finish it" : "Ends by itself again",
   );
-export type Otherwise = { agentId: string | null; baseBranch: string | null };
 /** Says something to the agent, whatever that does to the job now. */
 export async function say(
   id: string,
   mode: Mode,
   message: string,
-  otherwise?: Otherwise,
+  /** To try again with. */
+  agentId: string | null = null,
   draft?: object,
 ) {
   // Send back or Try again may have become Send while its reply was in flight.
@@ -59,7 +59,7 @@ export async function say(
   const to = api.jobs[":id"];
   const sent = await read(
     mode === "retry"
-      ? to.retry.$post({ param: { id }, json: { message: message || null, ...otherwise } }, once)
+      ? to.retry.$post({ param: { id }, json: { message: message || null, agentId } }, once)
       : to.messages.$post({ param: { id }, json: { text: message } }, once),
   );
   if (draft) sending.delete(draft);

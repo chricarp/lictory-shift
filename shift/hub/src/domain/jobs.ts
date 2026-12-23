@@ -1076,12 +1076,16 @@ export async function answerLocked(
       request.kind === "permission" ? "Approve or deny this request." : "Answer this question.",
     );
   if (
-    input.optionId !== null &&
-    (!request.options.some((o) => o.id === input.optionId) ||
-      (request.kind === "permission" && !decidesOnce(input.optionId)))
+    !input.optionIds.every(
+      (id) =>
+        request.options.some((o) => o.id === id) &&
+        (request.kind === "question" || decidesOnce(id)),
+    )
   )
     throw new ShiftError("invalid", "This option is not one of the choices.");
-  if (input.decision === "answer" && input.optionId === null && !input.text?.trim())
+  if (input.optionIds.length > 1 && !request.multiple)
+    throw new ShiftError("invalid", "Choose one option.");
+  if (input.decision === "answer" && !input.optionIds.length && !input.text?.trim())
     throw new ShiftError("invalid", "Choose an option or write an answer.");
   await w.tx
     .update(jobRequest)

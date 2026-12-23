@@ -45,7 +45,13 @@ export function eventText({ type, data }: JobEventView): string | null {
         : dim(`$ ${at(d.command)}${data.exitCode ? ` (exit ${data.exitCode})` : ""}`);
     case "tool":
       return data.status === "running" ? null : dim(`· ${at(d.name)}`);
+    case "file":
+      return dim(`+ ${at(d.name)}`);
     case "file_change":
+      if (d.failed !== undefined)
+        return dim(
+          `± ${(data.files as { path: string }[]).map((f) => plain(f.path)).join(", ")} (failed)`,
+        );
       return dim(
         (data.files as { path: string; additions?: number; deletions?: number }[])
           .map(

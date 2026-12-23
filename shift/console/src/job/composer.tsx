@@ -55,11 +55,8 @@ export function Composer({
   const comments = settle(now).comments.length;
   const [busy, setBusy] = useState(false);
   const [agentId, setAgentId] = useState<string | null>(null);
-  const [baseBranch, setBaseBranch] = useState("");
   // The same once more is a wish too.
   const nothing = mode !== "retry" && isEmpty(settle(now));
-  // Work already stands on its branch.
-  const movable = mode === "retry" && job.attempts.every((a) => !a.headSha);
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -75,7 +72,7 @@ export function Composer({
       const links: string[] = [];
       for (const file of draft.get().files) links.push(await upload(job.id, file));
       const message = compose(settle(draft.get()), job.change.headSha, links);
-      return say(job.id, mode, message, { agentId, baseBranch: baseBranch.trim() || null }, draft);
+      return say(job.id, mode, message, agentId, draft);
     });
     if (worked) {
       clearDraft(draft);
@@ -152,25 +149,12 @@ export function Composer({
             }}
             onKeyDown={(e) => {
               if (e.key !== "Enter" || e.nativeEvent.isComposing || e.shiftKey) return;
-              // On glass, and where it starts a whole run, a line break is only a line break.
-              if ((touch || mode !== "message") && !e.metaKey && !e.ctrlKey) return;
+              // On glass a line break is only a line break.
+              if (touch && !e.metaKey && !e.ctrlKey) return;
               void submit(e);
             }}
             className="field-sizing-content max-h-52 min-h-8 min-w-0 flex-1 resize-none max-md:order-first max-md:basis-full bg-transparent px-2 py-1 text-sm leading-6 outline-none! touch:text-base"
           />
-          {movable && (
-            <input
-              value={baseBranch}
-              onChange={(e) => setBaseBranch(e.target.value)}
-              aria-label="Base branch"
-              title="Base branch"
-              placeholder={job.baseBranch}
-              maxLength={250}
-              spellCheck={false}
-              autoCapitalize="off"
-              className="field h-7 w-32! shrink-0 font-mono text-xs! touch:h-10"
-            />
-          )}
           {mode === "retry" && <OtherAgent job={job} value={agentId} onChange={setAgentId} />}
           <span className="flex-1 md:hidden" />
           {job.steps.includes("interrupt") && !waitsForPerson(job) && (
@@ -183,14 +167,7 @@ export function Composer({
               Interrupt
             </Button>
           )}
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={nothing}
-            busy={busy}
-            className="px-3"
-            title={mode === "message" ? undefined : `${label} (Ctrl or ⌘ + Enter)`}
-          >
+          <Button type="submit" variant="primary" disabled={nothing} busy={busy} className="px-3">
             <ArrowUp aria-hidden />
             {label}
           </Button>

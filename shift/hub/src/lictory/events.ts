@@ -107,6 +107,7 @@ function convert(e: Entry, request: Request | undefined, asks: boolean) {
         },
       };
     case "file_change":
+      if (d.failed !== undefined) return status("file_change", clip(d.failed));
       return {
         type: "file_change",
         data: {
@@ -197,7 +198,7 @@ export async function refuseUnreadable(w: Write, row: JobRow): Promise<void> {
         request.id,
         {
           decision: request.kind === "permission" ? "deny" : "answer",
-          optionId: null,
+          optionIds: [],
           text: "This is too long for a person to review. Split it into smaller steps.",
         },
         { kind: "system", id: "shift", name: "Shift" },
@@ -286,10 +287,10 @@ async function answer(w: Write, row: JobRow, d: Input["data"], by: Actor): Promi
   const yes = d.decision !== "deny";
   const input =
     r.kind === "permission"
-      ? { decision: yes ? ("approve" as const) : ("deny" as const), optionId: null, text }
+      ? { decision: yes ? ("approve" as const) : ("deny" as const), optionIds: [], text }
       : {
           decision: "answer" as const,
-          optionId: null,
+          optionIds: [],
           text: yes ? (text ?? "Yes.") : ["Declined.", text].filter(Boolean).join(" "),
         };
   return answerLocked(w, row, r.id, input, by);

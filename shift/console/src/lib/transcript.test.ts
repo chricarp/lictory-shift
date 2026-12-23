@@ -1,6 +1,7 @@
 import type { JobEventView } from "@lictory/shift-contracts/api";
 import { expect, test } from "vitest";
 import { createReader, layOut, plain, requestKey } from "./transcript.ts";
+import { workedMs } from "./worked.ts";
 
 let seq = 0;
 const event = (
@@ -19,13 +20,51 @@ test("a diagnostic repeated as an agent message stays in details", () => {
   ).toMatchObject([{ kind: "error", detail }]);
 });
 
-test("timing appears once alongside the first turn", () => {
-  const times = "Fetch 2s · Copy 4s · First turn 3s";
-  const entries = createReader("")([
-    event("status", { phase: "working" }),
-    event("status", { phase: "working", message: times }),
+test("a decision stands on the command it was about, whichever came first", () => {
+  const ask = (requestId: string, title: string) =>
+    event("request", { requestId, kind: "permission", title, options: [] });
+  const reply = (requestId: string, decision: string, text?: string) =>
+    event("request_answered", { requestId, generation: 1, decision, text, by: { name: "Priya" } });
+  const events = [
+    ask("1", "npm test"),
+    reply("1", "approve"),
+    event("command", { itemId: "a", command: "npm test", status: "completed" }),
+    event("command", { itemId: "b", command: "npm run lint", status: "failed" }),
+    ask("2", "npm run lint"),
+    reply("2", "deny"),
+    ask("3", "Edit a.ts"),
+    reply("3", "approve"),
+    event("command", { itemId: "c", command: "ls", status: "completed" }),
+    ask("4", "ls"),
+    reply("4", "deny", "Not here."),
+  ];
+  const reader = createReader("");
+  const entries = reader(events);
+  expect(entries.map((e) => [e.kind, "allowed" in e ? e.allowed?.yes : undefined])).toEqual([
+    ["command", true],
+    ["command", false],
+    // Nothing else says these.
+    ["request", undefined],
+    ["command", undefined],
+    ["request", undefined],
   ]);
-  expect(entries).toMatchObject([{ kind: "marker", text: times }]);
+  expect(reader([...events, say("x")])[0]).toBe(entries[0]);
+});
+test("an edit that did not work is a failed step with its reason", () => {
+  const failed = "String to replace not found in file.";
+  const files = [{ path: "a.ts", kind: "modify" }];
+  expect(createReader("")([event("file_change", { files, failed })])).toMatchObject([
+    { kind: "files", status: "failed", title: "a.ts", output: failed },
+  ]);
+});
+test("time between attempts is not counted as work", () => {
+  const at = (minute: number) => new Date(minute * 60_000).toISOString();
+  const attempts = [
+    { startedAt: at(0), endedAt: at(2) },
+    { startedAt: at(60), endedAt: null },
+    { startedAt: null, endedAt: null },
+  ];
+  expect(workedMs(attempts, 63 * 60_000)).toBe(5 * 60_000);
 });
 
 test("an item that is written again changes in place and keeps its first time", () => {
@@ -156,16 +195,20 @@ test("an answered request keeps the whole action, the decision, the words and th
       requestId: "2",
       kind: "question",
       title: "?",
-      options: [{ id: "0", label: "90 days" }],
+      options: [
+        { id: "0", label: "90 days" },
+        { id: "1", label: "A year" },
+        { id: "2", label: "Never" },
+      ],
     }),
     event("request_answered", {
       requestId: "2",
       generation: 1,
       decision: "answer",
-      optionId: "0",
+      optionIds: ["0", "1"],
     }),
   ]);
-  expect(question).toMatchObject({ answer: { words: "90 days" } });
+  expect(question).toMatchObject({ answer: { words: "90 days, A year" } });
 });
 test("one line says where the last visit ended, and none when nothing is new", () => {
   const events = [say("a"), say("b"), say("c")];

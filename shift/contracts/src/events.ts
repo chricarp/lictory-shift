@@ -87,6 +87,8 @@ export const nodeEventData = {
       .max(500),
     /** `git diff` of the files that fit. */
     diff: text.optional(),
+    /** Why nothing changed: the edit did not work. */
+    failed: z.string().max(2000).optional(),
   }),
   plan: growing,
   subagent: z.object({
@@ -107,6 +109,8 @@ export const nodeEventData = {
       .array(z.object({ id: z.string().max(200), label: z.string().max(400) }))
       .max(20)
       .default([]),
+    /** A question that takes several of its options. */
+    multiple: z.literal(true).optional(),
   }),
   /** The agent no longer waits for this answer: someone gave it elsewhere, or its turn is over. */
   request_withdrawn: z.object({ requestId: z.string().min(1).max(300) }),

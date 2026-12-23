@@ -62,7 +62,8 @@ export const retryInput = z.object({
 });
 export const answerInput = z.object({
   decision: z.enum(["approve", "deny", "answer"]),
-  optionId: z.string().max(200).nullable().default(null),
+  /** More than one only where the request takes several. */
+  optionIds: z.array(z.string().max(200)).max(20).default([]),
   text: z.string().max(20_000).nullable().default(null),
 });
 
@@ -220,6 +221,8 @@ export const requestView = z.object({
   detail: z.string().nullable(),
   action: z.unknown().nullable(),
   options: z.array(z.object({ id: z.string(), label: z.string() })),
+  /** Takes several of the options at once. */
+  multiple: z.boolean(),
   state: z.enum(requestStates),
   answer: answerInput.nullable(),
   answeredBy: personRef.nullable(),

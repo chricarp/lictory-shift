@@ -11,7 +11,13 @@ import { harnessSetup, type Setup } from "./harness.ts";
 import { busy } from "./leftovers.ts";
 import { packSession, unpackSession, type About } from "./session.ts";
 import type { ShellItem, StreamItem, ThreadShell, TurnItem } from "./protocol.ts";
-import { shortId, Transcript, type OpenRequest, type TranscriptPort } from "./transcript.ts";
+import {
+  answerTo,
+  shortId,
+  Transcript,
+  type OpenRequest,
+  type TranscriptPort,
+} from "./transcript.ts";
 import { preload } from "./upstream.ts";
 
 type Answer = Extract<JobInput, { kind: "answer" }>;
@@ -677,9 +683,10 @@ export class Engine {
       }
     };
     if (open.kind === "permission") {
+      const [chosen] = input.optionIds;
       const decision =
-        input.optionId && open.options.has(input.optionId)
-          ? input.optionId
+        chosen && open.options.has(chosen)
+          ? chosen
           : input.decision === "deny"
             ? "decline"
             : "accept";
@@ -692,10 +699,8 @@ export class Engine {
       return;
     }
     const { question, all, engineId } = open;
-    const option = input.optionId === null ? undefined : question.options[Number(input.optionId)];
-    const value = input.text?.trim() || (option?.value ?? option?.label ?? "");
     const answers = this.#answers.get(engineId) ?? {};
-    answers[question.id] = question.multiSelect ? [value] : value;
+    answers[question.id] = answerTo(question, input);
     this.#answers.set(engineId, answers);
     if (all.some((q) => !Object.hasOwn(answers, q.id))) return;
     await respond({ answers });

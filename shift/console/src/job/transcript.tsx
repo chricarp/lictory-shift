@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cn } from "../lib/cn.ts";
+import { toEnd as showEnd } from "../lib/focus.ts";
 import { visibleText, clock, fullTime } from "../lib/format.ts";
 import type { JobLog } from "../lib/job-log.ts";
 import { useStore } from "../lib/store.ts";
@@ -356,6 +357,11 @@ function StepRow({
           {step.exitCode ? `Exit ${step.exitCode}` : "Failed"}
         </span>
       )}
+      {step.allowed && (
+        <span className="min-w-0 truncate text-xs" title={fullTime(step.allowed.at)}>
+          {step.allowed.yes ? "allowed" : "denied"} by {step.allowed.by}
+        </span>
+      )}
     </>
   );
   const lineClass =
@@ -397,7 +403,7 @@ function StepDetail({ step }: { step: Step }) {
       />
     );
   if (step.diff) return <Edits diff={step.diff} path={step.files?.[0]?.path ?? ""} />;
-  if (step.files)
+  if (step.files && !step.output)
     return (
       <ul className="space-y-0.5 pb-2 pl-5.5 font-mono text-xs">
         {step.files.map((f) => (
@@ -437,6 +443,7 @@ function StepDetail({ step }: { step: Step }) {
       )}
       {step.output && (
         <pre
+          ref={step.status === "failed" ? showEnd : undefined}
           tabIndex={0}
           aria-label="Output"
           className="max-h-80 overflow-auto px-3 py-2 whitespace-pre-wrap break-words"
@@ -639,6 +646,36 @@ function EntryView({
           </p>
         );
       const Icon = !answer ? Clock : answer.decision === "deny" ? X : Check;
+      if (entry.permission && answer) {
+        const what = visibleText(entry.code ?? entry.title);
+        const [first = what] = what.split("\n");
+        return (
+          <div className="py-2 text-xs text-muted-foreground">
+            <p className="flex items-center gap-2">
+              <Icon className="size-3.5 shrink-0" aria-hidden />
+              <span className="shrink-0">
+                {answer.decision === "deny" ? "Denied" : "Allowed"} by {answer.by}
+              </span>
+              <span className="min-w-0 truncate font-mono text-foreground" title={what}>
+                {first}
+              </span>
+              <span className="h-px min-w-6 flex-1 bg-border" aria-hidden />
+              <At at={answer.at} />
+            </p>
+            {what !== first && (
+              <details className="pl-5.5">
+                <summary className="cursor-pointer">Show all</summary>
+                <pre className="font-mono wrap-anywhere whitespace-pre-wrap">{what}</pre>
+              </details>
+            )}
+            {answer.words && (
+              <p className="pl-5.5 whitespace-pre-wrap wrap-anywhere text-foreground">
+                {visibleText(answer.words)}
+              </p>
+            )}
+          </div>
+        );
+      }
       return (
         <section
           aria-label={`Request: ${visibleText(entry.title)}`}

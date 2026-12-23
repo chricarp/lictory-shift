@@ -874,10 +874,11 @@ export const jobRequest = pgTable(
     detail: text("detail"),
     action: jsonb("action"),
     options: jsonb("options").$type<{ id: string; label: string }[]>().notNull(),
+    multiple: boolean("multiple").notNull().default(false),
     state: text("state").$type<RequestState>().notNull().default("open"),
     answer: jsonb("answer").$type<{
       decision: "approve" | "deny" | "answer";
-      optionId: string | null;
+      optionIds: string[];
       text: string | null;
     } | null>(),
     answeredBy: text("answered_by").references(() => user.id, { onDelete: "set null" }),

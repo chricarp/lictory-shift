@@ -9,6 +9,7 @@ import { refreshJob, useProjects } from "../lib/queries.ts";
 import { storage } from "../lib/store.ts";
 import { Button } from "../ui/button.tsx";
 import { useSteady } from "../ui/steady.ts";
+import { flip } from "../ui/form.tsx";
 import { act } from "../ui/toast.tsx";
 
 // The engine passes on a decision ID, never the label: what is offered depends on nothing else.
@@ -56,7 +57,7 @@ export function useAnswer<T extends HTMLElement>(request: RequestView) {
   const send = async (
     event: MouseEvent,
     decision: "approve" | "deny" | "answer",
-    optionId: string | null,
+    optionIds: string[],
     text = "",
   ): Promise<boolean> => {
     if (busy) return false;
@@ -70,7 +71,7 @@ export function useAnswer<T extends HTMLElement>(request: RequestView) {
       () =>
         api.requests[":id"].answer.$post({
           param: { id: request.id },
-          json: { decision, optionId, text: text.trim() || null },
+          json: { decision, optionIds, text: text.trim() || null },
         }),
       decision === "answer" ? "Answer sent" : decision === "deny" ? "Denied" : "Allowed once",
     );
@@ -111,7 +112,7 @@ export function RequestAnswer({
   const { may, ready } = useProjects();
   const group = useId();
   const question = request.kind === "question";
-  const [option, setOption] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string[]>([]);
   const draft = `answer.${request.id}`;
   const [text, write] = useState(() => storage.read(draft, "", "session"));
   const setText = (value: string) => {
@@ -124,15 +125,19 @@ export function RequestAnswer({
   const { reason, options } = choicesOf(request);
   const [read, setRead] = useState(!code || question || !isLong(code));
   const answer =
-    (decision: "approve" | "deny" | "answer", optionId: string | null) =>
-    async (event: MouseEvent) => {
-      if (!(await send(event, decision, optionId, text))) return;
+    (decision: "approve" | "deny" | "answer", optionIds: string[]) => async (event: MouseEvent) => {
+      if (!(await send(event, decision, optionIds, text))) return;
       setText("");
       if (onAnswered) onAnswered();
       else refocus();
     };
   const allowed = may(request.projectId, "answerRequest");
   const choices = question ? options : [];
+  const other = !choices.length
+    ? "Answer"
+    : request.multiple
+      ? "Anything else"
+      : "Or write an answer";
   return (
     <div
       ref={steady.box}
@@ -172,20 +177,26 @@ export function RequestAnswer({
       ) : (
         <>
           {choices.length > 0 && (
-            <div role="radiogroup" aria-label="Answer" className="space-y-1">
+            <div
+              role={request.multiple ? "group" : "radiogroup"}
+              aria-label={request.multiple ? "Answers" : "Answer"}
+              className="space-y-1"
+            >
               {choices.map((o) => (
                 <label
                   key={o.id}
                   className="flex min-h-8 items-center gap-2.5 rounded-md px-2.5 py-1 shadow-edge hover:bg-muted has-checked:bg-accent has-checked:shadow-edge-hover touch:min-h-10"
                 >
                   <input
-                    type="radio"
+                    type={request.multiple ? "checkbox" : "radio"}
                     name={group}
                     className="size-3.5 accent-(--ink)"
-                    checked={option === o.id}
+                    checked={chosen.includes(o.id)}
                     disabled={busy}
                     onChange={() => {
-                      setOption(o.id);
+                      if (request.multiple)
+                        return setChosen(flip(chosen, o.id, !chosen.includes(o.id)));
+                      setChosen([o.id]);
                       setText("");
                     }}
                   />
@@ -207,10 +218,10 @@ export function RequestAnswer({
               readOnly={busy}
               onChange={(e) => {
                 setText(e.target.value);
-                setOption(null);
+                if (!request.multiple) setChosen([]);
               }}
-              aria-label={choices.length ? "Or write an answer" : "Answer"}
-              placeholder={choices.length ? "Or write an answer" : "Answer"}
+              aria-label={other}
+              placeholder={other}
               rows={choices.length ? 1 : 2}
               className="field block resize-y py-1.5 leading-5"
             />
@@ -224,8 +235,8 @@ export function RequestAnswer({
               <Button
                 variant="decide"
                 size="sm"
-                disabled={busy || (!option && !text.trim())}
-                onClick={answer("answer", option)}
+                disabled={busy || (!chosen.length && !text.trim())}
+                onClick={answer("answer", chosen)}
               >
                 Send answer
               </Button>
@@ -242,12 +253,12 @@ export function RequestAnswer({
                     size="sm"
                     disabled={busy || !read}
                     title={read ? undefined : "Show all of it first"}
-                    onClick={answer("approve", allow)}
+                    onClick={answer("approve", allow ? [allow] : [])}
                   >
                     Allow once
                   </Button>
                 )}
-                <Button size="sm" disabled={busy} onClick={answer("deny", null)}>
+                <Button size="sm" disabled={busy} onClick={answer("deny", [])}>
                   Deny
                 </Button>
               </>

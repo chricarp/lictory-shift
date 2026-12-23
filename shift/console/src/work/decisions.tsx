@@ -156,16 +156,17 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
   const long = isLong(code ?? "") || (reason?.length ?? 0) > 300;
   const plain =
     !long &&
+    !request.multiple &&
     options.length > 0 &&
     options.length <= 3 &&
     options.every((o) => o.label.length <= SHORT_LABEL && !o.about);
   const decide = async (
     event: MouseEvent,
     decision: "approve" | "deny" | "answer",
-    option: string | null = null,
+    options: string[] = [],
   ) => {
     const go = after(item.job.id);
-    if (await send(event, decision, option)) go();
+    if (await send(event, decision, options)) go();
   };
   const expand = (n: number, label: string) => (
     <Act
@@ -209,7 +210,7 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
             variant="decide"
             disabled={busy}
             aria-label={`Allow once: ${visibleText(code ?? request.title)}`}
-            onClick={(e) => decide(e, "approve", allow)}
+            onClick={(e) => decide(e, "approve", allow ? [allow] : [])}
           >
             Allow once
           </Act>
@@ -230,7 +231,7 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
               n={i + 1}
               variant="decide"
               disabled={busy}
-              onClick={(e) => decide(e, "answer", o.id)}
+              onClick={(e) => decide(e, "answer", [o.id])}
             >
               {visibleText(o.label)}
             </Act>

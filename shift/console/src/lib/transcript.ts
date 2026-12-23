@@ -19,6 +19,8 @@ export type Step = Base & {
   exitCode?: number | null;
   files?: { path: string; kind: string; additions?: number; deletions?: number }[];
   diff?: string;
+  /** Who let the agent do it, or did not. */
+  allowed?: { by: string; at: string; yes: boolean };
 };
 export type Entry =
   | Step
@@ -43,6 +45,7 @@ export type Entry =
   | (Base & {
       kind: "request";
       requestKey: string;
+      permission: boolean;
       title: string;
       detail: string | null;
       /** The whole command or action, when the title is only its start. */
@@ -222,8 +225,9 @@ function read(event: JobEventView, task: string): Entry | null {
         ...base,
         kind: "files",
         title: files.length === 1 ? files[0]!.path : `${files.length} files`,
-        status: "completed",
+        status: typeof data.failed === "string" ? "failed" : "completed",
         files,
+        ...(text(data.failed) && { output: plain(text(data.failed)) }),
         ...(text(data.diff) && { diff: text(data.diff) }),
       };
     }
@@ -248,6 +252,7 @@ function read(event: JobEventView, task: string): Entry | null {
         ...base,
         kind: "request",
         requestKey: requestKey(generation, text(data.requestId)),
+        permission: data.kind === "permission",
         title,
         detail: detail && detail !== title && !code?.startsWith(detail) ? detail : null,
         code: code === title ? null : code,
@@ -274,7 +279,7 @@ function read(event: JobEventView, task: string): Entry | null {
     case "status":
       if (data.resumedAt)
         return marker(`Went back to the checkpoint of ${clock(text(data.resumedAt))}`);
-      return data.phase === "working" ? marker(text(data.message)) : null;
+      return null;
     case "interrupted":
       return marker(`${who(data)} interrupted the agent`);
     case "undelivered":
@@ -319,11 +324,48 @@ function ends({ type, data }: JobEventView): Step["status"] | null {
   return data.to === "failed" || data.to === "canceled" ? "failed" : null;
 }
 
+type Request = Extract<Entry, { kind: "request" }>;
+/** Says on a command who decided about it, in place of an entry of its own. Returns those entries. */
+function decidedSteps(entries: Entry[], joined: WeakMap<Step, Step>): Set<Entry> {
+  const spent = new Set<Entry>();
+  const waiting = entries.flatMap((entry, i) =>
+    entry.kind === "request" && entry.permission && entry.answer && !entry.answer.words
+      ? [[entry, i] as const]
+      : [],
+  );
+  for (const [request, at] of waiting) {
+    const { answer, code, title } = request as Request & { answer: object };
+    const generation = request.requestKey.split(":")[0];
+    // Some tools name the command first and ask then, others the other way round.
+    const [index] = entries
+      .flatMap((entry, i) =>
+        entry.kind === "command" &&
+        !entry.allowed &&
+        entry.key.startsWith(`${generation}:`) &&
+        entry.title.trim() === (code ?? title).trim()
+          ? [i]
+          : [],
+      )
+      .toSorted((a, b) => Math.abs(a - at) - Math.abs(b - at));
+    if (index === undefined) continue;
+    const step = entries[index] as Step;
+    const allowed = { by: answer!.by, at: answer!.at, yes: answer!.decision !== "deny" };
+    // The same object while nothing changes, so its row does not render again.
+    const before = joined.get(step);
+    const next = before?.allowed?.at === allowed.at ? before : { ...step, allowed };
+    joined.set(step, next);
+    entries[index] = next;
+    spent.add(request);
+  }
+  return spent;
+}
+
 const same = (a: Entry, b: Entry) => a.kind === b.kind && a.key === b.key;
 
 /** Reuses the entry of an event it has read before, so rows that did not change do not render again. */
 export function createReader(task: string) {
   const known = new WeakMap<JobEventView, Entry | null>();
+  const joined = new WeakMap<Step, Step>();
   return (events: readonly JobEventView[]): Entry[] => {
     const entries: Entry[] = [];
     const place = new Map<string, number>();
@@ -338,7 +380,11 @@ export function createReader(task: string) {
         const index = entries.findLastIndex((e) => e.kind === "request" && e.requestKey === key);
         const asked = entries[index];
         if (asked?.kind === "request") {
-          const chosen = asked.options.find((o) => o.id === event.data.optionId)?.label;
+          const ids = Array.isArray(event.data.optionIds) ? event.data.optionIds : [];
+          const chosen = asked.options
+            .filter((o) => ids.includes(o.id))
+            .map((o) => o.label)
+            .join(", ");
           entries[index] = {
             ...asked,
             answer: {
@@ -391,9 +437,11 @@ export function createReader(task: string) {
       place.set(entry.key, entries.length);
       entries.push(entry);
     }
+    const spent = decidedSteps(entries, joined);
     // Some tools also print the API error as the final message. Details already holds it.
     return entries.filter((entry, i) => {
       const next = entries[i + 1];
+      if (spent.has(entry)) return false;
       return !(
         entry.kind === "agent" &&
         next?.kind === "error" &&
@@ -462,7 +510,9 @@ export function layOut(
 
 export function summarize(steps: readonly Step[]): { text: string; failed: number } {
   const n = (kind: Step["kind"]) => steps.filter((s) => s.kind === kind).length;
-  const files = new Set(steps.flatMap((s) => s.files?.map((f) => f.path) ?? []));
+  const files = new Set(
+    steps.flatMap((s) => (s.status !== "failed" && s.files?.map((f) => f.path)) || []),
+  );
   const parts = [
     [files.size, "edited", "file"],
     [n("command"), "ran", "command"],

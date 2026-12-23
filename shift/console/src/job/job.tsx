@@ -22,6 +22,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { api, Failure, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { cost, duration, fullTime, plural, visibleText, webLink } from "../lib/format.ts";
+import { workedMs } from "../lib/worked.ts";
 import { jobStateLabel } from "../lib/labels.ts";
 import { createJobLog } from "../lib/job-log.ts";
 import { queries, useProjects, watchJob } from "../lib/queries.ts";
@@ -368,14 +369,14 @@ function Header({ job, offered }: { job: JobDetail; offered: readonly Action[] }
   );
 }
 function Elapsed({ job }: { job: JobDetail }) {
-  const now = useNow(job.startedAt !== null && job.endedAt === null);
+  const now = useNow(job.attempts.some((a) => a.startedAt && !a.endedAt));
   if (!job.startedAt) return null;
-  const end = job.endedAt ? Date.parse(job.endedAt) : now;
+  const worked = workedMs(job.attempts, now);
   return (
     <span
       title={`Started ${fullTime(job.startedAt)}${job.endedAt ? `, ended ${fullTime(job.endedAt)}` : ""}`}
     >
-      {duration(end - Date.parse(job.startedAt))}
+      {duration(worked)}
     </span>
   );
 }

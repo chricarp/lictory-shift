@@ -38,6 +38,20 @@ const ours = (text: string) =>
 const MAX_DIFF = 10_000;
 const MAX_OPTIONS = 20;
 
+/** A person's answer as the engine takes it. */
+export function answerTo(
+  question: Question,
+  { optionIds, text }: { optionIds: string[]; text: string | null },
+): string | string[] {
+  const chosen = optionIds.flatMap((n) => {
+    const option = question.options[Number(n)];
+    return option ? [option.value ?? option.label] : [];
+  });
+  const written = text?.trim();
+  if (question.multiSelect) return written ? [...chosen, written] : chosen;
+  return written || (chosen[0] ?? "");
+}
+
 export type OpenRequest =
   | { kind: "permission"; engineId: string; command: string | null; options: Set<string> }
   | { kind: "question"; engineId: string; question: Question; all: Question[] };
@@ -286,7 +300,7 @@ export class Transcript {
           status: settled(item.status),
         });
       case "file_change":
-        if (item.status !== "completed" || this.#changed.has(id)) return;
+        if (!["completed", "failed"].includes(item.status) || this.#changed.has(id)) return;
         this.#changed.add(id);
         return this.#whole(item, (whole) => this.#files(id, whole));
       case "subagent":
@@ -337,6 +351,14 @@ export class Transcript {
     const changes: { path: string; oldPath?: string; operation?: string }[] = item.changes?.length
       ? item.changes
       : [{ path: item.fileName, ...(item.operation && { operation: item.operation }) }];
+    if (item.status === "failed") {
+      const files = changes
+        .slice(0, 500)
+        .map((c) => ({ path: this.#path(c.path), kind: kinds[c.operation ?? ""] ?? "modify" }));
+      // The coding tool's own words stand where the diff would.
+      const why = (item.diffStr ?? "").replaceAll(/<\/?tool_use_error>/g, "").trim();
+      return void this.#write(id, "file_change", { files, failed: why.slice(0, 2000) });
+    }
     const patches = readPatch(item.diffStr ?? "");
     const files: Record<string, unknown>[] = [];
     let diff = "";
@@ -465,6 +487,7 @@ export class Transcript {
           options: question.options
             .slice(0, MAX_OPTIONS)
             .map((o, n) => ({ id: String(n), label: o.label.slice(0, 400) })),
+          ...(question.multiSelect && { multiple: true }),
         },
       );
       if (!asked) return;

@@ -1,7 +1,7 @@
 import { nodeEventData, type NodeEventType, wholeRequest } from "@lictory/shift-contracts/events";
 import { expect, test } from "vitest";
 import type { Run, StreamItem, TurnItem } from "./protocol.ts";
-import { Transcript } from "./transcript.ts";
+import { answerTo, Transcript } from "./transcript.ts";
 
 type Fields = Partial<TurnItem> & Record<string, unknown>;
 const item = (type: TurnItem["type"], fields: Fields): TurnItem =>
@@ -333,4 +333,45 @@ test("an approved command checkpoints once when its result arrives", () => {
   transcript.read(step("make publish", "completed"));
   transcript.read(step("make publish", "completed"));
   expect(saved).toEqual([log.length]);
+});
+
+test("a question that takes several answers says so, and gets them as a list", () => {
+  const { transcript, log } = open();
+  const options = ["Email", "Slack", "Webhook"].map((label) => ({ label, description: label }));
+  const several = { id: "q", question: "Where to?", options, multiSelect: true };
+  const ask = { id: "a", status: "waiting", requestId: "r", questions: [several] };
+  transcript.read(update(item("user_input_request", ask as never)));
+  expect(log.at(-1)).toMatchObject({ type: "request", data: { multiple: true } });
+  const given = { optionIds: ["0", "2"], text: null };
+  expect(answerTo(several as never, given)).toEqual(["Email", "Webhook"]);
+  expect(answerTo(several as never, { ...given, text: " Pager " })).toEqual([
+    "Email",
+    "Webhook",
+    "Pager",
+  ]);
+  expect(
+    answerTo({ ...several, multiSelect: false } as never, { optionIds: ["1"], text: null }),
+  ).toBe("Slack");
+});
+
+test("an edit that did not work is written once, with the coding tool's reason", async () => {
+  const change = item("file_change", {
+    fileName: "/shift/workspace/a.ts",
+    operation: "edit",
+    status: "failed",
+  } as never);
+  const said = "<tool_use_error>String to replace not found in file.</tool_use_error>";
+  const { transcript, log } = open(async () => ({ ...change, diffStr: said }) as TurnItem);
+  transcript.read(update(change));
+  transcript.read(update(change));
+  await transcript.written();
+  expect(log).toEqual([
+    {
+      type: "file_change",
+      data: {
+        files: [{ path: "a.ts", kind: "modify" }],
+        failed: "String to replace not found in file.",
+      },
+    },
+  ]);
 });

@@ -14,7 +14,7 @@ export function question(r: RequestView) {
   return plain(
     [
       ...new Set(parts.filter(Boolean)),
-      `lictory-shift answer ${r.jobName} ${r.id} ${r.kind === "permission" ? "yes" : "'<answer>'"}`,
+      `lictory-shift answer ${r.jobName} ${r.id} ${r.kind === "permission" ? "yes" : r.multiple ? "'<answer>, <answer>'" : "'<answer>'"}`,
       ...(r.kind === "permission" ? [`lictory-shift answer ${r.jobName} ${r.id} no`] : []),
     ].join("\n"),
   );

@@ -226,7 +226,7 @@ export const jobInput = z.discriminatedUnion("kind", [
     kind: z.literal("answer"),
     requestId: z.string(),
     decision: z.enum(["approve", "deny", "answer"]),
-    optionId: z.string().nullable(),
+    optionIds: z.array(z.string()),
     text: z.string().nullable(),
   }),
 ]);

@@ -14,6 +14,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
 import { api, read } from "../lib/api.ts";
+import { toEnd } from "../lib/focus.ts";
 import { visibleText, webLink } from "../lib/format.ts";
 import { queries, refreshJob } from "../lib/queries.ts";
 import { useStore, type Store } from "../lib/store.ts";
@@ -40,11 +41,6 @@ const outcome = {
   unclear: icons.neutral,
   denied: icons.neutral,
   not_run: icons.neutral,
-};
-
-/** What went wrong is said last. */
-const toEnd = (element: HTMLElement | null) => {
-  if (element) element.scrollTop = element.scrollHeight;
 };
 
 /** Failures first: they decide. */

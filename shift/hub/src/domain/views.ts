@@ -527,6 +527,7 @@ export async function listRequests(
       : r.detail,
     action: r.action ?? null,
     options: r.kind === "permission" ? r.options.filter((o) => decidesOnce(o.id)) : r.options,
+    multiple: r.multiple,
     state: r.state,
     answer: r.answer,
     answeredBy: r.answeredBy

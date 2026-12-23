@@ -3716,6 +3716,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "multiple": {
+          "name": "multiple",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "state": {
           "name": "state",
           "type": "text",

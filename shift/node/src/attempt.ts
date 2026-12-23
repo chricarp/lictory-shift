@@ -523,7 +523,7 @@ export class Attempt {
     engine.onIdle = (result) => {
       if (times.length) {
         timed("First turn");
-        this.#outbox.add("status", { phase: "working", message: times.join(" · ") });
+        info("First turn over", { attempt: this.id, times: times.join(" · ") });
         times.length = 0;
       }
       void this.#handed?.collect();

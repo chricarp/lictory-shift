@@ -636,7 +636,12 @@ async function answersOf(w: Write, row: JobRow): Promise<Answered[]> {
     detail: request.detail,
     decision: request.answer!.decision,
     text:
-      [request.options.find((o) => o.id === request.answer!.optionId)?.label, request.answer!.text]
+      [
+        ...request.options
+          .filter((o) => request.answer!.optionIds.includes(o.id))
+          .map((o) => o.label),
+        request.answer!.text,
+      ]
         .filter(Boolean)
         .join(". ") || null,
     from: by ?? request.answeredName ?? "Someone",
@@ -753,6 +758,10 @@ function readEvent(event: NodeEvent): NodeEvent {
   return { ...event, data: { ...parsed.data, ...(agent.success && { agent: agent.data }) } };
 }
 
+const ofModels = ({ type, data }: NodeEvent) =>
+  (type === "error" && (!!data.signInRefused || /\bAPI\b/i.test(String(data.message)))) ||
+  (type === "message" && /^\s*API Error\b/.test(String(data.text)));
+
 export const appendEvents = (
   hub: Hub,
   by: NodeRow,
@@ -772,7 +781,8 @@ export const appendEvents = (
       await log(
         w,
         row,
-        fresh.map((e) => ({
+        // Its models are closed to an agent that has to stop. What it says of that is no news.
+        (held.stopping ? fresh.filter((e) => !ofModels(e)) : fresh).map((e) => ({
           type: e.type,
           data:
             e.type === "error" &&
@@ -864,6 +874,7 @@ async function followEvents(
         detail?: string;
         action?: unknown;
         options: { id: string; label: string }[];
+        multiple?: true;
       };
       const id = newId("req");
       const [added] = await w.tx
@@ -879,6 +890,7 @@ async function followEvents(
           detail: data.detail ?? null,
           action: data.action ?? null,
           options: data.options,
+          multiple: data.multiple ?? false,
         })
         .onConflictDoNothing()
         .returning({ id: jobRequest.id });
