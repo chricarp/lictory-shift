@@ -15,7 +15,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { diskFailed, type GitCredential, Mirror, MirrorError } from "./git.ts";
+import { HostError, diskFailed, type GitCredential, Mirror, MirrorError } from "./git.ts";
 import { objectPath } from "./lfs.ts";
 import { processHost } from "./sandbox/process.ts";
 import { folder, git, repository, serve } from "./test/host.ts";
@@ -930,20 +930,22 @@ test("work saved on a base that was rewritten comes back while the host still ha
   const undone = await attempt(repo, { keeper: back, resumeSha: old, generation: 2 });
   expect(await undone.workspace.prepare(signal)).toMatchObject({ start: old });
 
+  // The host disappears only when asked for the missing prerequisite.
+  for (let generation = 3; generation <= 4; generation++) {
+    const away = await attempt(repo, { keeper, resumeSha: sha, generation });
+    const fetch = away.mirror.fetch.bind(away.mirror);
+    vi.spyOn(away.mirror, "fetch").mockImplementation((host, refs, ...rest) =>
+      fetch(refs[0]!.from === old ? { ...host, url: repo.url + ".away" } : host, refs, ...rest),
+    );
+    await expect(away.workspace.prepare(signal)).rejects.toThrow(HostError);
+    expect(keeper.head).toBe(sha);
+  }
+
   git(repo.bare, "reflog", "expire", "--expire=now", "--all");
   git(repo.bare, "prune", "--expire=now");
   const third = await attempt(repo, { keeper, resumeSha: sha, generation: 3 });
   await expect(third.workspace.prepare(signal)).rejects.toThrow(JobError);
   expect(keeper.head).toBe(sha);
-
-  // A host that is away has not lost it.
-  const away = await attempt(repo, { keeper, resumeSha: sha, generation: 4 });
-  const fetch = away.mirror.fetch.bind(away.mirror);
-  vi.spyOn(away.mirror, "fetch").mockImplementation((host, ...rest) => {
-    git(repo.bare, "config", "core.repositoryformatversion", "99");
-    return fetch(host, ...rest);
-  });
-  await expect(away.workspace.prepare(signal)).rejects.not.toThrow(JobError);
 });
 
 test("a branch that was deleted or moved meanwhile is left as it is, now and at every retry", async () => {
@@ -1238,4 +1240,45 @@ test("a job's branch made the default during work is left alone", async () => {
   git(repo.bare, "symbolic-ref", "HEAD", `refs/heads/${BRANCH}`);
   await expect(a.publish()).rejects.toThrow(JobError);
   expect(repo.has(`refs/heads/${BRANCH}`)).toBe(old);
+});
+
+test("a second failed attempt cannot replace the hub's only copy with a divergent branch", async () => {
+  const repo = repository(),
+    keeper = hub();
+  const first = await attempt(repo, { keeper, readOnly: true });
+  await first.workspace.prepare(signal);
+  first.commit("saved", "mine");
+  const { sha } = (await first.workspace.checkpoint())!;
+  repo.commit(BRANCH, "new", "theirs");
+  const resume = { keeper, resumeSha: sha, generation: 2 };
+  const again = await attempt(repo, resume);
+  expect(await again.workspace.prepare(signal)).toMatchObject({ earlier: sha });
+  again.write("more", "also mine");
+  await expect(again.workspace.checkpoint()).rejects.toThrow(JobError);
+  await expect(again.publish()).rejects.toThrow(JobError);
+  expect(keeper.head).toBe(sha);
+  const retry = await attempt(repo, resume);
+  await retry.workspace.prepare(signal);
+  retry.git("merge", "--quiet", "--no-edit", "shift-earlier-work");
+  expect((await retry.publish()).pushed!.files.toSorted()).toEqual(["new", "saved"]);
+});
+
+test("a damaged mirror during import is repaired before work can resume", async () => {
+  const repo = repository(),
+    keeper = hub();
+  const first = await attempt(repo, { keeper, readOnly: true });
+  await first.workspace.prepare(signal);
+  first.write("only-here", "saved");
+  const { sha } = (await first.workspace.checkpoint())!;
+  repo.commit("main", "new", "new base");
+  const next = await attempt(repo, { keeper, resumeSha: sha });
+  const get = keeper.get;
+  vi.spyOn(keeper, "get").mockImplementationOnce(async (file) => {
+    await get(file);
+    execFileSync("sh", ["-c", 'rm -rf "$1/objects"/*', "sh", next.mirror.dir]);
+  });
+  await expect(next.workspace.prepare(signal)).rejects.toThrow(MirrorError);
+  const retry = await attempt(repo, { keeper, resumeSha: sha }, next.mirror);
+  await retry.workspace.prepare(signal);
+  expect(retry.read("only-here")).toBe("saved");
 });

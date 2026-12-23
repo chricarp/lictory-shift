@@ -449,6 +449,9 @@ export class Workspace {
       if (!found.includes("resume")) found.push("resume");
       this.#say(`${why} Using the saved commit ${resumeSha.slice(0, 7)}.`);
     }
+    // Fetching a missing prerequisite can rebuild the mirror, losing this attempt's other refs.
+    if (mirror.version !== this.#version)
+      throw new MirrorError("The machine could not read its copy of the repository.");
     const now = await at("branch");
     if (branchSha && !now) throw new JobError(deleted(branch));
     const start = await chooseStart(mirror, {
@@ -702,6 +705,15 @@ export class Workspace {
       this.#sent.push(...known);
       this.#version = version;
     }
+    // Both a checkpoint and a publication replace the hub's only bundle.
+    if (
+      earlier &&
+      !this.#work.repository.resumeRef &&
+      !(await this.#mirror.contains(taken, earlier))
+    )
+      throw new JobError(
+        `Merge shift-earlier-work before replacing the saved work. ${await this.archive()}`,
+      );
     const trailers = this.#work.job.trailers ?? [];
     const sha = await this.#mirror.stamp(taken, known, trailers, this.#stamped);
     if (sha !== taken) await this.#mirror.point(ref, sha);

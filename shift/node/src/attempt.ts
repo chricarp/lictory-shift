@@ -459,7 +459,7 @@ export class Attempt {
     };
     const notes = [
       start.earlier &&
-        "Work of an earlier attempt no longer fits on this branch. It is on the local branch shift-earlier-work: take over what is still useful.",
+        "Work of an earlier attempt no longer fits on this branch. Merge the local branch shift-earlier-work, keeping what is still useful.",
     ];
     const say = (first: string) => [first, ...notes].filter(Boolean).join("\n\n");
     // Without them, or when the hub keeps none of this agent, the prompt tells it everything.
