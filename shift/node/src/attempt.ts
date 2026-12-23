@@ -112,6 +112,7 @@ export class Attempt {
   /** Files of messages that are in the sandbox. */
   readonly #placed = new Set<string>();
   #parking: NodeJS.Timeout | null = null;
+  #delivering = false;
   #interrupted = false;
   /** The hub is away since, or was until, this time. */
   #away: { frozen: boolean; at: number } | null = null;
@@ -626,12 +627,19 @@ export class Attempt {
         if (input.kind === "stop")
           return this.#end({ kind: "release", reason: "Stopped by a person." });
         // The engine takes a repeat under the same id once. What it refuses is said, never dropped.
-        await this.#deliver(engine, input, `shift:${this.id}:${input.seq}`).catch((error) =>
+        this.#delivering = input.kind === "message" || input.kind === "answer";
+        this.#waits();
+        try {
+          await this.#deliver(engine, input, `shift:${this.id}:${input.seq}`);
+        } catch (error) {
           this.#outbox.add("undelivered", {
             input: input.seq,
             message: `Could not reach the agent: ${reason(error)}`.slice(0, 1000),
-          }),
-        );
+          });
+        } finally {
+          this.#delivering = false;
+          this.#waits();
+        }
         after = this.#heard = input.seq;
         if (this.#over.signal.aborted) return;
       }
@@ -702,7 +710,7 @@ export class Attempt {
     // Saved first, so whoever sees the job waiting sees its work kept too.
     await this.#save();
     this.#report();
-    if (turn !== this.#turns) return;
+    if (turn !== this.#turns || this.#over.signal.aborted) return;
     this.#outbox.add("status", {
       phase: "idle",
       ...(message && { message: this.#redact.text(message).slice(0, 1000) }),
@@ -719,7 +727,8 @@ export class Attempt {
   }
   /** While only a person can go on, no time runs, and after a while the job gives its place back. */
   #waits() {
-    if (!this.#quiet && !this.#asked.size) {
+    if (this.#over.signal.aborted) return;
+    if (this.#delivering || (!this.#quiet && !this.#asked.size)) {
       this.#clock.goOn("person");
       if (this.#parking) clearTimeout(this.#parking);
       this.#parking = null;

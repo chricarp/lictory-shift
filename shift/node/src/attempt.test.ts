@@ -484,3 +484,43 @@ test("while the hub is away no time runs, and the job goes on when it is back", 
   // The engine is missing here, which is as far as it gets. Its time limit did not end it.
   expect(a.ends).toMatchObject([["release", expect.any(String)]]);
 });
+
+test("the parking timer waits for delivery, and starts again on a real wait", async () => {
+  const start = quietAgent();
+  const ready = Promise.withResolvers<void>();
+  const delivering = Promise.withResolvers<void>();
+  const sent = Promise.withResolvers<void>();
+  const heard = vi.spyOn(Engine.prototype, "message").mockImplementation(async function (
+    this: Engine,
+  ) {
+    delivering.resolve();
+    await sent.promise;
+    this.onWorking();
+  });
+  onTestFinished(() => heard.mockRestore());
+  const a = attempt({
+    parkSeconds: 0.4,
+    hub: {
+      inputs: async (body, stop) => {
+        if (body.after) return silence(body, stop);
+        await ready.promise;
+        return { inputs: [{ seq: 1, kind: "message", text: "More.", from: "Ada" }] };
+      },
+    },
+  });
+  const over = a.running.run();
+  await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
+  const engine = start.mock.contexts[0] as Engine;
+  const idle = () => engine.onIdle({ outcome: "interrupted", error: null });
+  idle();
+  await vi.waitUntil(() => a.said.some((e) => e.data.phase === "idle"), { timeout: 10_000 });
+  ready.resolve();
+  await delivering.promise;
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  sent.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+  idle();
+  await over;
+  expect(a.said.filter((e) => e.data.phase === "idle")).toHaveLength(2);
+  expect(a.ends).toEqual([["release", expect.any(String)]]);
+});
