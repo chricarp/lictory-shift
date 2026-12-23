@@ -102,6 +102,7 @@ export const sourceLabel = {
   person: "Started by hand",
   api: "API",
   issue: "Issue",
+  pipeline: "Pipeline",
   schedule: "Schedule",
   lictory: "Lictory",
   review: "Review",

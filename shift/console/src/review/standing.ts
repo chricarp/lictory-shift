@@ -142,12 +142,12 @@ export function standingOf(
     return say(
       [
         `${still}${checked}, ${reviewed} on ${short(change.headSha)}.`,
-        ...(change.warnings ?? []),
+        ...(change.warnings ?? []).map(sentence),
       ].join(" "),
       "merge",
     );
   }
-  const text = still + change.blockers.join(" ");
+  const text = still + [...change.blockers, ...(change.warnings ?? [])].map(sentence).join(" ");
   if (may("approve") && change.review === "none") return say(text, "approve");
   const who =
     mayMerge || !changeMachine.allows(change.state, "requestMerge") ? "" : " A maintainer decides.";

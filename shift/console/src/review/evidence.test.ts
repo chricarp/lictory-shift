@@ -117,7 +117,7 @@ test("Claude Code reports success without an exit code, and a denied proposal as
   expect(localEvidence([proposal], attempt, "claude").after[0]?.result).toBe("not_run");
 });
 
-test("Codex keeps exit codes and a later handoff cannot inherit a passing run", () => {
+test("Codex distinguishes an empty suite from a failure and scopes runs to the attempt", () => {
   const a = { itemId: "Bt0Ij4ZWrE4iMXjjdiYO0d", command: "/bin/sh -lc 'node --test'" };
   const b = { itemId: "fVyh2TmfNZ_bEhxnCl2LVi", command: "/bin/sh -lc 'npm test'" };
   const log = [
@@ -128,7 +128,7 @@ test("Codex keeps exit codes and a later handoff cannot inherit a passing run", 
   ];
   const attempt = { generation: 1, endedAt: "now", headSha: "abc" };
   const local = localEvidence(log, attempt, "codex");
-  expect(local.after.map((r) => r.result)).toEqual(["passed", "failed"]);
+  expect(local.after.map((r) => r.result)).toEqual(["not_run", "failed"]);
   expect(localEvidence(log, { ...attempt, generation: 2 }).after).toEqual([]);
   expect(localEvidence([...log, event("tool", { by: {}, name: "terminal.open" })]).after).toEqual(
     [],

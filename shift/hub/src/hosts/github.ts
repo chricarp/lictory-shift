@@ -309,7 +309,7 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
       );
       const seen = new Set<number>();
       return workflow_runs
-        .sort((a, b) => b.id - a.id)
+        .toSorted((a, b) => b.id - a.id)
         .flatMap((r) => {
           if (
             r.head_branch !== branch ||

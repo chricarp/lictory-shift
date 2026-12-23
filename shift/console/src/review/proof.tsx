@@ -193,7 +193,7 @@ export function ProofCard({
       title={<span className="font-mono text-xs">{visibleText(r.command.split("\n")[0]!)}</span>}
       note={
         stale
-          ? "Before the last known edit"
+          ? "Earlier or unverified work"
           : {
               passed: r.what,
               failed: `${r.what} failed`,
@@ -206,7 +206,8 @@ export function ProofCard({
       detail={
         !stale && ["failed", "unclear"].includes(r.result) ? (r.output?.slice(-1500) ?? null) : null
       }
-      {...(!stale &&
+      {...(!older &&
+        !stale &&
         r.result === "failed" && {
           quote: {
             id: `ran:${r.command}`,
@@ -343,7 +344,7 @@ export function ProofCard({
           </ul>
         </Part>
       )}
-      {local && local.openSteps.length > 0 && !settled && (
+      {local && local.openSteps.length > 0 && !settled && change.state !== "open" && (
         <Part title="Left open in the plan">
           <ul>
             {local.openSteps.map((step, i) => (

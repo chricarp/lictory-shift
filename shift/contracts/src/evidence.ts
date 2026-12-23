@@ -90,8 +90,8 @@ export function kindOf(command: string): Ran["what"] | null {
 }
 /** The exit code belongs to something else than the check. */
 const hidden = (command: string) =>
-  (/(?<!\|)\|(?!\|)/.test(command) && !command.includes("pipefail")) ||
-  /\|\|\s*(?:true|:|echo)|;\s*(?:echo|true)\b/.test(command);
+  (/(?<!\|)\|(?!\|)/.test(command) && !command.includes("pipefail")) || /\|\||;\s*\S/.test(command);
+const emptySuite = /^(?:[ℹ#]\s*tests 0|no tests (?:found|ran)|ran 0 tests?)\b/im;
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 export function localEvidence(
@@ -101,7 +101,7 @@ export function localEvidence(
 ): Local {
   const generation = attempt?.generation ?? events.at(-1)?.generation;
   const runs = new Map<string, Ran & { seq: number }>();
-  const pending = new Map<string, { command: string; seq: number; decision?: string }>();
+  const pending = new Map<string, Ran & { seq: number; decision?: string }>();
   let edited = -1;
   let plan = "";
   let terminal = false;
@@ -119,6 +119,7 @@ export function localEvidence(
       if (match.length === 1) {
         match[0]!.decision = text(data.decision);
         match[0]!.seq = seq;
+        if (data.decision === "deny") match[0]!.result = "denied";
       }
     }
     if (type !== "command") continue;
@@ -131,30 +132,31 @@ export function localEvidence(
       continue;
     }
     const id = text(data.itemId);
-    if (!pending.has(id)) pending.set(id, { command, seq });
-    const start = pending.get(id)!;
-    const ended = data.status === "completed" || data.status === "failed";
-    if (ended) pending.delete(id);
-    const result =
-      start.decision === "deny" || data.output === "Error: User declined tool execution."
-        ? "denied"
-        : !ended
-          ? attempt?.endedAt
-            ? "not_run"
-            : "running"
-          : data.status === "failed" || (typeof data.exitCode === "number" && data.exitCode !== 0)
-            ? "failed"
-            : hidden(command)
-              ? "unclear"
-              : data.exitCode === 0 || (codingTool === "claude" && !data.agent)
-                ? "passed"
-                : "unclear";
-    runs.set(id, { what, command, at, seq: start.seq, output: text(data.output) || null, result });
+    const run = pending.get(id) ?? { what, command, at, seq, output: null, result: "running" };
+    runs.set(id, run);
+    if (data.status === "running") {
+      pending.set(id, run);
+      run.result = attempt?.endedAt ? "not_run" : "running";
+      continue;
+    }
+    pending.delete(id);
+    run.at = at;
+    run.output = text(data.output) || null;
+    if (run.decision === "deny" || data.output === "Error: User declined tool execution.")
+      run.result = "denied";
+    else if (data.status === "failed" || (typeof data.exitCode === "number" && data.exitCode !== 0))
+      run.result = "failed";
+    else if (what === "Tests" && emptySuite.test(run.output ?? "")) run.result = "not_run";
+    else if (data.status !== "completed" || hidden(command)) run.result = "unclear";
+    else
+      run.result =
+        data.exitCode === 0 || (codingTool === "claude" && !data.agent) ? "passed" : "unclear";
   }
   // Terminal input isn't logged. Once it opens, the transcript alone can't date the last edit.
   if (terminal) edited = Infinity;
   const latest = new Map<string, Ran & { seq: number }>();
-  for (const run of [...runs.values()].sort((a, b) => a.seq - b.seq)) latest.set(run.command, run);
+  for (const run of [...runs.values()].toSorted((a, b) => a.seq - b.seq))
+    latest.set(run.command, run);
   const all = [...latest.values()];
   const plain = ({ what, command, result, at, output }: Ran): Ran => ({
     what,
