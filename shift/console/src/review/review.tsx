@@ -30,6 +30,7 @@ import { ApproveButton, MergeButton, short } from "./decide.tsx";
 import {
   fileTree,
   ignoreSpace,
+  afterViewed,
   inOrder,
   isGenerated,
   markWords,
@@ -268,8 +269,7 @@ export function Review({
             const file = files[Math.max(0, at)]!;
             const seen = !isViewed(file);
             mark(file, seen);
-            // Also after the last: its lines, and the focus with them, just went.
-            if (seen) go(Math.min(files.length - 1, Math.max(0, at) + 1));
+            if (seen) go(afterViewed(at, files.length));
           }),
         }
       : {},

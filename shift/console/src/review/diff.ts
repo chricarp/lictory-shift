@@ -149,6 +149,8 @@ export const beside = (lines: readonly Line[]): Pair[] =>
   );
 
 // ------------------------------------------------------------------ files
+/** The last file keeps focus on its heading when its lines go away. */
+export const afterViewed = (at: number, count: number) => Math.min(count - 1, Math.max(0, at) + 1);
 
 /** A person reads what made these, not what it wrote. */
 const generated =

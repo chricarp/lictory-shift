@@ -1,6 +1,7 @@
 import type { DiffFile } from "@lictory/shift-contracts/work";
 import { expect, test } from "vitest";
 import {
+  afterViewed,
   beside,
   fileTree,
   ignoreSpace,
@@ -101,4 +102,10 @@ test("names what a reviewer looks at first, and closes what nobody reads", () =>
 
 test("a viewed mark is about one version of the change", () => {
   expect(printOf(file("a", { patch: "1" }))).not.toBe(printOf(file("a", { patch: "2" })));
+});
+
+test("viewed moves to the next file or stays on the last one", () => {
+  expect(afterViewed(0, 2)).toBe(1);
+  expect(afterViewed(1, 2)).toBe(1);
+  expect(afterViewed(-1, 1)).toBe(0);
 });
