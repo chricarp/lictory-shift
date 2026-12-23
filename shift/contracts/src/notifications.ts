@@ -12,9 +12,13 @@ export const events = {
   machine: "Machine offline or refusing work",
   connection: "Connection down or back",
   budget: "Budget at 80% or spent",
-  delivery: "Delivery failing",
+  delivery: "Backup or delivery failing",
 };
 export type EventKind = keyof typeof events;
+/** What a new channel tells: whatever waits for a person, and whatever stops the work of many. */
+export const usual: EventKind[] = (Object.keys(events) as EventKind[]).filter(
+  (kind) => !["completed", "merged"].includes(kind),
+);
 export const methods = {
   push: "Push",
   email: "Email",

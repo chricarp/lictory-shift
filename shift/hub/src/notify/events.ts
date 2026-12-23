@@ -17,6 +17,7 @@ import {
 import { attention, summary } from "../domain/attention.ts";
 import { listBudgets } from "../domain/budgets.ts";
 import { can, readableProjects, type Person } from "../domain/access.ts";
+import { BACKUP_HOURS, lastBackup } from "../domain/recovery.ts";
 import { own, type Hub } from "../domain/core.ts";
 import { jobName } from "../domain/jobs.ts";
 import { personal, type Channel } from "./channels.ts";
@@ -92,7 +93,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
         "/projects/" + r.projectId + "/schedules",
       );
   }
-  if (wants("budget") && !mine && (can(p, "manageBudgets") || can(p, "readUsage"))) {
+  if (wants("budget") && (can(p, "manageBudgets") || can(p, "readUsage"))) {
     for (const b of await listBudgets(hub, p)) {
       if (c.projectId && b.projectId !== c.projectId) continue;
       if (b.projectId && !b.project?.name) continue;
@@ -111,7 +112,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
         );
     }
   }
-  if (!c.projectId && !mine) {
+  if (!c.projectId) {
     if (wants("machine") && can(p, "readFleet")) {
       const offline = sql<boolean>`${node.lastSeenAt} <= now() - make_interval(secs => ${ONLINE_SECONDS})`;
       const rows = await hub.db
@@ -133,6 +134,14 @@ export async function current(hub: Hub, p: Person, c: Channel) {
         );
     }
     if (wants("delivery") && can(p, "manageOrganization")) {
+      const backup = await lastBackup(hub);
+      if (backup.failed || (backup.age ?? 0) > BACKUP_HOURS * 3600)
+        status(
+          "delivery",
+          "backup",
+          backup.failed ? "The nightly backup failed" : "No nightly backup for over a day",
+          "/settings/about",
+        );
       const [audit] = await hub.db
         .select({ at: auditWebhook.failingSince })
         .from(auditWebhook)
@@ -185,7 +194,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
       else if (c.seen.includes("connection:" + r.id))
         status("connection", "back:" + r.id, r.name + " · Back online", path);
     };
-    const shared = !mine && can(p, "manageConnections");
+    const shared = can(p, "manageConnections");
     if (shared) {
       for (const r of await hub.db
         .select({

@@ -5,6 +5,7 @@ import {
   type EventKind,
   type Receiver,
   type Method,
+  usual,
 } from "@lictory/shift-contracts/notifications";
 import { useQuery } from "@tanstack/react-query";
 import { Mail, MessagesSquare, Plus, Smartphone, Webhook } from "lucide-react";
@@ -26,9 +27,19 @@ import { act, toast } from "../ui/toast.tsx";
 const load = () => read(api.notifications.$get());
 type Channel = Awaited<ReturnType<typeof load>>["channels"][number];
 const device = "shift.push";
-const defaults = (mine: boolean): Preferences => ({
+type Can = ReturnType<typeof useMe>["can"];
+/** The alerts that can reach this person there. Some are about more than one project's jobs. */
+const offered = (kinds: readonly EventKind[], can: Can, project = false) =>
+  kinds.filter((id) => {
+    if (id === "machine") return !project && can("readFleet");
+    if (id === "budget") return can("readUsage") || can("manageBudgets");
+    if (id === "connection") return !project;
+    if (id === "delivery") return !project && can("manageOrganization");
+    return true;
+  });
+const defaults = (mine: boolean, can: Can, project = false): Preferences => ({
   mine,
-  kinds: ["question", "permission", "failed", "change_ready", "change_blocked", "schedule"],
+  kinds: offered(usual, can, project),
   zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   quiet: null,
   report: null,
@@ -115,7 +126,7 @@ export default function Notifications() {
               {supported && (
                 <Button
                   size="sm"
-                  onClick={() => act(async () => add(await subscribe(), defaults(true)))}
+                  onClick={() => act(async () => add(await subscribe(), defaults(true, can)))}
                 >
                   Enable push
                 </Button>
@@ -129,13 +140,13 @@ export default function Notifications() {
               meta={
                 email
                   ? me?.person.email
-                  : "Ask the hub operator to set SHIFT_SMTP_URL and SHIFT_SMTP_FROM."
+                  : "To use it, set SHIFT_SMTP_URL and SHIFT_SMTP_FROM for the hub."
               }
             >
               {email && (
                 <Button
                   size="sm"
-                  onClick={() => act(() => add({ method: "email" }, defaults(true)))}
+                  onClick={() => act(() => add({ method: "email" }, defaults(true, can)))}
                 >
                   Enable email
                 </Button>
@@ -313,13 +324,6 @@ function Options({
   project: boolean;
 }) {
   const { can } = useMe();
-  const show = (id: EventKind) => {
-    if (id === "machine") return !p.mine && !project && can("readFleet");
-    if (id === "budget") return !p.mine && (can("readUsage") || can("manageBudgets"));
-    if (id === "connection") return !project;
-    if (id === "delivery") return !p.mine && !project && can("manageOrganization");
-    return true;
-  };
   const quiet = p.quiet;
   return (
     <>
@@ -337,7 +341,7 @@ function Options({
       <fieldset>
         <legend className="mb-1.5 text-xs font-medium">Alerts</legend>
         <div className="grid gap-x-4 sm:grid-cols-2">
-          {(Object.keys(events) as EventKind[]).filter(show).map((id) => (
+          {offered(Object.keys(events) as EventKind[], can, project).map((id) => (
             <label key={id} className="flex min-h-8 items-center gap-2.5 touch:min-h-11">
               <input
                 type="checkbox"
@@ -422,7 +426,8 @@ function NewChannel({
   const projects = useProjects();
   const [url, setUrl] = useState("");
   const [secret, setSecret] = useState("");
-  const [p, set] = useState(() => defaults(false));
+  const { can } = useMe();
+  const [p, set] = useState(() => defaults(false, can));
   const projectId = project === "all" ? null : project;
   return (
     <FormDialog
