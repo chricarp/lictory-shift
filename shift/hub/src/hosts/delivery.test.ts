@@ -63,6 +63,9 @@ async function fake() {
     /** The branch, when its pull request does not know yet. */
     pushed: "",
     pipeline: { id: 8, failed: true, attempt: 1, running: false },
+    pipelineError: false,
+    unreadableIssue: false,
+    failEvents: false,
     otherPipelines: [] as { id: number; failed: boolean; attempt: number; running: boolean }[],
     base: B,
     conflict: false,
@@ -126,6 +129,7 @@ async function fake() {
       expect(
         new URL(req.url!, baseUrl).searchParams.get(path === "/actions/runs" ? "branch" : "ref"),
       ).toBe("main");
+      if (state.pipelineError) return reply({}, 403);
       const runs = [state.pipeline, ...state.otherPipelines].toSorted((a, b) => b.id - a.id);
       if (path === "/actions/runs")
         return reply({
@@ -429,6 +433,17 @@ async function fake() {
         state.closed
           ? []
           : [
+              ...(state.unreadableIssue
+                ? [
+                    {
+                      number: 8,
+                      html_url: baseUrl + "/issues/8",
+                      title: "Other",
+                      body: "",
+                      labels: [{ name: "ready" }],
+                    },
+                  ]
+                : []),
               {
                 number: 9,
                 html_url: baseUrl + "/issues/9",
@@ -438,6 +453,7 @@ async function fake() {
               },
             ],
       );
+    if (path === "/issues/9/events" && state.failEvents) return reply({}, 403);
     if (path === "/issues/9/events")
       return reply([
         {
@@ -768,6 +784,37 @@ test.each([true, false])("review job reads the diff once, verdict valid=%s", asy
       .from(job)
       .where(and(eq(job.organizationId, t.org), eq(job.sourceKind, "review"))),
   ).toHaveLength(1);
+});
+test.each(["pipelineError", "unreadableIssue"] as const)(
+  "intake still starts authorized issues after %s",
+  async (failure) => {
+    const t = await setup({
+      intake: { enabled: true, labels: ["ready"] },
+      repairDefaultBranch: failure === "pipelineError",
+    });
+    t.state.write = true;
+    t.state[failure] = true;
+    await expect(pollIssues(hub, t.org, t.p.id)).rejects.toThrow();
+    expect(
+      await hub.db
+        .select({ key: job.sourceKey })
+        .from(job)
+        .where(and(eq(job.organizationId, t.org), eq(job.sourceKind, "issue"))),
+    ).toEqual([{ key: "9" }]);
+  },
+);
+test("an unreadable issue is not a label withdrawal", async () => {
+  const t = await setup({ intake: { enabled: true, labels: ["ready"] } });
+  t.state.write = true;
+  await pollIssues(hub, t.org, t.p.id);
+  t.state.failEvents = true;
+  await expect(pollIssues(hub, t.org, t.p.id)).rejects.toThrow();
+  expect(
+    await hub.db
+      .select({ state: job.state })
+      .from(job)
+      .where(and(eq(job.organizationId, t.org), eq(job.sourceKind, "issue"))),
+  ).toEqual([{ state: "queued" }]);
 });
 test.each(["remove", "close", "disable"])(
   "issue intake requires write access and holds work on %s",

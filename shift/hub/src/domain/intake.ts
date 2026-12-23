@@ -23,10 +23,13 @@ export async function pollIssues(hub: Hub, org: string, id: string) {
       await w.tx.update(connection).set({ problem }).where(at);
       await w.notify("settings", row.id);
     });
-  try {
-    if (p.policy.repairDefaultBranch && !p.pausedAt) await repair(hub, org, p);
-    await poll(hub, org, p);
-  } catch (error) {
+  const results = await Promise.allSettled([
+    poll(hub, org, p),
+    p.policy.repairDefaultBranch && !p.pausedAt && repair(hub, org, p),
+  ]);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) {
+    const error: unknown = failed.reason;
     await pauseHost(hub, org, p.connectionId, error);
     await report(mine + (error instanceof ShiftError ? error.message : "Reading them failed."));
     throw error;
@@ -153,21 +156,26 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
   const host = await codeHost(hub, p, "intake");
   const issues = await host.issues();
   const accepted = new Map<string, { label: string; user: string }>();
+  const unreadable = new Map<string, unknown>();
   if (!p.pausedAt)
     for (const issue of issues) {
-      const state = known.get(String(issue.number));
-      if (state && !isQueued(state)) continue;
-      for (const label of labels.filter((l) => issue.labels.includes(l))) {
-        const labeled = await host.labeler(issue.number, label);
-        if (!labeled || !(await host.canWrite(labeled.user))) continue;
-        const { user, at } = labeled;
-        // The label vouches for the text it was put on, not for what an outsider wrote there later.
-        if (!state) {
-          const editors = [...new Set(await host.editors(issue.number, at))];
-          if (!(await Promise.all(editors.map((e) => host.canWrite(e)))).every(Boolean)) continue;
+      try {
+        const state = known.get(String(issue.number));
+        if (state && !isQueued(state)) continue;
+        for (const label of labels.filter((l) => issue.labels.includes(l))) {
+          const labeled = await host.labeler(issue.number, label);
+          if (!labeled || !(await host.canWrite(labeled.user))) continue;
+          const { user, at } = labeled;
+          // The label vouches for the text it was put on, not for what an outsider wrote there later.
+          if (!state) {
+            const editors = [...new Set(await host.editors(issue.number, at))];
+            if (!(await Promise.all(editors.map((e) => host.canWrite(e)))).every(Boolean)) continue;
+          }
+          accepted.set(String(issue.number), { label, user });
+          break;
         }
-        accepted.set(String(issue.number), { label, user });
-        break;
+      } catch (error) {
+        unreadable.set(String(issue.number), error);
       }
     }
   await write(hub, org, async (w) => {
@@ -183,7 +191,7 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
     )
       return;
     for (const row of await w.tx.select().from(job).where(queued).for("update")) {
-      if (accepted.has(row.sourceKey!)) continue;
+      if (accepted.has(row.sourceKey!) || unreadable.has(row.sourceKey!)) continue;
       await moveJob(
         w,
         row,
@@ -230,6 +238,7 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
       }
     }
   });
+  if (unreadable.size) throw unreadable.values().next().value;
 }
 export const intakeEffects: Effects = {
   "issue.poll": (hub, e) => pollIssues(hub, e.organizationId, String(e.payload.projectId)),
