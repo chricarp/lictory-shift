@@ -44,7 +44,7 @@ import {
 } from "../db/schema.ts";
 import { actor, loadPerson, requireProject } from "./access.ts";
 import { closeBreaker, hostKey, servicesUp, takeProbe } from "./breaker.ts";
-import { eligibility, executing } from "./eligibility.ts";
+import { availability, eligibility, executing, queued } from "./eligibility.ts";
 import { budgetCheck } from "./budgets.ts";
 import { recordPushed } from "./changes.ts";
 import {
@@ -123,6 +123,7 @@ export async function heartbeat(
   input: z.output<typeof heartbeatRequest>,
 ): Promise<z.input<typeof heartbeatResponse>> {
   const held = new Set<string>();
+  let yieldSlot: string | undefined;
   const answer = await write(hub, by.organizationId, async (w) => {
     const [row] = await w.tx
       .update(node)
@@ -170,8 +171,10 @@ export async function heartbeat(
             ),
           ),
         )
-        .returning({ id: attempt.id });
+        .returning({ id: attempt.id, jobId: attempt.jobId, state: attempt.state });
       for (const { id } of rows) held.add(id);
+      const waiting = rows.filter((r) => r.state === "waiting");
+      if (waiting.length) yieldSlot = await neededSlot(w, by.id, waiting);
     }
     const update = await offerUpdate(w, bundleIn(hub.config.SHIFT_NODE_BUNDLE), row!);
     // Clients hear about a node when what they show of it changed, not at every beat.
@@ -198,6 +201,7 @@ export async function heartbeat(
     attempts: input.attempts.map((a) => ({
       attemptId: a.attemptId,
       held: held.has(a.attemptId),
+      ...(yieldSlot === a.attemptId && { park: true }),
     })),
   };
 }
@@ -207,6 +211,36 @@ const settled = sql`not exists (select 1 from attempt a where a.organization_id 
   and a.job_id = ${job.id} and a.state in ('assigned','running','waiting'))`;
 /** Among equals, work that has begun goes on before new work begins. */
 const begun = sql`${job.generation} = 0`;
+
+// Only shorten a wait if releasing it would actually let another job start.
+async function neededSlot(w: Write, nodeId: string, waiting: { id: string; jobId: string }[]) {
+  const org = w.organizationId;
+  const jobs = await queued(w.tx, org, and(executionAuthorized, settled, servicesUp));
+  if (!jobs.length) return;
+  const check = await availability(w.tx, org, [...new Set(jobs.map((j) => j.project.id))]);
+  const waits = await w.tx
+    .select({ id: job.id, projectId: job.projectId })
+    .from(job)
+    .where(
+      and(
+        eq(job.organizationId, org),
+        inArray(
+          job.id,
+          waiting.map((r) => r.jobId),
+        ),
+        eq(job.state, "waiting"),
+      ),
+    )
+    .orderBy(job.stateSince);
+  for (const j of jobs) {
+    const on = check(j.project, j, j).wait?.on;
+    if (on !== "slot" && on !== "project_limit") continue;
+    for (const r of waits) {
+      const after = check(j.project, j, j, { nodeId, projectId: r.projectId });
+      if (!after.problem && !after.wait) return waiting.find((a) => a.jobId === r.id)?.id;
+    }
+  }
+}
 
 /** Hands the node the next job it can run, or null. */
 export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
@@ -231,7 +265,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
       .groupBy(job.projectId)
       .as("counts");
     const running = sql<number>`coalesce(${counts.n},0)`;
-    const priority = sql<boolean>`not ${job.runNext}`;
+    const priority = sql<number>`case when ${job.runNext} then 0 when ${job.nextReason} = 'answer' then 1 else 2 end`;
     // A blocked agent must not hide another agent's work in the same project.
     const first = tx
       .selectDistinctOn([job.projectId, job.agentId], {
@@ -523,6 +557,7 @@ async function assign(
       ...(await savedWork(w, row)),
       branchSha: await lastBranch(w, row),
       setupCommand: target.setupCommand,
+      setupBranch: target.defaultBranch,
     },
     profile: { harness: codingTool, model, options, runtimeMode, helpers, ...access },
     environment: withLictory(

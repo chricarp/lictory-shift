@@ -74,7 +74,9 @@ export const heartbeatResponse = z.object({
   acceptsWork: z.boolean(),
   /** How long this heartbeat keeps its attempts. Absent: `LEASE_SECONDS`. */
   leaseSeconds: z.number().int().positive().optional(),
-  attempts: z.array(z.object({ attemptId: z.string(), held: z.boolean() })),
+  attempts: z.array(
+    z.object({ attemptId: z.string(), held: z.boolean(), park: z.boolean().optional() }),
+  ),
   /** It is this node's turn to take the hub's version. */
   update: z.object({ version: z.string(), sha256: z.string() }).optional(),
 });
@@ -146,6 +148,8 @@ export const assignment = z.object({
     /** What Shift last saw on the branch. A person who took it off since then has the say. */
     branchSha: z.string().nullish(),
     setupCommand: z.string().nullable(),
+    /** The project's own base branch. Setup that gets secrets runs only on this. Absent: `baseBranch`. */
+    setupBranch: z.string().optional(),
   }),
   profile: assignedAgent.extend({
     runtimeMode: z.enum(runtimeModes),

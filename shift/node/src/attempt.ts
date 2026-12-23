@@ -726,6 +726,11 @@ export class Attempt {
     this.#waits();
   }
   /** While only a person can go on, no time runs, and after a while the job gives its place back. */
+  parkIfWaiting() {
+    if (this.#parking)
+      this.#end({ kind: "release", reason: "Waiting for a person.", parked: true });
+  }
+
   #waits() {
     if (this.#over.signal.aborted) return;
     if (this.#delivering || (!this.#quiet && !this.#asked.size)) {
@@ -736,7 +741,7 @@ export class Attempt {
     }
     this.#clock.stop("person");
     this.#parking ??= setTimeout(
-      () => this.#end({ kind: "release", reason: "Waiting for a person.", parked: true }),
+      () => this.parkIfWaiting(),
       this.#in.assignment.parkSeconds * 1000,
     );
   }

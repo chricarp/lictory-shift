@@ -323,10 +323,12 @@ export class Supervisor {
         this.#accepts = answer.acceptsWork;
         this.#leaseMs = (answer.leaseSeconds ?? LEASE_SECONDS) * 1000;
         this.#met.resolve();
-        for (const { attemptId, held } of answer.attempts) {
-          const lease = this.#attempts.get(attemptId)?.attempt.lease;
-          if (held) lease?.renew(sent, this.#leaseMs);
-          else lease?.lose("The hub gave this attempt to someone else.");
+        for (const { attemptId, held, park } of answer.attempts) {
+          const attempt = this.#attempts.get(attemptId)?.attempt;
+          if (held) {
+            attempt?.lease.renew(sent, this.#leaseMs);
+            if (park) attempt?.parkIfWaiting();
+          } else attempt?.lease.lose("The hub gave this attempt to someone else.");
         }
         this.#hubAway(false);
         // After the leases: a disk that is full must not cost them.

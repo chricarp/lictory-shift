@@ -359,6 +359,47 @@ describe("a connection that is down", () => {
 });
 
 describe("waiting for a person", () => {
+  test("a wait yields only when another job needs its slot", async () => {
+    await start();
+    const a = await run();
+    await a.ask("question", "Which?");
+    const pressure = async () =>
+      (
+        await heartbeat(hub, first, {
+          machine: { ...first.machine, slots: 1 },
+          attempts: [a.given],
+          lastError: null,
+        })
+      ).attempts[0]!.park;
+    await start();
+    expect(await pressure()).toBeFalsy();
+    await setNode(hub, org.owner, second.id, "drain");
+    expect(await pressure()).toBe(true);
+  });
+
+  test("answers go before older work for another agent", async () => {
+    const agentId = "other";
+    await hub.db.insert(agent).values({
+      id: agentId,
+      organizationId: org.organizationId,
+      name: "Other",
+      codingTool: "claude",
+      runtimeMode: "auto-accept-edits",
+    });
+    const old = await start({ agentId });
+    await holdJob(hub, org.owner, old.id);
+    const row = await start();
+    const a = await run();
+    await a.ask("question", "Which?");
+    await a.release({ parked: true });
+    await resumeJob(hub, org.owner, old.id);
+    await answerRequest(hub, org.owner, (await question(row.id)).id, {
+      decision: "answer",
+      text: "Both",
+    });
+    expect((await claim(hub, first))?.job.id).toBe(row.id);
+  });
+
   test("a parked job keeps its question, gives its slot back and goes on anywhere with the answer", async () => {
     const row = await start();
     const a = await run();

@@ -6,9 +6,10 @@ import {
   ONLINE_SECONDS,
 } from "@lictory/shift-contracts";
 import type { Wait } from "@lictory/shift-contracts/causes";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
-import { job, node, pool, type modelConnection, type agent, type project } from "../db/schema.ts";
+import { job, node, pool, modelConnection, agent, project } from "../db/schema.ts";
+import { own } from "./core.ts";
 import { openBreakers } from "./breaker.ts";
 import { budgetCheck } from "./budgets.ts";
 import type { JobRow } from "./jobs.ts";
@@ -30,6 +31,34 @@ export type Eligibility = { problem: string | null; wait: Wait | null };
 
 // Parked jobs still need a person but no longer take a slot.
 export const executing = sql`${job.state} in ('assigned','running','waiting') and exists (select 1 from attempt a where a.organization_id=${job.organizationId} and a.job_id=${job.id} and a.state in ('assigned','running','waiting'))`;
+
+export function queued(tx: Executor, org: string, where: SQL | undefined) {
+  return tx
+    .select({
+      id: job.id,
+      number: job.number,
+      project,
+      agent,
+      connection: modelConnection,
+      sourceKind: job.sourceKind,
+      requestedBy: job.requestedBy,
+      requestedByToken: job.requestedByToken,
+      runBy: job.runBy,
+      nextReason: job.nextReason,
+    })
+    .from(job)
+    .innerJoin(project, own(project, org, job.projectId))
+    .innerJoin(agent, own(agent, org, job.agentId))
+    .leftJoin(modelConnection, own(modelConnection, org, agent.connectionId))
+    .where(
+      and(
+        eq(job.organizationId, org),
+        eq(job.state, "queued"),
+        sql`coalesce(${job.notBefore},now()) <= now()`,
+        where,
+      ),
+    );
+}
 
 export async function availability(tx: Executor, org: string, projects: string[]) {
   const [machines, running, budget, down, { floor }] = await Promise.all([
@@ -54,11 +83,20 @@ export async function availability(tx: Executor, org: string, projects: string[]
     organizationRules(tx, org),
   ]);
   const counts = new Map(running.map((r) => [r.id, r.n]));
-  return (p: Target | null, chosen: Choice, by: Requester) =>
+  return (
+    p: Target | null,
+    chosen: Choice,
+    by: Requester,
+    release?: { nodeId: string; projectId: string },
+  ) =>
     eligibility(p, chosen, by, {
-      machines,
+      machines: release
+        ? machines.map((m) =>
+            m.node?.id === release.nodeId ? { ...m, running: m.running - 1 } : m,
+          )
+        : machines,
       down,
-      running: counts.get(p?.id ?? "") ?? 0,
+      running: (counts.get(p?.id ?? "") ?? 0) - Number(!!release && release.projectId === p?.id),
       budget,
       floor,
     });

@@ -516,6 +516,7 @@ test("the parking timer waits for delivery, and starts again on a real wait", as
   await vi.waitUntil(() => a.said.some((e) => e.data.phase === "idle"), { timeout: 10_000 });
   ready.resolve();
   await delivering.promise;
+  a.running.parkIfWaiting();
   await new Promise((resolve) => setTimeout(resolve, 700));
   sent.resolve();
   await new Promise((resolve) => setImmediate(resolve));
