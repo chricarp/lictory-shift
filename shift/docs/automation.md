@@ -46,15 +46,27 @@ for area in ledger webhooks; do
 done
 ```
 
+## Repair a pull request
+
+Give Shift an open pull or merge request of the project’s own repository. The agent works on its branch until the checks pass on the exact head commit, or says why it cannot.
+
+```sh
+lictory-shift start --pull 123 -p PAY --watch
+```
+
+The same field is `pull` in `POST /jobs` and in MCP `start_job`. In **New job** it is beside the base branch. A label that starts issues works on an open pull request too, under the same rule about who may set it. Without a task the agent repairs failing checks, conflicts and requested changes. With nothing to repair, no job starts.
+
+It stays its people’s pull request. Shift only adds commits, never force-pushes, and never closes, renames or merges it by itself. Its author, its committers and whoever set the label cannot be the second person. They are recognized by their linked host account or the email address in their commits. One job works on each pull request, follows a new base branch and stops when it is merged or closed. Progress is in one comment. On GitLab a plain comment reaches the agent when it mentions `@shift`. Shift refuses pull requests from forks.
+
 ## Start jobs automatically
 
-Without a code host, issue starts, repairs and agent reviews stay inactive. Check `hostProblem` and `effectivePolicy` after saving. Select issue labels in Automation. Labels can override the default agent.
+Without a code host, issue starts, repairs and agent reviews stay inactive. Check `hostProblem` and `effectivePolicy` after saving. Select labels in Automation. They start issues and [open pull requests](#repair-a-pull-request). Labels can override the default agent.
 
 In **Automation**, turn on default branch repairs to watch GitHub Actions or GitLab pipelines. Each failing workflow starts one job with the commit, run link and available failed checks. More failures join the same incident until a newer passing run stops the job. A finished change stays available for review. The switch is off by default. Choose a shared project agent first.
 
 Create a schedule with an `Idempotency-Key` to replay it safely. Turn off starts from issues to keep your labels for later. Repairs are on by default for up to three rounds. Set the limit to zero through the API or turn off repairs in Automation. Send more instructions with `say` whether the job is running or finished. Use **Run next** on a queued job to move it ahead of ordinary work.
 
-In **Rules → Who merges?**, choose a person, a second person who never started or steered the job, or Shift. The organization’s minimum always applies. Shift needs a required check and all required evidence for the current commit. Protected paths still need a person’s approval.
+In **Rules → Who merges?**, choose a person, a second person who never started or steered the job, or Shift. The organization’s minimum applies to every merge in Shift. For work that Lictory gave, a person merges in Lictory and [its rules](lictory.md) apply. Shift needs a required check and all required evidence for the current commit. Protected paths still need a person’s approval.
 
 A project runs on any admitted machine allowed by its pool, with the right coding tool and access to the project. Pools allow all projects by default. List the choices with `lictory-shift agents -p PAY` and `lictory-shift machines` (requires `machines:read`).
 A service account with `machines:write` can run `lictory-shift machines drain <id>` and `lictory-shift machines resume <id>`
