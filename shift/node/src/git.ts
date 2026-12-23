@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, utimes } from "node:fs/promises";
+import { renameSync } from "node:fs";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 import { MAX_PATCH } from "@lictory/shift-contracts/node-protocol";
@@ -62,7 +63,8 @@ export type Commit = {
 export class Mirror {
   readonly dir: string;
   users = 0;
-  #ready: Promise<void> | null = null;
+  #sample = "";
+  #retired = 0;
   /** Fetches wait for each other: the first may find the copy damaged and make it again. */
   #turn: Promise<unknown> = Promise.resolve();
   readonly #maxTake: number;
@@ -159,8 +161,9 @@ export class Mirror {
     return { defaultBranch, refs };
   }
 
-  async #make(sample: string) {
-    if (await stat(join(this.dir, "HEAD")).catch(() => null)) return;
+  async #make(sample: string, replace = false) {
+    this.#sample = sample;
+    if (!replace && (await stat(join(this.dir, "HEAD")).catch(() => null))) return;
     const fresh = `${this.dir}.new`;
     await rm(fresh, { recursive: true, force: true });
     await mkdir(fresh, { recursive: true, mode: 0o700 });
@@ -168,7 +171,16 @@ export class Mirror {
     await this.#git(["init", "--quiet", "--bare", `--object-format=${format}`, "."], {
       cwd: fresh,
     });
-    await rename(fresh, this.dir);
+    // No yield between the renames. Processes already inside keep their working directory.
+    if (replace) renameSync(this.dir, this.dir + ".old" + ++this.#retired);
+    renameSync(fresh, this.dir);
+  }
+
+  async #damaged() {
+    return this.#git(["for-each-ref", "--format=%(objecttype)"]).then(
+      () => false,
+      () => true,
+    );
   }
 
   /** Brings refs of the host here, each under a name of ours. */
@@ -196,28 +208,16 @@ export class Mirror {
       host.url,
       ...refs.map((r) => `+${r.from}:${r.to}`),
     ];
-    for (let again = false; ; again = true) {
+    signal.throwIfAborted();
+    if (!this.#sample) await this.#make(sample);
+    let result = await this.#remote(args, host, signal);
+    if (result.code !== 0 && (await this.#damaged())) {
       signal.throwIfAborted();
-      this.#ready ??= this.#make(sample);
-      await this.#ready.catch((error) => {
-        this.#ready = null;
-        throw error;
-      });
-      const result = await this.#remote(args, host, signal);
-      if (result.code === 0) break;
-      // A transport error says nothing about the mirror. Make it again only when git cannot read it.
-      if (
-        again ||
-        this.users > 1 ||
-        (await this.#git(["for-each-ref", "--format=%(objecttype)"]).then(
-          () => true,
-          () => false,
-        ))
-      )
-        throw new HostError("Cannot fetch the repository.", saying(result.stderr, 600));
-      this.#ready = null;
-      await rm(this.dir, { recursive: true, force: true });
+      await this.#make(sample, true);
+      result = await this.#remote(args, host, signal);
     }
+    if (result.code !== 0)
+      throw new HostError("Cannot fetch the repository.", saying(result.stderr, 600));
     await utimes(this.dir, new Date(), new Date());
   }
   /** Keeps a branch's history here after the attempt that fetched it. */
@@ -233,31 +233,46 @@ export class Mirror {
   async take(command: string[], from: string, to: string, signal: AbortSignal): Promise<string> {
     // `ext` splits at spaces and knows `%` escapes.
     const words = command.map((w) => w.replaceAll("%", "%%").replaceAll(" ", "% "));
-    await must(
-      [
-        "sh",
-        "-c",
-        // In blocks of 512 bytes. An agent could send without end and fill the machine's disk.
-        'ulimit -f "$0" && exec "$@"',
-        String(Math.ceil(this.#maxTake / 512)),
-        "git",
-        "-c",
-        "fetch.fsckObjects=true",
-        "fetch",
-        "--quiet",
-        "--force",
-        "--no-tags",
-        "--no-write-fetch-head",
-        "--no-recurse-submodules",
-        "--",
-        `ext::${words.join(" ")}`,
-        `+${from}:${to}`,
-      ],
-      this.#options(null, "ext", { signal, timeoutMs: 10 * 60_000 }),
-    ).catch((error: Error) => {
-      signal.throwIfAborted();
-      throw new Error(`Cannot take the agent's commits: ${error.message.slice(-600)}`);
-    });
+    const fetch = () =>
+      must(
+        [
+          "sh",
+          "-c",
+          // In blocks of 512 bytes. An agent could send without end and fill the machine's disk.
+          'ulimit -f "$0" && exec "$@"',
+          String(Math.ceil(this.#maxTake / 512)),
+          "git",
+          "-c",
+          "fetch.fsckObjects=true",
+          "fetch",
+          "--quiet",
+          "--force",
+          "--no-tags",
+          "--no-write-fetch-head",
+          "--no-recurse-submodules",
+          "--",
+          `ext::${words.join(" ")}`,
+          `+${from}:${to}`,
+        ],
+        this.#options(null, "ext", { signal, timeoutMs: 10 * 60_000 }),
+      );
+    const version = this.#retired;
+    await fetch()
+      .catch(async (error: Error) => {
+        signal.throwIfAborted();
+        const repaired = await this.#alone(async () => {
+          if (version !== this.#retired) return true;
+          if (!this.#sample || !(await this.#damaged())) return false;
+          await this.#make(this.#sample, true);
+          return true;
+        });
+        if (!repaired) throw error;
+        await fetch();
+      })
+      .catch((error: Error) => {
+        signal.throwIfAborted();
+        throw new Error("The machine could not read the agent's work.", { cause: error });
+      });
     return this.resolve(to);
   }
 
@@ -647,7 +662,11 @@ export class Mirror {
   }
   /** Only while nobody uses the mirror. */
   async tidy(): Promise<void> {
-    await this.#alone(() => this.#clean());
+    await this.#alone(async () => {
+      await this.#clean();
+      while (this.#retired)
+        await rm(this.dir + ".old" + this.#retired--, { recursive: true, force: true });
+    });
     await run(
       [
         "git",
@@ -717,7 +736,7 @@ export class Mirrors {
       found.push({ name, used: (await stat(join(this.#dir, name))).mtimeMs });
     for (const { name } of found.toSorted((a, b) => a.used - b.used)) {
       if (await enough()) return;
-      if (!this.#open.has(name.replace(/\.git$/, "")))
+      if (!this.#open.has(name.split(".")[0]!))
         await rm(join(this.#dir, name), { recursive: true, force: true });
     }
   }

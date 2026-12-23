@@ -105,6 +105,18 @@ test("a damaged copy is made again, and copies nobody uses give way", async () =
     expect(await fetch("one")).toBe(copy);
   }
 
+  await mirrors.use("one", async (busy) => {
+    const other = repo.commit("other", "extra", "x");
+    await busy.fetch(
+      host,
+      [{ from: "refs/heads/other", to: "refs/shift/other/base" }],
+      other,
+      signal,
+    );
+    execFileSync("sh", ["-c", 'rm -rf "$1/objects"/*', "sh", busy.dir]);
+    const fresh = await fetch("one");
+    expect(git(fresh, "rev-parse", "refs/shift/a/base")).toBe(base);
+  });
   await fetch("two");
   await mirrors.use("one", () => mirrors.evict(async () => false));
   expect(execFileSync("ls", [dir], { encoding: "utf8" }).trim()).toBe(copy.split("/").at(-1));
