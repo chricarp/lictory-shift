@@ -113,7 +113,7 @@ async function turn(sessionId, prompt) {
   // Told only to go on, or what is still wrong, it does again what it remembers.
   const block =
     steps(prompt) ??
-    (/continue\.\s*(<|$)|fix the failures/i.test(prompt)
+    (/continue\.(\s|<|$)|fix the failures/i.test(prompt)
       ? steps(heard(sessionId).join("\n"))
       : null);
   if (!block) return say(`Heard: ${prompt.trim().slice(-200)}`);
