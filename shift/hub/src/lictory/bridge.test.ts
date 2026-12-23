@@ -4,17 +4,34 @@ import { saveConnection } from "../domain/connections.ts";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { attempt, connection, job, lictorySession, outbox, profile } from "../db/schema.ts";
+import { attempt, connection, job, lictorySession, node, outbox } from "../db/schema.ts";
 import { write } from "../domain/core.ts";
-import { answerRequest, startJob } from "../domain/jobs.ts";
-import { appendEvents, claim, finished, heartbeat, readInputs, started } from "../domain/leases.ts";
+import { answerRequest, cancelJob, messageJob, startJob } from "../domain/jobs.ts";
+import { emergencyStop } from "../domain/fleet.ts";
+import { listRequests, readJob } from "../domain/views.ts";
+import {
+  appendEvents,
+  claim,
+  finished,
+  heartbeat,
+  readInputs,
+  released,
+  started,
+} from "../domain/leases.ts";
 import { recoverLost } from "../domain/recovery.ts";
-import { lictoryConnection } from "@lictory/shift-contracts/lictory";
+import type { NodeEventType } from "@lictory/shift-contracts";
+import { lictoryConnection, lictoryRepositories } from "@lictory/shift-contracts/lictory";
 import { lictory } from "../routes/lictory.ts";
 import { router, failed } from "../routes/kit.ts";
-import { createProject, updateProject } from "../domain/projects.ts";
+import { listProjects, setProjectPaused, updateProject } from "../domain/projects.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
-import { disconnect, enroll, listConnections, mapProject } from "./connections.ts";
+import {
+  allowRepositories,
+  disconnect,
+  enroll,
+  listConnections,
+  setManaged,
+} from "./connections.ts";
 import { runConnection } from "./effects.ts";
 import { server } from "./fake.ts";
 
@@ -26,6 +43,52 @@ let id: string;
 const sha = "a".repeat(40);
 const tick = () => runConnection(hub, org.organizationId, id);
 const jobs = () => hub.db.select().from(job).where(eq(job.organizationId, org.organizationId));
+/** What a node reports of one attempt, with its own event numbers. */
+function speaker(a: Awaited<ReturnType<typeof start>>, node = machine.node) {
+  const { attemptId, leaseToken } = a;
+  let seq = 0;
+  const say = (type: NodeEventType, data: Record<string, unknown>) =>
+    appendEvents(hub, node, attemptId, {
+      leaseToken,
+      events: [{ seq: ++seq, type, at: new Date().toISOString(), data }],
+    });
+  const inputs = async (after = a.inputCursor) =>
+    (await readInputs(hub, node, attemptId, leaseToken, after)).inputs;
+  return {
+    say,
+    inputs,
+    /** Its turn is complete, having heard everything so far. */
+    done: async () => {
+      const heard = (await inputs()).at(-1)?.seq ?? a.inputCursor;
+      await inputs(heard);
+      await say("status", { phase: "idle", done: heard });
+    },
+    release: (over: Partial<Parameters<typeof released>[3]>) =>
+      released(hub, node, attemptId, { leaseToken, lastSeq: seq, reason: "Down.", ...over }),
+    end: (over: Partial<Parameters<typeof finished>[3]> = {}) =>
+      finished(hub, node, attemptId, {
+        leaseToken,
+        lastSeq: seq,
+        outcome: "completed",
+        error: null,
+        summary: "Ready",
+        pushed: null,
+        usage: null,
+        ...over,
+      }),
+  };
+}
+const phases = () => remote.events.map((e) => e.data.phase).filter(Boolean);
+const backdate = (jobId: string, minutes: number) =>
+  hub.db
+    .update(job)
+    .set({ stateSince: sql`now()-make_interval(mins => ${minutes})`, notBefore: null })
+    .where(eq(job.id, jobId));
+/** Someone retries the session in Lictory, or it came out of the queue again. */
+const again = () => {
+  remote.queued = true;
+  return tick();
+};
 async function start() {
   await tick();
   const work = await claim(hub, machine.node);
@@ -49,22 +112,23 @@ beforeEach(async () => {
   org = await addOrganization(hub);
   machine = await addNode(hub, org.owner, org.poolId);
   ({ id } = await enroll(hub, org.owner, { url: remote.url, token: remote.token }));
+  await setManaged(hub, org.owner, id, { projectId: org.project.id, managed: true });
 });
 afterEach(() => {
   remote.close();
   expect(remote.invalid).toEqual([]);
 });
 
-test("one runner under contention, one job after lost start and duplicate claim, one completion after lost acknowledgements", async () => {
+test("one claim under contention, one job after a lost start, one completion after lost acknowledgements", async () => {
   remote.lose = "start";
   await Promise.all([tick(), tick()]);
   expect(remote.claims).toBe(1);
-  expect(await jobs()).toHaveLength(0);
+  expect(await jobs()).toHaveLength(1);
   const a = await start();
-  expect(a.job.prompt).toContain(remote.task.agent.instructions);
+  expect(a.job.prompt).toContain(remote.task.guidance);
+  expect(a.job.prompt).not.toContain("Shift pushes");
   expect(JSON.stringify(a)).not.toContain(remote.task.lictory.token);
   expect(remote.beats[0]).toMatchObject({ maxSessions: 4, harnesses: [{ id: "claude-code" }] });
-  remote.queued = true;
   const { attemptId, leaseToken } = a;
   await appendEvents(hub, machine.node, attemptId, {
     leaseToken,
@@ -103,25 +167,24 @@ test("one runner under contention, one job after lost start and duplicate claim,
   expect(remote.completions).toHaveLength(0);
   remote.lose = "complete";
   await tick();
-  await tick();
   expect(remote.completions).toHaveLength(1);
   expect(remote.completions[0]).toMatchObject({
-    branch: remote.task.repository.branch,
+    branch: remote.task.repository!.branch,
     outcome: "completed",
     lastSeq: remote.events.length,
     usage: { inputTokens: 40, outputTokens: 20 },
   });
-  expect(remote.completions[0]?.summary).toContain(sha);
+  expect(remote.completions[0]).toMatchObject({ headSha: sha, summary: "Ready" });
+  expect(remote.replays).toBe(1);
   expect(remote.events.map((e) => e.seq)).toEqual(remote.events.map((_, i) => i + 1));
   const effects = await hub.db
     .select()
     .from(outbox)
     .where(eq(outbox.organizationId, org.organizationId));
   expect(effects.map((e) => e.kind)).not.toContain("change.publish");
-  expect(effects.map((e) => e.kind)).toContain("lictory.pushed");
 });
 
-test("the inbox sorts, deduplicates and serializes answers against Shift", async () => {
+test("people answer and steer in Lictory alone, and Shift says who did", async () => {
   const a = await start();
   await appendEvents(hub, machine.node, a.attemptId, {
     leaseToken: a.leaseToken,
@@ -129,37 +192,45 @@ test("the inbox sorts, deduplicates and serializes answers against Shift", async
   });
   await tick();
   const asks = remote.events.filter((e) => e.type === "approval_request");
-  expect(asks).toHaveLength(2);
   const [first, second] = asks.map((e) => String(e.data.requestId));
-  await answerRequest(hub, org.owner, first!, { decision: "deny" });
+  await expect(answerRequest(hub, org.owner, first!, { decision: "deny" })).rejects.toMatchObject({
+    kind: "conflict",
+  });
+  await expect(messageJob(hub, org.owner, a.job.id, "Stop")).rejects.toMatchObject({
+    kind: "conflict",
+  });
+  await expect(cancelJob(hub, org.owner, a.job.id)).rejects.toMatchObject({ kind: "conflict" });
   remote.inputs = [
     {
       seq: 2,
       kind: "approval_answer",
       data: { requestId: second, decision: "approve", byName: "Ada" },
     },
-    { seq: 1, kind: "approval_answer", data: { requestId: first, decision: "approve" } },
+    { seq: 1, kind: "approval_answer", data: { requestId: first, decision: "deny" } },
     { seq: 3, kind: "message", data: { authorName: "Ada", text: "Check taxes" } },
     { seq: 3, kind: "message", data: { authorName: "Ada", text: "Check taxes" } },
-    { seq: 4, kind: "interrupt", data: {} },
+    // A second answer to a request that is closed changes nothing.
+    { seq: 4, kind: "approval_answer", data: { requestId: first, decision: "approve" } },
+    { seq: 5, kind: "interrupt", data: {} },
   ];
   await tick();
   await tick();
-  await expect(answerRequest(hub, org.owner, second!, { decision: "deny" })).rejects.toMatchObject({
-    kind: "conflict",
-  });
   const inputs = await readInputs(hub, machine.node, a.attemptId, a.leaseToken, 0);
   expect(inputs.inputs).toMatchObject([
     { kind: "answer", decision: "deny" },
     { kind: "answer", decision: "approve" },
-    { kind: "message", text: "Check taxes" },
+    { kind: "message", text: "Check taxes", from: "Ada" },
     { kind: "interrupt" },
   ]);
-  expect(remote.events.some((e) => e.type === "error")).toBe(true);
-  remote.inputs.push({ seq: 5, kind: "cancel", data: {} });
+  expect(remote.events.some((e) => e.type === "error")).toBe(false);
+  const requests = await listRequests(hub, org.owner, { jobId: a.job.id });
+  expect(requests.map((r) => r.answeredBy?.name).toSorted()).toEqual(["Ada", "Lictory"]);
+  expect((await readJob(hub, org.owner, a.job.id)).steps).toEqual([]);
+  // A cancel ends the claim, and the job with it.
+  Object.assign(remote, { held: false, status: "canceled" });
   await tick();
-  expect((await jobs())[0]?.state).toBe("canceled");
-  expect(remote.completions[0]?.outcome).toBe("failed");
+  expect((await jobs())[0]).toMatchObject({ state: "canceled", reason: "Canceled in Lictory." });
+  expect(remote.completions).toEqual([]);
 });
 
 test("an outage spools events, takeover resumes them and session revocation fences a live node", async () => {
@@ -206,7 +277,7 @@ test("revoked runner stops its jobs and can only reconnect to its organization",
   });
   remote.task.organizationId = orgId;
   await enroll(hub, org.owner, { id, token: remote.token });
-  expect((await listConnections(hub, org.owner))[0]?.mappings).toHaveLength(1);
+  expect((await listConnections(hub, org.owner))[0]?.projects).toHaveLength(1);
 });
 
 test("a lost node can be replaced only within the Lictory lease", async () => {
@@ -233,6 +304,10 @@ test("a lost node can be replaced only within the Lictory lease", async () => {
   await expect(
     started(hub, machine.node, next!.attemptId, { leaseToken: next!.leaseToken, baseSha: sha }),
   ).rejects.toMatchObject({ kind: "lease_lost" });
+  // Only Lictory ends the claim. A hub that was away for a while goes on with it.
+  await tick();
+  await started(hub, machine.node, next!.attemptId, { leaseToken: next!.leaseToken, baseSha: sha });
+  Object.assign(remote, { held: false, status: "queued" });
   await tick();
   expect((await jobs())[0]?.state).toBe("canceled");
 });
@@ -267,52 +342,18 @@ test("another tenant and a member cannot manage this connection or map a foreign
   const other = await addOrganization(hub);
   const member = await addMember(hub, org.organizationId, "member");
   await expect(disconnect(hub, other.owner, id)).rejects.toMatchObject({ kind: "not_found" });
-  await expect(mapProject(hub, org.owner, id, other.project.id, true)).rejects.toMatchObject({
-    kind: "not_found",
-  });
-  await expect(mapProject(hub, member, id, org.project.id, true)).rejects.toMatchObject({
-    kind: "forbidden",
-  });
+  await expect(
+    setManaged(hub, org.owner, id, { projectId: other.project.id, managed: true }),
+  ).rejects.toMatchObject({ kind: "not_found" });
+  await expect(
+    allowRepositories(hub, other.owner, id, { repositories: null }),
+  ).rejects.toMatchObject({ kind: "not_found" });
+  await expect(
+    setManaged(hub, member, id, { projectId: org.project.id, managed: false }),
+  ).rejects.toMatchObject({ kind: "forbidden" });
   await expect(listConnections(hub, member)).rejects.toMatchObject({ kind: "forbidden" });
   expect(await listConnections(hub, other.owner)).toEqual([]);
   expect(JSON.stringify(await listConnections(hub, org.owner))).not.toContain(remote.token);
-});
-
-test("ambiguous projects require a mapping, unavailable models fail closed", async () => {
-  await createProject(hub, org.owner, {
-    name: "Other",
-    key: "OT",
-    repository: {
-      connectionId: null,
-      cloneUrl: org.project.cloneUrl,
-      fullName: org.project.repository,
-    },
-  });
-  await tick();
-  expect((await jobs()).length).toBe(0);
-  expect(remote.completions[0]?.outcome).toBe("failed");
-  await mapProject(hub, org.owner, id, org.project.id, true);
-  remote.task.attempt++;
-  remote.task.agent.model = "unavailable";
-  remote.held = remote.queued = true;
-  await tick();
-  expect(remote.completions[1]?.outcome).toBe("failed");
-  expect(await jobs()).toHaveLength(0);
-  await mapProject(hub, org.owner, id, org.project.id, false);
-  expect((await listConnections(hub, org.owner))[0]?.mappings).toEqual([]);
-});
-
-test("no available node means no harnesses and no claim", async () => {
-  const other = await addOrganization(hub);
-  const fake = await server();
-  try {
-    const registration = await enroll(hub, other.owner, { url: fake.url, token: fake.token });
-    await runConnection(hub, other.organizationId, registration.id);
-    expect(fake.claims).toBe(0);
-    expect(fake.beats[0]?.harnesses).toEqual([]);
-  } finally {
-    fake.close();
-  }
 });
 
 test("questions never approve actions and out-of-order gaps commit nothing", async () => {
@@ -337,6 +378,7 @@ test("questions never approve actions and out-of-order gaps commit nothing", asy
   ];
   await tick();
   expect((await readInputs(hub, machine.node, a.attemptId, a.leaseToken, 0)).inputs).toEqual([]);
+  // Approving a question is an answer to it, and the later one came too late.
   remote.inputs.push({
     seq: 1,
     kind: "approval_answer",
@@ -344,7 +386,7 @@ test("questions never approve actions and out-of-order gaps commit nothing", asy
   });
   await tick();
   expect((await readInputs(hub, machine.node, a.attemptId, a.leaseToken, 0)).inputs).toMatchObject([
-    { decision: "answer", text: "Main" },
+    { decision: "answer", text: "Yes." },
   ]);
 });
 
@@ -454,11 +496,10 @@ test("ordered batches keep event and byte limits across worker cycles", async ()
   expect(remote.events.filter((e) => e.type === "message")).toHaveLength(200);
 });
 
-test("an assignment lost before receipt starts only on Lictory's next attempt", async () => {
+test("an assignment lost before receipt starts when Lictory hands it out again", async () => {
   remote.lose = "claim";
   await tick();
   expect(await jobs()).toHaveLength(0);
-  remote.task.attempt++;
   remote.queued = true;
   const a = await start();
   expect(a.generation).toBe(1);
@@ -484,14 +525,14 @@ test("the console API exposes runner grants and scoped health without credential
   expect(link).toMatchObject({
     health: "online",
     organizationId: remote.task.organizationId,
-    personal: false,
+    agents: [{ name: "Default", harness: "claude", model: "default", wait: null }],
   });
-  expect(link.mappings).toHaveLength(1);
+  expect(link.projects).toMatchObject([{ id: org.project.id }]);
   expect((await api.request(path + "/" + id + "/disconnect", { method: "POST" })).status).toBe(200);
   expect((await jobs())[0]?.state).toBe("canceled");
 });
 
-test("registration rejects personal runners, reused tokens and insecure addresses", async () => {
+test("registration rejects personal runners, older servers, reused tokens and insecure addresses", async () => {
   const other = await addOrganization(hub);
   const token = remote.token;
   remote.personal = true;
@@ -501,6 +542,10 @@ test("registration rejects personal runners, reused tokens and insecure addresse
   await expect(enroll(hub, other.owner, { url: remote.url, token })).rejects.toMatchObject({
     kind: "unavailable",
   });
+  Object.assign(remote, { personal: false, fleets: false });
+  await expect(
+    enroll(hub, other.owner, { url: remote.url, token: remote.token }),
+  ).rejects.toMatchObject({ kind: "invalid" });
   await expect(
     enroll(hub, other.owner, { url: "http://example.test", token }),
   ).rejects.toMatchObject({ kind: "invalid" });
@@ -534,18 +579,20 @@ test("a Shift code host connection stays behind the git proxy and expires with t
       config: { baseUrl },
       secret: token,
     });
-    remote.task.repository.url = baseUrl + "/acme/payments.git";
+    const cloneUrl = baseUrl + "/acme/payments.git";
+    remote.task.repository!.url = cloneUrl;
+    await setManaged(hub, org.owner, id, { projectId: org.project.id, managed: false });
     await updateProject(hub, org.owner, org.project.id, {
       name: org.project.name,
       key: org.project.key,
       defaultProfileId: org.profileId,
       repository: {
-        cloneUrl: remote.task.repository.url,
+        cloneUrl,
         fullName: "acme/payments",
         connectionId: host.id,
       },
     });
-    await mapProject(hub, org.owner, id, org.project.id, true);
+    await setManaged(hub, org.owner, id, { projectId: org.project.id, managed: true });
     const a = await start();
     const credential = async (purpose: "read" | "publish") => {
       const response = await app.request("/node/v1/attempts/" + a.attemptId + "/git-credential", {
@@ -592,83 +639,369 @@ test("a Shift code host connection stays behind the git proxy and expires with t
   }
 });
 
-test("an unbounded upstream credential never reaches an attempt", async () => {
-  remote.auth = { username: "git", password: randomUUID(), expiresAt: null };
-  await tick();
-  expect(remote.completions[0]?.outcome).toBe("failed");
-  expect(await jobs()).toHaveLength(0);
-});
-
-test("a replacement session attempt reuses the fenced job and starts a fresh event cursor", async () => {
+test("a session Lictory hands out again goes on in the same job, and only its new use is counted", async () => {
   const first = await start();
+  await speaker(first).say("message", { itemId: "m", text: "Halfway" });
+  const usage = { inputTokens: 100, outputTokens: 10, cachedInputTokens: 0 };
+  await speaker(first).end({ lastSeq: 1, outcome: "failed", error: "The tests fail.", usage });
   await tick();
-  remote.held = false;
-  await tick();
-  remote.task.attempt++;
-  remote.queued = remote.held = true;
-  remote.events = [];
+  expect(remote.completions[0]).toMatchObject({
+    outcome: "failed",
+    error: "The tests fail.",
+    usage: { inputTokens: 100 },
+  });
+  remote.task.prompt = "Fix the rounding, and mind the taxes";
+  remote.queued = true;
   const second = await start();
   expect(second.job.id).toBe(first.job.id);
   expect(second.generation).toBe(first.generation + 1);
+  expect(second.job.prompt).toContain("mind the taxes");
+  expect(second.job.prompt).toContain("The tests fail.");
   await expect(
     readInputs(hub, machine.node, first.attemptId, first.leaseToken, 0),
   ).rejects.toMatchObject({ kind: "lease_lost" });
   await tick();
   expect(remote.events[0]?.seq).toBe(1);
   expect(await jobs()).toHaveLength(1);
+  await speaker(second).end({ usage: { ...usage, inputTokens: 7 } });
+  await tick();
+  expect(remote.completions[1]).toMatchObject({
+    outcome: "completed",
+    usage: { inputTokens: 7, outputTokens: 10 },
+  });
 });
 
-test("Shift negotiates Copilot, withdraws a local answer and replays a lost completion receipt", async () => {
-  remote.task.agent.harness = "copilot";
-  await hub.db.update(profile).set({ harness: "copilot" }).where(eq(profile.id, org.profileId));
-  machine = await addNode(hub, org.owner, org.poolId, {
-    harnesses: [{ id: "copilot", version: "1" }],
+test("a complete turn ends the job once Lictory waits for no one", async () => {
+  const a = await start();
+  const agent = speaker(a);
+  await agent.done();
+  // The agent asked a person through Lictory's tools.
+  remote.waitingOnAnswer = true;
+  await tick();
+  expect(phases().at(-1)).not.toBe("turn_ended");
+  expect(phases()).toContain("awaiting_message");
+  expect(await agent.inputs()).toEqual([]);
+  await agent.release({ parked: true });
+  expect((await jobs())[0]).toMatchObject({ state: "waiting", parkedAt: expect.any(Date) });
+  await tick();
+  expect(remote.held).toBe(true);
+  expect(await claim(hub, machine.node)).toBeNull();
+
+  remote.inputs = [
+    {
+      seq: 1,
+      kind: "approval_answer",
+      data: {
+        requestId: "question:q1",
+        decision: "answer",
+        note: "Half up.",
+        title: "Which rounding?",
+        byName: "Ada",
+      },
+    },
+  ];
+  remote.waitingOnAnswer = false;
+  const next = await start();
+  expect(next.generation).toBe(2);
+  expect(next.job.prompt).toContain("Ada answered your question “Which rounding?”: Half up.");
+  await tick();
+  expect(phases().at(-1)).toBe("working");
+  await speaker(next).done();
+  await tick();
+  await tick();
+  // Once, however often Lictory is asked.
+  expect((await speaker(next).inputs()).map((i) => i.kind)).toEqual(["finish"]);
+  await speaker(next).end({
+    lastSeq: 1,
+    pushed: { branch: a.repository.branch, headSha: sha, files: [] },
+    publication: "updated",
   });
   await tick();
-  expect(remote.beats.at(-1)?.harnesses).toEqual([]);
-  remote.enhanced = true;
-  await tick();
-  expect(remote.claims).toBe(0);
+  expect(remote.completions).toMatchObject([{ outcome: "completed", headSha: sha }]);
+});
+
+test("a message that arrives after the last turn is heard before the job ends", async () => {
   const a = await start();
-  expect(remote.beats.at(-1)?.harnesses).toEqual([{ id: "copilot", version: "1" }]);
-  const { attemptId, leaseToken } = a;
-  await appendEvents(hub, machine.node, attemptId, { leaseToken, events: [request(1)] });
+  await speaker(a).done();
+  remote.inputs = [{ seq: 1, kind: "message", data: { authorName: "Ada", text: "And the docs" } }];
+  await tick();
+  await tick();
+  expect((await speaker(a).inputs()).map((i) => i.kind)).toEqual(["message"]);
+});
+
+test("a parked job Lictory no longer waits for is published without its agent", async () => {
+  const a = await start();
+  const agent = speaker(a);
+  await agent.done();
+  await agent.release({ parked: true });
+  await tick();
+  const next = await claim(hub, machine.node);
+  expect(next?.job.publishOnly).toBe(true);
+});
+
+test("an outage longer than 90 seconds is waited out, and Lictory shows why", async () => {
+  const a = await start();
+  await speaker(a).release({ cause: "provider", reason: "The model provider is down." });
+  await backdate(a.job.id, 30);
+  await tick();
+  await tick();
+  expect(remote.returned).toEqual([]);
+  expect((await jobs())[0]?.state).toBe("queued");
+  expect(remote.events.find((e) => e.data.phase === "held")?.data).toMatchObject({
+    message: "The model provider is down.",
+    until: expect.any(String),
+  });
+  const next = await start();
+  expect(next.generation).toBe(2);
+  await tick();
+  expect(phases().at(-1)).toBe("working");
+});
+
+test("a dead pool gives the claim back, and the work goes on from where it was", async () => {
+  const a = await start();
+  await speaker(a).release({ cause: "node", reason: "The machine shuts down." });
+  await hub.db
+    .update(node)
+    .set({ lastSeenAt: sql`now()-interval '10 minutes'` })
+    .where(eq(node.id, machine.node.id));
+  await backdate(a.job.id, 30);
+  await tick();
+  expect(remote.returned).toEqual([]);
+  await hub.db
+    .update(lictorySession)
+    .set({ stuckSince: sql`now()-interval '6 minutes'` })
+    .where(eq(lictorySession.jobId, a.job.id));
+  await tick();
+  expect(remote.returned).toMatchObject([
+    { text: expect.stringContaining("machine"), until: null },
+  ]);
+  expect(remote.completions).toEqual([]);
+  expect((await jobs())[0]?.state).toBe("canceled");
+  // It is offered as waiting, so Lictory keeps it in its queue.
+  await again();
+  expect(remote.beats.at(-1)?.fleet.agents[0]?.wait?.text).toContain("machine");
+  expect((await jobs())[0]?.state).toBe("canceled");
+  await hub.db
+    .update(node)
+    .set({ lastSeenAt: sql`now()` })
+    .where(eq(node.id, machine.node.id));
+  const next = await start();
+  expect(next.job.id).toBe(a.job.id);
+  expect(next.generation).toBe(2);
+});
+
+test("a release Lictory did not hear is repeated", async () => {
+  const a = await start();
+  await speaker(a).release({ cause: "node", reason: "The machine shuts down." });
+  await setProjectPaused(hub, org.owner, org.project.id, true);
+  remote.lose = "release";
+  await tick();
+  expect((await jobs())[0]?.state).toBe("canceled");
+  await tick();
+  expect(remote.held).toBe(false);
+  expect(remote.completions).toEqual([]);
+});
+
+test("the emergency stop hands Lictory's work back once it is saved", async () => {
+  const a = await start();
+  await emergencyStop(hub, org.owner);
+  await tick();
+  expect(remote.returned).toEqual([]);
+  await speaker(a).release({});
+  await tick();
+  expect(remote.returned).toHaveLength(1);
+  await again();
+  expect(remote.beats.at(-1)?.fleet.agents.every((agent) => agent.wait)).toBe(true);
+  expect(remote.claims).toBeGreaterThan(1);
+  expect(remote.held).toBe(false);
+});
+
+test("work a machine never took goes back to Lictory", async () => {
+  await tick();
+  const [row] = await jobs();
+  await backdate(row!.id, 1);
+  await tick();
+  expect(remote.returned).toHaveLength(1);
+  const a = await (async () => ((remote.queued = true), start()))();
+  expect(a).toMatchObject({ generation: 1, job: { id: row!.id } });
+  expect(a.job.prompt).not.toContain("attempt");
+});
+
+test("the first session in an allowed repository makes its project, and others are refused with a reason", async () => {
+  const connect = () => listConnections(hub, org.owner).then((all) => all[0]!);
+  await allowRepositories(
+    hub,
+    org.owner,
+    id,
+    lictoryRepositories.parse({ repositories: ["https://git.example.test/acme/*"] }),
+  );
+  remote.task.repository!.url = "https://git.example.test/other/ledger";
+  await tick();
+  expect(remote.returned[0]?.text).toContain("git.example.test/other/ledger");
+  expect(await jobs()).toHaveLength(0);
+  expect((await connect()).projects).toHaveLength(1);
+  expect(remote.beats.at(-1)?.fleet).toMatchObject({
+    anyRepository: false,
+    repositories: [{ url: org.project.cloneUrl }, { url: "git.example.test/acme/*" }],
+  });
+  remote.task.repository!.url = "git@git.example.test:acme/pay-api.git";
+  remote.auth = { username: "git", password: randomUUID(), expiresAt: null };
+  remote.unreadable = true;
+  await again();
+  expect(remote.returned).toHaveLength(2);
+  remote.unreadable = false;
+  remote.task.repository!.url = "https://git.example.test/acme/pay-api";
+  remote.queued = true;
+  await start();
+  const { projects } = await connect();
+  expect(projects.find((p) => p.name === "pay-api")).toMatchObject({
+    repository: "git.example.test/acme/pay-api",
+  });
+  expect((await listProjects(hub, org.owner)).find((p) => p.name === "pay-api")).toMatchObject({
+    key: "PA",
+    managedBy: "lictory",
+  });
+  // A credential that never expires is asked for again within the hour.
+  const [bound] = await hub.db
+    .select()
+    .from(lictorySession)
+    .where(eq(lictorySession.connectionId, id));
+  expect(bound!.gitExpiresAt!.getTime()).toBeLessThanOrEqual(Date.now() + 3600_000);
+});
+
+const credentialOf = async (attemptId: string, leaseToken: string, purpose: "read" | "publish") => {
+  const response = await app.request("/node/v1/attempts/" + attemptId + "/git-credential", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: "Bearer " + machine.credential,
+    },
+    body: JSON.stringify({ leaseToken, purpose }),
+  });
+  return { status: response.status, body: (await response.json()) as Record<string, string> };
+};
+
+test("a session without a repository works in an empty one, and pushes nothing", async () => {
+  remote.task.repository = null;
+  const a = await start();
+  expect(a.job).toMatchObject({ readOnly: true, awaitsVerdict: true });
+  const { body } = await credentialOf(a.attemptId, a.leaseToken, "read");
+  const authorization = "Basic " + btoa(`${body.username}:${body.password}`);
+  const refs = await app.request(a.repository.cloneUrl + "/info/refs?service=git-upload-pack", {
+    headers: { authorization },
+  });
+  expect(await refs.text()).toContain("refs/heads/main");
+  expect((await credentialOf(a.attemptId, a.leaseToken, "publish")).status).not.toBe(200);
+  await expect(
+    speaker(a).end({ pushed: { branch: a.repository.branch, headSha: sha, files: [] } }),
+  ).rejects.toMatchObject({ kind: "invalid" });
+  await speaker(a).end();
+  await tick();
+  expect(remote.completions[0]).toMatchObject({ outcome: "completed" });
+  expect(remote.completions[0]).not.toHaveProperty("branch");
+  // It is no project of theirs, so nobody is shown one.
+  expect((await listConnections(hub, org.owner))[0]?.projects).toHaveLength(1);
+});
+
+test("a review session reads: it gets the branch and never publishes", async () => {
+  remote.task.readOnly = true;
+  const a = await start();
+  expect(a.job.readOnly).toBe(true);
+  expect((await credentialOf(a.attemptId, a.leaseToken, "read")).status).toBe(200);
+  expect((await credentialOf(a.attemptId, a.leaseToken, "publish")).status).not.toBe(200);
+});
+
+test("the agent reaches Lictory's tools through the hub, with a key for its attempt alone", async () => {
+  const a = await start();
+  const tools = a.environment.mcpServers.lictory!;
+  const key = a.environment.secrets.find((s) => s.name === "LICTORY_TOOLS_KEY")!;
+  expect(key.scope).toBe("agent");
+  expect(JSON.stringify(a)).not.toContain(remote.task.lictory.token);
+  const call = (path = new URL("url" in tools ? tools.url : "").pathname, bearer = key.value) =>
+    app.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${bearer}` },
+      body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+    });
+  const answer = await call();
+  expect(answer.status).toBe(200);
+  expect(answer.headers.get("set-cookie")).toBeNull();
+  expect(remote.tools).toEqual([
+    {
+      token: remote.task.lictory.token,
+      method: "POST",
+      body: '{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+    },
+  ]);
+  expect((await call(undefined, "shiftlictory_" + "0".repeat(64))).status).toBe(401);
+  const other = await addOrganization(hub);
+  const path = `/api/v1/lictory/mcp/${other.organizationId}/${a.attemptId}`;
+  expect((await call(path)).status).toBe(401);
+  await hub.db
+    .update(lictorySession)
+    .set({ expiresAt: sql`now()-interval '1 second'` })
+    .where(eq(lictorySession.jobId, a.job.id));
+  expect((await call()).status).toBe(401);
+  expect(remote.tools).toHaveLength(1);
+});
+
+test("withdrawn requests close in Lictory, and an answer that got lost is asked for again", async () => {
+  const a = await start();
+  const agent = speaker(a);
+  await agent.say("request", request(1).data);
+  await agent.say("request", { ...request(2).data, requestId: "req2" });
   await tick();
   expect(remote.jobUrl).toBe(a.job.url);
-  const requestId = String(
-    remote.events.find((e) => e.type === "approval_request")!.data.requestId,
-  );
-  await answerRequest(hub, org.owner, requestId, { decision: "deny" });
+  const [first, second] = remote.events
+    .filter((e) => e.type === "approval_request")
+    .map((e) => String(e.data.requestId));
+  await agent.say("request_withdrawn", { requestId: "req1" });
+  remote.inputs = [
+    {
+      seq: 1,
+      kind: "approval_answer",
+      data: { requestId: second, decision: "approve", byName: "Ada" },
+    },
+  ];
   await tick();
-  expect(remote.events.find((e) => e.data.phase === "request_closed")?.data.requestId).toBe(
-    requestId,
-  );
-  await appendEvents(hub, machine.node, attemptId, {
-    leaseToken,
-    events: [
-      request(2),
-      {
-        seq: 3,
-        type: "request_withdrawn",
-        at: new Date().toISOString(),
-        data: { requestId: "req2" },
-      },
-    ],
+  expect(remote.events.find((e) => e.data.phase === "request_closed")?.data).toEqual({
+    phase: "request_closed",
+    requestId: first,
+    outcome: "withdrawn",
+  });
+  const [answer] = await agent.inputs();
+  await agent.say("undelivered", { input: answer!.seq, message: "The agent was away." });
+  await tick();
+  const asked = remote.events.filter((e) => e.type === "approval_request");
+  expect(asked).toHaveLength(3);
+  const again = String(asked[2]!.data.requestId);
+  expect(again).not.toBe(second);
+  remote.inputs.push({
+    seq: 2,
+    kind: "approval_answer",
+    data: { requestId: again, decision: "deny", byName: "Ada" },
   });
   await tick();
-  expect(remote.events.filter((e) => e.data.phase === "request_closed")).toHaveLength(2);
-  remote.lose = "complete";
-  await finished(hub, machine.node, attemptId, {
-    leaseToken,
-    lastSeq: 3,
-    outcome: "completed",
-    error: null,
-    summary: "Ready",
-    pushed: { branch: a.repository.branch, headSha: sha, files: [] },
-    usage: null,
-  });
+  expect((await agent.inputs()).at(-1)).toMatchObject({ kind: "answer", decision: "deny" });
+});
+
+test("nobody is asked to allow an action they could only see shortened", async () => {
+  const a = await start();
+  const agent = speaker(a);
+  await agent.say("request", { ...request(1).data, action: { command: "x".repeat(13_000) } });
   await tick();
-  expect(remote.completions).toHaveLength(1);
-  expect(remote.completions[0]).toMatchObject({ headSha: sha, summary: "Ready" });
-  expect(remote.replays).toBe(1);
+  expect(remote.events.some((e) => e.type === "approval_request")).toBe(false);
+  expect(await agent.inputs()).toMatchObject([{ kind: "answer", decision: "deny" }]);
+});
+
+test("a branch that could not be pushed is no success, and a retry pushes what was kept", async () => {
+  const a = await start();
+  await speaker(a).end({ publication: "kept", held: "The branch is protected." });
+  await tick();
+  expect(remote.completions[0]).toMatchObject({
+    outcome: "failed",
+    error: "The branch is protected.",
+  });
+  await again();
+  expect((await claim(hub, machine.node))?.job.publishOnly).toBe(true);
 });

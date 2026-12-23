@@ -1,6 +1,6 @@
 import { gitCredentialResponse } from "@lictory/shift-contracts/node-protocol";
 import { lookup } from "node:dns";
-import { Agent, fetch } from "undici";
+import { Agent, fetch, type RequestInit, type Response } from "undici";
 import { z } from "zod";
 import { addressProblem, urlProblem } from "../gateway/upstream.ts";
 
@@ -19,8 +19,7 @@ const dispatcher = new Agent({
   },
 });
 
-// The subset consumed from packages/core/src/factory/protocol.ts on the v1 server.
-// Strip the MCP token, model proxy and other fields that never belong on a node.
+// What Shift reads of packages/core/src/factory/protocol.ts on the server.
 export const registered = z.object({
   runnerId: z.string().min(1),
   organizationId: z.string().min(1),
@@ -28,19 +27,9 @@ export const registered = z.object({
   name: z.string(),
   personal: z.boolean(),
   credential: z.string().regex(/^lcr_\S+$/),
+  fleets: z.boolean().optional(),
 });
-const features = z
-  .object({
-    harnesses: z.array(z.string().max(80)).max(128),
-    headSha: z.boolean(),
-    jobUrl: z.boolean(),
-    requestClosed: z.boolean(),
-    completionReceipt: z.boolean(),
-  })
-  .partial();
-export type Features = z.infer<typeof features>;
 export const beat = z.object({
-  capabilities: features.optional(),
   serverTime: z.iso.datetime(),
   leases: z.array(
     z.object({
@@ -51,6 +40,8 @@ export const beat = z.object({
     }),
   ),
 });
+/** Why work cannot start now, and until when. Lictory shows it on the queued session. */
+export type WorkWait = { text: string; until: string | null };
 const repository = z.object({
   url: z.string().nullable(),
   baseBranch: z.string().nullable(),
@@ -60,20 +51,19 @@ export const assignment = z.object({
   sessionId: z.string().regex(/^[\w-]{1,160}$/),
   leaseToken: z.string().min(1).max(200),
   leaseExpiresAt: z.iso.datetime(),
-  attempt: z.int().positive(),
   organizationId: z.string(),
   title: z.string(),
   prompt: z.string(),
+  /** How an agent works in one of Lictory's sessions: its own instructions, and the agent's. */
+  guidance: z.string(),
+  readOnly: z.boolean().default(false),
   inputCursor: z.int().nonnegative(),
-  agent: z.object({
-    name: z.string(),
-    harness: z.string(),
-    model: z.string().nullable(),
-    instructions: z.string(),
-  }),
+  agent: z.object({ name: z.string(), harness: z.string(), model: z.string().nullable() }),
+  /** For Lictory's MCP tools. It stays on the hub. */
+  lictory: z.object({ token: z.string().min(1) }),
   repository: repository.nullable(),
   sessionUrl: z.string().optional(),
-  workItem: z.object({ key: z.string() }).nullable(),
+  workItem: z.object({ key: z.string(), title: z.string() }).nullable(),
 });
 export type Assignment = z.output<typeof assignment>;
 export const workspace = z.object({
@@ -109,7 +99,12 @@ export class RunnerError extends Error {
   }
 }
 
-export const api = "/api/runner/v1";
+const api = "/api/runner/v1";
+/** A request to a Lictory server: never to a machine's own services, and never redirected. */
+export const reach = (url: string, init: RequestInit): Promise<Response> => {
+  if (urlProblem(url, false)) throw new RunnerError("invalid");
+  return fetch(url, { ...init, dispatcher, redirect: "error" });
+};
 export async function post<T>(
   url: string,
   credential: string | null,
@@ -118,16 +113,13 @@ export async function post<T>(
   schema: z.ZodType<T>,
 ): Promise<T> {
   try {
-    if (urlProblem(url, false)) throw new RunnerError("invalid");
-    const response = await fetch(url + api + path, {
-      dispatcher,
+    const response = await reach(url + api + path, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         ...(credential && { authorization: "Bearer " + credential }),
       },
       body: JSON.stringify(data),
-      redirect: "error",
       signal: AbortSignal.timeout(5000),
     });
     if (response.status === 401) throw new RunnerError("revoked");

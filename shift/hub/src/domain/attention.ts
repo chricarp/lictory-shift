@@ -132,6 +132,8 @@ export async function attention(
       const own =
         connection?.credentialKind !== "person" || (!p.token && user === connection.ownerUserId);
       const steer = own && may.includes("steerJob");
+      // Lictory asks its people itself.
+      if (j.authority !== "shift") continue;
       const req = byJob.get(j.id);
       const add = (
         kind: AttentionItem["kind"],
@@ -163,8 +165,7 @@ export async function attention(
         add("message", "message", j.stateSince, view.wait?.text ?? null);
         continue;
       }
-      if (j.authority !== "shift" || jobMachine.allows(j.state, "cancel") || row.project.archivedAt)
-        continue;
+      if (jobMachine.allows(j.state, "cancel") || row.project.archivedAt) continue;
       if (j.groupChoice === "dropped") continue;
       if (j.groupId && !j.groupChoice && jobMachine.allows(j.state, "followUp")) {
         if (steer)

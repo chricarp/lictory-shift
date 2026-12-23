@@ -229,9 +229,20 @@ export class Engine {
     const agents = [work.profile, ...work.profile.helpers];
     for (const { gateway, environment } of agents)
       this.#redact.add(gateway?.key, ...Object.values(environment));
+    const ofHub = (url: string) => URL.parse(url)?.origin === URL.parse(work.job.url)?.origin;
     const setup = harnessSetup(
       { ...reach(work.profile), helpers: work.profile.helpers.map(reach) },
-      work.environment,
+      {
+        ...work.environment,
+        mcpServers: Object.fromEntries(
+          Object.entries(work.environment.mcpServers).map(([name, server]) => [
+            name,
+            "url" in server && ofHub(server.url)
+              ? { ...server, url: this.#sandbox.hubUrl(server.url) }
+              : server,
+          ]),
+        ),
+      },
     );
     this.#helpers = setup.helpers;
     this.#threadId = stable("thread", work.job.id);

@@ -551,7 +551,7 @@ export class Attempt {
   async #interrupt(engine: Engine) {
     for (const over = this.#over.signal; this.#interrupted && !over.aborted;) {
       if (await engine.interrupt().catch(() => false)) {
-        if (this.#closing) await this.#stay("Interrupted.");
+        if (this.#closing) await this.#stay({ message: "Interrupted." });
         return;
       }
       await sleep(1000, undefined, { signal: over }).catch(() => {});
@@ -565,17 +565,22 @@ export class Attempt {
         return this.#end({ kind: "release", reason: "The hub was away.", cause: "hub" });
       if (!this.#open || (await starved))
         return this.#end({ kind: "failed", error: result.error ?? "The agent failed." });
-      return this.#stay(result.error ?? undefined, true);
+      return this.#stay({ message: result.error, failed: true });
     }
     if (!this.#open && !this.#interrupted && result.outcome === "completed") {
+      if (this.#in.assignment.job.awaitsVerdict) return this.#stay({ done: this.#heard });
       this.#closing = true;
       this.#wake();
       return;
     }
-    await this.#stay(this.#interrupted ? "Interrupted." : undefined);
+    await this.#stay(this.#interrupted ? { message: "Interrupted." } : {});
   }
   /** The agent is quiet and its job stays: until a person speaks, or it is parked. */
-  async #stay(message?: string, failed = false) {
+  async #stay({
+    message,
+    failed,
+    done,
+  }: { message?: string | null; failed?: true; done?: number } = {}) {
     this.#closing = false;
     // Saved first, so whoever sees the job waiting sees its work kept too.
     await this.#save();
@@ -584,6 +589,7 @@ export class Attempt {
       phase: "idle",
       ...(message && { message: this.#redact.text(message).slice(0, 1000) }),
       ...(failed && { failed }),
+      ...(done !== undefined && { done }),
     });
     this.#quiet = true;
     this.#waits();
@@ -666,7 +672,7 @@ export class Attempt {
   /** Keeps the agents' conversations. Without them a later attempt still has the job's log. */
   async #remember() {
     const { job } = this.#in.assignment;
-    if (job.readOnly) return;
+    if (job.reviewHeadSha) return;
     // Read first: what arrives meanwhile may be in there or not, and is then said again.
     const inputSeq = this.#heard;
     try {

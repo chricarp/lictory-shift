@@ -114,6 +114,8 @@ export const nodeEventData = {
     message: z.string().max(1000).optional(),
     /** With `idle`: the turn ended in an error. */
     failed: z.boolean().optional(),
+    /** With `idle`: the turn is complete, having heard the inputs up to this one. The job waits to be ended. */
+    done: z.number().int().nonnegative().optional(),
   }),
   /** The engine refused what a person sent, by its sequence. The hub opens the question again. */
   undelivered: z.object({ input: z.number().int().positive(), message: z.string().max(1000) }),

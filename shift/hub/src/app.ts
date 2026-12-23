@@ -20,7 +20,7 @@ import { reference } from "./routes/reference.ts";
 import { install } from "./routes/install.ts";
 import { jobs } from "./routes/jobs.ts";
 import { failed, router } from "./routes/kit.ts";
-import { lictory, lictoryGit } from "./routes/lictory.ts";
+import { lictory, lictoryAgent } from "./routes/lictory.ts";
 import { live } from "./routes/live.ts";
 import { mcp } from "./routes/mcp.ts";
 import { models } from "./routes/models.ts";
@@ -37,7 +37,7 @@ const api = router()
   .basePath(API)
   .route("/", receive)
   .route("/", publicRoutes)
-  .route("/", lictoryGit)
+  .route("/", lictoryAgent)
   .use(limited("token", 120))
   .use(async (c, next) => {
     const { hub } = c.var;

@@ -118,7 +118,7 @@ export async function proxyGit(
   org: string,
   id: string,
   req: Request,
-  resolve: (attemptId: string, purpose: Purpose) => Promise<Binding | null>,
+  resolve: (attemptId: string, purpose: Purpose) => Promise<Binding | Response | null>,
 ) {
   const denied = () =>
     new Response(null, { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Shift"' } });
@@ -151,6 +151,7 @@ export async function proxyGit(
   if (purpose === "publish" && match[3] !== "publish") return denied();
   const binding = await resolve(match[2]!, purpose);
   if (!binding) return denied();
+  if (binding instanceof Response) return binding;
   const { remote, ...row } = binding;
   if (lfs) return serveLfs(hub.config.SHIFT_URL, remote, lfs, req);
   const body = info || purpose === "read" ? req.body : await pushOf(row, req);

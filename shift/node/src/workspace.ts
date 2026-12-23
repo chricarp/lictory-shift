@@ -557,7 +557,7 @@ export class Workspace {
 
   /** Saves the work as it is, or returns null when nothing changed since the last time. */
   async checkpoint(): Promise<{ ref: string; sha: string } | null> {
-    if (this.#work.job.readOnly || !this.#start || !this.#sandbox) return null;
+    if (this.#work.job.reviewHeadSha || !this.#start || !this.#sandbox) return null;
     const [state = "", ...unread] = (
       await this.#inside(COMMIT, [`Work in progress\n\n${UNCOMMITTED}`, ""])
     ).split("\n");
@@ -573,9 +573,9 @@ export class Workspace {
     this.#last = state;
     return { ref, sha };
   }
-  /** On the code host, or with the hub while the host does not take it. */
+  /** On the code host, or with the hub while the host does not take it, or never may. */
   async #save(sha: string): Promise<string> {
-    if (!this.#declined)
+    if (!this.#declined && !this.#work.job.readOnly)
       try {
         await this.#sendLargeFiles(sha, false);
         // A number is never used twice: the push before may have arrived without us knowing.

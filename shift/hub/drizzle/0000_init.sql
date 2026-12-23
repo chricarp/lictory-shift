@@ -315,6 +315,7 @@ CREATE TABLE "job" (
 	"stopped" boolean DEFAULT false NOT NULL,
 	"cause" text,
 	"authority" text DEFAULT 'shift' NOT NULL,
+	"read_only" boolean DEFAULT false NOT NULL,
 	"source_kind" text NOT NULL,
 	"source_key" text,
 	"source_hash" text,
@@ -415,6 +416,7 @@ CREATE TABLE "job_request" (
 	"state" text DEFAULT 'open' NOT NULL,
 	"answer" jsonb,
 	"answered_by" text,
+	"answered_name" text,
 	"answered_at" timestamp with time zone,
 	"carried" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
@@ -444,7 +446,7 @@ CREATE TABLE "lictory_session" (
 	"organization_id" text NOT NULL,
 	"connection_id" text NOT NULL,
 	"session_id" text NOT NULL,
-	"attempt" integer NOT NULL,
+	"grant" text NOT NULL,
 	"job_id" text,
 	"lease_id" text,
 	"expires_at" timestamp with time zone NOT NULL,
@@ -453,7 +455,9 @@ CREATE TABLE "lictory_session" (
 	"event_base" integer DEFAULT 0 NOT NULL,
 	"acked" integer DEFAULT 0 NOT NULL,
 	"input_cursor" integer NOT NULL,
-	"failure" text,
+	"used_before" jsonb DEFAULT '{"inputTokens":0,"outputTokens":0,"costMicroUsd":0}'::jsonb NOT NULL,
+	"stuck_since" timestamp with time zone,
+	"returned" jsonb,
 	CONSTRAINT "lictory_session_connection_id_session_id_pk" PRIMARY KEY("connection_id","session_id")
 );
 --> statement-breakpoint

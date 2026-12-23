@@ -113,8 +113,7 @@ export async function giveBack(
       error: `${how.text} This was attempt ${recoveries} in a row to end that way, so Shift stopped. Retry when the cause is fixed.`,
     });
     const key = `gave-up:${row.id}:${row.generation}`;
-    if (row.authority === "lictory") await w.enqueue("lictory.finished", key, { jobId: row.id });
-    else if (row.sourceKind === "review") await w.enqueue("job.finished", key, { jobId: row.id });
+    if (row.sourceKind === "review") await w.enqueue("job.finished", key, { jobId: row.id });
     return;
   }
   const until = new Date(Date.now() + backoffMs(hub.config, recoveries - 1));

@@ -564,6 +564,8 @@ export const job = pgTable(
     /** Why it failed. */
     cause: text("cause").$type<Cause>(),
     authority: text("authority").$type<"shift" | "lictory">().notNull().default("shift"),
+    /** Its agent only reads: nothing it changes is saved or pushed. */
+    readOnly: boolean("read_only").notNull().default(false),
     sourceKind: text("source_kind").$type<JobSourceKind>().notNull(),
     /** Unique per project, so the same issue, delivery or occurrence never starts two jobs. */
     sourceKey: text("source_key"),
@@ -662,7 +664,8 @@ export const lictorySession = pgTable(
       .notNull()
       .references(() => connection.id),
     sessionId: text("session_id").notNull(),
-    attempt: integer("attempt").notNull(),
+    /** New with every claim. Lictory's own attempt number starts over when someone retries there. */
+    grant: text("grant").notNull(),
     jobId: text("job_id").references(() => job.id),
     leaseId: text("lease_id").references(() => secret.id, { onDelete: "set null" }),
     expiresAt: at("expires_at").notNull(),
@@ -671,7 +674,15 @@ export const lictorySession = pgTable(
     eventBase: integer("event_base").notNull().default(0),
     acked: integer("acked").notNull().default(0),
     inputCursor: integer("input_cursor").notNull(),
-    failure: text("failure"),
+    /** What the job had used before this claim: Lictory adds up its claims. */
+    usedBefore: jsonb("used_before")
+      .$type<{ inputTokens: number; outputTokens: number; costMicroUsd: number | null }>()
+      .notNull()
+      .default({ inputTokens: 0, outputTokens: 0, costMicroUsd: 0 }),
+    /** Since when no machine has taken the job though nothing that ends by itself is in the way. */
+    stuckSince: at("stuck_since"),
+    /** On its way back to Lictory's queue, and why. */
+    returned: jsonb("returned").$type<{ text: string; until: string | null } | null>(),
   },
   (t) => [
     primaryKey({ columns: [t.connectionId, t.sessionId] }),
@@ -865,6 +876,8 @@ export const jobRequest = pgTable(
       text: string | null;
     } | null>(),
     answeredBy: text("answered_by").references(() => user.id, { onDelete: "set null" }),
+    /** Who answered in Lictory. */
+    answeredName: text("answered_name"),
     answeredAt: at("answered_at"),
     /** Answered while no agent was there. The same question from the next attempt gets this answer once. */
     carried: boolean("carried").notNull().default(false),

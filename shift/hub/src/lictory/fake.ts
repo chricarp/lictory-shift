@@ -8,28 +8,56 @@ import { z } from "zod";
 const str = (n: number) => z.string().max(n);
 const short = str(400);
 const count = z.int().nonnegative();
-const legacy = ["claude-code", "codex", "opencode", "gemini", "lictory"] as const;
-const harnesses = [...legacy, "copilot", "antigravity", "grok", "kiro", "pi", "acp"] as const;
-const report = (accepted: readonly string[]) =>
-  z.strictObject({
-    os: str(40),
-    arch: str(40),
-    version: str(40),
-    hostname: str(200).optional(),
-    harnesses: z
-      .array(
-        z.strictObject({
-          id: z.enum(accepted),
-          version: str(80).nullable(),
-          permissions: str(40).optional(),
-        }),
-      )
-      .max(accepted.length),
-    labels: z.array(str(40).min(1)).max(20).optional(),
-    maxSessions: z.int().min(1).max(64),
-    isolation: z.enum(["host", "container"]),
-  });
-const machine = report(legacy);
+const harness = z.enum([
+  "claude-code",
+  "codex",
+  "opencode",
+  "gemini",
+  "lictory",
+  "copilot",
+  "antigravity",
+  "grok",
+  "kiro",
+  "pi",
+  "acp",
+]);
+const machine = z.strictObject({
+  os: str(40),
+  arch: str(40),
+  version: str(40),
+  hostname: str(200).optional(),
+  harnesses: z
+    .array(
+      z.strictObject({
+        id: harness,
+        version: str(80).nullable(),
+        permissions: str(40).optional(),
+      }),
+    )
+    .max(20),
+  labels: z.array(str(40).min(1)).max(20).optional(),
+  maxSessions: z.int().min(1).max(64),
+  isolation: z.enum(["host", "container"]),
+});
+const workWait = z.strictObject({
+  text: str(400).trim().min(1),
+  until: z.iso.datetime().nullable(),
+});
+const fleet = z.strictObject({
+  url: z.url({ protocol: /^https?$/ }).max(500),
+  agents: z
+    .array(
+      z.strictObject({
+        name: str(80).min(1),
+        harness,
+        model: str(200).min(1),
+        wait: workWait.nullable(),
+      }),
+    )
+    .max(100),
+  repositories: z.array(z.strictObject({ url: str(500), wait: workWait.nullable() })).max(500),
+  anyRepository: z.boolean(),
+});
 const leased = z.strictObject({ leaseToken: str(200).min(1) });
 const usage = z
   .strictObject({
@@ -45,7 +73,14 @@ const payloads = {
   message: z.strictObject({ text: str(24000) }),
   reasoning: z.strictObject({ text: str(24000) }),
   summary: z.strictObject({ text: str(24000) }),
-  status: z.strictObject({ phase: str(80), message: str(1000).optional() }),
+  status: z.strictObject({
+    phase: str(80),
+    message: str(1000).optional(),
+    requestId: str(200).min(1).optional(),
+    until: z.iso.datetime().optional(),
+    outcome: z.enum(["answered", "withdrawn"]).optional(),
+    by: str(200).optional(),
+  }),
   command: z.strictObject({
     command: str(8000),
     callId: short.optional(),
@@ -109,7 +144,6 @@ export async function server() {
   const token = randomUUID();
   const credential = "lcr_" + randomUUID();
   const sessionId = randomUUID();
-  const leaseToken = randomUUID();
   const repository = {
     url: "https://git.example.test/acme/payments",
     branch: "work/task",
@@ -118,8 +152,8 @@ export async function server() {
   const expires = () => new Date(Date.now() + 90000).toISOString();
   const task = {
     sessionId,
-    leaseToken,
-    leaseExpiresAt: expires(),
+    leaseToken: "",
+    leaseExpiresAt: "",
     organizationId: randomUUID(),
     attempt: 1,
     agent: {
@@ -132,10 +166,13 @@ export async function server() {
       access: "write",
     },
     requestedBy: { id: randomUUID(), name: "Alex" },
-    workItem: null,
+    workItem: null as null | { id: string; key: string; title: string },
     title: "Round totals",
     prompt: "Fix the rounding",
-    repository,
+    guidance: "You work in a Lictory session. Keep the tests.",
+    readOnly: undefined as boolean | undefined,
+    sessionUrl: undefined as string | undefined,
+    repository: repository as null | (Omit<typeof repository, "url"> & { url: string | null }),
     lictory: {
       token: randomUUID(),
       url: "https://example.test",
@@ -147,7 +184,12 @@ export async function server() {
   const state = {
     token,
     task,
-    enhanced: false,
+    fleets: true,
+    status: "running",
+    waitingOnAnswer: false,
+    returned: [] as { text: string; until: string | null }[],
+    /** Requests to its MCP tools: with which token, and what was sent. */
+    tools: [] as { token: string; method: string; body: string }[],
     jobUrl: "",
     replays: 0,
     registered: false,
@@ -157,16 +199,18 @@ export async function server() {
     queued: true,
     offline: false,
     revoked: false,
+    unreadable: false,
     lose: "",
     gap: false,
     requests: 0,
     claims: 0,
     starts: 0,
-    beats: [] as z.infer<typeof machine>[],
+    beats: [] as (z.infer<typeof machine> & { fleet: z.infer<typeof fleet> })[],
     auth: null as null | { username: string; password: string; expiresAt: string | null },
     inputs: [] as { seq: number; kind: string; data: Record<string, unknown> }[],
     events: [] as z.infer<typeof event>[],
     completions: [] as z.infer<typeof completion>[],
+    usages: [] as unknown[],
     invalid: [] as string[],
   };
   const http = createServer(async (req, res) => {
@@ -183,6 +227,18 @@ export async function server() {
     };
     try {
       state.requests++;
+      if (req.url === "/api/mcp") {
+        const sent: Buffer[] = [];
+        for await (const buf of req) sent.push(buf);
+        state.tools.push({
+          token: req.headers.authorization?.replace("Bearer ", "") ?? "",
+          method: req.method!,
+          body: Buffer.concat(sent).toString(),
+        });
+        return res
+          .writeHead(200, { "content-type": "application/json", "set-cookie": "secret=1" })
+          .end('{"jsonrpc":"2.0","id":1,"result":{}}');
+      }
       if (req.method !== "POST" || !req.url?.startsWith("/api/runner/v1/")) throw Error();
       const parts: Buffer[] = [];
       for await (const buf of req) parts.push(buf);
@@ -202,65 +258,55 @@ export async function server() {
           organizationName: state.organizationName,
           name: "Shift",
           runnerId: randomUUID(),
+          ...(state.fleets && { fleets: true }),
         });
       }
       if (!state.registered || req.headers.authorization !== "Bearer " + credential) throw Error();
       if (state.revoked) return send({ error: { kind: "revoked" } }, 401);
       if (path === "heartbeat") {
-        const accepted = report(state.enhanced ? harnesses : legacy);
-        const message = accepted
+        const { sessions, ...beat } = machine
           .extend({
+            fleet,
             sessions: z
-              .array(
-                z.strictObject({
-                  sessionId: z.literal(sessionId),
-                  leaseToken: z.literal(leaseToken),
-                }),
-              )
+              .array(z.strictObject({ sessionId: z.literal(sessionId), leaseToken: str(200) }))
               .max(64),
           })
           .parse(body);
-        state.beats.push(
-          accepted.parse(
-            Object.fromEntries(Object.entries(message).filter(([k]) => k !== "sessions")),
-          ),
-        );
+        state.beats.push(beat);
         return send({
-          ...(state.enhanced && {
-            capabilities: {
-              harnesses,
-              headSha: true,
-              jobUrl: true,
-              requestClosed: true,
-              completionReceipt: true,
-            },
-          }),
           serverTime: new Date().toISOString(),
-          leases: message.sessions.map(() => ({
-            sessionId,
-            status: state.held ? "running" : "canceled",
-            held: state.held,
-            leaseExpiresAt: state.held ? expires() : null,
-          })),
+          leases: sessions.map((s) => {
+            const held = state.held && s.leaseToken === task.leaseToken;
+            return {
+              sessionId,
+              status: state.status,
+              held,
+              leaseExpiresAt: held ? expires() : null,
+            };
+          }),
         });
       }
       if (path === "claim") {
         z.strictObject({ wait }).parse(body);
         state.claims++;
-        if (
-          !state.queued ||
-          !state.beats.at(-1)?.harnesses.some((h) => h.id === task.agent.harness)
-        )
-          return send(null, 204);
+        const offer = state.beats
+          .at(-1)
+          ?.fleet.agents.find((a) => a.harness === task.agent.harness && !a.wait);
+        if (!state.queued || !offer) return send(null, 204);
         state.queued = false;
+        // Every claim begins its log anew, under a new lease.
+        state.events = [];
+        state.held = true;
+        state.status = "assigned";
+        Object.assign(task, { leaseToken: randomUUID(), leaseExpiresAt: expires() });
         return send(task);
       }
       if (
         !path.startsWith("sessions/" + sessionId + "/") ||
-        leased.loose().parse(body).leaseToken !== leaseToken
+        leased.loose().parse(body).leaseToken !== task.leaseToken
       )
         throw Error();
-      if (!state.held && state.enhanced && path.endsWith("/complete")) {
+      if (!state.held && path.endsWith("/complete")) {
         const result = completion.parse(body);
         if (JSON.stringify(result) === JSON.stringify(state.completions.at(-1))) {
           state.replays++;
@@ -272,31 +318,38 @@ export async function server() {
       switch (path.split("/").at(-1)) {
         case "workspace":
           leased.parse(body);
-          return send({ repository: { ...repository, auth: state.auth } });
+          if (state.unreadable) return send({ error: { kind: "invalid" } }, 400);
+          return send({ repository: task.repository && { ...task.repository, auth: state.auth } });
         case "start":
           leased.parse(body);
           state.starts++;
+          state.status = "running";
           return send({ status: "running" });
         case "inputs": {
           const { after } = leased.extend({ after: count, wait }).parse(body);
           return send({
-            status: "running",
+            status: state.status,
+            waitingOnAnswer: state.waitingOnAnswer,
             inputs: state.inputs
               .filter((i) => i.seq > after)
               .map((i) => ({ ...i, at: new Date().toISOString() })),
           });
         }
         case "events": {
-          const { events, jobUrl } = leased
+          const {
+            events,
+            jobUrl,
+            usage: used,
+          } = leased
             .extend({
               jobUrl: z.url().max(2048).optional(),
               events: z.array(event).min(1).max(200),
               usage,
             })
             .parse(body);
+          if (used) state.usages.push(used);
           if (jobUrl) {
-            if (!state.enhanced || !/^https:\/\/[^/?#@]+\/jobs\/[\w-]+$/.test(jobUrl))
-              throw Error();
+            if (!/^https?:\/\/[^/?#@]+\/jobs\/[\w-]+$/.test(jobUrl)) throw Error();
             state.jobUrl = jobUrl;
           }
           if (Buffer.byteLength(JSON.stringify(events)) > 512 * 1024) throw Error();
@@ -306,21 +359,27 @@ export async function server() {
             return gap();
           }
           for (const e of events) {
-            if (state.enhanced && e.type === "status" && e.data.phase === "request_closed")
-              payloads.status.extend({ requestId: str(200).min(1) }).parse(e.data);
-            else payloads[e.type].parse(e.data);
+            payloads[e.type].parse(e.data);
             if (Buffer.byteLength(JSON.stringify(e.data)) > 16384) throw Error();
             if (e.seq > state.events.length + 1) return gap();
             if (e.seq === state.events.length + 1) state.events.push(e);
           }
           return send({ acked: state.events.length, status: "running" });
         }
+        case "release": {
+          const { reason } = leased.extend({ reason: workWait, usage }).parse(body);
+          state.returned.push(reason);
+          state.held = false;
+          state.status = "queued";
+          return send({ status: "queued" });
+        }
         case "complete": {
           const result = completion.parse(body);
-          if (result.headSha && (!state.enhanced || !result.branch)) throw Error();
+          if (result.headSha && !result.branch) throw Error();
           if (result.lastSeq !== state.events.length) return gap();
           state.completions.push(result);
           state.held = false;
+          state.status = result.outcome;
           return send({ status: result.outcome });
         }
         default:

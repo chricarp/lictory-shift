@@ -17,7 +17,6 @@ const deeds: Record<string, string> = {
   "issue.comment": "Comment on an issue",
   "issue.poll": "Look for new issues",
   "job.finished": "Finish a job",
-  "lictory.finished": "Report a result to Lictory",
   notify: "Send a notification",
 };
 

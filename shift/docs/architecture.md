@@ -66,7 +66,9 @@ advances only by what the code host reports about the exact head commit. `domain
 place that says whether a change may merge, for people and Autopilot alike.
 
 **One authority per job.** `shift` or `lictory`, recorded when it is created. For a Lictory job, Lictory owns the
-claim, the pull request, reviews, merges and Done; Shift runs it and reports.
+claim, the pull request, reviews, merges and Done, and is the one place to answer and steer it; Shift
+runs it and reports. `lictory/` is that side of the hub. Its worker cycle holds both leases, and
+`waits.ts` decides when a job that cannot go on gives Lictory's claim back.
 
 **People's subscriptions stay theirs.** A `person` credential serves only work its owner starts.
 Schedules, issues and shared work need `workload` or `private` ones.

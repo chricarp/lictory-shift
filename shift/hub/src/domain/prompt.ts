@@ -57,6 +57,7 @@ export function firstPrompt(input: {
     | "generation"
     | "sourceKind"
     | "sourceKey"
+    | "authority"
   >;
   messages: Said[];
   answers?: Answered[];
@@ -76,14 +77,18 @@ export function firstPrompt(input: {
     project.instructions.trim() &&
       `<project_instructions>\n${project.instructions.trim()}\n</project_instructions>`,
     // An issue's title is its author's text. It is in the task, marked as data.
-    `# ${job.sourceKind === "issue" ? `Issue #${job.sourceKey}` : job.title}\n\n${job.task}`,
+    job.authority === "lictory"
+      ? job.task
+      : `# ${job.sourceKind === "issue" ? `Issue #${job.sourceKey}` : job.title}\n\n${job.task}`,
     job.generation > 1 &&
       job.summary &&
       `<earlier_result>\n${cut(job.summary, 8000)}\n</earlier_result>`,
     section("answers", answers.map(answered), 30_000),
     section("messages", said(messages), 30_000),
     earlier,
-    `You are on branch ${job.branch}, based on ${job.baseBranch}. Commit your work here. Shift pushes the branch and opens the pull request, so do neither. End with a short summary of what changed and how you checked it.`,
+    // Lictory's own instructions say how its work ends.
+    job.authority === "shift" &&
+      `You are on branch ${job.branch}, based on ${job.baseBranch}. Commit your work here. Shift pushes the branch and opens the pull request, so do neither. End with a short summary of what changed and how you checked it.`,
   ]
     .filter(Boolean)
     .join("\n\n");

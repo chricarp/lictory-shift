@@ -34,10 +34,21 @@ const ask = (method, params) =>
     send({ id, method, params });
   });
 
-/** One call to the engine's own MCP server, which it gives such agents as a program to start. */
-async function mcp(sessionId, method, params) {
-  const server = servers.get(sessionId)?.find((s) => s.name === "t3-code");
-  if (!server) throw new Error("The engine offers no tools.");
+/** One call to an MCP server the engine gives this agent: a program to start, or an address. */
+async function mcp(sessionId, method, params, name = "t3-code") {
+  const server = servers.get(sessionId)?.find((s) => s.name === name);
+  if (!server) throw new Error(`The engine offers no tools of ${name}.`);
+  if (server.url) {
+    const answer = await fetch(server.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        ...Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    return answer.json();
+  }
   const child = spawn(server.command, server.args, {
     env: { ...process.env, ...Object.fromEntries(server.env.map((e) => [e.name, e.value])) },
     stdio: ["pipe", "pipe", "ignore"],
@@ -131,6 +142,11 @@ async function turn(sessionId, prompt) {
     }
     // `{ call: "delegate_task", with: {…} }` uses a tool the engine gives its agents.
     if (step.call) say(`${step.call}: ${await callTool(sessionId, step.call, step.with ?? {})}`);
+    // `{ use: "lictory", tool: "get_item", with: {…} }` uses one of a server the project brings.
+    if (step.use) {
+      const params = { name: step.tool, arguments: step.with ?? {} };
+      say(`${step.tool}: ${JSON.stringify(await mcp(sessionId, "tools/call", params, step.use))}`);
+    }
     if (step.tools) say(`Tools: ${(await listTools(sessionId)).join(" ")}`);
     // Leaves something running, as an agent's shell does.
     if (step.leave)
@@ -175,7 +191,11 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (method === "initialize")
     return answer({
       protocolVersion: 1,
-      agentCapabilities: { loadSession: memory !== null, promptCapabilities: {} },
+      agentCapabilities: {
+        loadSession: memory !== null,
+        promptCapabilities: {},
+        ...(process.argv.includes("--http-tools") && { mcpCapabilities: { http: true } }),
+      },
       agentInfo: { name: "scripted", version: "1.0.0" },
       authMethods: [],
     });

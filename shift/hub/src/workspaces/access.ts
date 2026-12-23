@@ -55,6 +55,7 @@ export async function live(db: Executor, p: Principal, id: string) {
         eq(job.id, id),
         // Its verdict lets a change merge. Nobody writes it for the reviewing agent.
         ne(job.sourceKind, "review"),
+        eq(job.authority, "shift"),
         executionAuthorized,
       ),
     );

@@ -112,7 +112,7 @@ export const nodeRoutes = router()
             .from(project)
             .where(and(eq(project.id, row.projectId), eq(project.organizationId, w.organizationId)))
         )[0]!,
-        review: row.sourceKind === "review",
+        review: row.sourceKind === "review" || row.readOnly,
         git:
           row.authority === "lictory"
             ? ticket(hub, w.organizationId, c.req.param("id"), purpose)
@@ -120,7 +120,7 @@ export const nodeRoutes = router()
       }),
     );
     if (review && purpose === "publish")
-      throw new ProtocolError("invalid", "Review jobs cannot publish.");
+      throw new ProtocolError("invalid", "This job only reads. It cannot publish.");
     return c.json(git ?? leaseCredential(hub, target, c.req.param("id"), purpose));
   })
   .post("/attempts/:id/events", body(eventsRequest), async (c) =>

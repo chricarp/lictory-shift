@@ -1,10 +1,7 @@
-import { liveAttemptStates } from "@lictory/shift-contracts";
-import { and, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
-import { job, attempt, project, lictorySession as session } from "../db/schema.ts";
 import { type Hub } from "../domain/core.ts";
 import { gitCredential } from "../hosts/credentials.ts";
 import { gitTicket, proxyGit } from "../hosts/git.ts";
-import { sessionGit } from "./sessions.ts";
+import { boundTo, sessionGit } from "./sessions.ts";
 
 // A Lictory git grant can outlive both leases. Keep it on the hub and give the
 // supervisor a ticket for just one service on the current upstream assignment.
@@ -12,53 +9,49 @@ export function ticket(hub: Hub, org: string, attemptId: string, purpose: "read"
   return gitTicket(hub, org, "lictory:" + attemptId, attemptId, purpose);
 }
 
+/** Where sessions without a repository work: one empty commit, the same for everyone, and nothing is ever pushed. */
+export const nowhere = (hub: Pick<Hub, "config">) =>
+  `${hub.config.SHIFT_URL}/api/v1/lictory/nowhere.git`;
+const START = "8ab5e2679dd20f5109f0e02358f787233ba013ee";
+const PACK = Buffer.from(
+  // That commit and its empty tree.
+  "UEFDSwAAAAIAAAAClAt4nJ2MSwrCMBBA9znF7AUZw2SagIgHcNcT5DOhgdZAOgreXsUb+DYP3uLpEAFK3rqSmWxOLClEZBRHqfrCwXpfkwgFJBMfuvQBt5a1jxfMS6sK5/2r6/qLx3Z/xrWVC5wmnqx1jAgH/GBy37amKn8PzKxxqHkDNE44dCB4nAMAAAAAAUYiVqEaQlbllif0/2DjpP9CqmXT",
+  "base64",
+);
+const line = (text: string) => (text.length + 4).toString(16).padStart(4, "0") + text;
+function serveNowhere(req: Request) {
+  const asks = req.method === "GET";
+  const type = asks ? "advertisement" : "result";
+  const body = asks
+    ? line("# service=git-upload-pack\n") +
+      "0000" +
+      line(`${START} HEAD\0symref=HEAD:refs/heads/main agent=lictory-shift\n`) +
+      line(`${START} refs/heads/main\n`) +
+      "0000"
+    : Buffer.concat([Buffer.from(line("NAK\n")), PACK]);
+  return new Response(body, {
+    headers: {
+      "Content-Type": `application/x-git-upload-pack-${type}`,
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
 export async function serveRepository(hub: Hub, org: string, attemptId: string, req: Request) {
   return proxyGit(hub, org, "lictory:" + attemptId, req, async (id, purpose) => {
-    if (id !== attemptId) return null;
-    const [binding] = await hub.db
-      .select({ project, session, jobId: job.id, branch: job.branch })
-      .from(session)
-      .innerJoin(
-        job,
-        and(eq(job.organizationId, org), eq(job.id, session.jobId), eq(job.authority, "lictory")),
-      )
-      .innerJoin(
-        project,
-        and(
-          eq(project.id, job.projectId),
-          eq(project.organizationId, org),
-          eq(project.lictoryConnectionId, session.connectionId),
-        ),
-      )
-      .innerJoin(
-        attempt,
-        and(
-          eq(attempt.organizationId, org),
-          eq(attempt.jobId, job.id),
-          eq(attempt.generation, job.generation),
-        ),
-      )
-      .where(
-        and(
-          eq(session.organizationId, org),
-          isNotNull(session.leaseId),
-          gt(session.expiresAt, sql`clock_timestamp()`),
-          eq(attempt.id, attemptId),
-          inArray(attempt.state, [...liveAttemptStates]),
-          gt(attempt.leaseExpiresAt, sql`clock_timestamp()`),
-        ),
-      );
-    if (!binding) return null;
-    const credential = binding.session.gitId
-      ? await sessionGit(hub, binding.session)
-      : await gitCredential(hub, binding.project, purpose);
+    const bound = id === attemptId ? await boundTo(hub, org, attemptId) : null;
+    if (!bound || (bound.job.readOnly && purpose === "publish")) return null;
+    if (bound.project.cloneUrl === nowhere(hub)) return serveNowhere(req);
+    const credential = bound.session.gitId
+      ? await sessionGit(hub, bound.session)
+      : await gitCredential(hub, bound.project, purpose);
     const authorization = credential
       ? "Basic " + Buffer.from(credential.username + ":" + credential.password).toString("base64")
       : undefined;
-    const clone = binding.project.cloneUrl.replace(/\/$/, "");
+    const clone = bound.project.cloneUrl.replace(/\/$/, "");
     return {
-      jobId: binding.jobId,
-      branch: binding.branch,
+      jobId: bound.job.id,
+      branch: bound.job.branch,
       remote: { authorization, url: clone.endsWith(".git") ? clone : clone + ".git" },
     };
   });

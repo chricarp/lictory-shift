@@ -2,12 +2,12 @@ import { notify } from "../domain/notify.ts";
 import { logError, type Hub } from "../domain/core.ts";
 import { keepPresence, recoverLost } from "../domain/recovery.ts";
 import { hostEffects } from "../hosts/effects.ts";
-import { lictoryEffects, runLictory } from "../lictory/effects.ts";
+import { runLictory } from "../lictory/effects.ts";
 import { drainOutbox, type Effects } from "./outbox.ts";
 import { passed } from "./health.ts";
 import { periodic } from "./periodic.ts";
 
-const effects: Effects = { notify, ...hostEffects, ...lictoryEffects };
+const effects: Effects = { notify, ...hostEffects };
 
 /** Runs a task now, when woken, and at least every `everyMs`. A failure is logged and tried again. */
 function repeat(name: string, everyMs: number, task: (again: () => void) => Promise<unknown>) {

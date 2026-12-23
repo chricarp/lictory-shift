@@ -106,11 +106,12 @@ export async function recordPushed(
     problem: null,
     observedAt: null,
   });
-  await w.enqueue(
-    row.authority === "lictory" ? "lictory.pushed" : "change.publish",
-    `pushed:${row.id}:${row.generation}:${pushed.headSha}`,
-    { jobId: row.id, headSha: pushed.headSha },
-  );
+  // Lictory opens the pull request of its own work.
+  if (row.authority === "shift")
+    await w.enqueue("change.publish", `pushed:${row.id}:${row.generation}:${pushed.headSha}`, {
+      jobId: row.id,
+      headSha: pushed.headSha,
+    });
 }
 
 async function facts(w: Write, id: string, head: string) {

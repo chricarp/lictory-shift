@@ -280,10 +280,14 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
           .from(projectMember)
           .where(and(eq(projectMember.projectId, p.id), eq(projectMember.userId, principal.userId)))
       : [];
-  const may = projectCapabilitiesOf(principal, p.id, {
-    visibility: p.visibility,
-    memberRole: added?.role ?? null,
-  });
+  // Lictory is the one place to steer its jobs.
+  const may =
+    j.authority === "shift"
+      ? projectCapabilitiesOf(principal, p.id, {
+          visibility: p.visibility,
+          memberRole: added?.role ?? null,
+        })
+      : [];
   const publishable =
     jobMachine.allows(j.state, "publish") &&
     (await mayPublish(hub.db, principal.organizationId, id));
@@ -291,8 +295,7 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     .available(j.state)
     .filter(
       (s) =>
-        ((j.authority === "shift" && j.groupChoice !== "dropped") ||
-          !["followUp", "retry"].includes(s)) &&
+        (j.groupChoice !== "dropped" || !["followUp", "retry"].includes(s)) &&
         (!["resume", "retry"].includes(s) || !j.afterJobId) &&
         (s !== "publish" || publishable) &&
         (s !== "followUp" || !["merged", "merging"].includes(found.row.change.state)),
@@ -435,7 +438,11 @@ export async function listRequests(
     options: r.options,
     state: r.state,
     answer: r.answer,
-    answeredBy: r.answeredBy ? { id: r.answeredBy, name: answeredBy ?? "Former member" } : null,
+    answeredBy: r.answeredBy
+      ? { id: r.answeredBy, name: answeredBy ?? "Former member" }
+      : r.answeredName
+        ? { id: "lictory", name: r.answeredName }
+        : null,
     createdAt: iso(r.createdAt)!,
   }));
 }

@@ -137,6 +137,7 @@ export async function moveJob(
         to: state,
         step,
         ...(saved.reason && { reason: saved.reason }),
+        ...(saved.wait?.until && { until: saved.wait.until }),
         ...(by && { by: { id: by.id, name: by.name } }),
       },
     },
@@ -174,7 +175,7 @@ async function requireProfile(
     .from(profile)
     .leftJoin(modelConnection, own(modelConnection, profile.organizationId, profile.connectionId))
     .where(and(eq(profile.id, profileId), eq(profile.organizationId, w.organizationId)));
-  if (!chosen) throw notFound("profile");
+  if (!chosen) throw notFound("agent");
   const { problem } = (await availability(w.tx, w.organizationId, [target.id]))(target, chosen, by);
   if (problem) throw new ShiftError("invalid", problem);
   return chosen;
@@ -220,6 +221,7 @@ export type NewJob = {
   requestedByToken?: string | null;
   /** An existing branch to work on, for work another system names itself. */
   branch?: string;
+  readOnly?: boolean;
   groupId?: string;
   sourceHash?: string;
   batchId?: string;
@@ -265,8 +267,7 @@ export async function createJob(
     throw new ShiftError("conflict", "Lictory decides about this project's work. Start it there.");
 
   const profileId = input.profileId ?? target.defaultProfileId;
-  if (!profileId)
-    throw new ShiftError("invalid", "Choose an agent profile, or set the project's default one.");
+  if (!profileId) throw new ShiftError("invalid", "Choose an agent, or set the project's own.");
   const chosen = await requireProfile(w, target, profileId, {
     sourceKind: input.source.kind,
     requestedBy: input.requestedBy,
@@ -300,6 +301,7 @@ export async function createJob(
       interactive: input.interactive,
       priority: input.priority,
       authority,
+      readOnly: input.readOnly ?? false,
       sourceKind: input.source.kind,
       sourceKey: input.source.key,
       sourceHash: input.sourceHash,
@@ -375,6 +377,12 @@ const runBy = (by: Actor | null) => ({
   runBy: by?.kind === "person" && !by.tokenId ? by.id : null,
 });
 
+/** One place to answer and steer. What people say to an agent of Lictory's they say there. */
+export function requireOurs(row: Pick<JobRow, "authority">): void {
+  if (row.authority !== "shift")
+    throw new ShiftError("conflict", "Lictory decides about this job. Answer and steer it there.");
+}
+
 /** Runs a person's act on a job they may steer, with the job locked. */
 export function steer<T>(
   hub: Hub,
@@ -388,6 +396,7 @@ export function steer<T>(
     const target = await requireProject(w.tx, now, row.projectId, "steerJob").catch((error) => {
       throw error instanceof ShiftError && error.kind === "not_found" ? notFound("job") : error;
     });
+    requireOurs(row);
     return run(w, row, actor(now), target, now);
   });
 }
@@ -399,7 +408,7 @@ export async function addInput(
   kind: InputKind,
   data: Record<string, unknown>,
   by: Actor,
-): Promise<void> {
+): Promise<number> {
   const [next] = await w.tx
     .update(job)
     .set({ lastInputSeq: sql`${job.lastInputSeq} + 1` })
@@ -414,6 +423,15 @@ export async function addInput(
     userId: by.kind === "person" ? by.id : null,
   });
   await w.notify("input", row.id);
+  return next!.seq;
+}
+
+/** What a person says to the agent. The log names its place, so that a lost one can be found again. */
+export async function addMessage(w: Write, row: JobRow, text: string, by: Actor): Promise<void> {
+  const input = await addInput(w, row, "message", { text, from: by.name }, by);
+  await log(w, row, [
+    { type: "person_message", data: { text, input, by: { id: by.id, name: by.name } } },
+  ]);
 }
 
 const openRequests = (w: Write, row: JobRow) =>
@@ -483,10 +501,7 @@ export const messageJob = (
     let left = row;
     // The message goes first, so that the agent has it when the denial lets it go on.
     if (!open.length || open.some((r) => r.kind === "permission")) {
-      await addInput(w, row, "message", { text, from: by.name }, by);
-      await log(w, row, [
-        { type: "person_message", data: { text, by: { id: by.id, name: by.name } } },
-      ]);
+      await addMessage(w, row, text, by);
     }
     for (const request of open)
       left = await answerLocked(
@@ -635,8 +650,6 @@ export async function stopAttempt(
   by: Actor,
   keepRequests = false,
 ): Promise<void> {
-  // Without Lictory's lease its node may not write anything any more.
-  if (row.authority === "lictory") return endAttempt(w, row, "canceled");
   if (!keepRequests) await expireRequests(w, row);
   const [stopping] = await w.tx
     .update(attempt)
@@ -665,8 +678,7 @@ export function requireStartable(target: Pick<ProjectRow, "archivedAt">): void {
     throw new ShiftError("conflict", "This project is archived. Restore it to start work.");
 }
 const requireShift = (row: JobRow) => {
-  if (row.authority !== "shift")
-    throw new ShiftError("conflict", "Lictory decides about this job. Restart it there.");
+  requireOurs(row);
   if (row.groupChoice === "dropped")
     throw new ShiftError("conflict", "Another agent's result was kept. Go on with that one.");
 };
@@ -689,8 +701,7 @@ export async function followUpLocked(
   if (!changeMachine.allows(current!.state, "push"))
     throw new ShiftError("conflict", "This change is already merged or merging. Start a new job.");
   // The instruction must survive a recovery or retry, which replaces the handoff.
-  await addInput(w, row, "message", { text, from: by.name }, by);
-  await log(w, row, [{ type: "person_message", data: { text, by: { id: by.id, name: by.name } } }]);
+  await addMessage(w, row, text, by);
   await moveJob(
     w,
     row,
@@ -762,12 +773,7 @@ export const retryJob = (
         );
       requireBranches(target, baseBranch, row.branch);
     }
-    if (input.message) {
-      await addInput(w, row, "message", { text: input.message, from: by.name }, by);
-      await log(w, row, [
-        { type: "person_message", data: { text: input.message, by: { id: by.id, name: by.name } } },
-      ]);
-    }
+    if (input.message) await addMessage(w, row, input.message, by);
     await moveJob(
       w,
       row,
@@ -809,11 +815,11 @@ export function answerRequest(
     await requireProject(w.tx, now, row.projectId, "answerRequest").catch((error) => {
       throw error instanceof ShiftError && error.kind === "not_found" ? notFound("request") : error;
     });
+    requireOurs(row);
     await answerLocked(w, row, requestId, input, actor(now));
   });
 }
 
-/** Both the console and an authenticated Lictory answer serialize on the same job. */
 export async function answerLocked(
   w: Write,
   row: JobRow,
@@ -850,6 +856,7 @@ export async function answerLocked(
       state: "answered",
       answer: input,
       answeredBy: by.kind === "person" ? by.id : null,
+      answeredName: by.kind === "person" ? null : by.name,
       answeredAt: sql`now()`,
       carried: row.parkedAt !== null,
     })

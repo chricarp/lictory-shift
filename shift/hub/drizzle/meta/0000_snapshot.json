@@ -1,5 +1,5 @@
 {
-  "id": "d463987b-7107-4f30-a6e6-1353a375ca74",
+  "id": "28045405-2f9e-4a9e-a0d7-b129a8eabcc8",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -2664,6 +2664,13 @@
           "notNull": true,
           "default": "'shift'"
         },
+        "read_only": {
+          "name": "read_only",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "source_kind": {
           "name": "source_kind",
           "type": "text",
@@ -3677,6 +3684,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "answered_name": {
+          "name": "answered_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "answered_at": {
           "name": "answered_at",
           "type": "timestamp with time zone",
@@ -3950,9 +3963,9 @@
           "primaryKey": false,
           "notNull": true
         },
-        "attempt": {
-          "name": "attempt",
-          "type": "integer",
+        "grant": {
+          "name": "grant",
+          "type": "text",
           "primaryKey": false,
           "notNull": true
         },
@@ -4006,9 +4019,22 @@
           "primaryKey": false,
           "notNull": true
         },
-        "failure": {
-          "name": "failure",
-          "type": "text",
+        "used_before": {
+          "name": "used_before",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{\"inputTokens\":0,\"outputTokens\":0,\"costMicroUsd\":0}'::jsonb"
+        },
+        "stuck_since": {
+          "name": "stuck_since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "returned": {
+          "name": "returned",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         }
@@ -4522,6 +4548,187 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.notification": {
+      "name": "notification",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "method": {
+          "name": "method",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fingerprint": {
+          "name": "fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "secret_id": {
+          "name": "secret_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "preferences": {
+          "name": "preferences",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "seen": {
+          "name": "seen",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "since": {
+          "name": "since",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "report_day": {
+          "name": "report_day",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "delivered_at": {
+          "name": "delivered_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "problem": {
+          "name": "problem",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "run_at": {
+          "name": "run_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "notification_org": {
+          "name": "notification_org",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "notification_due": {
+          "name": "notification_due",
+          "columns": [
+            {
+              "expression": "run_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "notification_organization_id_organization_id_fk": {
+          "name": "notification_organization_id_organization_id_fk",
+          "tableFrom": "notification",
+          "tableTo": "organization",
+          "columnsFrom": ["organization_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "notification_user_id_user_id_fk": {
+          "name": "notification_user_id_user_id_fk",
+          "tableFrom": "notification",
+          "tableTo": "user",
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "notification_project_id_project_id_fk": {
+          "name": "notification_project_id_project_id_fk",
+          "tableFrom": "notification",
+          "tableTo": "project",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "notification_secret_id_secret_id_fk": {
+          "name": "notification_secret_id_secret_id_fk",
+          "tableFrom": "notification",
+          "tableTo": "secret",
+          "columnsFrom": ["secret_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "notification_fingerprint_unique": {
+          "name": "notification_fingerprint_unique",
+          "nullsNotDistinct": false,
+          "columns": ["fingerprint"]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.organization_setting": {
       "name": "organization_setting",
       "schema": "",
@@ -4852,187 +5059,6 @@
           "default": 120
         },
         "archived_at": {
-          "public.notification": {
-            "name": "notification",
-            "schema": "",
-            "columns": {
-              "id": {
-                "name": "id",
-                "type": "text",
-                "primaryKey": true,
-                "notNull": true
-              },
-              "organization_id": {
-                "name": "organization_id",
-                "type": "text",
-                "primaryKey": false,
-                "notNull": true
-              },
-              "user_id": {
-                "name": "user_id",
-                "type": "text",
-                "primaryKey": false,
-                "notNull": true
-              },
-              "project_id": {
-                "name": "project_id",
-                "type": "text",
-                "primaryKey": false,
-                "notNull": false
-              },
-              "method": {
-                "name": "method",
-                "type": "text",
-                "primaryKey": false,
-                "notNull": true
-              },
-              "fingerprint": {
-                "name": "fingerprint",
-                "type": "text",
-                "primaryKey": false,
-                "notNull": true
-              },
-              "secret_id": {
-                "name": "secret_id",
-                "type": "text",
-                "primaryKey": false,
-                "notNull": true
-              },
-              "preferences": {
-                "name": "preferences",
-                "type": "jsonb",
-                "primaryKey": false,
-                "notNull": true
-              },
-              "seen": {
-                "name": "seen",
-                "type": "jsonb",
-                "primaryKey": false,
-                "notNull": true,
-                "default": "'[]'::jsonb"
-              },
-              "since": {
-                "name": "since",
-                "type": "timestamp with time zone",
-                "primaryKey": false,
-                "notNull": true,
-                "default": "now()"
-              },
-              "report_day": {
-                "name": "report_day",
-                "type": "text",
-                "primaryKey": false,
-                "notNull": false
-              },
-              "delivered_at": {
-                "name": "delivered_at",
-                "type": "timestamp with time zone",
-                "primaryKey": false,
-                "notNull": false
-              },
-              "problem": {
-                "name": "problem",
-                "type": "text",
-                "primaryKey": false,
-                "notNull": false
-              },
-              "run_at": {
-                "name": "run_at",
-                "type": "timestamp with time zone",
-                "primaryKey": false,
-                "notNull": true,
-                "default": "now()"
-              },
-              "created_at": {
-                "name": "created_at",
-                "type": "timestamp with time zone",
-                "primaryKey": false,
-                "notNull": true,
-                "default": "now()"
-              }
-            },
-            "indexes": {
-              "notification_org": {
-                "name": "notification_org",
-                "columns": [
-                  {
-                    "expression": "organization_id",
-                    "isExpression": false,
-                    "asc": true,
-                    "nulls": "last"
-                  }
-                ],
-                "isUnique": false,
-                "concurrently": false,
-                "method": "btree",
-                "with": {}
-              },
-              "notification_due": {
-                "name": "notification_due",
-                "columns": [
-                  {
-                    "expression": "run_at",
-                    "isExpression": false,
-                    "asc": true,
-                    "nulls": "last"
-                  }
-                ],
-                "isUnique": false,
-                "concurrently": false,
-                "method": "btree",
-                "with": {}
-              }
-            },
-            "foreignKeys": {
-              "notification_organization_id_organization_id_fk": {
-                "name": "notification_organization_id_organization_id_fk",
-                "tableFrom": "notification",
-                "tableTo": "organization",
-                "columnsFrom": ["organization_id"],
-                "columnsTo": ["id"],
-                "onDelete": "cascade",
-                "onUpdate": "no action"
-              },
-              "notification_user_id_user_id_fk": {
-                "name": "notification_user_id_user_id_fk",
-                "tableFrom": "notification",
-                "tableTo": "user",
-                "columnsFrom": ["user_id"],
-                "columnsTo": ["id"],
-                "onDelete": "cascade",
-                "onUpdate": "no action"
-              },
-              "notification_project_id_project_id_fk": {
-                "name": "notification_project_id_project_id_fk",
-                "tableFrom": "notification",
-                "tableTo": "project",
-                "columnsFrom": ["project_id"],
-                "columnsTo": ["id"],
-                "onDelete": "cascade",
-                "onUpdate": "no action"
-              },
-              "notification_secret_id_secret_id_fk": {
-                "name": "notification_secret_id_secret_id_fk",
-                "tableFrom": "notification",
-                "tableTo": "secret",
-                "columnsFrom": ["secret_id"],
-                "columnsTo": ["id"],
-                "onDelete": "no action",
-                "onUpdate": "no action"
-              }
-            },
-            "compositePrimaryKeys": {},
-            "uniqueConstraints": {
-              "notification_fingerprint_unique": {
-                "name": "notification_fingerprint_unique",
-                "nullsNotDistinct": false,
-                "columns": ["fingerprint"]
-              }
-            },
-            "policies": {},
-            "checkConstraints": {},
-            "isRLSEnabled": false
-          },
           "name": "archived_at",
           "type": "timestamp with time zone",
           "primaryKey": false,

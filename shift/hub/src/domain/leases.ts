@@ -72,6 +72,7 @@ import {
   wakeParked,
   type JobRow,
 } from "./jobs.ts";
+import { withLictory } from "../lictory/mcp.ts";
 import { assignEnvironment } from "./environment.ts";
 import { grantHelpers } from "./helpers.ts";
 import { credentialProblem, grantModelAccess } from "./model-access.ts";
@@ -498,6 +499,8 @@ async function assign(
         readOnly: true,
         reviewHeadSha: row.sourceKey!.split(":")[1]!,
       }),
+      ...(row.readOnly && { readOnly: true }),
+      ...(row.authority === "lictory" && { awaitsVerdict: true }),
       prompt:
         row.sourceKind === "review"
           ? row.task
@@ -529,7 +532,12 @@ async function assign(
       setupCommand: target.setupCommand,
     },
     profile: { harness, model, options, runtimeMode, command, helpers, ...access },
-    environment: await assignEnvironment(w.tx, hub.config, target),
+    environment: withLictory(
+      hub,
+      row,
+      attemptId,
+      await assignEnvironment(w.tx, hub.config, target),
+    ),
     allowedHosts: target.policy.allowedHosts ?? null,
     inputCursor,
     deadline: deadline.toISOString(),
@@ -572,7 +580,7 @@ async function answersOf(w: Write, row: JobRow): Promise<Answered[]> {
       [request.options.find((o) => o.id === request.answer!.optionId)?.label, request.answer!.text]
         .filter(Boolean)
         .join(". ") || null,
-    from: by ?? "Someone",
+    from: by ?? request.answeredName ?? "Someone",
   }));
 }
 
@@ -708,7 +716,7 @@ async function followEvents(
   events: NodeEvent[],
 ): Promise<void> {
   const set: Partial<JobRow> = {};
-  let turn: "idle" | "failed" | "working" | null = null;
+  let turn: "idle" | "done" | "failed" | "working" | null = null;
   let publishing = false;
   for (const event of events) {
     if (event.type === "checkpoint") {
@@ -727,8 +735,12 @@ async function followEvents(
     // Its job was taken away. What it saves still counts, and nothing else.
     if (held.stopping) continue;
     if (event.type === "status") {
-      const { phase, failed } = event.data as { phase: string; failed?: boolean };
-      if (phase === "idle") turn = failed ? "failed" : "idle";
+      const { phase, failed, done } = event.data as {
+        phase: string;
+        failed?: boolean;
+        done?: number;
+      };
+      if (phase === "idle") turn = failed ? "failed" : done === undefined ? "idle" : "done";
       if (phase === "working") turn = "working";
       publishing = phase === "publishing";
     }
@@ -803,9 +815,11 @@ async function followEvents(
   const waits =
     open!.n > 0
       ? "Needs an answer."
-      : turn === "idle" || turn === "failed"
-        ? "Waiting for a message."
-        : null;
+      : turn === "done"
+        ? "Lictory decides whether it is done."
+        : turn === "idle" || turn === "failed"
+          ? "Waiting for a message."
+          : null;
   if (publishing)
     await w.tx
       .update(attempt)
@@ -851,7 +865,14 @@ async function undelivered(w: Write, row: JobRow, held: AttemptRow, seq: number)
   if (!input) return;
   const [opened] = await w.tx
     .update(jobRequest)
-    .set({ state: "open", answer: null, answeredBy: null, answeredAt: null, carried: false })
+    .set({
+      state: "open",
+      answer: null,
+      answeredBy: null,
+      answeredName: null,
+      answeredAt: null,
+      carried: false,
+    })
     .where(
       and(
         eq(jobRequest.organizationId, w.organizationId),
@@ -893,6 +914,16 @@ async function answerAgain(w: Write, row: JobRow, held: AttemptRow, id: string):
     (e) =>
       isDeepStrictEqual(e.action, asked!.action) && isDeepStrictEqual(e.options, asked!.options),
   );
+  // Lictory asked whether its person may when they answered.
+  if (same && row.authority === "lictory") {
+    await w.tx
+      .update(jobRequest)
+      .set({ carried: false })
+      .where(and(mine, eq(jobRequest.id, same.id)));
+    const by = { kind: "system" as const, id: "lictory", name: same.answeredName ?? "Lictory" };
+    await answerLocked(w, row, id, same.answer!, by);
+    return true;
+  }
   if (!same?.answeredBy) return false;
   const person = await loadPerson(w.tx, w.organizationId, same.answeredBy);
   if (!person) return false;
@@ -1041,7 +1072,8 @@ export const finished = (
         throw new ProtocolError("sequence_gap", "Send every event before finishing.", {
           acked: held.acceptedSeq,
         });
-      if (input.pushed && (row.sourceKind === "review" || input.pushed.branch !== row.branch))
+      const reads = row.readOnly || row.sourceKind === "review";
+      if (input.pushed && (reads || input.pushed.branch !== row.branch))
         throw new ProtocolError("invalid", "The pushed branch is not this job's branch.");
       if (input.usage) await recordHarnessUsage(w, row, held, input.usage);
       if (held.stopping) return stopped(w, row);
@@ -1064,14 +1096,15 @@ export const finished = (
         cause,
         recoveries: 0,
       });
-      if (unread.some((m) => m.workspaceAttempt !== held.id) && row.authority === "shift")
+      if (unread.some((m) => m.workspaceAttempt !== held.id))
         await moveJob(w, done, "followUp", "queued", {
           nextReason: "follow_up",
           handoff: null,
         });
-      else if (row.authority === "lictory")
-        await w.enqueue("lictory.finished", `finished:${attemptId}`, { jobId: row.id, attemptId });
-      else if (input.outcome === "completed" || row.sourceKind === "review")
+      else if (
+        row.authority === "shift" &&
+        (input.outcome === "completed" || row.sourceKind === "review")
+      )
         await w.enqueue("job.finished", `finished:${attemptId}`, { jobId: row.id });
     },
     (held) =>

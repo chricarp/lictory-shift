@@ -119,6 +119,8 @@ export const assignment = z.object({
     publishOnly: z.boolean().optional(),
     /** Kept open. A `keep_open` input changes it. */
     interactive: z.boolean(),
+    /** After a turn it waits to be told whether it is over: another system decides about it. */
+    awaitsVerdict: z.boolean().optional(),
     url: z.string(),
     /** Say in every commit what it came from: job, requester, agent, model. */
     trailers: z.array(z.string()).optional(),

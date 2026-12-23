@@ -59,11 +59,15 @@ export function useProject() {
 
 const tabs = [
   { to: "/projects/$projectId", label: "Jobs" },
-  { to: "/projects/$projectId/schedules", label: "Schedules" },
+  { to: "/projects/$projectId/schedules", label: "Schedules", ours: true },
   { to: "/projects/$projectId/rules", label: "Rules" },
   { to: "/projects/$projectId/environment", label: "Environment" },
-  { to: "/projects/$projectId/access", label: "Access" },
+  { to: "/projects/$projectId/access", label: "Access", ours: true },
 ] as const;
+
+/** Lictory starts the work of its projects and decides who takes part in it. */
+const tabsOf = (project: { managedBy: "shift" | "lictory" }) =>
+  tabs.filter((t) => project.managedBy === "shift" || !("ours" in t));
 
 export function ProjectPage() {
   const { projectId } = route.useParams();
@@ -164,7 +168,7 @@ export function ProjectPage() {
       }
       toolbar={
         <nav aria-label={project.name} className="flex gap-1 overflow-x-auto px-3 md:px-4">
-          {tabs.map(({ to, label }) => (
+          {tabsOf(project).map(({ to, label }) => (
             <Link
               key={to}
               to={to}
@@ -251,6 +255,7 @@ function Health() {
       ({ text: "No agent is chosen for jobs here.", to: "rules" } as const),
     agent?.problem && ({ text: `${agent.name}: ${agent.problem}`, to: "rules" } as const),
     managed &&
+      project.managedBy === "shift" &&
       project.policy.autonomy === "autopilot" &&
       !project.effectivePolicy.requiredChecks.length &&
       ({ text: "Autopilot merges nothing until a check is required.", to: "rules" } as const),

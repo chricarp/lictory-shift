@@ -1,20 +1,53 @@
 # Run Lictory sessions on Shift
 
-Use one organization runner per trusted Lictory organization. Anyone allowed to dispatch work there can run code on the mapped projects and use their shared model access. Restrict the runner to the intended agents in Lictory. Give the pool only the repositories and permissions it needs.
+Lictory decides what is worked on and what becomes of it: it hands out sessions, opens the pull requests, reviews and merges. Shift runs the sessions on its machines, with its agents, budgets and environments. One organization in Shift connects to one or more organizations in Lictory.
 
-1. In Shift, add the projects, nodes and shared profiles. Use Assist for mapped projects. Choose a default profile for each project. Shift reports Claude Code, Codex and OpenCode to all v1 servers. After the first heartbeat, compatible servers also accept GitHub Copilot, Antigravity, Grok Build, Kiro, Pi and ACP agents. A requested model must match the profile exactly.
-2. In Lictory, create a one-use **organization** runner token. As a Shift administrator with `manageConnections`, send the HTTPS origin, token and optional name to `POST /api/v1/lictory/connections` as JSON with fields `url`, `token` and `name`. Use a signed-in session. Keep tokens out of logs and shell history.
-3. By default, the first assignment for a unique matching host and repository maps an organization-visible Assist project that existed at enrollment. Set `autoMap` to `false` at registration to require explicit mappings. For private, new or ambiguous projects, send `projectId` and `mapped: true` to `PUT /api/v1/lictory/connections/:id/mappings`. The project must match the workspace repository. Retry refused work in Lictory.
-4. Check `GET /api/v1/lictory/connections` for the runner, granted organization, protocol, health, available harnesses, capacity and mappings. Pin the Lictory agent to that runner. Lictory owns assignments, pull requests, reviews and merges. Shift never opens these pull requests.
+Anyone who may start agents in that Lictory organization can run code on these machines and use the shared model connections. Limit the repositories if that is too much.
 
-Use a Shift code host connection or a short-lived Lictory HTTPS git credential. Shift accepts brokered credentials valid for up to 24 hours, stores them encrypted for the session and refreshes them before expiry. The supervisor receives a temporary Git proxy ticket. The proxy checks both leases and keeps the host credential on the hub. Shift does not pass Lictory MCP credentials to the engine.
+## Connect
 
-## Recovery
+1. In Lictory, open Factory → Runners → Add runner → A Shift fleet, and enter the address of your Shift.
+2. The link opens Shift's settings with the server and a one-use token filled in. Check the server, choose which repositories Lictory may send work for, and connect. This needs the right to manage connections.
+3. Back in Lictory, start the test session there. It works without a repository and changes nothing.
 
-During an outage Shift keeps working within its last confirmed lease and replays its log on reconnect. After 80 seconds without confirmation, Shift fences execution. A lost node can resume from a checkpoint under the same Lictory assignment. A job that cannot start or resume for 90 seconds stops. Check the pool, budget and profile before retrying.
+Lictory must know fleets; Shift refuses an older server. Shift needs no address Lictory can reach: it only calls out.
 
-The first valid answer committed in Shift wins. Lictory closes the corresponding request when you answer in Shift. A conflicting answer appears as ignored in the log. The session links to the Shift job and records the pushed commit SHA. If the completion response is lost, Shift can repeat it safely.
+Settings → Lictory shows the agents Lictory can choose and what keeps each from starting now. Shared agents are offered, someone's own subscription never is.
 
-Shift negotiates these features with each heartbeat. Older servers leave requests open until the session ends, so answer them in Lictory when possible. They show the pushed SHA in the completion summary and omit the job link.
+**Repositories.** `github.com/acme/web`, or `github.com/acme/*` for all of an owner's. The first session in an allowed repository creates its project. Set its environment, secrets, agent and limits there as for any project. Autonomy, merge rules, schedules, issue labels and members are Lictory's, so Shift does not show them. Hand an existing project over under Projects Lictory runs, or give it back; both need the project to be idle.
 
-`POST /api/v1/lictory/connections/:id/disconnect` stops active Shift work and erases credentials. Revoke the runner in Lictory too. Mappings stay in place to prevent a second scheduler taking over. Reconnect with a new token from the same organization at `POST /api/v1/lictory/connections/:id/reconnect` or unmap each project with `mapped: false`. If registration lost its response, revoke the unused runner and create a fresh token.
+**Git access.** Lictory sends a credential with the session, for any host it is connected to. Shift keeps it encrypted on the hub and renews it while the job runs. If Lictory has none, Shift uses its own code host connection. The machine gets a ticket for one repository and one branch, never the credential.
+
+## What an agent can do in Lictory
+
+It works as Lictory's own agents do: it gets the session's instructions and has Lictory's tools, so it reads the item and its specification, keeps notes, asks people and gives a review's verdict. Its tools go through the hub with a key that dies with the attempt. The hub keeps Lictory's token and checks both leases at every call.
+
+- A question or a request to allow something appears in Lictory, and is answered there. Shift shows it, says who answered and links to the session.
+- While it waits for a person the job gives its machine free. The answer continues it.
+- A review session reads. It cannot push, and neither can a session without a repository.
+
+## When work cannot start or go on
+
+"Not now" is never a failure. Shift tells Lictory what it can start, and Lictory shows the reason on every session that waits: a budget, a pause, a limit, no machine, a provider that is down, a repository Shift does not take.
+
+A job that has begun and loses its machine or its model:
+
+| What is in the way                                                                                                                          | What happens                                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| Something that passes: a provider, a rate limit, the code host, a full machine, a project's limit, a budget with room again within the hour | It keeps the claim for as long as that takes. Lictory shows the session on hold, with the reason, and its time limit stands still. |
+| No machine for five minutes                                                                                                                 | The claim goes back with the reason.                                                                                               |
+| Paused, stopped, a problem someone has to correct, or a budget that opens later than in an hour                                             | The claim goes back at once with the reason.                                                                                       |
+
+A job that has not begun goes back after 20 seconds in any case, so that another runner can take it.
+
+What a job saved stays. When Lictory hands the session out again, or someone retries it there, Shift goes on in the same job from there.
+
+If Lictory cannot be reached, a job works on for up to 80 seconds after the last confirmed lease. Then its machine stops it, and it goes on from its last save when Lictory confirms the lease again. Events wait in the job's log and are sent in order, each once.
+
+## Disconnect
+
+Disconnect in Settings → Lictory stops its running jobs and erases the credentials. Revoke the runner in Lictory too. Projects stay with Lictory until you connect again or give them back, so that nothing else starts work there meanwhile. Reconnect takes a new token of the same organization.
+
+## API
+
+`/api/v1/lictory/connections`: `GET`; `POST {url, token, name, repositories}`; `POST /:id/reconnect {token}`; `POST /:id/disconnect`; `PUT /:id/repositories {repositories}` with a list, or `null` for all; `PUT /:id/projects {projectId, managed}`. Keep tokens out of logs and shell history.

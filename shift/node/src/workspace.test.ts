@@ -47,6 +47,7 @@ async function attempt(
     /** The agent was done before. */
     publishOnly?: boolean;
     readOnly?: boolean;
+    reviewHeadSha?: string;
     generation?: number;
   } = {},
   mirror = new Mirror(join(folder(), "copy.git")),
@@ -74,6 +75,7 @@ async function attempt(
         id: "job1",
         title: "Pay",
         readOnly: over.readOnly ?? false,
+        ...(over.reviewHeadSha && { reviewHeadSha: over.reviewHeadSha }),
         trailers: over.trailers ?? [],
       },
       repository: {
@@ -189,15 +191,20 @@ test("a branch that moved on wins over an old checkpoint, which stays beside it"
   expect(git(repo.bare, "merge-base", "--is-ancestor", theirs, BRANCH)).toBe("");
 });
 
-test("a read-only job never asks for the right to publish", async () => {
+test("a read-only job never asks for the right to publish, and what it wrote stays with the hub", async () => {
   const repo = repository();
-  repo.commit(BRANCH, "theirs.txt", "2");
+  const head = repo.commit(BRANCH, "theirs.txt", "2");
   const a = await attempt(repo, { readOnly: true });
   await a.workspace.prepare(signal);
   expect(a.read("theirs.txt")).toBe("2");
   a.commit("mine.txt", "1");
-  expect(await a.workspace.checkpoint()).toBeNull();
+  expect(await a.workspace.checkpoint()).toMatchObject({ ref: "hub" });
   expect(a.asked).toEqual(["read"]);
+
+  const review = await attempt(repo, { readOnly: true, reviewHeadSha: head });
+  await review.workspace.prepare(signal);
+  review.commit("mine.txt", "1");
+  expect(await review.workspace.checkpoint()).toBeNull();
 });
 
 /** Installs what `needs` names, and notes it in a lockfile as package managers do. */

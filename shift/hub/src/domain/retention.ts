@@ -176,7 +176,7 @@ export const deleteProject = (hub: Hub, principal: Principal, id: string) =>
     requireCan(await refresh(tx, principal), "manageOrganization");
     if (!row.archivedAt) throw new ShiftError("conflict", "Archive this project first.");
     if (row.lictoryConnectionId)
-      throw new ShiftError("conflict", "Unmap this project in Lictory settings first.");
+      throw new ShiftError("conflict", "Take this project back from Lictory in Settings first.");
     const jobs = await tx
       .select({ id: job.id, endedAt: job.endedAt })
       .from(job)

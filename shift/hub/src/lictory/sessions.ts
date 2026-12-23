@@ -1,9 +1,9 @@
-import { jobMachine } from "@lictory/shift-contracts";
+import { jobMachine, liveAttemptStates } from "@lictory/shift-contracts";
 import { gitCredentialResponse } from "@lictory/shift-contracts/node-protocol";
-import { and, eq, isNotNull } from "drizzle-orm";
-import { lictorySession as session } from "../db/schema.ts";
-import { ShiftError, type Hub, type Write } from "../domain/core.ts";
-import { cancelLocked, lockJob } from "../domain/jobs.ts";
+import { and, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import { attempt, connection, job, lictorySession as session, project } from "../db/schema.ts";
+import { newId, ShiftError, type Actor, type Hub, type Write } from "../domain/core.ts";
+import { cancelLocked, endAttempt, lockJob } from "../domain/jobs.ts";
 import { deleteSecret, readSecret, storeSecret } from "../domain/secrets.ts";
 import { assignment, type Assignment, type Repository } from "./protocol.ts";
 
@@ -11,23 +11,24 @@ export type Session = typeof session.$inferSelect;
 export const active = (org: string, id: string) =>
   and(eq(session.organizationId, org), eq(session.connectionId, id), isNotNull(session.leaseId));
 export const same = (s: Session) =>
-  and(
-    active(s.organizationId, s.connectionId),
-    eq(session.sessionId, s.sessionId),
-    eq(session.attempt, s.attempt),
-  );
-const purpose = (s: Pick<Session, "connectionId" | "sessionId" | "attempt">) =>
-  `lictory:${s.connectionId}:${s.sessionId}:${s.attempt}`;
+  and(active(s.organizationId, s.connectionId), eq(session.grant, s.grant));
+const purpose = (s: Pick<Session, "connectionId" | "grant">) =>
+  `lictory:${s.connectionId}:${s.grant}`;
 
+/** What Lictory does, or a person there does through it. */
+export const lictoryActor = (id: string, name = "Lictory"): Actor => ({ id, kind: "system", name });
+
+/** Ends the claim. A job that still runs stops at once: without Lictory's lease it may write nothing. */
 export async function closeSession(w: Write, s: Session, reason?: string) {
   if (s.jobId && reason) {
     const row = await lockJob(w.tx, w.organizationId, s.jobId);
     if (jobMachine.allows(row.state, "cancel"))
-      await cancelLocked(w, row, { kind: "system", id: s.connectionId, name: "Lictory" }, reason);
+      await cancelLocked(w, row, lictoryActor(s.connectionId), reason);
+    await endAttempt(w, row, "canceled");
   }
   await w.tx
     .update(session)
-    .set({ leaseId: null, gitId: null, gitExpiresAt: null, failure: reason ?? s.failure })
+    .set({ leaseId: null, gitId: null, gitExpiresAt: null, returned: null })
     .where(same(s));
   if (s.leaseId) await deleteSecret(w.tx, w.organizationId, s.leaseId);
   if (s.gitId) await deleteSecret(w.tx, w.organizationId, s.gitId);
@@ -42,13 +43,14 @@ export async function closeSessions(w: Write, id: string, reason: string) {
   for (const s of rows) await closeSession(w, s, reason);
 }
 
+/** Keeps a claim. A session claimed again, after a retry or its way through the queue, replaces its last claim. */
 export async function remember(
   hub: Hub,
   w: Write,
   connectionId: string,
   a: Assignment,
   expiresAt: Date,
-) {
+): Promise<Session> {
   const key = { organizationId: w.organizationId, connectionId, sessionId: a.sessionId };
   const [last] = await w.tx
     .select()
@@ -60,25 +62,27 @@ export async function remember(
         eq(session.sessionId, a.sessionId),
       ),
     );
-  if (last && last.attempt >= a.attempt) return null;
-  if (last?.leaseId) await closeSession(w, last, "Lictory reassigned the session.");
+  if (last?.leaseId) await closeSession(w, last, "Lictory gave the session out again.");
+  const grant = newId("grant");
   const leaseId = await storeSecret(
     w.tx,
     hub.config,
     w.organizationId,
-    purpose({ ...key, attempt: a.attempt }),
+    purpose({ connectionId, grant }),
     JSON.stringify(a),
   );
   const values = {
     ...key,
-    attempt: a.attempt,
+    grant,
     leaseId,
     expiresAt,
     inputCursor: a.inputCursor,
     acked: 0,
     eventBase: 0,
     jobId: null,
-    failure: null,
+    returned: null,
+    stuckSince: null,
+    usedBefore: { inputTokens: 0, outputTokens: 0, costMicroUsd: 0 },
   };
   const [saved] = await w.tx
     .insert(session)
@@ -89,7 +93,7 @@ export async function remember(
       setWhere: eq(session.organizationId, w.organizationId),
     })
     .returning();
-  return saved;
+  return saved!;
 }
 
 export async function readAssignment(hub: Hub, s: Session) {
@@ -98,19 +102,15 @@ export async function readAssignment(hub: Hub, s: Session) {
   );
 }
 
-export async function storeGit(hub: Hub, w: Write, s: Session, repo: Repository) {
-  const auth = repo.auth;
-  const expires = auth?.expiresAt && new Date(auth.expiresAt);
-  if (
-    !auth ||
-    !expires ||
-    expires.getTime() < Date.now() + 30_000 ||
-    expires.getTime() > Date.now() + 24 * 3600_000
-  )
-    throw new ShiftError(
-      "invalid",
-      "Set up short-lived git access in Lictory or connect the code host in Shift.",
-    );
+/** Lictory is asked again for a credential that names no end, or a far one, after this long. */
+const REFRESH_MS = 3600_000;
+export async function storeGit(hub: Hub, w: Write, s: Session, { auth, url }: Repository) {
+  if (!auth) return;
+  if (!url.startsWith("https://") && !hub.config.SHIFT_LOCAL_REPOSITORIES)
+    throw new ShiftError("invalid", "Lictory gave a password for an address without HTTPS.");
+  const expires = auth.expiresAt ? new Date(auth.expiresAt).getTime() : Infinity;
+  if (expires < Date.now() + 30_000)
+    throw new ShiftError("unavailable", "The Git access Lictory gave has already expired.");
   const gitId = await storeSecret(
     w.tx,
     hub.config,
@@ -118,17 +118,62 @@ export async function storeGit(hub: Hub, w: Write, s: Session, repo: Repository)
     purpose(s) + ":git",
     JSON.stringify(auth),
   );
-  await w.tx.update(session).set({ gitId, gitExpiresAt: expires }).where(same(s));
+  await w.tx
+    .update(session)
+    .set({ gitId, gitExpiresAt: new Date(Math.min(expires, Date.now() + REFRESH_MS)) })
+    .where(same(s));
   if (s.gitId) await deleteSecret(w.tx, w.organizationId, s.gitId);
 }
 
 export async function sessionGit(hub: Hub, s: Session) {
   if (!s.gitId) return null;
   if (!s.gitExpiresAt || s.gitExpiresAt.getTime() <= Date.now())
-    throw new ShiftError("unavailable", "Git access expired. Retry after the runner refreshes it.");
+    throw new ShiftError("unavailable", "Git access expired. It goes on when Lictory renews it.");
   return gitCredentialResponse.parse(
     JSON.parse(
       await readSecret(hub.db, hub.config, s.organizationId, purpose(s) + ":git", s.gitId),
     ),
   );
+}
+
+/** What a live attempt works on for Lictory, while both leases hold. Null: nothing it may reach. */
+export async function boundTo(hub: Hub, org: string, attemptId: string) {
+  const [found] = await hub.db
+    .select({ project, session, job, connection })
+    .from(session)
+    .innerJoin(
+      job,
+      and(eq(job.organizationId, org), eq(job.id, session.jobId), eq(job.authority, "lictory")),
+    )
+    .innerJoin(
+      project,
+      and(
+        eq(project.id, job.projectId),
+        eq(project.organizationId, org),
+        eq(project.lictoryConnectionId, session.connectionId),
+      ),
+    )
+    .innerJoin(
+      connection,
+      and(eq(connection.id, session.connectionId), eq(connection.organizationId, org)),
+    )
+    .innerJoin(
+      attempt,
+      and(
+        eq(attempt.organizationId, org),
+        eq(attempt.jobId, job.id),
+        eq(attempt.generation, job.generation),
+      ),
+    )
+    .where(
+      and(
+        eq(session.organizationId, org),
+        isNotNull(session.leaseId),
+        gt(session.expiresAt, sql`clock_timestamp()`),
+        eq(attempt.id, attemptId),
+        inArray(attempt.state, [...liveAttemptStates]),
+        gt(attempt.leaseExpiresAt, sql`clock_timestamp()`),
+      ),
+    );
+  return found ?? null;
 }
