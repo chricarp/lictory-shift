@@ -5,7 +5,7 @@ import { addMember, addOrganization, addNode, openWorld } from "../test/world.ts
 import { attention, dismissJob, summary } from "./attention.ts";
 import { startJob } from "./jobs.ts";
 import { listJobs, readJob } from "./views.ts";
-import { change, job, jobRequest } from "../db/schema.ts";
+import { change, job, jobRequest, node as machine } from "../db/schema.ts";
 import { claim, heartbeat } from "./leases.ts";
 import { listAgents } from "./models.ts";
 import { outcomes } from "./usage.ts";
@@ -136,6 +136,34 @@ test("a machine refusing work agrees with the picker and queue, then recovers", 
   await heartbeat(hub, node, beat);
   expect((await listAgents(hub, owner, false, project.id))[0]?.wait).toBeNull();
   expect((await claim(hub, node))?.job.id).toBe(job.id);
+});
+
+test("an offline machine is said to be covered only while another one can take all its jobs", async () => {
+  const { owner, poolId } = await addOrganization(hub);
+  const { node } = await addNode(hub, owner, poolId);
+  await hub.db
+    .update(machine)
+    .set({ lastSeenAt: new Date(Date.now() - 600_000) })
+    .where(eq(machine.id, node.id));
+  const said = async () => {
+    const { outages } = await attention(hub, owner);
+    expect(outages).toMatchObject([{ kind: "machine", id: node.id }]);
+    return outages![0]!.text;
+  };
+  const alone = await said();
+  const { node: other } = await addNode(hub, owner, poolId);
+  const covered = await said();
+  expect(covered).not.toBe(alone);
+  await hub.db
+    .update(machine)
+    .set({ machine: { ...other.machine, harnesses: [] } })
+    .where(eq(machine.id, other.id));
+  expect(await said()).toBe(alone);
+  await hub.db
+    .update(machine)
+    .set({ machine: other.machine, state: "draining" })
+    .where(eq(machine.id, other.id));
+  expect(await said()).toBe(alone);
 });
 
 test("ready changes go to mergers, red checks to people who can send them back", async () => {

@@ -2,6 +2,7 @@ import {
   ONLINE_SECONDS,
   changeMachine,
   jobMachine,
+  nodeReaches,
   type Attention,
   type AttentionItem,
   type Summary,
@@ -320,7 +321,13 @@ async function outages(
         kind === "model" ? down(row.id, null) : down(null, { id: row.id, connectionId: row.id });
       const text = row.problem ?? wait?.text;
       if (text)
-        lines.push({ kind, name: row.name, text, ...(wait?.until && { until: wait.until }) });
+        lines.push({
+          kind,
+          id: row.id,
+          name: row.name,
+          text,
+          ...(wait?.until && { until: wait.until }),
+        });
     }
   }
   for (const row of projects) {
@@ -329,7 +336,8 @@ async function outages(
     // Only a job can try it again. Long untried, none needs it, and nobody knows whether it is down.
     if (wait && Date.parse(wait.until!) > Date.now() - UNTRIED_MS)
       lines.push({
-        kind: "host",
+        kind: "repository",
+        id: row.id,
         name: row.name,
         text: wait.text,
         ...(wait.until && { until: wait.until }),
@@ -338,23 +346,39 @@ async function outages(
   if (can(p, "readFleet")) {
     const offline = sql<boolean>`${node.lastSeenAt} <= now() - make_interval(secs => ${ONLINE_SECONDS})`;
     const machines = await hub.db
-      .select({ name: node.name, offline })
+      .select({
+        id: node.id,
+        name: node.name,
+        poolId: node.poolId,
+        reach: node.reach,
+        machine: node.machine,
+        refusing: node.refusing,
+        offline,
+      })
       .from(node)
-      .where(
-        and(
-          eq(node.organizationId, org),
-          eq(node.state, "active"),
-          sql`(${offline} or ${node.refusing})`,
-        ),
-      );
+      .where(and(eq(node.organizationId, org), eq(node.state, "active")));
+    type Machine = (typeof machines)[number];
+    const tools = (m: Machine) => m.machine.harnesses.map((h) => h.id);
+    /** Whether every job of one machine may run on the other. */
+    const covers = (other: Machine, m: Machine) =>
+      !other.offline &&
+      !other.refusing &&
+      other.poolId === m.poolId &&
+      nodeReaches.indexOf(other.reach) >= nodeReaches.indexOf(m.reach) &&
+      tools(m).every((t) => tools(other).includes(t));
     // Right after a restart no machine had the time to say that it is here.
     const early = machines.some((m) => m.offline) && (await hubWasAway(hub));
     for (const m of machines)
-      if (!m.offline || !early)
+      if (m.offline ? !early : m.refusing)
         lines.push({
           kind: "machine",
+          id: m.id,
           name: m.name,
-          text: m.offline ? "Offline. Another machine can take its jobs." : "Refusing new jobs.",
+          text: !m.offline
+            ? "Refusing new jobs."
+            : machines.some((other) => covers(other, m))
+              ? "Offline. Another machine can take its jobs."
+              : "Offline.",
         });
   }
   return lines;

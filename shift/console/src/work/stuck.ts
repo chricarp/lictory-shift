@@ -1,5 +1,5 @@
 import type { OrganizationCapability } from "@lictory/shift-contracts";
-import type { JobView } from "@lictory/shift-contracts/api";
+import type { Attention, JobView } from "@lictory/shift-contracts/api";
 import type { Wait } from "@lictory/shift-contracts/causes";
 
 // Jobs that do not run, by what holds them. One outage that holds forty jobs is one thing to know.
@@ -38,3 +38,13 @@ export const remedy: Partial<
   node: { to: "/machines", label: "Machines", needs: "readFleet" },
   setup: { to: "/settings/agents", label: "Agents", needs: "manageAgents" },
 };
+
+type Outage = NonNullable<Attention["outages"]>[number];
+/** The page an outage is ended on. */
+export const placeOf = ({ kind, id }: Pick<Outage, "kind" | "id">) =>
+  ({
+    model: "/settings/agents",
+    host: "/settings/code-hosts",
+    repository: `/projects/${id}`,
+    machine: `/machines/${id}`,
+  })[kind];

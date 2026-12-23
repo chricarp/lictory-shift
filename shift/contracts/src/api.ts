@@ -263,7 +263,14 @@ export type AttentionItem = {
   cause: string | null;
 };
 export type Attention = {
-  outages?: { kind: "model" | "host" | "machine"; name: string; text: string; until?: string }[];
+  outages?: {
+    /** `repository`: one without a code host, known by its project. */
+    kind: "model" | "host" | "repository" | "machine";
+    id: string;
+    name: string;
+    text: string;
+    until?: string;
+  }[];
   items: AttentionItem[];
   counts: Record<AttentionKind, number>;
   total: number;

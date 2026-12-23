@@ -1,8 +1,10 @@
 import { sample } from "@lictory/shift-contracts/sample";
 import { useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { Check, X } from "lucide-react";
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
+import { nodeStateLabel } from "../lib/labels.ts";
 import { queries, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import type { Host } from "../settings/code-hosts.tsx";
@@ -45,7 +47,8 @@ type Open =
   | { form: "project" | "machine" };
 
 /** From nothing to the first job, in any order. A step is done when the other side answered. */
-export function FirstRun() {
+export function FirstRun({ started }: { started: boolean }) {
+  const navigate = useNavigate();
   const [open, setOpen] = useState<Open | null>(null);
   const close = () => setOpen(null);
   const models = useQuery(queries.models());
@@ -75,6 +78,7 @@ export function FirstRun() {
   const brokenHost = hosts.data.find((h) => h.configured && h.problem);
   const online = fleet.data.machines.filter((n) => n.online && n.state === "active");
   const machine = agent?.wait?.on === "machine" ? undefined : online.find((n) => !n.refusing);
+  const [away] = fleet.data.machines.filter((n) => !online.includes(n));
   const pool = fleet.data.pools.find((p) => p.isDefault);
 
   const steps: Step[] = [
@@ -124,15 +128,31 @@ export function FirstRun() {
       meta: machine ? machine.name : "Linux with Docker. Agents run on it, each in a container.",
       done: machine !== undefined,
       problem:
-        machine || !online.length
+        machine || !(online.length || away)
           ? null
-          : (agent?.wait?.text ?? `${online[0]!.name} takes no work. See Machines.`),
-      actions: [{ label: "Add", run: () => setOpen({ form: "machine" }) }],
+          : online.length
+            ? (agent?.wait?.text ?? `${online[0]!.name} takes no work.`)
+            : `${away!.name} is ${away!.online ? nodeStateLabel[away!.state].toLowerCase() : "offline"}.`,
+      actions: [
+        { label: "Add", run: () => setOpen({ form: "machine" }) },
+        ...(online[0] || away
+          ? [
+              {
+                label: "Fix",
+                run: () =>
+                  navigate({
+                    to: "/machines/$nodeId",
+                    params: { nodeId: (online[0] ?? away)!.id },
+                  }),
+              },
+            ]
+          : []),
+      ],
     },
     {
       title: "Start the first job",
       meta: (online.length > 0 && agent?.wait?.text) || "Say what an agent should do",
-      done: false,
+      done: started,
       actions: project
         ? [
             {

@@ -1,5 +1,5 @@
 import type { Doing } from "@lictory/shift-contracts/band";
-import type { JobView } from "@lictory/shift-contracts/api";
+import type { Attention, JobView } from "@lictory/shift-contracts/api";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import {
@@ -40,7 +40,7 @@ import { FirstRun, OwnRepository, useMaySetUp } from "./first-run.tsx";
 import { JobRow, moveRow, rowKeys } from "./job-row.tsx";
 import { useNeedsYou } from "./needs.ts";
 import { jump, Section } from "./section.tsx";
-import { byCause, remedy, type Held } from "./stuck.ts";
+import { byCause, placeOf, remedy, type Held } from "./stuck.ts";
 
 const route = getRouteApi("/");
 const active = ["assigned", "running"] as const;
@@ -208,23 +208,11 @@ function Overview({
         A project is a repository agents work in.
       </Empty>
     );
+  const outages = <Outages all={needs.data?.pages[0]?.outages ?? []} />;
   // The sky stands from the first moment, so that nothing below it moves.
   const frame = (counts: ReactNode, rest: ReactNode) => (
     <div className="pb-8">
-      <div role="status">
-        {needs.data?.pages[0]?.outages?.map(({ name, kind, text, until }) => (
-          <p key={kind + name} className="px-4 pt-2 wrap-anywhere md:px-5">
-            <strong className="text-destructive">{name}</strong>
-            {text.startsWith(name) && /^(?:[ :,.]|$)/.test(text.slice(name.length))
-              ? text.slice(name.length)
-              : " · " + text}
-            {until &&
-              (Date.parse(until) > Date.now()
-                ? ` Tries again at ${clock(until)}.`
-                : " Waiting to retry.")}
-          </p>
-        ))}
-      </div>
+      {outages}
       <OwnRepository />
       {filter.projectId && <Health projectId={filter.projectId} />}
       <Away {...filter} />
@@ -248,18 +236,43 @@ function Overview({
   const { queued, stuck } = byCause(waiting.data.pages.flatMap((p) => p.jobs).filter(unique));
   const past = recent.data.pages.flatMap((p) => p.jobs).filter(unique);
   const stuckJobs = stuck.reduce((sum, g) => sum + g.jobs.length, 0);
-  const nothing =
-    !needs.data.pages[0]?.outages?.length &&
-    !count &&
-    !failures &&
-    !live.length &&
-    !queued.length &&
-    !stuckJobs &&
-    !past.length;
-  if (nothing && maySetUp && !filter.mine && !filter.projectId) return <FirstRun />;
-  if (nothing)
+  const pendingJobs = queued.length + stuckJobs;
+  const begun = count + failures + live.length + past.length > 0;
+  const held = stuckJobs > 0 && (
+    <Section id="stuck" title="Stuck" count={counted(stuckJobs, waiting.hasNextPage)}>
+      {stuck.map((group) => (
+        <Stuck key={group.jobs[0]!.id} group={group} />
+      ))}
+    </Section>
+  );
+  const working = (
+    <Section
+      id="progress"
+      title="In progress"
+      count={counted(live.length + queued.length, running.hasNextPage)}
+    >
+      {live.length + queued.length ? (
+        <List jobs={[...live, ...queued]} doing={doing} />
+      ) : (
+        <p className="px-4 py-3 text-muted-foreground md:px-5">Nothing is running.</p>
+      )}
+      <More query={running} />
+      <More query={waiting} />
+    </Section>
+  );
+  // The first steps stay until a job ran. What is broken belongs to them.
+  if (!begun && maySetUp && !filter.mine && !filter.projectId)
+    return (
+      <div className="pb-8">
+        <FirstRun started={pendingJobs > 0} />
+        {held}
+        {queued.length > 0 && working}
+      </div>
+    );
+  if (!begun && !pendingJobs)
     return (
       <>
+        {outages}
         {filter.projectId && <Health projectId={filter.projectId} />}
         <Empty
           icon={<ListPlus />}
@@ -311,26 +324,8 @@ function Overview({
         items={decisions.filter((i) => i.kind === "failed")}
       />
       <More query={needs} />
-      {stuckJobs > 0 && (
-        <Section id="stuck" title="Stuck" count={counted(stuckJobs, waiting.hasNextPage)}>
-          {stuck.map((group) => (
-            <Stuck key={group.jobs[0]!.id} group={group} />
-          ))}
-        </Section>
-      )}
-      <Section
-        id="progress"
-        title="In progress"
-        count={counted(live.length + queued.length, running.hasNextPage)}
-      >
-        {live.length + queued.length ? (
-          <List jobs={[...live, ...queued]} doing={doing} />
-        ) : (
-          <p className="px-4 py-3 text-muted-foreground md:px-5">Nothing is running.</p>
-        )}
-        <More query={running} />
-        <More query={waiting} />
-      </Section>
+      {held}
+      {working}
       {(past.length > 0 || recent.hasNextPage) && (
         <Section id="history" title="History">
           <List jobs={past} />
@@ -361,6 +356,29 @@ function Arrivals({ items }: { items: ReturnType<typeof useNeedsYou>["items"] })
     </p>
   );
 }
+
+/** What is down, and where that is ended. */
+const Outages = ({ all }: { all: NonNullable<Attention["outages"]> }) => (
+  <div role="status">
+    {all.map(({ id, name, kind, text, until }) => (
+      <p key={kind + id} className="px-4 pt-2 wrap-anywhere md:px-5">
+        <Link
+          to={placeOf({ kind, id })}
+          className="rounded-sm font-semibold text-destructive underline underline-offset-3"
+        >
+          {name}
+        </Link>
+        {text.startsWith(name) && /^(?:[ :,.]|$)/.test(text.slice(name.length))
+          ? text.slice(name.length)
+          : " · " + text}
+        {until &&
+          (Date.parse(until) > Date.now()
+            ? ` Tries again at ${clock(until)}.`
+            : " Waiting to retry.")}
+      </p>
+    ))}
+  </div>
+);
 
 const FEW = 3;
 /** What holds these jobs, once, and where to end it. */
