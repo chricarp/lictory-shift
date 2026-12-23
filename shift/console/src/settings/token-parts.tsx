@@ -40,7 +40,8 @@ export function TokenRow({ token }: { token: Token }) {
       meta={
         <>
           {theirs && `${token.owner ?? "Former member"} · `}
-          {token.scopes.map((s) => tokenScopeLabel[s]).join(", ")} · {where}
+          {token.scopes.map((s) => tokenScopeLabel[s]).join(", ")}
+          {token.scopes.some((s) => s.startsWith("jobs:")) && ` · ${where}`}
           <br />
           {token.lastUsedAt ? `Last used ${since(token.lastUsedAt)}` : "Never used"}
           {!expired && ` · expires ${fullTime(token.expiresAt)}`}
@@ -186,11 +187,12 @@ export function NewToken({ service, onClose }: { service: boolean; onClose: () =
       {scopes.length > 0 && projectIds?.length !== 0 && (
         <p className="text-xs leading-5 text-muted-foreground">
           {service ? "Whoever holds it" : "Whoever holds it acts as you and"} may{" "}
-          {scopes.map((s) => tokenScopeLabel[s].toLowerCase()).join(", ")} in{" "}
-          {projectIds
-            ? projectIds.map((id) => projects.byId(id)?.name).join(", ")
-            : "every project you can open, new ones too"}
-          , for {plural(days, "day")}.
+          {scopes.map((s) => tokenScopeLabel[s].toLowerCase()).join(", ")} for {plural(days, "day")}
+          .
+          {scopes.some((s) => s.startsWith("jobs:")) &&
+            (projectIds
+              ? ` Jobs in ${projectIds.map((id) => projects.byId(id)?.name).join(", ")} only.`
+              : " Jobs in every project you can open, new ones too.")}
         </p>
       )}
     </FormDialog>
