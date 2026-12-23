@@ -15,6 +15,7 @@ import { expect, onTestFinished, test } from "vitest";
 import { type GitCredential, Mirror } from "./git.ts";
 import { processHost } from "./sandbox/process.ts";
 import { folder, git, repository, serve } from "./test/host.ts";
+import { largeFiles, pointerTo } from "./test/lfs.ts";
 import { JobError, Workspace } from "./workspace.ts";
 
 const signal = new AbortController().signal;
@@ -61,12 +62,13 @@ async function attempt(
   const asked: string[] = [];
   const said: string[] = [];
   const keeper = over.keeper ?? hub();
+  const kept = join(folder(), "kept");
   const workspace = new Workspace({
     mirror,
     sandbox: over.publishOnly ? null : sandbox,
     signal,
     keeper,
-    dir: join(folder(), "kept"),
+    dir: kept,
     say: (message) => void said.push(message),
     credential: async (purpose) => (asked.push(purpose), repo.credential ?? null),
     assignment: {
@@ -93,6 +95,7 @@ async function attempt(
   return {
     workspace,
     sandbox,
+    archive: join(kept, id + ".tar.gz"),
     mirror,
     asked,
     said,
@@ -365,6 +368,58 @@ test("a repository inside the folder is saved with its files", async () => {
 });
 
 const LOGIN = { username: "shift", password: "synthetic" };
+test("a required filter failure preserves raw edits and prevents an empty success", async () => {
+  const a = await attempt(repository());
+  await a.workspace.prepare(signal);
+  a.git("config", "filter.bad.clean", "false");
+  a.git("config", "filter.bad.required", "true");
+  a.write(".gitattributes", "*.dat filter=bad\n");
+  a.write("code", "mine");
+  a.write("raw.dat", "raw");
+  await expect(a.workspace.checkpoint()).rejects.toThrow("raw.dat");
+  await expect(a.publish()).rejects.toThrow(JobError);
+  expect(execFileSync("tar", ["-xOzf", a.archive, "code"]).toString()).toBe("mine");
+  expect(execFileSync("tar", ["-xOzf", a.archive, "raw.dat"]).toString()).toBe("raw");
+});
+
+test("dirty submodules are named and their files stay on the machine", async () => {
+  const repo = repository(),
+    sub = repository();
+  writeFileSync(
+    join(repo.seed, ".gitmodules"),
+    '[submodule "lib"]\n path = vendor\n url = ../vendor.git\n',
+  );
+  git(
+    repo.seed,
+    "update-index",
+    "--add",
+    "--cacheinfo",
+    `160000,${git(sub.seed, "rev-parse", "HEAD")},vendor`,
+  );
+  git(repo.seed, "add", ".gitmodules");
+  git(repo.seed, "commit", "-qm", "module");
+  git(repo.seed, "push", "-q", "origin", "main");
+  const a = await attempt(repo);
+  await a.workspace.prepare(signal);
+  a.git("clone", "-q", sub.bare, "vendor");
+  a.write("vendor/README.md", "edited");
+  await expect(a.workspace.checkpoint()).rejects.toThrow("vendor");
+  await expect(a.publish()).rejects.toThrow("vendor");
+  expect(execFileSync("tar", ["-xOzf", a.archive, "vendor/README.md"]).toString()).toBe("edited");
+});
+
+test("a checkpoint never vouches for missing LFS content", async () => {
+  const repo = repository(),
+    store = await largeFiles();
+  const a = await attempt(await serve(repo.dir, LOGIN, undefined, store.answer));
+  await a.workspace.prepare(signal);
+  a.write("asset.dat", pointerTo("missing").text);
+  await expect(a.workspace.checkpoint()).rejects.toThrow(/LFS/);
+  await expect(a.publish()).rejects.toThrow(/LFS/);
+  expect(store.asked).toEqual(["upload", "upload"]);
+  expect(repo.has(`refs/heads/${BRANCH}`)).toBe("");
+});
+
 const isPush = (url = "") => url.endsWith("/git-receive-pack");
 
 test("a checkpoint whose answer was lost does not stop the next ones", async () => {

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { MAX_WORK, type Assignment } from "@lictory/shift-contracts/node-protocol";
 import type { JobDiff, Publication } from "@lictory/shift-contracts/work";
@@ -18,7 +19,7 @@ import {
   Verified,
 } from "./lfs.ts";
 import { Packages } from "./packages.ts";
-import { INCOMING, OBJECTS, type Pointer } from "./pointer.ts";
+import { OBJECTS, type Pointer } from "./pointer.ts";
 import type { RunOptions } from "./proc.ts";
 import type { Sandbox } from "./sandbox/sandbox.ts";
 
@@ -99,11 +100,24 @@ export GIT_INDEX_FILE="$mine"
 # Adds every file as it is. Git makes a repository inside a folder a link to commits nobody else has,
 # so its files go in instead. A worktree of this repository is the agent's own business.
 everything() {
-  git -c advice.addEmbeddedRepo=false add --all --ignore-errors 2>>"$notes" || :
+  if ! git -c advice.addEmbeddedRepo=false add --all 2>"$notes"; then
+    # An embedded repository without a commit cannot be staged as a link. Its files go in below.
+    set -- .
+    git ls-files --others --exclude-standard | sed -n 's,/$,,p' > "$mine.folders"
+    while IFS= read -r dir; do
+      if [ -e "$dir/.git" ]; then set -- "$@" ":(exclude,literal)$dir"; fi
+    done < "$mine.folders"
+    if [ "$#" = 1 ]; then cat "$notes" >&2; exit 1; fi
+    git add --all -- "$@" || exit 1
+  fi
   { git ls-files --others --exclude-standard | sed -n 's,/$,,p'
     git ls-files --stage | sed -n "s/^160000 [0-9a-f]* 0$tab//p"; } | while IFS= read -r folder; do
     [ -e "$folder/.git" ] || continue
-    if [ -f .gitmodules ] && git config --file .gitmodules --get-regexp '[.]path$' | cut -d' ' -f2- | grep -qxF -- "$folder"; then continue; fi
+    if [ -f .gitmodules ] && git config --file .gitmodules --get-regexp '[.]path$' | cut -d' ' -f2- | grep -qxF -- "$folder"; then
+      dirty=$(unset GIT_INDEX_FILE; git -C "$folder" status --porcelain --ignore-submodules=none --untracked-files=normal)
+      if [ -n "$dirty" ]; then echo "Uncommitted work in submodule $folder. Only the parent repository is published." >&2; exit 1; fi
+      continue
+    fi
     git rm -r -f --cached --quiet --ignore-unmatch -- ":(literal)$folder"
     [ -d "$folder/.git" ] || continue
     inner=$(export GIT_DIR=$(git rev-parse --absolute-git-dir) GIT_WORK_TREE=. GIT_INDEX_FILE="$GIT_INDEX_FILE.in"
@@ -164,7 +178,6 @@ fi
 git update-ref ${OUT} "$out"
 if [ -n "$2" ]; then git -c core.hooksPath=/dev/null update-ref HEAD "$out"; fi
 echo "$tree $(git rev-parse HEAD)"
-sed -n 's/^error: \\(open\\|unable\\)/\\1/p' "$notes" | sort -u | head -n 5
 if [ -n "$2" ]; then git diff --name-only --diff-filter=M "$tree" "$all" | sed 's/^/setup: /' | head -n 20; fi
 `;
 
@@ -346,9 +359,8 @@ export class Workspace {
       this.#say(
         `The saved work of the earlier attempt${resumeSha ? ` (${resumeSha.slice(0, 7)})` : ""} is missing. ${missing} This attempt starts from ${start.branch ? "what is on its branch" : baseBranch}.`,
       );
-    this.#sent.push(
-      ...[start.base, start.branch, start.start, start.earlier].filter((s) => s !== null),
-    );
+    this.#sent.push(start.base);
+    if (start.branch) this.#sent.push(start.branch);
     if (!this.#sandbox) {
       if (missing || start.earlier)
         throw new JobError(
@@ -442,36 +454,23 @@ export class Workspace {
     return output(this.#sandbox.command(["cat", path]), this.#signal);
   }
   /** A pointer whose file the host lacks would leave a repository nobody can check out. */
-  async #sendLargeFiles(commit: string, final: boolean) {
+  async #sendLargeFiles(commit: string) {
     const fresh = await this.#mirror.pointers(commit, this.#sent);
     if (fresh.length) {
       try {
         const { missing } = await sendObjects(this.#lfs("publish"), fresh, (o) =>
           this.#largeFile(o),
         );
-        if (missing.length) {
-          const why = `${missing.length} Git LFS files are missing in the workspace and on the host, such as ${missing[0]!.oid.slice(0, 12)}.`;
-          if (final) throw new JobError(`${why} Send the job back to add or remove them.`);
-          this.#say(why);
-        }
+        if (missing.length)
+          throw new JobError(
+            `Missing Git LFS content for ${missing[0]!.oid.slice(0, 12)}. Restore the object and retry.`,
+          );
       } catch (error) {
-        if (!(error instanceof NoLfs)) throw error;
-        this.#say(`${fresh.length} Git LFS files are pushed as pointers only. ${error.message}`);
+        if (error instanceof NoLfs) throw new JobError(error.message);
+        throw error;
       }
     }
     this.#sent.push(commit);
-  }
-  /** The sandbox goes. What of it is in no commit stays on this node. */
-  async #holdLargeFiles(commit: string) {
-    for (const object of await this.#mirror.pointers(commit, this.#sent)) {
-      const to = join(this.#mirror.dir, OBJECTS, objectPath(object.oid));
-      const part = join(this.#mirror.dir, INCOMING, randomUUID());
-      const content = (await stat(to).catch(() => null)) ? null : await this.#largeFile(object);
-      if (!content) continue;
-      for (const path of [to, part]) await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      await pipeline(content, new Verified(object), createWriteStream(part, { mode: 0o600 }));
-      await rename(part, to);
-    }
   }
 
   async #submodules(signal: AbortSignal) {
@@ -539,14 +538,52 @@ export class Workspace {
     return sha;
   }
 
+  /** A failed filter or a dirty submodule can leave work that Git cannot represent. Keep the
+   * readable files on this machine only. Nothing here is ever unpacked by the supervisor. */
+  async #snapshot(message: string, final: string) {
+    try {
+      return (await this.#inside(COMMIT, [message, final])).split("\n");
+    } catch (error) {
+      this.#signal.throwIfAborted();
+      const sandbox = this.#sandbox!;
+      const file = join(this.#dir, `${this.#work.attemptId}.tar.gz`);
+      let left = MAX_WORK;
+      const limit = new Transform({
+        transform(chunk, _, done) {
+          left -= chunk.length;
+          if (left < 0) return done(new Error("Recovery archive too large."));
+          done(null, chunk);
+        },
+      });
+      const script =
+        'cd "$1" && git ls-files -co --exclude-standard -z | tar --ignore-failed-read --exclude=.git -czf - --null -T -';
+      const part = file + ".part";
+      let recovery = "Could not keep a local copy.";
+      try {
+        await mkdir(this.#dir, { recursive: true, mode: 0o700 });
+        await pipeline(
+          output(
+            sandbox.command(["sh", "-ec", script, "sh", sandbox.paths.workspace]),
+            this.#signal,
+          ),
+          limit,
+          createWriteStream(part, { mode: 0o600 }),
+        );
+        await rename(part, file);
+        recovery = `Ask the machine operator for readable files in ${file}.`;
+      } catch {
+        await rm(part, { force: true }).catch(() => {});
+        this.#signal.throwIfAborted();
+      }
+      throw new JobError(`Work incomplete. ${(error as Error).message} ${recovery}`);
+    }
+  }
+
   /** Saves the work as it is, or returns null when nothing changed since the last time. */
   async checkpoint(): Promise<{ ref: string; sha: string } | null> {
     if (this.#work.job.reviewHeadSha || !this.#start || !this.#sandbox) return null;
-    const [state = "", ...unread] = (
-      await this.#inside(COMMIT, [`Work in progress\n\n${UNCOMMITTED}`, ""])
-    ).split("\n");
+    const [state = ""] = await this.#snapshot(`Work in progress\n\n${UNCOMMITTED}`, "");
     if (state === this.#last) return null;
-    if (unread.length) this.#say(`Some files cannot be saved: ${unread.join(". ")}`);
     const sha = await this.#take("checkpoint");
     // Nothing yet that the host does not have.
     if (!this.#last && (sha === this.#start.start || sha === this.#start.base)) {
@@ -561,7 +598,7 @@ export class Workspace {
   async #save(sha: string): Promise<string> {
     if (!this.#declined && !this.#work.job.readOnly)
       try {
-        await this.#sendLargeFiles(sha, false);
+        await this.#sendLargeFiles(sha);
         // A number is never used twice: the push before may have arrived without us knowing.
         const ref = `refs/lictory-shift/${this.#work.job.id}/${this.#work.generation}/${++this.#checkpoints}`;
         await this.#mirror.push(await this.#host("publish"), sha, ref, null, this.#signal);
@@ -577,10 +614,21 @@ export class Workspace {
   async #keep(sha: string, name: string) {
     const { base } = this.#start!;
     if (await this.#mirror.contains(base, sha)) return;
-    await this.#holdLargeFiles(sha);
     await mkdir(this.#dir, { recursive: true, mode: 0o700 });
     const file = join(this.#dir, `${this.#work.job.id}.bundle`);
     await this.#mirror.save(`${this.#ours}/${name}`, base, file);
+    const unsent = await this.#mirror.pointers(sha, this.#sent);
+    if (unsent.length) {
+      for (const object of unsent) {
+        const content = await this.#largeFile(object);
+        if (!content) continue;
+        const to = join(this.#dir, `${this.#work.job.id}.${object.oid}`);
+        await pipeline(content, new Verified(object), createWriteStream(to, { mode: 0o600 }));
+      }
+      throw new JobError(
+        `Unconfirmed Git LFS content (${unsent[0]!.oid.slice(0, 12)}). Ask the machine operator for ${file} and any objects beside it.`,
+      );
+    }
     const { size } = await stat(file);
     if (size > MAX_WORK)
       throw new Error(
@@ -593,7 +641,7 @@ export class Workspace {
   /** Commits what the agent left uncommitted. False when it stopped in the middle of a merge. */
   async commitRest(message: string): Promise<boolean> {
     if (!this.#sandbox) return true;
-    const said = (await this.#inside(COMMIT, [message, "1"])).split("\n");
+    const said = await this.#snapshot(message, "1");
     if (said[0] === "unmerged") return false;
     const setup = said.flatMap((line) => (line.startsWith("setup: ") ? [line.slice(7)] : []));
     if (setup.length)
@@ -633,7 +681,7 @@ export class Workspace {
         pushed: { branch: this.#work.repository.branch, headSha, files },
       };
     }
-    await this.#sendLargeFiles(headSha, true);
+    await this.#sendLargeFiles(headSha);
     for (const path of await mirror.movedSubmodules(fork, headSha))
       this.#say(
         `This change moves the submodule ${path} to another commit. Shift does not push submodules: make sure its host has that commit.`,

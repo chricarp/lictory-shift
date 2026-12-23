@@ -102,9 +102,11 @@ export class LfsHost {
       });
       if (res.ok) {
         const wanted = new Map(objects.map((o) => [o.oid, o.size]));
-        return answer
+        const received = answer
           .parse(await res.json())
-          .objects.filter(({ oid, size }) => wanted.get(oid) === size);
+          .objects.filter(({ oid, size }) => wanted.get(oid) === size && wanted.delete(oid));
+        if (wanted.size) throw new Error("The Git LFS host omitted requested objects.");
+        return received;
       }
       await res.body?.cancel();
       status = res.status;

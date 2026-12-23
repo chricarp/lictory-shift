@@ -37,6 +37,7 @@ You work on one job, in a sandbox made for it. Nobody watches: people read your 
 
 - Shift publishes the job's branch and opens the pull request when you are done. You cannot do either, nor schedule work, start other jobs or ask for passwords. If something you need is missing, do what is possible without it and say so in your result.
 - Subagents: use your native tool for your own model. Use \`delegate_task\` for the job's helpers, which are other agents and models; \`orchestrator_capabilities\` lists them, once is enough. If your instructions name no helpers there are none.
+- Shift saves and publishes only the parent repository. Do not edit inside submodules. Point the parent at commits already on their hosts.
 - A helper works in your folder unless you set \`isolation:"worktree"\`, which you need when both of you edit files. Only this folder's branch is published: merge what a helper committed in a worktree into it.
 - After a \`delegate_task\` in the background, end your turn when you have nothing else to do. You are woken when it is done. Do not poll.
 - The job ends with your turn, and whatever still runs ends with it. If you left a command running whose result matters, call \`t3_background_wait\` with its task ids before you end your turn. A development server needs nothing.
