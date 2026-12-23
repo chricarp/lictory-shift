@@ -95,7 +95,7 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
   );
   const accepting = machines
     .map((m) => m.node)
-    .filter((n) => nodeMachine.allows(n.state, "drain") && !n.refusing && n.reach !== "none");
+    .filter((n) => nodeMachine.allows(n.state, "drain") && !n.refusing);
   const slots = accepting.reduce((n, m) => n + m.machine.slots, 0);
   const freeSlots = Math.max(
     0,
@@ -163,8 +163,8 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
       return {
         url: config.SHIFT_URL,
         rules: {
-          approval: floor.requireHumanReview,
-          fourEyes: floor.fourEyes,
+          approval: floor.mergeBy !== "shift",
+          fourEyes: floor.mergeBy === "second",
           checks: floor.requiredChecks.length > 0,
           protectedPaths: floor.protectedPaths.length > 0,
         },

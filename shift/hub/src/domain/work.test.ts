@@ -97,7 +97,7 @@ test("a follow-up that takes the change back leaves nothing to merge", async () 
     await observed(row.id, head);
     const now = await gate(row.id);
     expect(now.blockers.length).toBeGreaterThan(before.length);
-    expect(now.autopilotBlockers.length).toBeGreaterThan(before.length);
+    expect(now.automaticBlockers.length).toBeGreaterThan(before.length);
   }
   expect((await view(row.id)).attempts.at(-1)).toMatchObject({
     publication: "emptied",
@@ -276,6 +276,6 @@ test("a rejected follow-up blocks both merge paths even without a diff", async (
   await finish(a, "kept", { pushed: null, head: B, held: "No workflows." });
   const now = await gate(row.id);
   expect(now.blockers.length).toBeGreaterThan(before.blockers.length);
-  expect(now.autopilotBlockers.length).toBeGreaterThan(before.autopilotBlockers.length);
+  expect(now.automaticBlockers.length).toBeGreaterThan(before.automaticBlockers.length);
   expect((await view(row.id)).steps).toContain("publish");
 });

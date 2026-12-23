@@ -30,7 +30,7 @@ describe("gates", () => {
       checks: "passed",
       review: "approved",
       blockers: [],
-      autopilotBlockers: [],
+      automaticBlockers: [],
     });
   });
   test("evidence about another commit counts for nothing", () => {
@@ -53,21 +53,20 @@ describe("gates", () => {
       [],
     );
   });
-  test("Autopilot needs a required check, and a person for protected files", () => {
+  test("Shift needs a required check, and a person for protected files", () => {
     expect(check({ evidence: good }, { requiredChecks: [] })).toMatchObject({
       blockers: [],
-      autopilotBlockers: [expect.any(String)],
+      automaticBlockers: [expect.any(String)],
     });
     const files = [".github/workflows/ci.yml"];
     expect(
-      check({ evidence: [good[0]!], files }, { requireHumanReview: false }).autopilotBlockers,
+      check({ evidence: [good[0]!], files }, { mergeBy: "shift" }).automaticBlockers,
     ).toHaveLength(1);
-    expect(check({ evidence: good, files }).autopilotBlockers).toEqual([]);
+    expect(check({ evidence: good, files }).automaticBlockers).toEqual([]);
     // What the reviewing agent obeys and what the pipeline runs are part of the proof.
     for (const file of [".gitlab-ci.yml", "CLAUDE.md", "pkg/AGENTS.md", ".claude/settings.json"])
       expect(
-        check({ evidence: [good[0]!], files: [file] }, { requireHumanReview: false })
-          .autopilotBlockers,
+        check({ evidence: [good[0]!], files: [file] }, { mergeBy: "shift" }).automaticBlockers,
       ).toHaveLength(1);
   });
 });

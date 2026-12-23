@@ -226,13 +226,19 @@ const payments = await make("Payments", "PAY", "payments", {
   instructions: "Money is an integer of the smallest unit. Every migration is additive.",
   setupCommand: "pnpm install --frozen-lockfile",
 });
-const storefront = await make("Storefront", "WEB", "storefront", {}, { autonomy: "autopilot" });
+const storefront = await make(
+  "Storefront",
+  "WEB",
+  "storefront",
+  {},
+  { mergeBy: "shift", maxFollowUps: 0 },
+);
 const infra = await make(
   "Infrastructure",
   "OPS",
   "infrastructure",
   { visibility: "private" },
-  { autonomy: "build", allowedHosts: ["registries", "*.example.test"] },
+  { allowedHosts: ["registries", "*.example.test"] },
 );
 
 // --------------------------------------------------------------------- fleet
@@ -457,8 +463,6 @@ const age = async (r: Pick<Run, "jobId">, created: number, updated = created) =>
       ${from}::timestamptz), ${from}::timestamptz), ${to}::timestamptz)
     where e.job_id = ${r.jobId} and (e.at > ${to}::timestamptz or e.at < ${from}::timestamptz)`;
 };
-const allow = (autonomy: "assist" | "autopilot") =>
-  sql`update project set policy = jsonb_set(policy, '{autonomy}', to_jsonb(${autonomy}::text)) where id = ${storefront.id}`;
 /** One model call, some minutes ago, in the record, the job and what budgets count. */
 async function spend(
   r: Pick<Run, "jobId" | "attemptId">,
@@ -777,8 +781,6 @@ await end(flaky, "The cart is keyed by the visitor, not the session.", [
   "app/session.ts",
 ]);
 await changed(flaky, cartChange());
-// Autopilot would send the job back at once; the seed wants the red pull request to stay.
-await allow("assist");
 await observe(
   flaky,
   [
@@ -794,7 +796,6 @@ await observe(
   ],
   ["app/cart/store.ts", "app/session.ts"],
 );
-await allow("autopilot");
 await age(flaky, 305, 240);
 
 const pending = await begin(
@@ -859,52 +860,6 @@ await emit(wrong, [...preparing, say("Starting with the query parser.")], 500, 4
 await cancelJob(hub, priya, wrong.jobId);
 await end(wrong, "", null, "Canceled.");
 await age(wrong, 501, 497);
-
-// The same task for two agents, waiting for a person to keep one result.
-const { job: one } = await startJob(hub, olivia, {
-  projectId: payments.id,
-  title: "Explain a refused refund to the customer",
-  task: "The API answers 409 without a reason a customer understands. Say why, and what they can do.",
-  priority: "urgent",
-  profileId: careful.id,
-  alsoProfileIds: [codex.id],
-});
-for (const [i, files] of [refundChange().slice(1), refundChange().slice(0, 2)].entries()) {
-  const given = await claim(hub, builder.row);
-  if (!given) throw new Error(`The node did not get both jobs beside ${one.id}`);
-  const lease = { attemptId: given.attemptId, leaseToken: given.leaseToken };
-  await started(hub, builder.row, given.attemptId, { ...lease, baseSha: sha("base") });
-  const [{ branch }] =
-    (await sql`select branch from job where id = ${given.job.id}`) as unknown as [
-      { branch: string },
-    ];
-  const r: Run = { on: builder, ...lease, jobId: given.job.id, branch, seq: 0 };
-  await emit(
-    r,
-    [
-      ...preparing,
-      edit(["src/api/refunds.ts", 7, 3]),
-      run("pnpm test", i ? " Tests  1 failed | 66 passed" : testOutput, i),
-    ],
-    170 - i * 9,
-    150 - i * 9,
-  );
-  await end(
-    r,
-    "A refused refund now says how much is left.",
-    files.map((f) => f.path),
-  );
-  await changed(r, files);
-  await spend(
-    r,
-    payments,
-    i ? codex.model : careful.model,
-    620_000 - i * 210_000,
-    9_400,
-    900_000 - i * 310_000,
-  );
-  await age(r, 172, 150 - i * 9);
-}
 
 /** Ten thousand events, to prove the transcript stays smooth. */
 const long = await begin(

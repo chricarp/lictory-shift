@@ -1,13 +1,7 @@
-import type {
-  AutonomyLevel,
-  ProjectInput,
-  ProjectPolicy as Policy,
-} from "@lictory/shift-contracts";
+import type { ProjectInput, ProjectPolicy as Policy } from "@lictory/shift-contracts";
 import { Plus, X } from "lucide-react";
-import { useId } from "react";
 import { Failure } from "../lib/api.ts";
-import { cn } from "../lib/cn.ts";
-import { autonomyLabel, autonomyMeaning } from "../lib/labels.ts";
+import { mergeOptions } from "../lib/labels.ts";
 import { Column } from "../shell/page.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import {
@@ -91,10 +85,6 @@ export function ProjectRules() {
   const fixed = project.effectivePolicy;
   const extra = (all: readonly string[], own: string) =>
     all.filter((one) => !lines(own).includes(one));
-  const floor = {
-    requireHumanReview: fixed.requireHumanReview && !project.policy.requireHumanReview,
-    fourEyes: fixed.fourEyes === true && project.policy.fourEyes !== true,
-  };
   const allowed = project.modelConnections.map(({ id, name }) => ({ id, label: name }));
   const names = (ids: readonly string[]) =>
     allowed
@@ -105,9 +95,7 @@ export function ProjectRules() {
     <Column>
       {lictory && (
         <p className="rounded-xl bg-muted px-4 py-3">
-          Lictory decides about autonomy and merges here.
-          {(fixed.requireHumanReview || fixed.fourEyes) &&
-            " It keeps the organization's rules for approval and four eyes."}
+          Lictory decides who merges here.
           {(fixed.requiredChecks.length > 0 || fixed.protectedPaths.length > 0) &&
             " Required checks and protected paths do not apply there: set them on the code host."}
         </p>
@@ -127,6 +115,7 @@ export function ProjectRules() {
               <div className="space-y-4 p-4">
                 {!lictory && (
                   <ProfileField
+                    projectId={project.id}
                     label="Agent for jobs here"
                     none="Asked for each job"
                     value={draft.defaultProfileId}
@@ -148,22 +137,36 @@ export function ProjectRules() {
             </Panel>
             {!lictory && (
               <>
-                <Panel title="Autonomy">
-                  <Autonomy
-                    value={draft.autonomy}
-                    onChange={(autonomy) => change({ autonomy })}
-                    disabled={!managed}
-                  />
-                  {draft.autonomy === "autopilot" && !lines(draft.checks).length && (
-                    <Problem className="border-t px-4 py-3">
-                      Autopilot merges nothing until a check is required.
-                    </Problem>
-                  )}
-                  {draft.autonomy !== "assist" && (
-                    <div className="border-t p-4">
-                      <Labels value={draft.labels} onChange={(labels) => change({ labels })} />
-                    </div>
-                  )}
+                <Panel title="Automatic starts">
+                  <div className="space-y-4 p-4">
+                    {project.repository.connectionId ? (
+                      <Labels
+                        projectId={project.id}
+                        value={draft.labels}
+                        onChange={(labels) => change({ labels })}
+                      />
+                    ) : (
+                      <p>Connect a code host to start jobs from issue labels.</p>
+                    )}
+                    <Toggle
+                      label="Repair the change when checks fail or a reviewer asks for changes"
+                      checked={draft.maxFollowUps > 0}
+                      onChange={(on) => change({ maxFollowUps: on ? 3 : 0 })}
+                    />
+                    {draft.maxFollowUps > 0 && (
+                      <Field label="Repairs per job">
+                        {(wiring) => (
+                          <NumberInput
+                            wiring={wiring}
+                            min={1}
+                            max={10}
+                            value={draft.maxFollowUps}
+                            onChange={(maxFollowUps) => change({ maxFollowUps })}
+                          />
+                        )}
+                      </Field>
+                    )}
+                  </div>
                 </Panel>
                 <Panel title="Before a merge">
                   <div className="space-y-4 p-4">
@@ -188,28 +191,38 @@ export function ProjectRules() {
                         />
                       )}
                     </Field>
-                    <Toggle
-                      label="Require a person's approval"
-                      hint={floor.requireHumanReview ? byOrganization : null}
-                      checked={draft.requireHumanReview || floor.requireHumanReview}
-                      disabled={!managed || floor.requireHumanReview}
-                      onChange={(requireHumanReview) => change({ requireHumanReview })}
-                    />
                     <Field
-                      label="Approval by someone other than the job's author"
-                      hint={floor.fourEyes ? byOrganization : null}
+                      label="Who merges?"
+                      hint={
+                        fixed.mergeBy !== project.policy.mergeBy
+                          ? "The organization requires " +
+                            mergeOptions
+                              .find((o) => o.value === fixed.mergeBy)!
+                              .label.toLowerCase() +
+                            "."
+                          : draft.mergeBy === "second"
+                            ? "Only someone who did not start or steer the job can approve."
+                            : null
+                      }
                     >
                       {({ id }) => (
                         <Select
                           id={id}
-                          disabled={!managed || floor.fourEyes}
-                          value={floor.fourEyes ? "always" : eyesOf(draft.fourEyes)}
-                          onChange={(eyes) => change({ fourEyes: eyesValue[eyes] })}
-                          options={eyesOptions}
+                          disabled={!managed}
+                          value={draft.mergeBy}
+                          onChange={(mergeBy) => change({ mergeBy })}
+                          options={mergeOptions}
                         />
                       )}
                     </Field>
+                    {draft.mergeBy === "shift" &&
+                      !lines(draft.checks).length &&
+                      !extra(fixed.requiredChecks, draft.checks).length && (
+                        <Problem>Require at least one check for Shift to merge.</Problem>
+                      )}
                     <ProfileField
+                      projectId={project.id}
+                      scheduled
                       label="Reviewing agent"
                       none="None"
                       value={draft.reviewProfileId}
@@ -323,22 +336,6 @@ export function ProjectRules() {
                     />
                   )}
                 </Field>
-                {!lictory && (
-                  <Field
-                    label="Automatic follow-ups per job"
-                    hint="After red checks or requested changes."
-                  >
-                    {(wiring) => (
-                      <NumberInput
-                        wiring={wiring}
-                        min={0}
-                        max={10}
-                        value={draft.maxFollowUps}
-                        onChange={(maxFollowUps) => change({ maxFollowUps })}
-                      />
-                    )}
-                  </Field>
-                )}
               </div>
             </Panel>
           </>
@@ -349,9 +346,11 @@ export function ProjectRules() {
 }
 
 function Labels({
+  projectId,
   value,
   onChange,
 }: {
+  projectId: string;
   value: Draft["labels"];
   onChange: (value: Draft["labels"]) => void;
 }) {
@@ -373,6 +372,8 @@ function Labels({
           </div>
           <div className="min-w-0 flex-1">
             <ProfileField
+              projectId={projectId}
+              scheduled
               bare
               label={`Agent for label ${i + 1}`}
               none="The project's agent"
@@ -397,15 +398,6 @@ function Labels({
   );
 }
 
-const eyesValue = { auto: undefined, always: true, never: false } as const;
-const eyesOf = (fourEyes: boolean | undefined) =>
-  fourEyes === undefined ? "auto" : fourEyes ? "always" : "never";
-const eyesOptions = [
-  { value: "auto", label: "Once two people can approve" },
-  { value: "always", label: "Always" },
-  { value: "never", label: "Not needed" },
-] as const;
-const byOrganization = "Required by the organization.";
 const Also = ({ names }: { names: readonly string[] }) =>
   names.length > 0 && (
     <span className="block">
@@ -432,45 +424,5 @@ function NumberInput({
       value={Number.isNaN(value) ? "" : value}
       onChange={(e) => onChange(e.target.valueAsNumber)}
     />
-  );
-}
-
-function Autonomy({
-  value,
-  onChange,
-  disabled,
-}: {
-  value: AutonomyLevel;
-  onChange: (value: AutonomyLevel) => void;
-  disabled: boolean;
-}) {
-  const name = useId();
-  return (
-    <div role="radiogroup" aria-label="Autonomy" className="grid sm:grid-cols-3">
-      {(["assist", "build", "autopilot"] as const).map((level) => (
-        <label
-          key={level}
-          className={cn(
-            "flex gap-3 border-b px-4 py-3 transition-colors last:border-b-0 has-checked:bg-muted has-focus-visible:outline-2 has-focus-visible:-outline-offset-2 has-focus-visible:outline-ring sm:border-r sm:border-b-0 sm:last:border-r-0",
-            disabled ? "opacity-60" : "hover:bg-muted/60",
-          )}
-        >
-          <input
-            type="radio"
-            name={name}
-            checked={value === level}
-            disabled={disabled}
-            onChange={() => onChange(level)}
-            className="mt-0.5 size-4 shrink-0 accent-(--ink) outline-none!"
-          />
-          <span>
-            <span className="block font-medium">{autonomyLabel[level]}</span>
-            <span className="block text-xs leading-4 text-muted-foreground">
-              {autonomyMeaning[level]}
-            </span>
-          </span>
-        </label>
-      ))}
-    </div>
   );
 }

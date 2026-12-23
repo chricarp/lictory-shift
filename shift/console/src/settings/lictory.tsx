@@ -215,12 +215,12 @@ function HandOver({
   const { data: open } = useQuery(
     queries.jobs({ projectId: project.id, changes: ["open", "merging"], limit: 100 }),
   );
-  const { autonomy, intake } = detail?.policy ?? {};
+  const { mergeBy, intake } = detail?.effectivePolicy ?? {};
   const stops = [
     schedules?.length && plural(schedules.length, "schedule"),
     triggers?.length && plural(triggers.length, "trigger"),
     intake?.labels.length && `jobs from issues labeled ${intake.labels.join(", ")}`,
-    autonomy === "autopilot" && "autopilot for new work",
+    mergeBy === "shift" && "automatic merges for new work",
   ].filter((one) => !!one);
   return (
     <Confirm

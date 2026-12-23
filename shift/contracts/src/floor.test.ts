@@ -3,8 +3,7 @@ import { applyFloor, connectionAllowed, policyFloor } from "./floor.ts";
 import { projectPolicy } from "./projects.ts";
 
 const weak = projectPolicy.parse({
-  requireHumanReview: false,
-  fourEyes: false,
+  mergeBy: "shift",
   protectedPaths: [],
   personalConnections: true,
 });
@@ -15,16 +14,14 @@ test("an empty floor changes nothing", () => {
 
 test("a project cannot go below the floor, and keeps what is stricter", () => {
   const floor = policyFloor.parse({
-    requireHumanReview: true,
-    fourEyes: true,
+    mergeBy: "second",
     requiredChecks: ["build"],
     protectedPaths: ["infra/**"],
     modelConnections: ["a", "b"],
     personalConnections: false,
   });
   expect(applyFloor(weak, floor)).toMatchObject({
-    requireHumanReview: true,
-    fourEyes: true,
+    mergeBy: "second",
     requiredChecks: ["build"],
     protectedPaths: ["infra/**"],
     modelConnections: ["a", "b"],

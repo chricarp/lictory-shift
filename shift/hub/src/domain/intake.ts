@@ -53,11 +53,7 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
     ).map((r) => [r.key, r.state]),
   );
   const isQueued = (state?: JobState) => !!state && jobMachine.allows(state, "hold");
-  if (
-    ![...known.values()].some(isQueued) &&
-    (!labels.length || p.policy.autonomy === "assist" || p.pausedAt)
-  )
-    return;
+  if (![...known.values()].some(isQueued) && (!labels.length || p.pausedAt)) return;
   // An older poll that finishes last cannot reinstate work after a label was removed.
   const ticket = newId("poll");
   await write(hub, org, async (w) => {
@@ -66,7 +62,7 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
   const host = await codeHost(hub, p, "intake");
   const issues = await host.issues();
   const accepted = new Map<string, { label: string; user: string }>();
-  if (!p.pausedAt && p.policy.autonomy !== "assist")
+  if (!p.pausedAt)
     for (const issue of issues) {
       const state = known.get(String(issue.number));
       if (state && !isQueued(state)) continue;

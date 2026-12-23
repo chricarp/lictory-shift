@@ -1,11 +1,10 @@
 import { z } from "zod";
 import { hostRule, REGISTRIES, registries } from "./network.ts";
-import { projectPolicy, type ProjectPolicy } from "./projects.ts";
+import { mergePolicies, mergePolicy, projectPolicy, type ProjectPolicy } from "./projects.ts";
 
 /** What every project of the organization keeps to. A project can be stricter, never weaker. */
 export const policyFloor = z.object({
-  requireHumanReview: z.boolean().default(false),
-  fourEyes: z.boolean().default(false),
+  mergeBy: mergePolicy.default("shift"),
   requiredChecks: projectPolicy.shape.requiredChecks,
   protectedPaths: z.array(z.string().min(1).max(300)).max(50).default([]),
   /** The only hosts jobs may reach. Null: each project decides. */
@@ -49,8 +48,10 @@ function within(
 export function applyFloor(policy: ProjectPolicy, floor: PolicyFloor): ProjectPolicy {
   return {
     ...policy,
-    requireHumanReview: policy.requireHumanReview || floor.requireHumanReview,
-    ...(floor.fourEyes && { fourEyes: true }),
+    mergeBy:
+      mergePolicies.indexOf(policy.mergeBy) < mergePolicies.indexOf(floor.mergeBy)
+        ? floor.mergeBy
+        : policy.mergeBy,
     requiredChecks: both(floor.requiredChecks, policy.requiredChecks),
     protectedPaths: both(floor.protectedPaths, policy.protectedPaths),
     allowedHosts: within(policy.allowedHosts, floor.allowedHosts, covers),

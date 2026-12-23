@@ -1,30 +1,23 @@
 import { z } from "zod";
 import { hostRule } from "./network.ts";
 
-/** The same three words Lictory uses, with the same meaning. */
-export const autonomyLevels = ["assist", "build", "autopilot"] as const;
-export type AutonomyLevel = (typeof autonomyLevels)[number];
+/** Increasing minimums. Only a project that explicitly chooses Shift can merge automatically. */
+export const mergePolicies = ["shift", "person", "second"] as const;
+export const mergePolicy = z.enum(mergePolicies);
+export type MergePolicy = z.infer<typeof mergePolicy>;
 
 export const projectPolicy = z.object({
-  /**
-   * assist: a person starts every job. build: matching intake starts jobs; people merge.
-   * autopilot: as build, and Shift merges when every gate passes on the current commit.
-   */
-  autonomy: z.enum(autonomyLevels).default("assist"),
+  mergeBy: mergePolicy.default("person"),
   maxConcurrentJobs: z.number().int().min(1).max(100).default(3),
   /** Check names that must report success on the head commit. */
   requiredChecks: z.array(z.string().min(1).max(200)).max(50).default([]),
-  /** A person must approve the head commit before a merge, on the host or in Shift. */
-  requireHumanReview: z.boolean().default(true),
-  /** If omitted, require an independent approver when two people can merge. */
-  fourEyes: z.boolean().optional(),
   /** A second agent reviews each head commit with this profile. */
   reviewProfileId: z.string().nullable().default(null),
   mergeMethod: z.enum(["merge", "squash", "rebase"]).default("merge"),
   /** How often red checks or requested changes send the agent back by itself. */
   maxFollowUps: z.number().int().min(0).max(10).default(3),
   /**
-   * Paths whose change always needs a person, whatever the autonomy level. Globs. By default what
+   * Paths whose change always needs a person, even under automatic merge. Globs. By default what
    * makes the proof: the pipeline, and the files a reviewing agent takes instructions from.
    */
   protectedPaths: z
@@ -62,13 +55,15 @@ export const projectInput = z.object({
   name: z.string().trim().min(1).max(80),
   /** Short uppercase key used in job names: PAY-12. */
   key: z.string().regex(/^[A-Z][A-Z0-9]{1,9}$/),
-  visibility: z.enum(["organization", "private"]).default("organization"),
+  /** Left out: what the organization chose for new projects. */
+  visibility: z.enum(["organization", "private"]).optional(),
   repository: z.object({
     connectionId: z.string().nullable(),
     /** owner/name on the host. */
     fullName: z.string().min(1).max(300),
     cloneUrl: z.string().min(1).max(500),
-    defaultBranch: z.string().min(1).max(250).default("main"),
+    /** Left out: the one the repository calls its default. */
+    defaultBranch: z.string().min(1).max(250).optional(),
   }),
   defaultProfileId: z.string().nullable().default(null),
   /** Standing instructions every job of the project starts with. */

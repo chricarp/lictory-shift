@@ -1,5 +1,7 @@
 import type { PolicyFloor } from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
+import { Select } from "../ui/select.tsx";
+import { mergeOptions } from "../lib/labels.ts";
 import { Failure } from "../lib/api.ts";
 import { queries, saveOrganizationSettings } from "../lib/queries.ts";
 import { Hosts } from "../projects/hosts-field.tsx";
@@ -54,17 +56,19 @@ export default function Rules() {
           <>
             <Panel title="Before a merge">
               <div className="space-y-4 p-4">
-                <Toggle
-                  label="Require a person's approval"
-                  checked={draft.requireHumanReview}
-                  onChange={(requireHumanReview) => change({ requireHumanReview })}
-                />
-                <Toggle
-                  label="Only somebody else's approval counts"
-                  hint="Not from whoever started or steered the job."
-                  checked={draft.fourEyes}
-                  onChange={(fourEyes) => change({ fourEyes })}
-                />
+                <Field
+                  label="Who merges?"
+                  hint="Minimum for every project. Choosing Shift lets projects opt into automatic merging."
+                >
+                  {({ id }) => (
+                    <Select
+                      id={id}
+                      value={draft.mergeBy}
+                      options={mergeOptions}
+                      onChange={(mergeBy) => change({ mergeBy })}
+                    />
+                  )}
+                </Field>
                 <Lines
                   label="Required checks"
                   hint="Exact names on the code host, one per line."

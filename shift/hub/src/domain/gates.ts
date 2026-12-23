@@ -1,6 +1,6 @@
 import type { ChangeState, ProjectPolicy } from "@lictory/shift-contracts";
 
-// What stands between a pull request and its merge. Pure, so people, Autopilot and tests read the
+// What stands between a pull request and its merge. Pure, so people, Shift and tests read the
 // same answer. Only evidence about the current head commit counts.
 
 export type Evidence = {
@@ -27,8 +27,8 @@ export type Gates = {
   warnings: string[];
   /** Empty: a person may merge. */
   blockers: string[];
-  /** Empty: Autopilot may merge by itself. Always contains `blockers`. */
-  autopilotBlockers: string[];
+  /** Empty: Shift may merge by itself. Always contains `blockers`. */
+  automaticBlockers: string[];
 };
 
 /** `*` stays within a folder, `**` crosses folders. */
@@ -109,7 +109,7 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
     blockers.push(
       `Changes requested on an earlier commit by ${waiting.map((r) => r.name).join(", ")}. Ask for another look.`,
     );
-  if (policy.requireHumanReview && !approved) blockers.push("Needs a person's approval.");
+  if (policy.mergeBy !== "shift" && !approved) blockers.push("Needs a person's approval.");
   if (policy.reviewProfileId && agent?.conclusion !== "success")
     blockers.push(
       agent?.conclusion === "failure"
@@ -119,12 +119,12 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
           : "Waiting for the reviewing agent.",
     );
 
-  const autopilotBlockers = [...blockers];
-  // Autopilot rests on proof, so a project that proves nothing is never merged automatically.
+  const automaticBlockers = [...blockers];
+  // Shift rests on proof, so a project that proves nothing is never merged automatically.
   if (!policy.requiredChecks.length)
-    autopilotBlockers.push("Autopilot needs at least one required check.");
+    automaticBlockers.push("Shift needs at least one required check.");
   if (guarded.length && !approved)
-    autopilotBlockers.push(
+    automaticBlockers.push(
       `Protected files need a person: ${guarded.slice(0, 3).join(", ")}${guarded.length > 3 ? ` and ${guarded.length - 3} more` : ""}.`,
     );
 
@@ -142,6 +142,6 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
     missingChecks: missing,
     warnings,
     blockers,
-    autopilotBlockers,
+    automaticBlockers,
   };
 }

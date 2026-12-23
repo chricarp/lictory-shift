@@ -127,7 +127,7 @@ test("a machine refusing work agrees with the picker and queue, then recovers", 
 
 test("ready changes go to mergers, red checks to people who can send them back", async () => {
   const { project, owner, organizationId } = await addOrganization(hub, {
-    policy: { requireHumanReview: false },
+    policy: { mergeBy: "shift" },
   });
   const developer = await addMember(hub, organizationId, "member");
   const { job: created } = await startJob(hub, developer, {

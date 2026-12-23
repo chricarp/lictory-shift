@@ -19,8 +19,7 @@ beforeEach(async () => {
 const start = (profileId?: string) =>
   startJob(hub, shop.owner, { projectId: shop.project.id, title: "A", task: "B", profileId });
 const floor = {
-  requireHumanReview: false,
-  fourEyes: false,
+  mergeBy: "shift" as const,
   requiredChecks: [],
   protectedPaths: [],
 };
@@ -122,9 +121,9 @@ test("somebody's own connection needs the project's consent and the organization
 
 test("a machine gets only code that whoever let it in may read", async () => {
   const org = await addOrganization(hub);
-  const operator = await addMember(hub, org.organizationId, "operator");
   const admin = await addMember(hub, org.organizationId, "admin");
-  const { node: machine } = await addNode(hub, operator, org.poolId);
+  const { node: machine } = await addNode(hub, admin, org.poolId);
+  await hub.db.execute(sql`update project set visibility = 'private' where id = ${org.project.id}`);
   const { job } = await startJob(hub, org.owner, {
     projectId: org.project.id,
     title: "A",
@@ -132,13 +131,6 @@ test("a machine gets only code that whoever let it in may read", async () => {
   });
   const waits = async () => (await readJob(hub, org.owner, job.id)).wait?.on;
   const reach = async () => (await readFleet(hub, org.owner)).nodes[0]!.reach;
-  expect(await reach()).toBe("none");
-  expect(await claim(hub, machine)).toBeNull();
-  expect(await waits()).toBe("machine");
-  await expect(admitNode(hub, operator, machine.id)).rejects.toMatchObject({ kind: "forbidden" });
-
-  await hub.db.execute(sql`update project set visibility = 'private' where id = ${org.project.id}`);
-  await admitNode(hub, admin, machine.id);
   expect(await reach()).toBe("organization");
   expect(await claim(hub, machine)).toBeNull();
   expect(await waits()).toBe("machine");

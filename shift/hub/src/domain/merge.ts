@@ -124,10 +124,10 @@ export function mergeReadiness(
 ) {
   if (facts.floor) p = { ...p, policy: applyFloor(p.policy, facts.floor) };
   const voters = facts.mergers.get(p.id) ?? new Set<string>();
-  const fourEyes = p.policy.fourEyes ?? voters.size >= 2;
+  const second = p.policy.mergeBy === "second";
   const steered = (id: string) =>
     j.requestedBy === id || j.runBy === id || facts.authors.get(j.id)?.has(id);
-  const independent = (id: string) => !fourEyes || !steered(id);
+  const independent = (id: string) => !second || !steered(id);
   const evidence = (facts.proof.get(j.id) ?? []).map((e) => {
     const vote =
       e.kind === "approval" || e.kind === "review" || (e.kind === "agent_review" && e.userId);
@@ -135,7 +135,7 @@ export function mergeReadiness(
     if (vote && e.conclusion === "success") {
       if (e.userId && !voters.has(e.userId))
         discounted = "The approver no longer has merge access.";
-      else if (!e.userId && (fourEyes || e.kind === "approval"))
+      else if (!e.userId && (second || e.kind === "approval"))
         discounted = "An independent approval needs a linked account. Approve in Shift.";
       else if (e.userId && !independent(e.userId))
         discounted = "The approver started or steered this job.";
@@ -147,7 +147,7 @@ export function mergeReadiness(
           : !e.tolerated
         : e.kind === "agent_review"
           ? p.policy.reviewProfileId === e.name
-          : p.policy.requireHumanReview;
+          : p.policy.mergeBy !== "shift";
     return { ...e, required, discounted };
   });
   const merging = changeMachine.allows(c.state, "mergeRefused");
@@ -158,7 +158,7 @@ export function mergeReadiness(
     policy: p.policy,
     evidence: evidence.map((e) => (e.discounted ? { ...e, conclusion: "neutral" as const } : e)),
   });
-  for (const e of evidence) if (e.discounted) result.warnings.push(e.discounted);
+  if (p.policy.mergeBy !== "shift") result.automaticBlockers.push("A person merges this change.");
   const reasons: string[] = [];
   if (!c.observedAt || !c.number) reasons.push("Refresh the pull request first.");
   if (j.authority !== "shift") reasons.push("Review this change in Lictory.");
@@ -168,11 +168,11 @@ export function mergeReadiness(
   const blocker = facts.unpublished.get(j.id);
   if (blocker) reasons.push(blocker);
   result.blockers.unshift(...reasons);
-  result.autopilotBlockers.unshift(...reasons);
+  result.automaticBlockers.unshift(...reasons);
   if (evidence.some((e) => e.feedbackId && !c.repairs.includes(e.feedbackId)))
-    result.autopilotBlockers.push("Review feedback still needs a response.");
+    result.automaticBlockers.push("Review feedback still needs a response.");
   if (c.publishedHeadSha !== c.headSha && result.review !== "approved")
-    result.autopilotBlockers.push("Someone else changed the branch. Approve the new commit first.");
+    result.automaticBlockers.push("Someone else changed the branch. Approve the new commit first.");
   const decisions: ChangeDecision[] = [];
   if (
     principal?.kind === "person" &&
@@ -198,7 +198,7 @@ export function mergeReadiness(
   return {
     ...result,
     decisions,
-    fourEyes,
+    mergeBy: p.policy.mergeBy,
     publishedHeadSha: c.publishedHeadSha,
     reviewJobId: c.reviewJobId,
     evidence: evidence.map(

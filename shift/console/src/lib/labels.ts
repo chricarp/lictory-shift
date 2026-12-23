@@ -1,6 +1,6 @@
 import type {
   AttemptState,
-  AutonomyLevel,
+  MergePolicy,
   Harness,
   JobState,
   ModelWire,
@@ -76,16 +76,11 @@ export const nodeStateLabel: Record<NodeState, string> = {
   quarantined: "Quarantined",
   removed: "Removed",
 };
-export const autonomyLabel: Record<AutonomyLevel, string> = {
-  assist: "Assist",
-  build: "Build",
-  autopilot: "Autopilot",
-};
-export const autonomyMeaning: Record<AutonomyLevel, string> = {
-  assist: "People start every job and merge.",
-  build: "Labeled issues start jobs. People merge.",
-  autopilot: "Merges when every gate passes.",
-};
+export const mergeOptions = [
+  { value: "person", label: "A person" },
+  { value: "second", label: "A second person" },
+  { value: "shift", label: "Shift when all requirements pass" },
+] as const satisfies readonly { value: MergePolicy; label: string }[];
 export const projectRoleLabel: Record<ProjectRole, string> = {
   maintainer: "Maintainer",
   developer: "Developer",
@@ -94,7 +89,6 @@ export const projectRoleLabel: Record<ProjectRole, string> = {
 export const organizationRoleLabel: Record<OrganizationRole, string> = {
   owner: "Owner",
   admin: "Admin",
-  operator: "Operator",
   member: "Member",
   viewer: "Viewer",
 };

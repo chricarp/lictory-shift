@@ -271,7 +271,7 @@ test("chat formats stay inert and a refused test leaves no credentials in the er
 
 test("the project channel follows a change by head and drops an obsolete review", async () => {
   const { owner, project, organizationId } = await addOrganization(hub, {
-    policy: { requireHumanReview: false },
+    policy: { mergeBy: "shift" },
   });
   const { id } = await addChannel(
     hub,

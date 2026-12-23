@@ -257,9 +257,9 @@ function Health() {
     agent?.problem && ({ text: `${agent.name}: ${agent.problem}`, to: "rules" } as const),
     managed &&
       project.managedBy === "shift" &&
-      project.policy.autonomy === "autopilot" &&
+      project.effectivePolicy.mergeBy === "shift" &&
       !project.effectivePolicy.requiredChecks.length &&
-      ({ text: "Autopilot merges nothing until a check is required.", to: "rules" } as const),
+      ({ text: "Require at least one check for Shift to merge.", to: "rules" } as const),
   ].filter((w) => !!w);
   return (
     <div className="space-y-2 px-4 py-3 md:px-5">

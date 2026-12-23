@@ -2,6 +2,7 @@ import { z } from "zod";
 import { changeStates, jobStates, requestStates } from "./machines.ts";
 import { usage } from "./events.ts";
 import { causes, waitView } from "./causes.ts";
+import { mergePolicy } from "./projects.ts";
 import { publications } from "./work.ts";
 
 // Request bodies and response shapes of the public API (`/api/v1`). The console, the CLI and
@@ -59,11 +60,11 @@ export const changeView = z.object({
   review: z.enum(["none", "approved", "changes_requested"]),
   /** Why Shift or a person cannot merge now. Empty: every gate passes. */
   blockers: z.array(z.string()),
-  autopilotBlockers: z.array(z.string()).optional(),
+  automaticBlockers: z.array(z.string()).optional(),
   warnings: z.array(z.string()).optional(),
   decisions: z.array(changeDecision).optional(),
   publishedHeadSha: z.string().nullable().optional(),
-  fourEyes: z.boolean().optional(),
+  mergeBy: mergePolicy.optional(),
   reviewJobId: z.string().nullable().optional(),
   missingChecks: z.array(z.string()).optional(),
   evidence: z

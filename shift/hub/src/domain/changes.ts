@@ -492,11 +492,11 @@ export async function applyObservation(
       draft ??
       (order.headSha !== headSha
         ? "The head changed. Review the new commit."
-        : p.policyVersion !== order.version || (auto && p.policy.autonomy !== "autopilot")
+        : p.policyVersion !== order.version
           ? "Policy changed. Review the change again."
           : !who || (!auto && !(await authorized(w, p, who.userId)))
             ? "The merge authority lost access. Ask a maintainer."
-            : (await readiness(w, { p, j, c }))[auto ? "autopilotBlockers" : "blockers"][0]);
+            : (await readiness(w, { p, j, c }))[auto ? "automaticBlockers" : "blockers"][0]);
     if (reason) {
       await refuse(w, c, reason);
       return false;
@@ -541,7 +541,7 @@ export async function applyObservation(
     await updateChange(w, j.id, {
       problem: "No valid verdict. Run the review again or override it with a reason.",
     });
-  if (failures.length && p.policy.autonomy !== "assist" && jobMachine.allows(j.state, "followUp")) {
+  if (failures.length && p.policy.maxFollowUps > 0 && jobMachine.allows(j.state, "followUp")) {
     const keys = failures.map((f) => f.feedbackId ?? [headSha, f.kind, f.name].join(":"));
     if (j.followUps >= p.policy.maxFollowUps)
       await updateChange(w, j.id, {
@@ -571,12 +571,7 @@ export async function applyObservation(
     }
     return false;
   }
-  if (
-    p.policy.autonomy === "autopilot" &&
-    !c.problem &&
-    !gate.autopilotBlockers.length &&
-    !c.queuedHeadSha
-  )
+  if (!c.problem && !gate.automaticBlockers.length && !c.queuedHeadSha)
     await request(w, { p, j, c }, system);
   return false;
 }

@@ -5,7 +5,6 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { Boxes, Lock, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { api, messageOf, read } from "../lib/api.ts";
-import { autonomyLabel } from "../lib/labels.ts";
 import { client, queries, type Project } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { useNewOnArrival } from "../shell/arrival.ts";
@@ -91,13 +90,7 @@ function ProjectRow({ project: p }: { project: Project }) {
           </span>
         </span>
         {p.paused && <Chip tone="attention">Paused</Chip>}
-        {p.managedBy === "lictory" ? (
-          <Chip>Lictory</Chip>
-        ) : (
-          <span className="w-16 text-right text-xs text-muted-foreground">
-            {autonomyLabel[p.policy.autonomy]}
-          </span>
-        )}
+        {p.managedBy === "lictory" && <Chip>Lictory</Chip>}
       </Link>
     </li>
   );
@@ -106,7 +99,7 @@ function ProjectRow({ project: p }: { project: Project }) {
 const fresh = (): Omit<ProjectInput, "visibility"> => ({
   name: "",
   key: "",
-  repository: { connectionId: null, fullName: "", cloneUrl: "", defaultBranch: "main" },
+  repository: { connectionId: null, fullName: "", cloneUrl: "" },
   defaultProfileId: null,
   instructions: "",
   setupCommand: null,
