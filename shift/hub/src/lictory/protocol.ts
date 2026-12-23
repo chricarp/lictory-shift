@@ -107,6 +107,7 @@ const causes = {
   sequence_gap: ["sequence_gap", "Lictory misses events of this session."],
   network: ["unavailable", "Cannot reach Lictory. Check its address and the network."],
   server: ["unavailable", "Lictory, or a proxy in front of it, answers with an error."],
+  sign_in: ["unavailable", "Something in front of Lictory asks for a sign-in. Let Shift past it."],
   rate: ["unavailable", "Lictory limits how often Shift may ask."],
   answer: ["unavailable", "Shift cannot read Lictory's answer. Update the older of the two."],
   size: ["invalid", "Lictory, or a proxy in front of it, refuses a message as too large."],
@@ -133,7 +134,15 @@ export class RunnerError extends Error {
 /** What the log says of a failure, besides its message. */
 export const factsOf = (e: unknown) => (e instanceof RunnerError ? { why: e.why, ...e.facts } : {});
 const failed = (status: number): Cause =>
-  status === 413 ? "size" : status === 429 ? "rate" : status >= 500 ? "server" : "refused";
+  status === 401
+    ? "sign_in"
+    : status === 413
+      ? "size"
+      : status === 429
+        ? "rate"
+        : status >= 500
+          ? "server"
+          : "refused";
 function parsed(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -173,7 +182,6 @@ export async function post<T>(
       signal: AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]),
     });
     status = response.status;
-    if (status === 401) throw new RunnerError("revoked");
     if (status === 204 && path === "/claim") return schema.parse(null);
     const reader = response.body?.getReader();
     if (!reader) throw new RunnerError(response.ok ? "answer" : failed(status), { path, status });
@@ -197,8 +205,9 @@ export async function post<T>(
       throw new RunnerError("answer", { path, status });
     }
     const error = problem.safeParse(body).data?.error;
-    if (error?.kind === "lease_lost" || error?.kind === "revoked")
-      throw new RunnerError(error.kind);
+    if (error?.kind === "lease_lost") throw new RunnerError("lease_lost");
+    // Only Lictory itself says this. A proxy's own 401 must not end the connection.
+    if (error?.kind === "revoked" && status === 401) throw new RunnerError("revoked");
     if (error?.kind === "sequence_gap" && error.acked !== undefined)
       throw new RunnerError("sequence_gap", { path, status }, error.acked);
     throw new RunnerError(failed(status), { path, status });

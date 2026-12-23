@@ -320,6 +320,20 @@ test("revoked runner stops its jobs and can only reconnect to its organization",
   expect(await shown()).toMatchObject({ health: "online", repositories: [{ listed: true }] });
 });
 
+test("a 401 that Lictory did not send ends nothing", async () => {
+  await start();
+  remote.walled = true;
+  await tick();
+  expect((await jobs())[0]?.state).toBe("running");
+  const offline = await shown();
+  expect(offline.health).toBe("offline");
+  expect(offline.problem).toMatch(/sign-in/);
+  remote.walled = false;
+  await tick();
+  expect(await shown()).toMatchObject({ health: "online", problem: null });
+  expect((await jobs())[0]?.state).toBe("running");
+});
+
 test("a lost node can be replaced only within the Lictory lease", async () => {
   const a = await start();
   await hub.db

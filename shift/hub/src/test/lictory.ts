@@ -208,6 +208,8 @@ export async function server() {
     queued: true,
     offline: false,
     revoked: false,
+    /** A sign-on layer in front of the server answers instead of it. */
+    walled: false,
     unreadable: false,
     lose: "",
     gap: false,
@@ -255,6 +257,10 @@ export async function server() {
       if (path === "heartbeat" && sent.length > 256 * 1024) return send({}, 413);
       const body: unknown = JSON.parse(sent.toString());
       if (state.offline) return send({}, 503);
+      if (state.walled)
+        return res
+          .writeHead(401, { "content-type": "text/html", connection: "close" })
+          .end("<h1>Sign in</h1>");
       if (state.old && ["registration", "revoke"].includes(path)) return send({}, 404);
       if (path === "registration") {
         const { token } = z.strictObject({ token: str(200).min(1) }).parse(body);

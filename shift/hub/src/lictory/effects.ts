@@ -176,7 +176,7 @@ async function cycle(b: Bridge, given?: Given) {
   if (given ? !given.claimed : full || live.some(({ s }) => !s.jobId)) return;
   const a = given?.claimed ?? (await send("/claim", { wait: 0 }, wire.assignment.nullable()));
   if (!a) return;
-  if (a.organizationId !== configOf(link).organizationId) throw new wire.RunnerError("revoked");
+  if (a.organizationId !== configOf(link).organizationId) throw new wire.RunnerError("answer");
   const expiresAt = until(a.leaseExpiresAt);
   const s = expiresAt && (await save((w) => remember(hub, w, id, a, expiresAt)));
   if (given) given.claimed = null;
