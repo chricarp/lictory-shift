@@ -6,7 +6,14 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { MAX_WORK, type Assignment } from "@lictory/shift-contracts/node-protocol";
 import type { JobDiff, Publication } from "@lictory/shift-contracts/work";
-import { HostError, UNCOMMITTED, type GitCredential, type Mirror } from "./git.ts";
+import {
+  diskFailed,
+  HostError,
+  MirrorError,
+  UNCOMMITTED,
+  type GitCredential,
+  type Mirror,
+} from "./git.ts";
 import { isHubError } from "./hub.ts";
 import {
   fetchObjects,
@@ -317,6 +324,8 @@ export class Workspace {
   /** Commits whose large files the host has. */
   readonly #sent: string[] = [];
   readonly #stamped = new Map<string, string>();
+  /** Which copy of the repository holds what this attempt started from. */
+  #version = 0;
   #checkpoints = 0;
   /** The host said no to a checkpoint. It is not asked again about every one. */
   #declined = false;
@@ -398,6 +407,7 @@ export class Workspace {
       sample,
       signal,
     );
+    this.#version = mirror.version;
     const found = wanted.map((r) => r.name);
     const at = async (name: string) =>
       found.includes(name) ? mirror.resolve(`${this.#ours}/${name}`) : null;
@@ -468,12 +478,20 @@ export class Workspace {
     );
     const long = { signal, timeoutMs: 30 * 60_000 };
     await this.#inside('cat > "$1"', [bundle], { stdin: stream, ...long });
-    await done;
+    // Git may pack a damaged object without a word. Then it is the sandbox that cannot read it.
+    const unread = async (error: Error) => {
+      signal.throwIfAborted();
+      if (!(await mirror.repair())) throw error;
+      throw new MirrorError("The machine could not read its copy of the repository.", {
+        cause: error,
+      });
+    };
+    await done.catch(unread);
     await this.#inside(
       PREPARE,
       [bundle, sample.length === 64 ? "sha256" : "sha1", baseBranch, branch, this.#ours],
       long,
-    );
+    ).catch(unread);
     await this.#largeFiles(start.start, signal).catch((error: Error) => {
       signal.throwIfAborted();
       this.#say(`Some Git LFS files are only pointers here: ${error.message}`);
@@ -488,7 +506,8 @@ export class Workspace {
   }
   /** Null when it is here now, else why not. */
   async #fromHub(sha: string, signal: AbortSignal): Promise<string | null> {
-    const file = join(this.#mirror.dir, `kept.${randomUUID()}`);
+    // Beside the copy, which another job may make again meanwhile.
+    const file = `${this.#mirror.dir}.${randomUUID()}`;
     try {
       await this.#keeper.get(file);
       const ref = `${this.#ours}/resume`;
@@ -498,6 +517,9 @@ export class Workspace {
     } catch (error) {
       signal.throwIfAborted();
       if (isHubError(error, "lease_lost")) throw error;
+      // The hub has it. Starting without it would replace it there.
+      if (this.#mirror.version !== this.#version || diskFailed((error as Error).message))
+        throw new MirrorError("The machine could not store the saved work.", { cause: error });
       return (error as Error).message;
     } finally {
       await rm(file, { force: true });
@@ -643,18 +665,26 @@ export class Workspace {
   async #take(name: string): Promise<string> {
     const { base, branch, start, earlier } = this.#start!;
     const ref = `${this.#ours}/${name}`;
-    const taken = await this.#mirror.take(
-      this.#sandbox!.command([
-        "git",
-        "upload-pack",
-        "--strict",
-        `${this.#sandbox!.paths.workspace}/.git`,
-      ]),
-      OUT,
-      ref,
-      this.#signal,
-    );
+    const folder = `${this.#sandbox!.paths.workspace}/.git`;
+    const anyCommit = ["-c", "uploadpack.allowAnySHA1InWant=true"];
+    const take = (from: string, to: string) =>
+      this.#mirror.take(
+        this.#sandbox!.command(["git", ...anyCommit, "upload-pack", "--strict", folder]),
+        from,
+        to,
+        this.#signal,
+      );
+    const taken = await take(OUT, ref);
     const known = [base, branch, start, earlier].filter((s) => s !== null);
+    const { version } = this.#mirror;
+    if (version !== this.#version) {
+      // The copy was damaged and made again without what this attempt had in it. The agent has it too.
+      this.#sent.length = 0;
+      this.#stamped.clear();
+      for (const [i, sha] of known.entries()) await take(sha, `${this.#ours}/known-${i}`);
+      this.#sent.push(...known);
+      this.#version = version;
+    }
     const trailers = this.#work.job.trailers ?? [];
     const sha = await this.#mirror.stamp(taken, known, trailers, this.#stamped);
     if (sha !== taken) await this.#mirror.point(ref, sha);
@@ -737,6 +767,10 @@ export class Workspace {
     return (await this.#mirror.commit(head ?? this.#start!.start)).tree;
   }
 
+  /** The last checkpoint holds every edit. */
+  get whole(): boolean {
+    return !this.#warned;
+  }
   /** Saves the work as it is, or returns null when nothing changed since the last time. */
   async checkpoint(): Promise<{ ref: string; sha: string } | null> {
     if (this.#work.job.reviewHeadSha || !this.#start || !this.#sandbox) return null;

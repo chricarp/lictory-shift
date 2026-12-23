@@ -24,7 +24,13 @@ const MAX_TAKE = 4 * 2 ** 30;
 /** Names of new objects to look through, about 800,000. */
 const MAX_NAMES = 32 * 2 ** 20;
 
+/** This machine's copy, or the disk it is on, is to blame: neither the code host nor the job. */
 export class MirrorError extends Error {}
+/** What the system says when a disk takes nothing more. A host's own words begin with `remote:`. */
+export const diskFailed = (said: string) =>
+  /^(?!remote:).*(?:no space left on device|disk quota exceeded|read-only file system|input\/output error)/im.test(
+    said,
+  );
 
 /** The code host did not do what was asked. */
 export class HostError extends Error {
@@ -65,6 +71,8 @@ export type Commit = {
 export class Mirror {
   readonly dir: string;
   users = 0;
+  /** Counts how often it was made again. What an attempt had in it before is then gone. */
+  version = 0;
   #sample = "";
   #retired = 0;
   /** Fetches wait for each other: the first may find the copy damaged and make it again. */
@@ -179,14 +187,19 @@ export class Mirror {
     // No yield between the renames. Processes already inside keep their working directory.
     if (exists) renameSync(this.dir, this.dir + ".old" + ++this.#retired);
     renameSync(fresh, this.dir);
+    if (exists) this.version++;
     this.#sample = sample;
   }
 
-  async #damaged() {
-    return this.#git(["for-each-ref", "--format=%(objecttype)"]).then(
-      () => false,
-      () => true,
-    );
+  /** `said` names files of this copy when git could not read them. The agent may have written it, too. */
+  async #damaged(said: string) {
+    try {
+      await this.#git(["for-each-ref", "--format=%(objecttype)"]);
+      if (said.includes("./objects/")) await this.#git(["fsck", "--no-dangling"]);
+      return false;
+    } catch {
+      return true;
+    }
   }
 
   /** Brings refs of the host here, each under a name of ours. */
@@ -223,13 +236,15 @@ export class Mirror {
     signal.throwIfAborted();
     if (!this.#sample) await this.#make(sample);
     let result = await this.#remote(args, host, signal);
-    if (result.code !== 0 && (await this.#damaged())) {
+    if (result.code !== 0 && (await this.#damaged(result.stderr))) {
       signal.throwIfAborted();
       await this.#make(sample, true);
       result = await this.#remote(args, host, signal);
     }
-    if (result.code !== 0)
+    if (result.code !== 0) {
+      if (diskFailed(result.stderr)) throw new Error(result.stderr.trim().slice(-600));
       throw new HostError("Cannot fetch the repository.", saying(result.stderr, 600));
+    }
     await utimes(this.dir, new Date(), new Date());
   }
   /** Keeps a branch's history here after the attempt that fetched it. */
@@ -241,7 +256,19 @@ export class Mirror {
     });
   }
 
-  /** Takes one ref out of a sandbox. The other side is hostile: only checked objects come through. */
+  /** Its next user gets a fresh copy if objects in this one cannot be read. False: all can. */
+  repair(): Promise<boolean> {
+    return this.#alone(async () => {
+      const damaged = await this.#damaged("./objects/");
+      if (damaged) await this.#make(this.#sample, true);
+      return damaged;
+    });
+  }
+
+  /**
+   * Takes one ref, or a commit by its name, out of a sandbox. The other side is hostile: only checked
+   * objects come through.
+   */
   async take(command: string[], from: string, to: string, signal: AbortSignal): Promise<string> {
     // `ext` splits at spaces and knows `%` escapes.
     const words = command.map((w) => w.replaceAll("%", "%%").replaceAll(" ", "% "));
@@ -268,13 +295,13 @@ export class Mirror {
         ],
         this.#options(null, "ext", { signal, timeoutMs: 10 * 60_000 }),
       );
-    const version = this.#retired;
+    const { version } = this;
     await fetch()
       .catch(async (error: Error) => {
         signal.throwIfAborted();
         const repaired = await this.#alone(async () => {
-          if (version !== this.#retired) return true;
-          if (!this.#sample || !(await this.#damaged())) return false;
+          if (version !== this.version) return true;
+          if (!this.#sample || !(await this.#damaged(error.message))) return false;
           await this.#make(this.#sample, true);
           return true;
         });
@@ -317,7 +344,11 @@ export class Mirror {
   }
   /** Null when the two share no history. */
   async mergeBase(a: string, b: string): Promise<string | null> {
-    const { code, stdout } = await run(["git", "merge-base", a, b], this.#options(null, "", {}));
+    const { code, stdout, stderr } = await run(
+      ["git", "merge-base", a, b],
+      this.#options(null, "", {}),
+    );
+    if (code > 1) throw new Error(stderr.trim());
     return code === 0 ? stdout.trim() : null;
   }
   /** Every path a change touches. A rename counts as both of its paths. */

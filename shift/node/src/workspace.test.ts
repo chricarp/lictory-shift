@@ -15,7 +15,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { type GitCredential, Mirror } from "./git.ts";
+import { diskFailed, type GitCredential, Mirror, MirrorError } from "./git.ts";
 import { objectPath } from "./lfs.ts";
 import { processHost } from "./sandbox/process.ts";
 import { folder, git, repository, serve } from "./test/host.ts";
@@ -181,6 +181,65 @@ test("a new job never adopts a pre-existing branch", async () => {
   repo.commit(BRANCH, "other.txt", "someone else's work");
   const a = await attempt(repo, { fresh: true });
   await expect(a.workspace.prepare(signal)).rejects.toThrow("already exists");
+});
+
+test.each(["another job", "this job"])(
+  "a damaged copy that %s makes again costs a running job nothing",
+  async (who) => {
+    const repo = repository();
+    repo.commit(BRANCH, "earlier.txt", "1");
+    repo.commit("main", "newer.txt", "2");
+    const a = await attempt(repo);
+    await a.workspace.prepare(signal);
+    a.write("mine.txt", "1");
+    expect(await a.workspace.checkpoint()).not.toBeNull();
+    execFileSync("sh", ["-c", 'rm -rf "$1/objects"/*', "sh", a.mirror.dir]);
+    if (who === "another job")
+      await (await attempt(repo, { branch: "shift/pay-2" }, a.mirror)).workspace.prepare(signal);
+    a.write("mine.txt", "2");
+    const saved = (await a.workspace.checkpoint())!;
+    expect(git(repo.bare, "show", `${saved.sha}:mine.txt`)).toBe("2");
+    const { headSha, pushed } = await a.publish();
+    expect(pushed!.files.toSorted()).toEqual(["earlier.txt", "mine.txt"]);
+    expect(repo.has(`refs/heads/${BRANCH}`)).toBe(headSha);
+  },
+);
+
+test("a copy with unreadable contents is this machine's fault and made again for the next try", async () => {
+  const repo = repository();
+  repo.commit("main", "large.txt", randomBytes(300_000).toString("hex"));
+  const a = await attempt(repo);
+  await a.workspace.prepare(signal);
+  git(a.mirror.dir, "repack", "-adq");
+  const packs = join(a.mirror.dir, "objects/pack");
+  const pack = join(
+    packs,
+    readdirSync(packs).find((n) => n.endsWith(".pack"))!,
+  );
+  const bytes = readFileSync(pack);
+  chmodSync(pack, 0o600);
+  // Its commits are still fine.
+  writeFileSync(pack, bytes.fill(7, bytes.length >> 1, (bytes.length >> 1) + 4000));
+  const again = async () =>
+    (await attempt(repo, { branch: "shift/pay-2" }, a.mirror)).workspace.prepare(signal);
+  await expect(again()).rejects.toThrow(MirrorError);
+  await again();
+  a.write("mine.txt", "1");
+  expect(await a.publish()).toMatchObject({ publication: "updated" });
+});
+
+test("a disk that takes no more is never the code host's fault, and loses no saved work", async () => {
+  const repo = repository();
+  const full = "fatal: write error: No space left on device";
+  expect(diskFailed(`error: x\n${full}`)).toBe(true);
+  expect(diskFailed(`remote: ${full}`)).toBe(false);
+  const first = await attempt(repo, { readOnly: true });
+  await first.workspace.prepare(signal);
+  first.write("mine.txt", "1");
+  const { sha } = (await first.workspace.checkpoint())!;
+  const keeper = { ...first.keeper, get: () => Promise.reject(new Error("ENOSPC: " + full)) };
+  const next = await attempt(repo, { keeper, resumeSha: sha, generation: 2 });
+  await expect(next.workspace.prepare(signal)).rejects.toThrow(MirrorError);
 });
 
 test("Shift never works on the default or the base branch", async () => {
