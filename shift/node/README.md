@@ -5,15 +5,15 @@ happens and pushes the result. It only calls out: the hub never needs to reach i
 
 ## Add a machine
 
-It needs Linux with systemd, Docker, git and curl. In Shift, open **Machines**, add one and copy its token, which
-works once. Then on the machine:
+It needs Linux with systemd, Docker, git and curl. In Shift, open **Machines**, choose **Add machine**, copy the command
+and run it on the machine:
 
 ```sh
-curl -fsSL https://shift.example.com/install.sh | sudo sh
+curl -fsSL https://shift.example.com/install.sh | sudo sh -s -- <token>
 ```
 
-It asks for the token, so the token gets into no history and no process list. For scripts, use
-`… | sudo sh -s -- --token-file <file>`, or `… | sudo sh -s -- <token>`.
+The token works once, for an hour. To keep it out of the shell's history and the process list, leave out
+`-s -- <token>`: then the installer asks for it. For scripts there is `… | sudo sh -s -- --token-file <file>`.
 
 It installs exactly the hub's version of the node, checked by its checksum, takes Node itself from the engine image,
 makes the user `lictory-shift` and the service `lictory-shift-node`, and says whether the node joined. Run it again to

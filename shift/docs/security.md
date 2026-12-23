@@ -93,6 +93,9 @@ and the next attempt; an agent that runs already keeps the hosts it started with
 It records who did what to what, with the name at that time: sign-ins and failed ones, second factors, refusals, reading
 transcripts and diffs, exports, and every change of settings and work.
 
+The page leaves out who opened a transcript or a change until you turn on **Reads**. **Export** holds what the page shows,
+the webhook sends everything.
+
 Each entry carries a hash over itself and the one before. This finds an entry that was changed or removed:
 
 ```sh
@@ -105,7 +108,7 @@ Before the webhook goes to another address or away, the receiver so far gets eve
 does not take them, an administrator can go on anyway, and the log says how many it missed. The page shows what waits and
 why.
 
-Auditors need no administrator's role: under **Settings, People**, give a viewer **the audit log**. Keep new projects
+Auditors need no administrator's role: under **Settings, People**, choose **Let them read the audit log** for a viewer. Keep new projects
 private if they should not read those either.
 
 ## How long things are kept
