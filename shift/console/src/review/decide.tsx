@@ -46,7 +46,8 @@ export function Facts({ job }: { job: JobDetail }) {
   );
 }
 
-export function MergeButton({ job, main = true }: { job: JobDetail; main?: boolean }) {
+type Look = { job: JobDetail; main?: boolean; size?: "sm" };
+export function MergeButton({ job, main = true, size }: Look) {
   const { change } = job;
   const open = openOf(job);
   // The commit the person looked at. A newer one closes the question instead of slipping into it.
@@ -54,7 +55,11 @@ export function MergeButton({ job, main = true }: { job: JobDetail; main?: boole
   if (!may(job, "merge") || !change.headSha) return null;
   return (
     <>
-      <Button variant={main ? "decide" : "secondary"} onClick={() => setAsked(change.headSha)}>
+      <Button
+        variant={main ? "decide" : "secondary"}
+        {...(size && { size })}
+        onClick={() => setAsked(change.headSha)}
+      >
         <GitMerge aria-hidden />
         Merge
       </Button>
@@ -89,12 +94,13 @@ export function MergeButton({ job, main = true }: { job: JobDetail; main?: boole
   );
 }
 
-export function ApproveButton({ job, main = false }: { job: JobDetail; main?: boolean }) {
+export function ApproveButton({ job, main = false, size }: Look) {
   const { headSha } = job.change;
   if (!may(job, "approve") || !headSha) return null;
   return (
     <Button
       variant={main ? "decide" : "secondary"}
+      {...(size && { size })}
       title={`Approve commit ${short(headSha)}`}
       onClick={() => decide(job.id, "approve", headSha)}
     >

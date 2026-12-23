@@ -26,7 +26,7 @@ import { Button, IconButton } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
 import { CommentEditor, CommentNote, SentNote } from "./comment.tsx";
-import { short } from "./decide.tsx";
+import { ApproveButton, MergeButton, short } from "./decide.tsx";
 import {
   fileTree,
   ignoreSpace,
@@ -308,6 +308,10 @@ export function Review({
     [draft],
   );
 
+  // The decision stands above the files. Once they cover it, it goes along with their bar.
+  const past = shown.length > 0 && at >= 0;
+  const deciding =
+    past && (["approve", "merge"] as const).some((d) => job.change.decisions?.includes(d));
   const totals = files.reduce<readonly [number, number]>(
     ([a, d], f) => [a + f.additions, d + f.deletions],
     [0, 0],
@@ -396,7 +400,10 @@ export function Review({
                 <IconButton
                   label="Ignore white space"
                   aria-pressed={ignoring}
-                  className="aria-pressed:bg-accent aria-pressed:text-foreground"
+                  className={cn(
+                    "aria-pressed:bg-accent aria-pressed:text-foreground",
+                    deciding && "max-md:hidden",
+                  )}
                   onClick={() => {
                     storage.write("diff.space", !ignoring);
                     setIgnoring(!ignoring);
@@ -417,7 +424,17 @@ export function Review({
                 )}
               </>
             )}
-            {!shown.includes("take") && <TakeAlong job={job} />}
+            {deciding && (
+              <>
+                <ApproveButton size="sm" job={job} main={shown[0] === "approve"} />
+                <MergeButton size="sm" job={job} main={shown[0] === "merge"} />
+              </>
+            )}
+            {(!shown.includes("take") || past) && (
+              <span className={cn("contents", deciding && "max-md:hidden")}>
+                <TakeAlong job={job} main={past && shown[0] === "take"} />
+              </span>
+            )}
           </div>
           {!diff ? (
             error ? (
