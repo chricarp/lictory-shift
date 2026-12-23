@@ -21,6 +21,6 @@ the code" gives an agent nothing to be right about.
 | What you see                                   | What to do                                                                                              |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | The job waits for a machine                    | Add one under Machines, or wait until a running job ends.                                               |
-| The provider refuses the key, or has no credit | Settings, Models shows what it said. The job goes on when that is fixed.                                |
+| The provider refuses the key, or has no credit | Settings, Agents and models, Models shows what it said. The job goes on when that is fixed.             |
 | The agent cannot install packages              | [Companies' networks](networks.md) shows what jobs may reach.                                           |
 | Tests need a database or another tool          | Set a setup command in the project, or [your own image](../node/README.md#tools-for-your-repositories). |
