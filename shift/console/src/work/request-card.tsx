@@ -72,10 +72,13 @@ export const Moved = () => (
 /** What the agent asks, and the answer a person gives it. */
 export function RequestAnswer({
   request,
+  elsewhere = false,
   className,
   onAnswered,
 }: {
   request: RequestView;
+  /** Only shown here: it is answered in Lictory. */
+  elsewhere?: boolean;
   className?: string;
   /** Where the person goes on. Absent: the page's heading, when nothing else has the focus. */
   onAnswered?: () => void;
@@ -134,7 +137,7 @@ export function RequestAnswer({
           {code!.split("\n").length > SHORT ? `${code!.split("\n").length} lines` : "of it"}
         </Button>
       )}
-      {!ready ? null : !allowed ? (
+      {!ready || elsewhere ? null : !allowed ? (
         <p className="text-muted-foreground">You cannot answer for this project.</p>
       ) : (
         <>

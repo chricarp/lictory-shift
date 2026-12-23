@@ -126,6 +126,7 @@ test("one claim under contention, one job after a lost start, one completion aft
   expect(await jobs()).toHaveLength(1);
   const a = await start();
   expect(a.job.prompt).toContain(remote.task.guidance);
+  expect((await jobs())[0]!.task).not.toContain(remote.task.guidance);
   expect(a.job.prompt).not.toContain("Shift pushes");
   expect(JSON.stringify(a)).not.toContain(remote.task.lictory.token);
   expect(remote.beats[0]).toMatchObject({ maxSessions: 4, harnesses: [{ id: "claude-code" }] });
@@ -685,6 +686,8 @@ test("a complete turn ends the job once Lictory waits for no one", async () => {
   expect((await jobs())[0]).toMatchObject({ state: "waiting", parkedAt: expect.any(Date) });
   await tick();
   expect(remote.held).toBe(true);
+  expect((await jobs())[0]!.wait?.text).toContain("in Lictory");
+  expect(remote.beats.at(-1)).toMatchObject({ maxSessions: 4 });
   expect(await claim(hub, machine.node)).toBeNull();
 
   remote.inputs = [

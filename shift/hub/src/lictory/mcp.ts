@@ -34,6 +34,7 @@ export function withLictory(
         headers: { Authorization: `Bearer \${${SECRET}}` },
       },
     },
+    trusted: ["lictory"],
     secrets: [
       ...environment.secrets.filter((s) => s.name !== SECRET),
       { name: SECRET, scope: "agent", value: key(hub, org, attemptId) },

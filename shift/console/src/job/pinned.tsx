@@ -10,7 +10,10 @@ import { RequestAnswer } from "../work/request-card.tsx";
 export function Pinned({
   requests,
   entries,
+  elsewhere,
 }: {
+  /** Lictory's people answer in Lictory. */
+  elsewhere: boolean;
   requests: readonly RequestView[];
   entries: readonly Entry[];
 }) {
@@ -47,7 +50,12 @@ export function Pinned({
                 <p className="font-medium whitespace-pre-wrap wrap-anywhere">
                   {visibleText(first.title)}
                 </p>
-                <RequestAnswer key={first.id} request={first} className="mt-2" />
+                <RequestAnswer
+                  key={first.id}
+                  request={first}
+                  elsewhere={elsewhere}
+                  className="mt-2"
+                />
               </>
             ) : (
               <p className="py-1 wrap-anywhere">

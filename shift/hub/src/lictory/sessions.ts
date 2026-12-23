@@ -1,6 +1,7 @@
 import { jobMachine, liveAttemptStates } from "@lictory/shift-contracts";
 import { gitCredentialResponse } from "@lictory/shift-contracts/node-protocol";
 import { and, eq, gt, inArray, isNotNull, sql } from "drizzle-orm";
+import type { Executor } from "../db/client.ts";
 import { attempt, connection, job, lictorySession as session, project } from "../db/schema.ts";
 import { newId, ShiftError, type Actor, type Hub, type Write } from "../domain/core.ts";
 import { cancelLocked, endAttempt, lockJob } from "../domain/jobs.ts";
@@ -96,10 +97,25 @@ export async function remember(
   return saved!;
 }
 
-export async function readAssignment(hub: Hub, s: Session) {
+export async function readAssignment(hub: Hub, s: Session, tx: Executor = hub.db) {
   return assignment.parse(
-    JSON.parse(await readSecret(hub.db, hub.config, s.organizationId, purpose(s), s.leaseId!)),
+    JSON.parse(await readSecret(tx, hub.config, s.organizationId, purpose(s), s.leaseId!)),
   );
+}
+
+/** How Lictory's sessions work, for the agent. It is not part of the task people read. */
+export async function guidanceFor(hub: Hub, w: Write, jobId: string) {
+  const [s] = await w.tx
+    .select()
+    .from(session)
+    .where(
+      and(
+        eq(session.organizationId, w.organizationId),
+        eq(session.jobId, jobId),
+        isNotNull(session.leaseId),
+      ),
+    );
+  return s ? (await readAssignment(hub, s, w.tx)).guidance : null;
 }
 
 /** Lictory is asked again for a credential that names no end, or a far one, after this long. */

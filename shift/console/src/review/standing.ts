@@ -80,6 +80,10 @@ export function standingOf(
   const { change } = job;
   const last = job.attempts.at(-1);
 
+  // Its people answer there, and nowhere else.
+  const source = job.authority === "lictory" && job.source.url ? "source" : null;
+  if (job.openRequests > 0 && job.authority === "lictory")
+    return say("Waits for an answer in Lictory", source);
   if (job.openRequests > 0)
     return say(
       job.openRequests > 1 ? `The agent asks ${job.openRequests} things` : "The agent asks you",
@@ -87,7 +91,7 @@ export function standingOf(
     );
   if (jobMachine.allows(job.state, "resume"))
     return say(job.wait?.text ?? "On hold", has("resume") ? "resume" : null);
-  if (job.wait) return say(job.wait.text, has("finish") ? "finish" : null);
+  if (job.wait) return say(job.wait.text, has("finish") ? "finish" : source);
   if (jobMachine.allows(job.state, "cancel")) return say("");
   if (jobMachine.allows(job.state, "retry")) {
     const what = job.error ?? job.reason ?? (job.state === "canceled" ? "Canceled" : "It failed");
@@ -105,8 +109,7 @@ export function standingOf(
       has("keep") ? "keep" : null,
     );
   }
-  if (job.authority === "lictory")
-    return say("Lictory decides about this change", job.source.url ? "source" : null);
+  if (job.authority === "lictory") return say("Lictory decides about this change", source);
   if (has("publish"))
     return say(
       change.problem ?? "The code host does not have the newest work",

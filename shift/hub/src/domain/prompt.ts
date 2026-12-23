@@ -59,10 +59,12 @@ export function firstPrompt(input: {
     | "sourceKey"
     | "authority"
   >;
+  /** What Lictory tells its agents. */
+  guidance?: string | null;
   messages: Said[];
   answers?: Answered[];
 }): string {
-  const { project, job, messages, answers = [] } = input;
+  const { project, job, guidance, messages, answers = [] } = input;
   const earlier = {
     start: null,
     retry: job.handoff && `An earlier attempt failed:\n${cut(job.handoff, 2000)}`,
@@ -76,6 +78,7 @@ export function firstPrompt(input: {
   return [
     project.instructions.trim() &&
       `<project_instructions>\n${project.instructions.trim()}\n</project_instructions>`,
+    guidance,
     // An issue's title is its author's text. It is in the task, marked as data.
     job.authority === "lictory"
       ? job.task

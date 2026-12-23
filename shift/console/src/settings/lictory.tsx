@@ -2,7 +2,7 @@ import type { LictoryConnection } from "@lictory/shift-contracts/lictory";
 import type { Harness } from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Plug, Plus, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, read } from "../lib/api.ts";
 import { since } from "../lib/format.ts";
 import { harnessLabel } from "../lib/labels.ts";
@@ -29,6 +29,9 @@ export default function Lictory() {
   const { data, error, refetch } = useQuery(queries.lictory());
   const [filled] = useState(fromLictory);
   const [connecting, setConnecting] = useState(filled !== null);
+  useEffect(() => {
+    if (filled) history.replaceState(history.state, "", location.pathname + location.search);
+  }, [filled]);
   if (!data) return error ? <Failed error={error} retry={refetch} /> : <RowsLoading rows={3} />;
   return (
     <>
@@ -304,9 +307,7 @@ function Reconnect({ id, name, onClose }: { id: string; name: string; onClose: (
 function fromLictory() {
   const given = new URLSearchParams(location.hash.slice(1));
   const [url, token] = [given.get("url"), given.get("token")];
-  if (!url || !token) return null;
-  history.replaceState(history.state, "", location.pathname + location.search);
-  return { url, token };
+  return url && token ? { url, token } : null;
 }
 function Connect({
   filled,

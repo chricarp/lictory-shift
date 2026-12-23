@@ -24,6 +24,7 @@ It works as Lictory's own agents do: it gets the session's instructions and has 
 
 - A question or a request to allow something appears in Lictory, and is answered there. Shift shows it, says who answered and links to the session.
 - While it waits for a person the job gives its machine free. The answer continues it.
+- Lictory's tools never ask a person first, because Lictory checks each call. With an agent that asks before it runs commands, this holds for Claude Code.
 - A review session reads. It cannot push, and neither can a session without a repository.
 
 ## When work cannot start or go on

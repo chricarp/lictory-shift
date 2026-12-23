@@ -73,6 +73,7 @@ import {
   type JobRow,
 } from "./jobs.ts";
 import { withLictory } from "../lictory/mcp.ts";
+import { guidanceFor } from "../lictory/sessions.ts";
 import { assignEnvironment } from "./environment.ts";
 import { grantHelpers } from "./helpers.ts";
 import { credentialProblem, grantModelAccess } from "./model-access.ts";
@@ -487,6 +488,7 @@ async function assign(
     },
   ]);
   const { harness, model, options, runtimeMode, command } = chosen.profile;
+  const guidance = row.authority === "lictory" ? await guidanceFor(hub, w, row.id) : null;
   return {
     attemptId,
     leaseToken,
@@ -504,7 +506,7 @@ async function assign(
       prompt:
         row.sourceKind === "review"
           ? row.task
-          : firstPrompt({ project: target, job: saved, messages, answers }),
+          : firstPrompt({ project: target, job: saved, guidance, messages, answers }),
       continuation:
         generation > 1 && row.sourceKind !== "review"
           ? continuation({

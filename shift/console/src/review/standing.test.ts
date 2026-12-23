@@ -47,6 +47,12 @@ test("one status and one action for every place a job can stand in", () => {
     null,
   ]);
   expect(at({ state: "waiting", openRequests: 1 })).toEqual(["Needs an answer", "answer", null]);
+  const lictory = {
+    authority: "lictory",
+    source: { kind: "lictory", url: "https://lictory.example.test", label: null },
+  } as const;
+  expect(at({ state: "waiting", openRequests: 1, ...lictory })[1]).toBe("source");
+  expect(at({ state: "waiting", wait, steps: [], ...lictory })[1]).toBe("source");
   expect(at({ state: "waiting", wait, steps: ["finish"] })).toEqual(["Waiting", "finish", null]);
   expect(at({ state: "failed", error: "No.", steps: ["retry", "publish"] })).toEqual([
     "Failed",

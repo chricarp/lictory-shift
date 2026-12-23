@@ -248,7 +248,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
             )}
           </div>
           <div className="shrink-0 border-t pt-2.5 empty:hidden">
-            <Pinned requests={requests} entries={entries} />
+            <Pinned requests={requests} entries={entries} elsewhere={job.authority === "lictory"} />
             {mode && tab !== "compare" && (
               <Composer
                 job={job}

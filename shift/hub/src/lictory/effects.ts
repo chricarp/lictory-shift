@@ -1,5 +1,5 @@
 import { jobMachine } from "@lictory/shift-contracts";
-import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { organization } from "../db/auth-schema.ts";
 import type { Executor } from "../db/client.ts";
@@ -29,6 +29,7 @@ import {
   cancelLocked,
   lockJob,
   moveJob,
+  saveJob,
   wakeParked,
   type JobRow,
 } from "../domain/jobs.ts";
@@ -93,10 +94,22 @@ async function cycle(b: Bridge) {
   const rows = await hub.db.select().from(session).where(active(org, id));
   const held = await Promise.all(rows.map(async (s) => ({ s, a: await readAssignment(hub, s) })));
   const runs = await fleet(hub, hub.db, org);
+  // Lictory, too, counts no session that waits for a person.
+  const parked = await hub.db.$count(
+    job,
+    and(
+      eq(job.organizationId, org),
+      isNotNull(job.parkedAt),
+      inArray(
+        job.id,
+        rows.flatMap((s) => s.jobId ?? []),
+      ),
+    ),
+  );
   const heartbeat = await send(
     "/heartbeat",
     {
-      ...runs.report(held.length),
+      ...runs.report(held.length - parked),
       fleet: runs.offers(id, configOf(link)),
       sessions: held.map(({ a }) => ({ sessionId: a.sessionId, leaseToken: a.leaseToken })),
     },
@@ -198,6 +211,7 @@ async function lastWords(db: Executor, row: JobRow): Promise<string> {
 }
 
 /** Ends a job whose agent is done, now that Lictory waits for no one: its work is published. */
+const ASKS = "Waits for an answer in Lictory.";
 async function finish(w: Write, jobId: string, by: Actor) {
   const row = await lockJob(w.tx, w.organizationId, jobId);
   const done = await turnDone(w.tx, row);
@@ -259,6 +273,12 @@ async function sync(b: Bridge, s: Session, a: wire.Assignment, { status, check }
     const asks = inbox.waitingOnAnswer ?? false;
     if (quiet && !asks && !inbox.inputs.length && !s.returned)
       await save((w) => finish(w, s.jobId!, by));
+    if (quiet && asks && before.row.wait?.text !== ASKS)
+      await save(async (w) => {
+        const row = await lockJob(w.tx, org, s.jobId!);
+        if ((await turnDone(w.tx, row)) !== null)
+          await saveJob(w, row, { reason: ASKS, wait: { on: "person", text: ASKS } });
+      });
     await save(async (w) => refuseUnreadable(w, await lockJob(w.tx, org, s.jobId!)));
     const found = await jobOf(hub, s);
     const { model, target, connection: models } = found;

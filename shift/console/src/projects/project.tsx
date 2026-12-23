@@ -250,6 +250,7 @@ function Health() {
   const month = got?.projects[0];
   const wrong = [
     managed &&
+      project.managedBy === "shift" &&
       agents &&
       !agent &&
       ({ text: "No agent is chosen for jobs here.", to: "rules" } as const),

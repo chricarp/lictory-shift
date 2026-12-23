@@ -176,5 +176,5 @@ export async function assignEnvironment(
       scope,
       value: await readSecret(tx, config, row.organizationId, PURPOSE, secretId),
     });
-  return { ...projectEnvironment.parse(row.environment), secrets };
+  return { ...projectEnvironment.parse(row.environment), trusted: [], secrets };
 }

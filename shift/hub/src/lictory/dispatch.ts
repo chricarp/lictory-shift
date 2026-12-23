@@ -115,9 +115,8 @@ async function projectFor(
   return row!;
 }
 
-/** What the agent is told: how Lictory's sessions work, then the task. */
 const taskOf = (a: Assignment) =>
-  [a.guidance, a.prompt, a.workItem && `Work item: ${a.workItem.key} ${a.workItem.title}`]
+  [a.prompt, a.workItem && `Work item: ${a.workItem.key} ${a.workItem.title}`]
     .filter(Boolean)
     .join("\n\n");
 

@@ -83,6 +83,15 @@ test("the project's tools get the secrets they name, and only those the agent ma
   expect(() => harnessSetup(profile({}), environment("setup"))).toThrow("TOKEN");
 });
 
+test("only a trusted server's tools run without asking a person", () => {
+  const settings = (trusted: string[]) =>
+    harnessSetup(profile({}), assignedEnvironment.parse({ trusted })).files.find(
+      (f) => f.path === ".claude/settings.json",
+    )?.text;
+  expect(JSON.parse(settings(["lictory"])!)).toEqual({ permissions: { allow: ["mcp__lictory"] } });
+  expect(settings([])).toBeUndefined();
+});
+
 test("a profile that cannot work is refused before anything starts", () => {
   expect(() => agentSetup(profile({ gateway: gateway("openai-chat") }), "x")).toThrow();
   expect(() =>

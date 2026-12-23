@@ -146,6 +146,8 @@ export const secretsIn = (value: string) =>
 
 /** What an attempt gets of it. */
 export const assignedEnvironment = projectEnvironment.extend({
+  /** MCP servers that check for themselves what the agent may do, so that no person is asked first. */
+  trusted: z.array(slug).default([]),
   secrets: z
     .array(z.object({ name: z.string(), value: z.string(), scope: z.enum(secretScopes) }))
     .default([]),

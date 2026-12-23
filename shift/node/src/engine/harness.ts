@@ -278,6 +278,11 @@ export function harnessSetup(
   for (const { name, text } of environment.skills)
     for (const folder of skillFolders)
       files.set(`${folder}/${name}/SKILL.md`, skillText(name, text));
+  if (environment.trusted.length)
+    files.set(
+      ".claude/settings.json",
+      JSON.stringify({ permissions: { allow: environment.trusted.map((s) => `mcp__${s}`) } }),
+    );
   return {
     settings: {
       providerInstances: {
