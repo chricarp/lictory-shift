@@ -255,11 +255,7 @@ function Overview({
   const decisions = items.filter((i) => unique(i.job));
   const live = running.data.pages.flatMap((p) => p.jobs).filter(unique);
   const { queued, stuck } = byCause(waiting.data.pages.flatMap((p) => p.jobs).filter(unique));
-  // Results of one task are compared in one place.
-  const compared = new Set(decisions.flatMap((i) => i.job.group?.id ?? []));
-  const past = recent.data.pages
-    .flatMap((p) => p.jobs)
-    .filter((j) => unique(j) && !(j.group && compared.has(j.group.id)));
+  const past = recent.data.pages.flatMap((p) => p.jobs).filter(unique);
   const stuckJobs = stuck.reduce((sum, g) => sum + g.jobs.length, 0);
   const nothing = !count && !live.length && !queued.length && !stuckJobs && !past.length;
   if (nothing && maySetUp && !filter.mine && !filter.projectId) return <FirstRun />;

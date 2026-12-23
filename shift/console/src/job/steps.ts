@@ -41,8 +41,6 @@ export const say = (id: string, mode: Mode, message: string, profileId: string |
       : read(api.jobs[":id"].messages.$post({ param: { id }, json: { text: message } }));
 export const sayAgain = (id: string, mode: Mode, message: string) =>
   tell(id, () => say(id, mode, message), "Sent again");
-export const keep = (id: string) =>
-  tell(id, () => read(api.jobs[":id"].keep.$post({ param: { id } })), "Kept");
 
 /** About one commit, so nobody decides about work they have not seen. */
 const decisions = {

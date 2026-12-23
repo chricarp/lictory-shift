@@ -38,10 +38,6 @@ export function changeStatus(change: Change): Status | null {
 export function statusOf(job: JobView): Status {
   if (job.openRequests > 0) return { label: "Needs an answer", tone: "attention" };
   if (job.state === "completed") {
-    if (job.group && job.group.choice !== "kept")
-      return job.group.choice
-        ? { label: "Not kept", tone: "neutral" }
-        : { label: "To compare", tone: "attention" };
     const change = changeStatus(job.change);
     if (change) return change;
   }
@@ -54,7 +50,6 @@ export type Action =
   | "retry"
   | "publish"
   | "finish"
-  | "keep"
   | "merge"
   | "approve"
   | "sendBack"
@@ -98,17 +93,6 @@ export function standingOf(
     return say(what, has("retry") ? "retry" : null, has("publish") ? "publish" : null);
   }
 
-  if (job.group && job.group.choice !== "kept") {
-    const kept = job.peers.find((p) => p.choice === "kept");
-    if (kept) return say(`${kept.name} was kept instead`);
-    const working = job.peers.filter((p) => jobMachine.allows(p.state, "cancel")).length;
-    return say(
-      working
-        ? `${working} of ${job.peers.length} agents still ${working === 1 ? "works" : "work"} on this task`
-        : `${job.peers.length} agents did this task. Keep one`,
-      has("keep") ? "keep" : null,
-    );
-  }
   if (job.authority === "lictory") return say("Lictory decides about this change", source);
   if (has("publish"))
     return say(

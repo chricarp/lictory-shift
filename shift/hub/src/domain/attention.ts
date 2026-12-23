@@ -93,15 +93,12 @@ export async function attention(
    join project p on p.organization_id=j.organization_id and p.id=j.project_id
    where j.organization_id=${org} and j.state='completed' and j.requested_by=${user} and c.state='pushed'
    and p.connection_id is null and j.dismissed_generation is distinct from j.generation
-   and (j.group_id is null or j.group_choice='kept')
  union all select c.job_id from change c where c.organization_id=${org} and c.state='open' and
    (${relevant} c.merge_issue is not null or exists(select 1 from evidence e
     where e.organization_id=c.organization_id and e.job_id=c.job_id and e.head_sha=c.head_sha
     and (e.conclusion='failure' or (e.conclusion='pending' and e.kind='review'))))
  union all select job_id from change where organization_id=${org} and problem is not null
  union all select job_id from attempt where organization_id=${org} and publication='kept'
- union all select min(id) filter (where state='completed') from job where organization_id=${org} and group_id is not null and group_choice is null
-   group by group_id having bool_and(ended_at is not null) and bool_or(state='completed')
  )`,
           ),
         )
@@ -171,12 +168,6 @@ export async function attention(
         continue;
       }
       if (jobMachine.allows(j.state, "cancel") || row.project.archivedAt) continue;
-      if (j.groupChoice === "dropped") continue;
-      if (j.groupId && !j.groupChoice && jobMachine.allows(j.state, "followUp")) {
-        if (steer)
-          add("change_ready", "review", j.endedAt ?? j.stateSince, "Keep one of the results.");
-        continue;
-      }
       if (
         j.state === "failed" &&
         mine &&

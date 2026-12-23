@@ -24,7 +24,6 @@ const deeds: Record<string, string> = {
   "job.dismiss": "cleared * from their list",
   "job.follow_up": "sent * back",
   "job.hold": "put * on hold",
-  "job.keep": "kept the result of *",
   "job.keep_open": "kept * open",
   "job.publish": "published * again",
   "job.resume": "resumed *",

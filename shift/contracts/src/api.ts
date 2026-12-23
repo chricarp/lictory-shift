@@ -17,9 +17,6 @@ export type JobSourceKind = (typeof jobSourceKinds)[number];
  */
 export const jobAuthorities = ["shift", "lictory"] as const;
 
-export const groupChoices = ["kept", "dropped"] as const;
-export type GroupChoice = (typeof groupChoices)[number];
-
 export const startJobInput = z.object({
   projectId: z.string(),
   title: z.string().trim().min(1).max(200),
@@ -29,8 +26,6 @@ export const startJobInput = z.object({
   /** Kept open: it ends when a person finishes it, not when a turn does. Can change while the job lives. */
   interactive: z.boolean().default(false),
   priority: z.enum(["urgent", "normal", "low"]).default("normal"),
-  /** Other agents that do the same task beside it. A person keeps one result. */
-  alsoProfileIds: z.array(z.string()).max(2).default([]),
 });
 export const messageInput = z.object({ text: z.string().trim().min(1).max(50_000) });
 /** What a person may change when they run a failed or canceled job again. */
@@ -110,8 +105,6 @@ export const jobView = z.object({
     label: z.string().nullable(),
   }),
   authority: z.enum(jobAuthorities),
-  /** The same task was given to several agents. Without a choice, none of them gets a pull request. */
-  group: z.object({ id: z.string(), choice: z.enum(groupChoices).nullable() }).nullable(),
   requestedBy: personRef.nullable(),
   profile: z
     .object({ id: z.string(), name: z.string(), harness: z.string(), model: z.string().nullable() })
@@ -132,22 +125,6 @@ export const jobDetail = jobView.extend({
   /** When task, transcript and diffs were deleted because the organization keeps them no longer. */
   detailsRemovedAt: z.string().nullable(),
   baseBranch: z.string(),
-  /** Every job of its group, itself included. Empty: it has none. */
-  peers: z.array(
-    z.object({
-      id: z.string(),
-      name: z.string(),
-      agent: z.string(),
-      state: z.enum(jobStates),
-      choice: z.enum(groupChoices).nullable(),
-      costMicroUsd: z.number().int().nullable(),
-      startedAt: z.string().nullable(),
-      endedAt: z.string().nullable(),
-      files: z.number().int(),
-      additions: z.number().int(),
-      deletions: z.number().int(),
-    }),
-  ),
   summary: z.string().nullable(),
   error: z.string().nullable(),
   /** What this person can do with it now. */

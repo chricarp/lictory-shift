@@ -222,7 +222,6 @@ export type NewJob = {
   /** An existing branch to work on, for work another system names itself. */
   branch?: string;
   readOnly?: boolean;
-  groupId?: string;
   sourceHash?: string;
 };
 
@@ -310,7 +309,6 @@ export async function createJob(
       profileId,
       baseBranch,
       branch,
-      groupId: input.groupId ?? null,
     })
     .returning();
   await w.tx
@@ -351,7 +349,7 @@ export function startJob(
   idempotencyKey?: string,
 ): Promise<{ job: JobRow; created: boolean }> {
   checkKey(idempotencyKey);
-  const { alsoProfileIds, ...input } = startJobInput.parse(raw);
+  const input = startJobInput.parse(raw);
   return write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
     const target = await requireProject(w.tx, now, input.projectId, "startJob");
@@ -359,17 +357,12 @@ export function startJob(
     const kind = now.kind === "person" && !now.token ? "person" : "api";
     const shared: NewJob = {
       ...input,
-      ...(idempotencyKey && { sourceHash: hash(JSON.stringify({ ...input, alsoProfileIds })) }),
+      ...(idempotencyKey && { sourceHash: hash(JSON.stringify(input)) }),
       source: { kind, key: idempotencyKey ? `${by.id}:${idempotencyKey}` : null },
       requestedBy: now.kind === "person" ? now.userId : null,
       requestedByToken: now.token?.id ?? null,
-      ...(alsoProfileIds.length && { groupId: newId("grp") }),
     };
-    const first = await createJob(w, target, shared, by);
-    if (first.created)
-      for (const profileId of alsoProfileIds)
-        await createJob(w, target, { ...shared, profileId, source: { kind, key: null } }, by);
-    return first;
+    return createJob(w, target, shared, by);
   });
 }
 
@@ -677,12 +670,6 @@ export function requireStartable(target: Pick<ProjectRow, "archivedAt">): void {
   if (target.archivedAt)
     throw new ShiftError("conflict", "This project is archived. Restore it to start work.");
 }
-const requireShift = (row: JobRow) => {
-  requireOurs(row);
-  if (row.groupChoice === "dropped")
-    throw new ShiftError("conflict", "Another agent's result was kept. Go on with that one.");
-};
-
 /** Sends a finished agent back to its branch: with a person's words, or with red checks and requested changes. */
 export async function followUpLocked(
   w: Write,
@@ -691,7 +678,7 @@ export async function followUpLocked(
   by: Actor,
   automatic: boolean,
 ): Promise<void> {
-  requireShift(row);
+  requireOurs(row);
   requireStep(jobMachine, row.state, "followUp");
   const [current] = await w.tx
     .select()
@@ -745,7 +732,7 @@ export const retryJob = (
 ) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
     const input = retryInput.parse(raw);
-    requireShift(row);
+    requireOurs(row);
     requireStartable(target);
     requireStep(jobMachine, row.state, "retry");
     const taken = await takeOver(w, row, target, by);

@@ -10,7 +10,6 @@ import type {
   secretScopes,
   OrganizationRole,
   ChangeState,
-  GroupChoice,
   Harness,
   JobEventType,
   JobState,
@@ -592,9 +591,6 @@ export const job = pgTable(
     checkpointSha: text("checkpoint_sha"),
     notBefore: at("not_before"),
     dismissedGeneration: integer("dismissed_generation"),
-    /** Jobs that do the same task with different agents. Only the kept one gets a pull request. */
-    groupId: text("group_id"),
-    groupChoice: text("group_choice").$type<GroupChoice>(),
     /** Its transcript and instructions were removed when their time was over. */
     detailsRemovedAt: at("details_removed_at"),
     stateSince: at("state_since").notNull().defaultNow(),
@@ -632,9 +628,6 @@ export const job = pgTable(
       .on(t.organizationId, t.requestedBy)
       .where(sql`${t.state} in ('failed','waiting')`),
     index("job_recent").on(t.organizationId, t.updatedAt),
-    index("job_group")
-      .on(t.groupId)
-      .where(sql`${t.groupId} is not null`),
   ],
 );
 export type AttemptReason =

@@ -332,8 +332,6 @@ CREATE TABLE "job" (
 	"checkpoint_sha" text,
 	"not_before" timestamp with time zone,
 	"dismissed_generation" integer,
-	"group_id" text,
-	"group_choice" text,
 	"details_removed_at" timestamp with time zone,
 	"state_since" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_event_seq" integer DEFAULT 0 NOT NULL,
@@ -862,7 +860,6 @@ CREATE INDEX "job_live" ON "job" USING btree ("organization_id","project_id") WH
 CREATE INDEX "job_pending" ON "job" USING btree ("organization_id","created_at" DESC NULLS LAST,"id" DESC NULLS LAST) WHERE "job"."state" in ('queued','held','waiting');--> statement-breakpoint
 CREATE INDEX "job_attention" ON "job" USING btree ("organization_id","requested_by") WHERE "job"."state" in ('failed','waiting');--> statement-breakpoint
 CREATE INDEX "job_recent" ON "job" USING btree ("organization_id","updated_at");--> statement-breakpoint
-CREATE INDEX "job_group" ON "job" USING btree ("group_id") WHERE "job"."group_id" is not null;--> statement-breakpoint
 CREATE INDEX "job_file_job" ON "job_file" USING btree ("job_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "job_request_external" ON "job_request" USING btree ("job_id","generation","external_id");--> statement-breakpoint
 CREATE INDEX "job_request_open" ON "job_request" USING btree ("organization_id") WHERE "job_request"."state" = 'open';--> statement-breakpoint

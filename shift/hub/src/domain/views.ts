@@ -24,7 +24,6 @@ import { projectCapabilitiesOf, readableProjects, type Principal } from "./acces
 import { notFound, type Hub, own } from "./core.ts";
 import { mergeFacts, mergeReadiness } from "./merge.ts";
 import { availability } from "./eligibility.ts";
-import { readPeers } from "./groups.ts";
 import { jobName } from "./jobs.ts";
 import { mayPublish } from "./work.ts";
 
@@ -128,7 +127,6 @@ export async function load(
       interactive: j.interactive,
       priority: j.priority,
       authority: j.authority,
-      group: j.groupId ? { id: j.groupId, choice: j.groupChoice } : null,
       source: { kind: j.sourceKind, url: j.sourceUrl, label: j.sourceLabel },
       requestedBy: j.requestedBy
         ? { id: j.requestedBy, name: row.requesterName ?? "Former member" }
@@ -295,7 +293,6 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     .available(j.state)
     .filter(
       (s) =>
-        (j.groupChoice !== "dropped" || !["followUp", "retry"].includes(s)) &&
         (s !== "publish" || publishable) &&
         (s !== "followUp" || !["merged", "merging"].includes(found.row.change.state)),
     );
@@ -323,7 +320,6 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     task: j.task,
     detailsRemovedAt: iso(j.detailsRemovedAt),
     baseBranch: j.baseBranch,
-    peers: j.groupId ? await readPeers(hub, principal.organizationId, j.groupId) : [],
     summary: j.summary,
     error: j.error,
     attempts: attempts.map(({ attempt: a, node: name }) => ({
@@ -342,12 +338,6 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     })),
     steps: [
       ...(may.includes("steerJob") ? steerable : []),
-      ...(may.includes("steerJob") &&
-      j.groupId &&
-      !j.groupChoice &&
-      !jobMachine.allows(j.state, "retry")
-        ? ["keep"]
-        : []),
       ...(may.includes("openWorkspace") && jobMachine.allows(j.state, "finish")
         ? [
             ...(hub.config.SHIFT_WORKSPACE_DOMAIN &&

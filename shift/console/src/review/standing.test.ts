@@ -14,8 +14,6 @@ const job = ({ change, ...over }: Over = {}) =>
     authority: "shift",
     source: { kind: "person", url: null, label: null },
     baseBranch: "main",
-    group: null,
-    peers: [],
     openRequests: 0,
     steps: ["followUp"],
     attempts: [{ publication: "updated" }],
@@ -113,21 +111,4 @@ test("a run that changed nothing never looks like a new version", () => {
   );
   expect(text).toContain("aaaaaaa");
   expect(text.match(/aaaaaaa/g)).toHaveLength(2);
-});
-
-test("a group stands to be compared until one is kept", () => {
-  const peer = (name: string, state: string, choice: string | null = null) => ({
-    name,
-    state,
-    choice,
-  });
-  const group = { id: "grp", choice: null };
-  const peers = [peer("PAY-1", "completed"), peer("PAY-2", "running")] as never;
-  expect(at({ group, peers, steps: ["keep"] })).toEqual(["To compare", "keep", null]);
-  const dropped = {
-    group: { id: "grp", choice: "dropped" as const },
-    peers: [peer("PAY-2", "completed", "kept")] as never,
-  };
-  expect(at({ ...dropped, steps: [] })).toEqual(["Not kept", null, null]);
-  expect(standingOf(job(dropped), { hosted: true, mayMerge: true }).text).toContain("PAY-2");
 });

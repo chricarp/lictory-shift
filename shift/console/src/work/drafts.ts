@@ -10,7 +10,6 @@ export type Draft = {
   priority: "urgent" | "normal" | "low";
   interactive: boolean;
   /** Other agents that do the same task beside it, for a person to choose from. */
-  also: readonly string[];
   /** What was sent, and its key: sent again, also after a reload, it never makes a second job. */
   sent?: { body: string; key: string };
 };
@@ -26,7 +25,6 @@ export const blank: Draft = {
   branch: "",
   priority: "normal",
   interactive: false,
-  also: [],
 };
 const written = (draft: Draft | undefined) => Boolean(draft && (draft.task || draft.title));
 

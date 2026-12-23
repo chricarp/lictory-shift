@@ -28,7 +28,6 @@ import { recall, remember } from "../lib/recall.ts";
 import { useMe } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
 import { createReader } from "../lib/transcript.ts";
-import { Compare, KeepConfirm } from "../review/compare.tsx";
 import { ApproveButton, MergeButton } from "../review/decide.tsx";
 import { draftOf } from "../review/draft.ts";
 import { objections } from "../review/proof.tsx";
@@ -75,11 +74,9 @@ export function JobPage() {
 
 /** Where a person starts: at the decision when the work is done, at the work while it goes on. */
 const firstTab = (job: JobDetail): JobTab =>
-  job.group && !job.group.choice && job.endedAt
-    ? "compare"
-    : job.endedAt && job.state !== "canceled" && (job.change.state !== "none" || job.summary)
-      ? "review"
-      : "activity";
+  job.endedAt && job.state !== "canceled" && (job.change.state !== "none" || job.summary)
+    ? "review"
+    : "activity";
 
 function Job({ job, person }: { job: JobDetail; person: string }) {
   const id = job.id;
@@ -112,7 +109,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   const { view } = route.useSearch();
   // Chosen once: a page must not change under a reader because the job ended.
   const [start] = useState(() => firstTab(job));
-  const tab = view === "compare" && !job.group ? start : (view ?? start);
+  const tab = view ?? start;
   const show = (next: JobTab) => void navigate({ search: { view: next }, replace: true });
 
   const seenKey = `job.read.${person}`;
@@ -134,10 +131,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   const [sent, setSent] = useState(0);
   const live = job.endedAt === null && job.startedAt !== null;
 
-  const run: Record<
-    Exclude<Action, "merge" | "approve" | "keep" | "source" | "take">,
-    () => unknown
-  > = {
+  const run: Record<Exclude<Action, "merge" | "approve" | "source" | "take">, () => unknown> = {
     answer: () => document.getElementById("request")?.focus(),
     resume: () => takeStep(id, "resume"),
     retry: () => takeStep(id, "retry"),
@@ -163,8 +157,6 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
         return <MergeButton key={action} job={job} />;
       case "approve":
         return <ApproveButton key={action} job={job} main={i === 0} />;
-      case "keep":
-        return tab === "compare" ? null : <KeepButton key={action} job={job} />;
       case "take":
         return <TakeAlong key={action} job={job} files main={i === 0} />;
       case "source":
@@ -192,7 +184,6 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   };
   const doing = live && !job.openRequests && !job.wait ? doingNow(entries) : null;
   const tabs: readonly (readonly [JobTab, string])[] = [
-    ...(job.group ? [["compare", "Compare"] as const] : []),
     ["review", "Review"],
     ["activity", "Activity"],
   ];
@@ -241,15 +232,10 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
                 />
               </Panel>
             )}
-            {tab === "compare" && (
-              <Panel name="compare">
-                <Compare job={job} />
-              </Panel>
-            )}
           </div>
           <div className="shrink-0 border-t pt-2.5 empty:hidden">
             <Pinned requests={requests} entries={entries} elsewhere={job.authority === "lictory"} />
-            {mode && tab !== "compare" && (
+            {mode && (
               <Composer
                 job={job}
                 mode={mode}
@@ -273,7 +259,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   );
 }
 const words: Record<
-  Exclude<Action, "merge" | "approve" | "keep" | "source" | "take">,
+  Exclude<Action, "merge" | "approve" | "source" | "take">,
   readonly [string, ReactNode]
 > = {
   answer: ["Answer", null],
@@ -431,19 +417,6 @@ function Announcer({ job, requests }: { job: JobDetail; requests: readonly Reque
     <p role="status" className="sr-only">
       {said}
     </p>
-  );
-}
-
-function KeepButton({ job }: { job: JobDetail }) {
-  const [asking, setAsking] = useState(false);
-  const mine = job.peers.find((p) => p.id === job.id) ?? null;
-  return (
-    <>
-      <Button variant="primary" onClick={() => setAsking(true)}>
-        Keep this one
-      </Button>
-      <KeepConfirm job={job} peer={asking ? mine : null} onClose={() => setAsking(false)} />
-    </>
   );
 }
 

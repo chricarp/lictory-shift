@@ -16,7 +16,7 @@ export type WorkSearch = {
   mine?: true | undefined;
 };
 
-export const jobTabs = ["review", "activity", "compare"] as const;
+export const jobTabs = ["review", "activity"] as const;
 export type JobTab = (typeof jobTabs)[number];
 
 const root = createRootRoute({ component: Root, notFoundComponent: NotFound });

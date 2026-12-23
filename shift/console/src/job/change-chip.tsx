@@ -8,7 +8,6 @@ import {
   GitPullRequest,
   GitPullRequestClosed,
   Hand,
-  Scale,
 } from "lucide-react";
 import { changeStatus, statusOf } from "../review/standing.ts";
 import { Chip } from "../ui/bits.tsx";
@@ -38,12 +37,6 @@ export function ChangeChip({ change }: { change: JobView["change"] }) {
 export function StatusChip({ job }: { job: JobView }) {
   const { label, tone } = statusOf(job);
   if (label === changeStatus(job.change)?.label) return <ChangeChip change={job.change} />;
-  if (job.state === "completed" && job.group && job.group.choice !== "kept")
-    return (
-      <Chip tone={tone} icon={<Scale aria-hidden />}>
-        {label}
-      </Chip>
-    );
   return job.openRequests > 0 ? (
     <Chip tone={tone} icon={<Hand aria-hidden />}>
       {label}

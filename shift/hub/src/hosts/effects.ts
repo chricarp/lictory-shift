@@ -55,7 +55,6 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
     const { p, j, c } = ctx;
     if (
       // Several agents did this task, and nobody has kept this one's result.
-      (j.groupId && j.groupChoice !== "kept") ||
       !p.connectionId ||
       !c.headSha ||
       !changeMachine.allows(c.state, "merged") ||

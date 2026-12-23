@@ -10,11 +10,8 @@ import {
   Clock,
   Equal,
   Play,
-  Plus,
-  X,
 } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { flushSync } from "react-dom";
 import type { JobView } from "@lictory/shift-contracts/api";
 import { api, messageOf, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
@@ -25,7 +22,7 @@ import { useMe } from "../lib/session.ts";
 import { storage } from "../lib/store.ts";
 import { newJob } from "../shell/new-job-state.ts";
 import { Kbd } from "../ui/bits.tsx";
-import { Button, IconButton } from "../ui/button.tsx";
+import { Button } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { TextInput, Toggle } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
@@ -85,7 +82,6 @@ export default function NewJob() {
     return task && empty ? write(all, projectId, { ...blank, task }) : all;
   });
   const draft = draftFor(drafts, projectId);
-  const { also } = draft;
   useEffect(() => storeDrafts(key, drafts), [key, drafts]);
   const update = (patch: Partial<Draft>) =>
     setDrafts((all) => write(all, projectId, { ...draftFor(all, projectId), ...patch }));
@@ -112,16 +108,6 @@ export default function NewJob() {
     (usable.length === 1 ? usable[0] : undefined);
   const close = () => newJob.set(null);
 
-  /** The pressed button may be gone afterwards, so the last agent takes the focus. */
-  const compare = (pressed: HTMLElement, next: readonly string[]) => {
-    const form = pressed.closest("form");
-    flushSync(() => update({ also: next }));
-    form
-      ?.querySelector<HTMLElement>(
-        `[aria-label^="Agent${next.length ? ` ${next.length + 1}` : ""}:"]`,
-      )
-      ?.focus();
-  };
   const choose = (label: string, form: Element | null) => {
     setProblem(`Choose ${label}.`);
     form
@@ -147,8 +133,7 @@ export default function NewJob() {
       profileId: agent.id,
       baseBranch: draft.branch.trim() || null,
       priority: draft.priority,
-      interactive: draft.interactive && !also.length,
-      alsoProfileIds: [...also],
+      interactive: draft.interactive,
     };
     const body = JSON.stringify(json);
     const sent = draft.sent?.body === body ? draft.sent : { body, key: crypto.randomUUID() };
@@ -166,7 +151,7 @@ export default function NewJob() {
       client.setQueryData(queries.job(job.id).queryKey, job);
       void client.invalidateQueries({ queryKey: ["jobs"] });
       close();
-      toast(also.length ? `${also.length + 1} jobs queued` : `${job.name} queued`);
+      toast(`${job.name} queued`);
       void navigate({ to: "/jobs/$jobId", params: { jobId: job.id } });
     } catch (error) {
       setProblem(messageOf(error));
@@ -177,7 +162,7 @@ export default function NewJob() {
     draft.title.trim() && "own title",
     draft.branch.trim() && `from ${draft.branch.trim()}`,
     draft.priority !== "normal" && priorityLabel[draft.priority].toLowerCase(),
-    also.length > 0 ? `${also.length + 1} agents` : draft.interactive && "stays open",
+    draft.interactive && "stays open",
   ].filter(Boolean);
   return (
     <Dialog
@@ -310,63 +295,13 @@ export default function NewJob() {
                     />
                   )}
                 </Option>
-                {usable.length > 0 && agent && (
-                  <div className="flex flex-wrap items-center gap-1.5 sm:pl-28">
-                    {also.map((id, i) => (
-                      <span key={i} className="inline-flex items-center">
-                        <Select
-                          disabled={busy}
-                          look="pill"
-                          label={`Agent ${i + 2}`}
-                          value={id}
-                          onChange={(next) => update({ also: also.with(i, next) })}
-                          options={usable.map((p) => ({
-                            value: p.id,
-                            label: p.name,
-                            icon: <Bot aria-hidden />,
-                          }))}
-                        />
-                        <IconButton
-                          label={`Remove agent ${i + 2}`}
-                          disabled={busy}
-                          onClick={(e) =>
-                            compare(
-                              e.currentTarget,
-                              also.filter((_, n) => n !== i),
-                            )
-                          }
-                        >
-                          <X aria-hidden />
-                        </IconButton>
-                      </span>
-                    ))}
-                    {also.length < 2 && (
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        title="Several agents do the task. You keep one result."
-                        onClick={(e) => {
-                          const next = usable.find(
-                            (p) => p.id !== agent.id && !also.includes(p.id),
-                          );
-                          compare(e.currentTarget, [...also, (next ?? usable[0]!).id]);
-                        }}
-                      >
-                        <Plus aria-hidden />
-                        {also.length ? "Another agent" : "Compare agents"}
-                      </Button>
-                    )}
-                  </div>
-                )}
-                {!also.length && (
-                  <Toggle
-                    label="Keep open"
-                    hint="Waits for your messages after each turn, until you finish it"
-                    checked={draft.interactive}
-                    onChange={(interactive) => update({ interactive })}
-                    disabled={busy}
-                  />
-                )}
+                <Toggle
+                  label="Keep open"
+                  hint="Waits for your messages after each turn, until you finish it"
+                  checked={draft.interactive}
+                  onChange={(interactive) => update({ interactive })}
+                  disabled={busy}
+                />
               </div>
             )}
           </div>
@@ -378,7 +313,6 @@ export default function NewJob() {
           </Button>
           <Button type="submit" variant="primary" busy={busy}>
             {agent?.wait ? "Queue" : "Start"}
-            {also.length > 0 && ` ${also.length + 1} jobs`}
             <span className="touch:hidden" aria-hidden>
               <Kbd keys="mod+↵" />
             </span>

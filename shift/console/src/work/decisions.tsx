@@ -329,11 +329,11 @@ function Job({
       data-act
       to="/jobs/$jobId"
       params={{ jobId: job.id }}
-      search={item.action === "message" ? {} : { view: job.group && ready ? "compare" : "review" }}
+      search={item.action === "message" ? {} : { view: "review" }}
       className={buttonClass(ready ? "primary" : "secondary", "sm")}
     >
       <Digit n={1} />
-      {job.group && ready ? "Compare" : (reviewLabel[item.action] ?? "Open")}
+      {reviewLabel[item.action] ?? "Open"}
       <span className="sr-only"> {job.name}</span>
     </Link>
   );

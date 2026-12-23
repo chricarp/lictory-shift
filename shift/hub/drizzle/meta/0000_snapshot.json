@@ -1,5 +1,5 @@
 {
-  "id": "673735d0-e029-48aa-a145-0be0f4b8892e",
+  "id": "2fa9bd94-26f9-4f34-84b8-5c536fd036d6",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -2759,18 +2759,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "group_id": {
-          "name": "group_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "group_choice": {
-          "name": "group_choice",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "details_removed_at": {
           "name": "details_removed_at",
           "type": "timestamp with time zone",
@@ -3086,22 +3074,6 @@
             }
           ],
           "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "job_group": {
-          "name": "job_group",
-          "columns": [
-            {
-              "expression": "group_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "where": "\"job\".\"group_id\" is not null",
           "concurrently": false,
           "method": "btree",
           "with": {}
