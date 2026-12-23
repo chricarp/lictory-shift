@@ -35,7 +35,30 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
 # In brackets, so the shell has read all of it before the files change.
 {
   work=$(mktemp -d)
-  trap 'rm -rf "$work"' EXIT
+  at=
+  # Whatever ends this too early, the version before runs again. Nothing interrupts that.
+  ended() {
+    status=$?
+    trap '' INT TERM HUP PIPE
+    set +e
+    rm -rf "$work"
+    [ -z "$at" ] || rm -f ./*.next
+    case "$at" in
+      saving) docker compose start hub; say "Nothing changed." ;;
+      changing)
+        say "Version $to did not start. Going back to $from."
+        # The database starts with the file it ran with before, whatever is wrong with the new one.
+        tar -xf "$backup" ./compose.yaml
+        sh restore.sh "$backup" --yes && say "Version $from runs again. Nothing was lost." ||
+          say "That failed too. Your data is in $(pwd)/$backup."
+        status=1 ;;
+    esac
+    exit $status
+  }
+  trap ended EXIT
+  trap 'exit 130' INT TERM
+  # Nobody listens any more, and that must not stop the way back.
+  trap 'exec >/dev/null 2>&1; exit 129' HUP PIPE
   case "${1:-}" in
     -*) echo "Usage: sh update.sh [version | file of the release]" >&2; exit 64 ;;
     *.tar.gz)
@@ -63,25 +86,23 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
   case "$(image)" in
     ghcr.io/chricarp/lictory-shift:*) docker pull --quiet "$(cat "$new/IMAGE")" >/dev/null || fail "Cannot get version $to. Nothing changed." ;;
   esac
-  say "Saving version $from. Running jobs go on without the hub."
-  docker compose stop hub
-  backup=backups/before-$to-$(date +%Y-%m-%d-%H%M%S).tar
-  sh backup.sh "$backup" || { docker compose start hub; fail "No backup, so no update. Nothing changed."; }
+  # Beside the old files, so a full disk shows now. Later they only change names.
   for part in "$new"/*; do
     name=$(basename "$part")
     # What you own stays.
-    [ "$name" != ca.pem ] || continue
-    cp "$part" "$name.next"; mv "$name.next" "$name"
+    [ "$name" = ca.pem ] || cp "$part" "$name.next" || fail "Cannot write $(pwd)/$name.next. Nothing changed."
   done
-  if sh setup.sh; then
-    say "Updated from $from to $to. Machines follow by themselves."
-  else
-    say "Version $to did not start. Going back to $from."
-    # The database starts with the file it ran with before, whatever is wrong with the new one.
-    tar -xf "$backup" ./compose.yaml
-    sh restore.sh "$backup" --yes && say "Version $from runs again. Nothing was lost." ||
-      say "That failed too. Your data is in $(pwd)/$backup."
-    exit 1
-  fi
+  say "Saving version $from. Running jobs go on without the hub."
+  backup=backups/before-$to-$(date +%Y-%m-%d-%H%M%S).tar
+  at=saving
+  docker compose stop hub
+  sh backup.sh "$backup" || fail "No backup, so no update."
+  at=changing
+  for part in *.next; do [ "$part" = VERSION.next ] || mv "$part" "${part%.next}"; done
+  sh setup.sh
+  # Last: until here the same command does all of it again.
+  mv VERSION.next VERSION
+  at=
+  say "Updated from $from to $to. Machines follow by themselves."
   exit
 }

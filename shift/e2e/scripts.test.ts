@@ -33,7 +33,10 @@ beforeEach(() => {
     "docker",
     `echo "$*" >> "${root}/asked"
 case "$*" in
-  *"up --detach --wait --wait-timeout"*) [ ! -e "${root}/broken" ] || ! grep -qx "$(cat "${root}/broken")" VERSION ;;
+  *"up --detach --wait --wait-timeout"*)
+    # Whoever runs setup.sh.
+    if [ -e "${root}/signal" ]; then signal=$(cat "${root}/signal"); rm "${root}/signal"; kill -"$signal" "$(ps -o ppid= -p $PPID | tr -d ' ')"; fi
+    [ ! -e "${root}/broken" ] || ! grep -q "^SHIFT_IMAGE=.*:$(cat "${root}/broken")$" .env ;;
   *pg_dump*) [ ! -e "${root}/no-dump" ] && echo "dump of $(cat VERSION)" ;;
   info) [ ! -e "${root}/not-allowed" ] ;;
   *pg_restore*) cat > "${root}/restored"; [ ! -e "${root}/damaged" ] ;;
@@ -324,6 +327,39 @@ test("a version that does not start goes back to the one before, data included",
   expect(readFileSync(join(home, "VERSION"), "utf8").trim()).toBe("1.0.0");
   expect(env()).toEqual(before);
   expect(readFileSync(join(root, "restored"), "utf8")).toBe("dump of 1.0.0\n");
+});
+test("an update that is cut off goes back, or is simply done again", () => {
+  const { before } = backup();
+  const version = () => readFileSync(join(home, "VERSION"), "utf8").trim();
+  const program = (name: string, text: string) => {
+    writeFileSync(join(bin, name), `#!/bin/sh\n${text}\n`);
+    chmodSync(join(bin, name), 0o755);
+  };
+  const file = next("1.1.0");
+  // A full disk stops it while everything still runs.
+  program("cp", `case "$*" in *compose.yaml.next) exit 1 ;; esac; exec /bin/cp "$@"`);
+  expect(sh("update.sh", file).status).toBe(1);
+  expect(asked()).not.toContain("stop hub");
+  rmSync(join(bin, "cp"));
+  // In the middle of the new files, and while the new version starts.
+  program("mv", `case "$*" in "compose.yaml.next compose.yaml") exit 1 ;; esac; exec /bin/mv "$@"`);
+  expect(sh("update.sh", file).status).toBe(1);
+  rmSync(join(bin, "mv"));
+  expect([version(), env()]).toEqual(["1.0.0", before]);
+  for (const signal of ["TERM", "HUP"]) {
+    writeFileSync(join(root, "signal"), signal);
+    writeFileSync(join(root, "asked"), "");
+    expect(sh("update.sh", file).status).toBe(1);
+    expect([version(), env()]).toEqual(["1.0.0", before]);
+    expect(asked().lastIndexOf("--wait-timeout")).toBeGreaterThan(asked().indexOf("pg_restore"));
+  }
+  // The power went, and nothing could go back.
+  writeFileSync(join(root, "signal"), "KILL");
+  sh("update.sh", file);
+  expect(version()).toBe("1.0.0");
+  expect(sh("update.sh", file).status).toBe(0);
+  expect(version()).toBe("1.1.0");
+  expect(readdirSync(home).filter((name) => name.endsWith(".next"))).toEqual([]);
 });
 test("an update takes only a file that is what its release says", () => {
   backup();
