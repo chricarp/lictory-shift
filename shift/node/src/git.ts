@@ -205,12 +205,11 @@ export class Mirror {
       });
       const result = await this.#remote(args, host, signal);
       if (result.code === 0) break;
-      // A transport error says nothing about the mirror. Repair only a demonstrably broken HEAD.
+      // A transport error says nothing about the mirror. Make it again only when git cannot read it.
       if (
         again ||
         this.users > 1 ||
-        !result.stderr.includes("not a git repository") ||
-        (await this.#git(["rev-parse", "--is-bare-repository"]).then(
+        (await this.#git(["for-each-ref", "--format=%(objecttype)"]).then(
           () => true,
           () => false,
         ))

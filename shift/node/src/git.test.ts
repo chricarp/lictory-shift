@@ -97,8 +97,13 @@ test("a damaged copy is made again, and copies nobody uses give way", async () =
       return mirror.dir;
     });
   const copy = await fetch("one");
-  execFileSync("sh", ["-c", 'rm -rf "$1/objects"/* && echo broken > "$1/HEAD"', "sh", copy]);
-  expect(await fetch("one")).toBe(copy);
+  for (const damage of [
+    'rm -rf "$1/objects"/*; echo broken > "$1/HEAD"',
+    'echo broken > "$1/packed-refs"',
+  ]) {
+    execFileSync("sh", ["-c", damage, "sh", copy]);
+    expect(await fetch("one")).toBe(copy);
+  }
 
   await fetch("two");
   await mirrors.use("one", () => mirrors.evict(async () => false));
