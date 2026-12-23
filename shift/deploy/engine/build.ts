@@ -15,6 +15,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bundledPackages, writeContents } from "./contents.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "../../..");
@@ -66,6 +67,9 @@ const patches = Object.fromEntries(
   ),
 );
 
+const bundled = [server, join(root, "apps/web")].flatMap((app) =>
+  bundledPackages(join(app, "dist")),
+);
 const branded = spawnSync(process.execPath, [join(here, "brand/build.mjs")], { stdio: "inherit" });
 if (branded.status !== 0) throw new Error("Could not build the workspace client.");
 const context = mkdtempSync(join(tmpdir(), "shift-engine-"));
@@ -77,6 +81,7 @@ try {
     filter: (path) => !path.endsWith("/node_modules"),
   });
   writeFileSync(join(app, "package.json"), JSON.stringify({ name: "t3", version, type: "module" }));
+  writeContents(join(app, "bundled"), bundled);
   cpSync(join(root, "LICENSE"), join(context, "LICENSE"));
   for (const path of Object.values(patches))
     cpSync(join(root, decodeURIComponent(path)), join(context, path), { force: true });

@@ -14,7 +14,7 @@ on:
       - "shift/docs/brand/**"
       - "shift/docs/notices.md"
       - "shift/e2e/{agent.mjs,provider.mjs,world.ts,drills.ts}"
-      - "shift/e2e/{container,environment,harnesses}.test.ts"
+      - "shift/e2e/{container,contents,environment,harnesses}.test.ts"
       - "shift/node/src/egress.ts"
       - "shift/node/src/engine/**"
       - "shift/node/src/sandbox/**"
@@ -47,6 +47,7 @@ jobs:
       fail-fast: false
       matrix:
         image: [lictory-shift, lictory-shift-engine]
+        platform: [linux/amd64, linux/arm64]
     steps:
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -55,12 +56,13 @@ jobs:
           password: ${{ github.token }}
       # The release put a list of its contents into each image. A fix that exists for a serious one is ours to take.
       - run: |
-          docker buildx imagetools inspect "$IMAGE" --format '{{ json (index .SBOM "linux/amd64").SPDX }}' > sbom.json
+          docker buildx imagetools inspect "$IMAGE" --format "{{ json (index .SBOM \"$PLATFORM\").SPDX }}" > sbom.json
           docker run --rm --volume "$PWD:/in:ro" \
             anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 \
             sbom:/in/sbom.json --only-fixed --fail-on high
         env:
           IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:latest
+          PLATFORM: ${{ matrix.platform }}
 
   image:
     name: Shift engine image
@@ -104,4 +106,4 @@ jobs:
           SHIFT_E2E_IMAGE: lictory-shift-engine:ci
         run: >-
           pnpm exec vitest run e2e/harnesses.test.ts e2e/container.test.ts e2e/environment.test.ts
-          node/src/sandbox node/src/engine
+          e2e/contents.test.ts node/src/sandbox node/src/engine

@@ -148,7 +148,8 @@ sha256sum --check --ignore-missing SHA256SUMS
 gh attestation verify lictory-shift.tar.gz --repo chricarp/lictory-shift
 ```
 
-Every day we look up the published images in the known advisories.
+Every day we look up the published images in the known advisories. For the image jobs run in, that includes what is
+bundled into T3 Code's server and pages. What Shift's own console, CLI and node bundle is in no list yet.
 
 ## Report a vulnerability
 
