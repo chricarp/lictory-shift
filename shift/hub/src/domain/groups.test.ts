@@ -123,7 +123,10 @@ test("a finished group asks for one choice, not one per job", async () => {
     { kind: "change_ready", action: "review" },
   ]);
   await keepJob(hub, org.owner, last);
-  expect((await attention(hub, org.owner)).total).toBe(0);
+  // No code host here: the one that was kept is left to take.
+  expect((await attention(hub, org.owner)).items).toMatchObject([
+    { action: "take", job: { id: last } },
+  ]);
   expect(
     (await hub.db.select().from(job).where(eq(job.groupChoice, "kept"))).length,
   ).toBeGreaterThan(0);

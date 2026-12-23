@@ -20,7 +20,7 @@ import {
   retryJob,
   startJob,
 } from "../domain/jobs.ts";
-import { attention, summary, dismissFailure } from "../domain/attention.ts";
+import { attention, summary, dismissJob } from "../domain/attention.ts";
 import { keepJob } from "../domain/groups.ts";
 import { listJobs, listRequests, readJob, readJobEvents } from "../domain/views.ts";
 import { publishJob, readDiff, readPatch } from "../domain/work.ts";
@@ -94,7 +94,7 @@ export const jobs = router()
     body(z.object({ generation: z.number().int().nonnegative(), dismiss: z.boolean() })),
     async (c) => {
       const { generation, dismiss } = c.req.valid("json");
-      await dismissFailure(c.var.hub, c.var.principal, c.req.param("id"), generation, dismiss);
+      await dismissJob(c.var.hub, c.var.principal, c.req.param("id"), generation, dismiss);
       return c.json(done);
     },
   )

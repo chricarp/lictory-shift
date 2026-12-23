@@ -236,7 +236,7 @@ export type AttentionItem = {
   request?: RequestView;
   since: string;
   mine: boolean;
-  action: "answer" | "retry" | "send_back" | "review" | "message" | "publish";
+  action: "answer" | "retry" | "send_back" | "review" | "message" | "publish" | "take";
   reason: string | null;
   cause: string | null;
 };

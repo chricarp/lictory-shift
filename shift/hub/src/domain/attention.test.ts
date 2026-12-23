@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { expect, test } from "vitest";
 import { addMember, addOrganization, addNode, openWorld } from "../test/world.ts";
-import { attention, dismissFailure, summary } from "./attention.ts";
+import { attention, dismissJob, summary } from "./attention.ts";
 import { startJob } from "./jobs.ts";
 import { listJobs, readJob } from "./views.ts";
 import { change, job, jobRequest } from "../db/schema.ts";
@@ -78,15 +78,15 @@ test("attention counts each job once before paging and only the requester can di
   expect((await attention(hub, colleague)).items).toMatchObject([{ request: { jobId: c.id } }]);
   expect((await attention(hub, colleague, { mine: true })).total).toBe(0);
   expect((await attention(hub, await addMember(hub, organizationId, "viewer"))).total).toBe(0);
-  await expect(dismissFailure(hub, colleague, a.id, 1, true)).rejects.toMatchObject({
+  await expect(dismissJob(hub, colleague, a.id, 1, true)).rejects.toMatchObject({
     kind: "not_found",
   });
-  await dismissFailure(hub, owner, a.id, 1, true);
+  await dismissJob(hub, owner, a.id, 1, true);
   expect((await attention(hub, owner)).total).toBe(2);
-  await dismissFailure(hub, owner, a.id, 1, false);
+  await dismissJob(hub, owner, a.id, 1, false);
   expect((await attention(hub, owner)).total).toBe(3);
   await hub.db.update(job).set({ generation: 2 }).where(eq(job.id, a.id));
-  await expect(dismissFailure(hub, owner, a.id, 1, true)).rejects.toMatchObject({
+  await expect(dismissJob(hub, owner, a.id, 1, true)).rejects.toMatchObject({
     kind: "not_found",
   });
   await hub.db.update(change).set({ state: "merged" }).where(eq(change.jobId, a.id));
@@ -147,4 +147,32 @@ test("ready changes go to mergers, red checks to people who can send them back",
   expect((await attention(hub, developer)).items).toMatchObject([
     { kind: "change_blocked", cause: "host" },
   ]);
+});
+
+test("without a code host, a finished change waits for its requester until they clear it", async () => {
+  const { project, owner, organizationId } = await addOrganization(hub);
+  const colleague = await addMember(hub, organizationId, "admin");
+  const { job: made } = await startJob(hub, owner, {
+    projectId: project.id,
+    title: "Change",
+    task: "Change",
+  });
+  await sql`update project set connection_id=null where id=${project.id}`;
+  await sql`update job set state='completed',generation=1 where id=${made.id}`;
+  await sql`update change set state='pushed',head_sha=repeat('a',40) where job_id=${made.id}`;
+  expect((await attention(hub, owner)).items).toMatchObject([
+    { kind: "change_ready", action: "take" },
+  ]);
+  expect((await attention(hub, colleague)).total).toBe(0);
+  await expect(dismissJob(hub, colleague, made.id, 1, true)).rejects.toMatchObject({
+    kind: "not_found",
+  });
+  await dismissJob(hub, owner, made.id, 1, true);
+  expect((await attention(hub, owner)).total).toBe(0);
+  await dismissJob(hub, owner, made.id, 1, false);
+  expect((await attention(hub, owner)).total).toBe(1);
+  // New work on it is a new thing to take.
+  await dismissJob(hub, owner, made.id, 1, true);
+  await sql`update job set generation=2 where id=${made.id}`;
+  expect((await attention(hub, owner)).total).toBe(1);
 });

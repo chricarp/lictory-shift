@@ -89,6 +89,11 @@ export async function attention(
  select job_id from job_request where organization_id=${org} and state='open'
  union all select id from job where organization_id=${org} and state='waiting'
  union all select id from job where organization_id=${org} and state='failed' and requested_by=${user} and dismissed_generation is distinct from generation
+ union all select j.id from job j join change c on c.organization_id=j.organization_id and c.job_id=j.id
+   join project p on p.organization_id=j.organization_id and p.id=j.project_id
+   where j.organization_id=${org} and j.state='completed' and j.requested_by=${user} and c.state='pushed'
+   and p.connection_id is null and j.dismissed_generation is distinct from j.generation
+   and (j.group_id is null or j.group_choice='kept')
  union all select c.job_id from change c where c.organization_id=${org} and c.state='open' and
    (${relevant} c.merge_issue is not null or exists(select 1 from evidence e
     where e.organization_id=c.organization_id and e.job_id=c.job_id and e.head_sha=c.head_sha
@@ -188,6 +193,12 @@ export async function attention(
         add("change_blocked", "publish", c.updatedAt, problem, "host");
         continue;
       }
+      // No code host can merge it, so its requester takes it from here.
+      if (toTake(j, c, row.project)) {
+        if (mine && steer && !problem && j.dismissedGeneration !== j.generation)
+          add("change_ready", "take", c.updatedAt, null);
+        continue;
+      }
       const gate = view.change;
       if (!problem && gate.decisions?.includes("merge")) {
         add("change_ready", "review", c.updatedAt, null);
@@ -247,7 +258,14 @@ export async function attention(
   };
 }
 
-export async function dismissFailure(
+const toTake = (
+  j: Pick<typeof job.$inferSelect, "state">,
+  c: Pick<typeof change.$inferSelect, "state">,
+  p: Pick<typeof project.$inferSelect, "connectionId">,
+) => j.state === "completed" && c.state === "pushed" && !p.connectionId;
+
+/** Clears a failure, or a change nobody but its requester can take, off the requester's list. */
+export async function dismissJob(
   hub: Hub,
   p: Principal,
   id: string,
@@ -258,24 +276,28 @@ export async function dismissFailure(
     const now = await refresh(w.tx, p);
     const j = await lockJob(w.tx, w.organizationId, id);
     const target = await requireProject(w.tx, now, j.projectId, "steerJob");
+    const [c] = await w.tx
+      .select({ state: change.state })
+      .from(change)
+      .where(and(eq(change.organizationId, w.organizationId), eq(change.jobId, id)));
     if (
       now.kind !== "person" ||
       j.requestedBy !== now.userId ||
       j.generation !== generation ||
-      j.state !== "failed"
+      !(j.state === "failed" || (c && toTake(j, c, target)))
     )
-      throw notFound("failure");
+      throw notFound("job");
     await w.tx
       .update(job)
       .set({ dismissedGeneration: dismiss ? generation : null })
       .where(and(eq(job.organizationId, w.organizationId), eq(job.id, id)));
     await w.audit(
       actor(now),
-      dismiss ? "job.dismiss" : "job.restore_failure",
+      dismiss ? "job.dismiss" : "job.undismiss",
       { kind: "job", id, name: jobName(target.key, j.number) },
       { generation },
     );
-    await w.notify("job", id, j.projectId, ["failed"]);
+    await w.notify("job", id, j.projectId, [j.state]);
   });
 }
 

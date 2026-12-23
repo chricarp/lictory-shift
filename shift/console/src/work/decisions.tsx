@@ -239,7 +239,10 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
 }
 
 const forJob = (item: AttentionItem) => ({ param: { id: item.job.id } });
-function useFailure(items: readonly AttentionItem[], onDismissed: (all: AttentionItem[]) => void) {
+function useDismissal(
+  items: readonly AttentionItem[],
+  onDismissed: (all: AttentionItem[]) => void,
+) {
   const each = async (run: (item: AttentionItem) => Promise<unknown>, done: string) => {
     const go = after(items[0]!.job.id);
     const worked = await act(async () => {
@@ -278,7 +281,7 @@ function Failure({
   onDismissed: (all: AttentionItem[]) => void;
 }) {
   const [first] = items;
-  const { retry, dismiss } = useFailure(items, onDismissed);
+  const { retry, dismiss } = useDismissal(items, onDismissed);
   const many = items.length > 1;
   return (
     <Row
@@ -309,8 +312,16 @@ const reviewLabel: Partial<Record<AttentionItem["action"], string>> = {
   message: "Reply",
   review: "Review",
 };
-function Job({ item }: { item: AttentionItem }) {
+function Job({
+  item,
+  onDismissed,
+}: {
+  item: AttentionItem;
+  onDismissed: (all: AttentionItem[]) => void;
+}) {
   const { job } = item;
+  const { dismiss } = useDismissal([item], onDismissed);
+  const take = item.action === "take";
   const ready = item.kind === "change_ready";
   const link = (
     <Link
@@ -330,7 +341,7 @@ function Job({ item }: { item: AttentionItem }) {
       item={item}
       what={job.title}
       {...(item.cause === "checks" && { tone: "danger" as const })}
-      about={visibleText(item.reason ?? (ready ? "Ready to merge" : ""))}
+      about={visibleText(item.reason ?? (take ? "Ready to take" : ready ? "Ready to merge" : ""))}
     >
       {item.action === "publish" ? (
         <Act
@@ -348,6 +359,11 @@ function Job({ item }: { item: AttentionItem }) {
         </Act>
       ) : (
         link
+      )}
+      {take && (
+        <Act n={2} variant="ghost" onClick={dismiss}>
+          Dismiss
+        </Act>
       )}
     </Row>
   );
@@ -376,7 +392,7 @@ export function Decisions({ items }: { items: readonly AttentionItem[] }) {
           ) : item.kind === "failed" ? (
             <Failure key={item.job.id} items={[item]} onDismissed={setGone} />
           ) : (
-            <Job key={item.job.id} item={item} />
+            <Job key={item.job.id} item={item} onDismissed={setGone} />
           ),
         )}
       </ul>

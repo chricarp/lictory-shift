@@ -59,6 +59,9 @@ clear_docker() {
   for id in $(dock ps --all --quiet --filter "$label"); do dock rm --force --volumes "$id"; done >/dev/null
   for id in $(dock volume ls --quiet --filter "$label"); do dock volume rm "$id"; done >/dev/null
   for id in $(dock network ls --quiet --filter "$label"); do dock network rm "$id"; done >/dev/null
+  # Images made for projects, and the shared tools. What another node uses, Docker keeps.
+  for id in $(dock image ls --quiet --filter "$label"); do dock image rm --force "$id" 2>/dev/null || true; done >/dev/null
+  for id in $(dock volume ls --quiet --filter name=^lictory-shift-tools-); do dock volume rm "$id" 2>/dev/null || true; done >/dev/null
 }
 
 uninstall() {
