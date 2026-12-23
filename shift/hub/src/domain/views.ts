@@ -29,10 +29,11 @@ import {
   project,
   projectMember,
 } from "../db/schema.ts";
-import { projectCapabilitiesOf, readableProjects, type Principal } from "./access.ts";
+import { actor, projectCapabilitiesOf, readableProjects, type Principal } from "./access.ts";
 import { notFound, type Hub, own } from "./core.ts";
 import { mergeFacts, mergeReadiness, reviewState } from "./merge.ts";
 import { availability } from "./eligibility.ts";
+import { mayInstruct } from "./model-access.ts";
 import { jobName } from "./jobs.ts";
 import { mayPublish } from "./work.ts";
 
@@ -364,7 +365,7 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
   if (offered.has("publish") && !(await mayPublish(hub.db, principal.organizationId, id)))
     offered.delete("publish");
   if (!changeMachine.allows(found.row.change.state, "push")) offered.delete("followUp");
-  if (found.view.openRequests && !may.includes("answerRequest")) offered.delete("message");
+  if (!mayInstruct(found.row.connection, actor(principal))) offered.delete("message");
   if (jobMachine.allows(j.state, "finish")) {
     if (
       may.includes("steerJob") &&

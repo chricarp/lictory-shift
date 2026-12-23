@@ -140,9 +140,18 @@ describe("starting", () => {
       runtimeMode: "auto-accept-edits",
     });
     await expect(start({ agentId })).rejects.toMatchObject({ kind: "invalid" });
-    await expect(
-      startJob(hub, anna, { projectId: org.project.id, title: "x", task: "x", agentId }),
-    ).resolves.toMatchObject({ created: true });
+    const { job: hers } = await startJob(hub, anna, {
+      projectId: org.project.id,
+      title: "x",
+      task: "x",
+      agentId,
+    });
+    // Nor is anybody else offered what they would be refused.
+    await expect(messageJob(hub, org.owner, hers.id, "Go")).rejects.toMatchObject({
+      kind: "conflict",
+    });
+    expect((await readJob(hub, org.owner, hers.id)).actions).not.toContain("message");
+    expect((await readJob(hub, anna, hers.id)).actions).toContain("message");
   });
   test("never works on the base branch", async () => {
     await expect(start({ baseBranch: "--upload-pack=evil" })).rejects.toMatchObject({
@@ -278,7 +287,8 @@ describe("running", () => {
       organizationId: org.organizationId,
       token: { id: "ci", scopes: ["jobs:write"], projectIds: [org.project.id] },
     } as const;
-    expect((await readJob(hub, writer, row.id)).actions).not.toContain("message");
+    // It may not answer, and a message is no answer.
+    expect((await readJob(hub, writer, row.id)).actions).toContain("message");
     const [request] = await listRequests(hub, org.owner, { open: true });
     const answers = await Promise.allSettled([
       answerRequest(hub, org.owner, request!.id, { decision: "approve" }),
@@ -286,7 +296,6 @@ describe("running", () => {
     ]);
     expect(answers.filter((a) => a.status === "fulfilled")).toHaveLength(1);
     expect(await status(row.id)).toMatchObject({ state: "running", openRequests: 0 });
-    expect((await readJob(hub, writer, row.id)).actions).toContain("message");
     const { inputs } = await readInputs(hub, runner, given.attemptId, given.leaseToken, 0);
     expect(inputs).toMatchObject([{ kind: "answer", requestId: "r1" }]);
   });

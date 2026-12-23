@@ -80,6 +80,10 @@ export function credentialProblem(
   return own ? null : oneOwner(connection);
 }
 
+/** Whether someone may instruct an agent on this connection. Nobody instructs a colleague's own subscription. */
+export const mayInstruct = (connection: Connection | null, by: Actor) =>
+  connection?.credentialKind !== "person" ||
+  (by.kind === "person" && !by.tokenId && by.id === connection.ownerUserId);
 /** Refuses a colleague's instructions to a job that runs on someone's own subscription. */
 export async function requireOwnCredential(
   tx: Executor,
@@ -91,8 +95,7 @@ export async function requireOwnCredential(
     .from(agent)
     .innerJoin(modelConnection, eq(modelConnection.id, agent.connectionId))
     .where(and(eq(agent.id, row.agentId), eq(agent.organizationId, row.organizationId)));
-  if (found?.connection.credentialKind !== "person") return;
-  if (by.kind !== "person" || by.tokenId || by.id !== found.connection.ownerUserId)
+  if (found && !mayInstruct(found.connection, by))
     throw new ShiftError("conflict", oneOwner(found.connection));
 }
 
