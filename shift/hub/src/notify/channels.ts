@@ -240,8 +240,15 @@ export async function deliverNotice(hub: Hub, row: Channel, key: string, notice:
     .update(channel)
     .set({ deliveredAt: new Date(), problem: null })
     .where(own(channel, org, id));
+  if (!row.problem) return;
   // It works again. Nobody wants the old alerts, and what counts failures should stop.
-  if (row.problem) await hub.db.delete(outbox).where(givenUp(org, id));
+  const lost = await hub.db.delete(outbox).where(givenUp(org, id)).returning({ id: outbox.id });
+  // What of them still stands was never heard of. A scan under way would write down that it was.
+  if (lost.length)
+    await hub.db
+      .update(channel)
+      .set({ seen: { keys: [], open: {} }, runAt: new Date() })
+      .where(own(channel, org, id));
 }
 const givenUp = (org: string, id: string) =>
   and(

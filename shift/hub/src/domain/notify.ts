@@ -62,13 +62,18 @@ async function scan(hub: Hub, org: string, id: string) {
     clock.due && clock.day !== row.reportDay && (created.day !== clock.day || !created.due);
   const seen = new Set(row.seen.keys);
   const known = (a: { keys: string[] }) => a.keys.every((k) => seen.has(k));
+  // What reads a webhook opens and closes each incident. People get one message when a whole rack goes.
+  const together = (key: string) =>
+    row.method === "webhook" ? key : key.slice(0, key.indexOf(":"));
   const early = await hubWasAway(hub);
   const { alerts: all, looked } = await current(hub, person, row);
   // Right after a restart no machine had the time to say that it is here.
   const alerts = all.filter((a) => !early || a.kind !== "machine" || known(a));
   const groups = Map.groupBy(
     alerts.filter((a) => !known(a)),
-    (a) => a.incident ?? (a.kind === "failed" ? "failed:" + a.item.cause : a.keys[0]!),
+    (a) =>
+      (a.incident && together(a.incident)) ??
+      (a.kind === "failed" ? "failed:" + a.item.cause : a.keys[0]!),
   );
   const open: Seen["open"] = {};
   for (const { incident, item } of alerts)
@@ -102,8 +107,8 @@ async function scan(hub: Hub, org: string, id: string) {
       const key = hash(JSON.stringify([id, keys.toSorted(), again]));
       await w.enqueue("notify", "notify:" + key, { id, keys, since });
     }
-    for (const one of over)
-      await w.enqueue("notify", `over:${id}:${one.key}:${now.toISOString()}`, { id, over: one });
+    for (const [key, ended] of Map.groupBy(over, (o) => together(o.key)))
+      await w.enqueue("notify", `over:${id}:${key}:${now.toISOString()}`, { id, over: ended });
     if (report) await w.enqueue("notify", "report:" + id + ":" + clock.day, { id, day: clock.day });
   });
 }
@@ -111,7 +116,7 @@ async function scan(hub: Hub, org: string, id: string) {
 type Pending =
   | { id: string; day: string }
   | { id: string; keys: string[]; since: string }
-  | { id: string; over: Over };
+  | { id: string; over: Over[] };
 export async function notify(hub: Hub, effect: Effect) {
   const pending = effect.payload as Pending;
   const [row] = await hub.db
@@ -147,7 +152,7 @@ export async function notify(hub: Hub, effect: Effect) {
     });
     cron.prev();
     notice = await morning(hub, person, row, cron.prev().toDate());
-  } else if ("over" in pending) notice = resolved(pending.over);
+  } else if ("over" in pending) notice = resolved(hub, pending.over);
   else {
     const since = new Date(pending.since);
     const { alerts, count } = await current(hub, person, { ...row, since });

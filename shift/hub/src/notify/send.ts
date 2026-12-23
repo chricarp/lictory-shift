@@ -21,6 +21,7 @@ export type Notice = {
   /** The same key while it lasts and when it is over, so a paging service can open and close its own. */
   incident?: { key: string; state: "open" | "resolved" };
 };
+const SHOWN = 40;
 export async function send(
   hub: Hub,
   org: string,
@@ -33,7 +34,8 @@ export async function send(
   const id = hash(key);
   const text = [
     event.title,
-    ...event.items.slice(0, 40).map((i) => i.name + " " + i.link),
+    ...event.items.slice(0, SHOWN).map((i) => i.name + " " + i.link),
+    ...(event.items.length > SHOWN ? [`and ${event.items.length - SHOWN} more`] : []),
     ...(event.items.length === 1 && event.items[0]?.link === event.link ? [] : [event.link]),
   ].join("\n");
   try {

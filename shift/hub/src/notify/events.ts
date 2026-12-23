@@ -214,7 +214,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
         .where(eq(auditWebhook.organizationId, org));
       if (audit?.at) status("delivery", "audit", "Audit webhook failing", "/settings/audit");
       const failed = await hub.db
-        .select({ id: outbox.id, kind: outbox.kind, state: outbox.state })
+        .select({ kind: outbox.kind, state: outbox.state, at: outbox.runAt })
         .from(outbox)
         .where(
           and(
@@ -230,8 +230,15 @@ export async function current(hub: Hub, p: Person, c: Channel) {
       if (failed.length)
         status(
           "delivery",
-          // What is still tried says so once for its kind, and once more when Shift gives up on it.
-          failed.map((f) => "effects:" + (f.state === "failed" ? f.id : f.kind)),
+          // What is still tried says so once for its kind. What Shift gave up on says so once an hour, or a
+          // code host that is away would tell of every job.
+          failed.map((f) =>
+            [
+              "effects",
+              f.kind,
+              ...(f.state === "failed" ? [f.at.toISOString().slice(0, 13)] : []),
+            ].join(":"),
+          ),
           (deeds[failed[0]!.kind] ?? failed[0]!.kind) +
             " · Failed" +
             (failed.length > 1 ? ` and ${failed.length - 1} more` : ""),
@@ -352,20 +359,25 @@ export function message(hub: Hub, items: Alert[], count?: number): Notice {
     items: items.map((i) => i.item),
     link: items.length === 1 ? item.link : url(hub, "/"),
     count,
-    ...(incident && { incident: { key: incident, state: "open" as const } }),
+    ...(incident &&
+      items.every((i) => i.incident === incident) && {
+        incident: { key: incident, state: "open" as const },
+      }),
   };
 }
 
 /** An incident a channel was told of is over. */
 export type Over = { key: string; name: string; link: string };
-export const resolved = ({ key, ...item }: Over): Notice => {
+/** Of one kind. */
+export const resolved = (hub: Hub, over: Over[]): Notice => {
+  const { key, link } = over[0]!;
   const kind = key.slice(0, key.indexOf(":")) as EventKind;
   return {
     kind,
     title: "Resolved · " + events[kind],
-    items: [item],
-    link: item.link,
-    incident: { key, state: "resolved" },
+    items: over.map(({ name, link }) => ({ name, link })),
+    link: over.length === 1 ? link : url(hub, "/"),
+    ...(over.length === 1 && { incident: { key, state: "resolved" as const } }),
   };
 };
 

@@ -456,6 +456,72 @@ test("each new failed delivery is told, with one end for all of them", async () 
   await changeChannel(hub, owner, id, "remove");
 });
 
+test("many machines are one message to people and one incident each to a webhook", async () => {
+  const { owner, poolId, organizationId } = await addOrganization(hub);
+  for (const name of ["a", "b", "c"]) await addNode(hub, owner, poolId, {}, name);
+  const kinds: Preferences = { ...prefs, kinds: ["machine"] };
+  const channels = [
+    await addChannel(hub, owner, webhook, kinds),
+    await addChannel(hub, owner, { method: "slack", url: webhook.url, projectId: null }, kinds),
+  ];
+  const told = async (set: boolean) => {
+    const start = received.length;
+    await sql`update machine set refusing=${set} where organization_id=${organizationId}`;
+    await scan();
+    await drain();
+    const sent = received.slice(start).map((r) => JSON.parse(r.body.toString()));
+    const [chat, hook] = [sent.filter((s) => s.text), sent.filter((s) => s.incident)];
+    expect(sent).toHaveLength(chat.length + hook.length);
+    expect(new Set(hook.map((h) => h.incident.key)).size).toBe(3);
+    expect(chat).toHaveLength(1);
+    for (const name of ["a", "b", "c"]) expect(chat[0].text).toContain(name + " · Refusing work");
+  };
+  await told(true);
+  await told(false);
+  for (const { id } of channels) await changeChannel(hub, owner, id, "remove");
+});
+
+test("deliveries of one kind that fail all through an outage are told of once an hour", async () => {
+  const { owner, organizationId } = await addOrganization(hub);
+  const { id } = await addChannel(hub, owner, webhook, { ...prefs, kinds: ["delivery"] });
+  const start = received.length;
+  for (let i = 0; i < 3; i++) {
+    await sql`insert into outbox(id,organization_id,kind,key,payload,state,run_at)
+      values(${"storm" + i},${organizationId},'change.refresh',${"storm" + i},'{}','failed',${`2026-01-01T10:0${i}:00Z`})`;
+    await scan();
+    await drain();
+  }
+  expect(received).toHaveLength(start + 1);
+  await sql`update outbox set run_at='2026-01-01T11:00:00Z' where id='storm2'`;
+  await scan();
+  await drain();
+  expect(received).toHaveLength(start + 2);
+  await changeChannel(hub, owner, id, "remove");
+});
+
+test("what a channel lost and still stands is told once it works again", async () => {
+  const { owner, poolId } = await addOrganization(hub);
+  const { node } = await addNode(hub, owner, poolId);
+  const { id } = await addChannel(hub, owner, webhook, { ...prefs, kinds: ["machine"] });
+  await sql`update machine set refusing=true where id=${node.id}`;
+  await scan();
+  vi.mocked(guardedFetch).mockRejectedValueOnce(new Error("private"));
+  await sql`update outbox set attempts=11 where payload->>'id'=${id}`;
+  await drain();
+  const start = received.length;
+  await scan();
+  await drain();
+  expect(received).toHaveLength(start);
+  await changeChannel(hub, owner, id, "test");
+  await scan();
+  await drain();
+  expect(received).toHaveLength(start + 2);
+  expect(JSON.parse(received.at(-1)!.body.toString())).toMatchObject({
+    incident: { key: "machine:" + node.id, state: "open" },
+  });
+  await changeChannel(hub, owner, id, "remove");
+});
+
 test("alerts a channel lost no longer count once it works again", async () => {
   const { owner, organizationId } = await addOrganization(hub);
   const { id } = await addChannel(hub, owner, webhook, prefs);
