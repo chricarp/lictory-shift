@@ -34,7 +34,7 @@ import type { Secret } from "./leaks.ts";
 import { redactor } from "./redact.ts";
 import type { Needs, Sandbox, SandboxHost } from "./sandbox/sandbox.ts";
 import { DEV_CONTAINER, devContainerImage, servicesOf } from "./setup.ts";
-import { titled } from "./title.ts";
+import { titled } from "@lictory/shift-contracts/title";
 import { JobError, LeakError, MovedError, Workspace, type Outcome } from "./workspace.ts";
 
 /** How an attempt ends. `release` puts the job back in the queue: the cause is this machine, not the job. */

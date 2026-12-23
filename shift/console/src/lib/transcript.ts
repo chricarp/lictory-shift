@@ -1,6 +1,7 @@
 import type { AttemptReason } from "./labels.ts";
 import type { JobEventView } from "@lictory/shift-contracts/api";
 import { requestedAction } from "@lictory/shift-contracts/requests";
+import { titled } from "@lictory/shift-contracts/title";
 import { clock } from "./format.ts";
 import { deedOf } from "./deeds.ts";
 
@@ -157,17 +158,20 @@ function read(event: JobEventView, task: string): Entry | null {
   const marker = (words: string, tone: Marker["tone"] = "neutral"): Marker | null =>
     words ? { ...base, kind: "marker", tone, text: words } : null;
   switch (type) {
-    case "message":
-      if (!text(data.text).trim()) return null;
+    case "message": {
+      // The name an agent gave its change stands above, as the name of the job.
+      const words = from ? text(data.text) : titled(text(data.text)).rest;
+      if (!words.trim()) return null;
       return from
         ? {
             ...base,
             kind: "said",
-            title: text(data.text).trim().split("\n")[0]!,
+            title: words.trim().split("\n")[0]!,
             status: "completed",
-            output: text(data.text),
+            output: words,
           }
-        : { ...base, kind: "agent", text: text(data.text) };
+        : { ...base, kind: "agent", text: words };
+    }
     case "file":
       return { ...base, kind: "handed", files: [{ id: text(data.id), name: text(data.name) }] };
     case "person_message":

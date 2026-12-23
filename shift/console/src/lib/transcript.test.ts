@@ -20,6 +20,11 @@ test("a diagnostic repeated as an agent message stays in details", () => {
   ).toMatchObject([{ kind: "error", detail }]);
 });
 
+test("the name an agent gave its change is the job's, not a line of what it says", () => {
+  const events = [say("a", "Title: Round every line"), say("b", "Title: Round it\n\nDone.")];
+  expect(createReader("")(events)).toMatchObject([{ kind: "agent", text: "Done." }]);
+});
+
 test("a decision stands on the command it was about, whichever came first", () => {
   const ask = (requestId: string, title: string) =>
     event("request", { requestId, kind: "permission", title, options: [] });
