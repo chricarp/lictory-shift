@@ -95,6 +95,7 @@ function attempt(over: {
         helpers: [],
       },
       environment: {
+        trusted: [],
         services: [],
         secrets: over.secrets ?? [],
         mcpServers: {},
