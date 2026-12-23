@@ -138,6 +138,7 @@ export const assignment = z.object({
     cloneUrl: z.string(),
     baseBranch: z.string(),
     branch: z.string(),
+    fresh: z.boolean().optional(),
     /** Start here instead of the base branch: what an earlier attempt left on the host. */
     resumeRef: z.string().nullable(),
     /** What it has to be. Without a ref the hub itself has it. */
@@ -169,7 +170,13 @@ const commit = z.string().regex(/^[0-9a-f]{40,64}$/);
 export const MAX_PATCH = 16 * 2 ** 20;
 export const MAX_WORK = 48 * 2 ** 20;
 const leased = z.object({ leaseToken: z.string().min(1).max(200) });
-export const startRequest = leased.extend({ resumeSha:z.string().regex(/^[0-9a-f]{40,64}$/).optional(), baseSha: z.string().regex(/^[0-9a-f]{40,64}$/) });
+export const startRequest = leased.extend({
+  resumeSha: z
+    .string()
+    .regex(/^[0-9a-f]{40,64}$/)
+    .optional(),
+  baseSha: z.string().regex(/^[0-9a-f]{40,64}$/),
+});
 /** A short-lived credential for this repository only. Held by the node's supervisor, never by the engine. */
 export const gitCredentialRequest = leased.extend({ purpose: z.enum(["read", "publish"]) });
 export const gitCredentialResponse = z

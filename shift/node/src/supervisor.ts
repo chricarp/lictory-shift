@@ -266,12 +266,14 @@ export class Supervisor {
     for (const { attemptId, leaseToken } of await this.#state.leases()) {
       try {
         await this.#hub
-          .attempt(attemptId, leaseToken, AbortSignal.timeout(20_000))
-          .release({ reason: "The node restarted.", cause: "node", lastSeq: 0 });
+          .attempt(attemptId, leaseToken, this.#drain.signal)
+          .release({ reason: "The machine restarted.", cause: "node", lastSeq: 0 });
       } catch (error) {
-        // Over already, or the hub is away: then the lease ends by itself.
-        if (!isHubError(error, "lease_lost"))
+        if (this.#drain.signal.aborted) return;
+        if (!isHubError(error, "lease_lost")) {
           warn("Could not return a job", { attempt: attemptId, error: reason(error) });
+          continue;
+        }
       }
       await this.#state.dropLease(attemptId);
     }
@@ -473,7 +475,8 @@ export class Supervisor {
       else if (attempt.unfit) this.#setback();
       if (!attempt.clean) this.#left.add(attemptId);
       this.#attempts.delete(attemptId);
-      await this.#state.dropLease(attemptId).catch(() => {});
+      if (attempt.returned || lease.signal.aborted)
+        await this.#state.dropLease(attemptId).catch(() => {});
     });
     this.#attempts.set(attemptId, { attempt, done });
     this.#sleeper?.abort();

@@ -15,6 +15,9 @@ import {
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
 import { callFailed, callWorked, closeBreaker } from "./breaker.ts";
 import { write } from "./core.ts";
+import { MODEL_SECRET } from "./model-access.ts";
+import { listAgents } from "./models.ts";
+import { storeSecret } from "./secrets.ts";
 import { emergencyStop, readStop, resumeEverything, setNode } from "./fleet.ts";
 import {
   answerRequest,
@@ -163,6 +166,9 @@ describe("what passes by itself", () => {
       await (await run()).release({ cause: "memory", reason: "It ran out of memory." });
     }
     expect(await status(row.id)).toMatchObject({ state: "failed", cause: "memory" });
+    const { readBand } = await import("./band.ts");
+    const bars = (await readBand(hub, org.owner, { hours: 1 })).bars;
+    expect(bars.filter((b) => b.outcome === "failed").map((b) => b.jobId)).toEqual([row.id]);
   });
 
   test("a workspace that cannot be prepared fails at once, before the agent", async () => {
@@ -217,6 +223,10 @@ describe("a connection that is down", () => {
     const b = await start();
     const one = await run();
     for (let i = 0; i < 3; i++) await callFailed(hub, call(one.given, connection), down);
+    expect(await status(a.id)).toMatchObject({
+      state: "running",
+      wait: { on: "provider", connectionId: connection.id },
+    });
     await one.end("failed", "API error");
     expect(await status(a.id)).toMatchObject({
       state: "queued",
@@ -280,6 +290,33 @@ describe("a connection that is down", () => {
     expect(await status(row.id)).toMatchObject({ state: "failed", cause: "agent" });
   });
 
+  test("a sign-in its vendor refuses is known to everyone who would use it, until it works", async () => {
+    const { id } = await connect();
+    const secretId = await storeSecret(hub.db, hub.config, org.organizationId, MODEL_SECRET, "x");
+    await hub.db
+      .update(modelConnection)
+      .set({ provider: "coding-tool-login", codingTool: "claude", wires: [], models: [], secretId })
+      .where(eq(modelConnection.id, id));
+    await hub.db.update(agent).set({ model: null }).where(eq(agent.id, org.agentId));
+    const offered = async () =>
+      (await listAgents(hub, org.owner)).find((a) => a.id === org.agentId)!.wait;
+    const refused = { message: "The sign-in was refused.", signInRefused: true };
+
+    const row = await start();
+    const a = await run();
+    expect(await offered()).toBeNull();
+    await a.say("error", refused);
+    expect(await offered()).toMatchObject({ on: "provider", connectionId: id });
+    await a.end("failed", refused.message);
+    expect(await status(row.id)).toMatchObject({ state: "queued", wait: { on: "provider" } });
+
+    // One tries again, and this time it is taken.
+    await hub.db.update(breaker).set({ until: sql`now() - interval '1 second'` });
+    await skipWait(row.id);
+    await (await run()).end("completed");
+    expect(await offered()).toBeNull();
+  });
+
   test("another organization's jobs never notice", async () => {
     const connection = await connect();
     await start();
@@ -321,6 +358,24 @@ describe("waiting for a person", () => {
       expect(text).toContain("Cents");
     }
   });
+
+  test.each([false, true])(
+    "after a lost machine, only an unacknowledged answer carries (acked %s)",
+    async (acked) => {
+      const row = await start();
+      const a = await run();
+      await a.ask("permission", "npm test");
+      await answerRequest(hub, org.owner, (await question(row.id)).id, { decision: "approve" });
+      if (acked) await a.inputs(1);
+      await lose(a.given);
+      await skipWait(row.id);
+      const b = await run(second);
+      await b.ask("permission", "npm test");
+      expect((await status(row.id)).openRequests).toBe(acked ? 1 : 0);
+      if (!acked)
+        expect((await b.inputs()).at(-1)).toMatchObject({ kind: "answer", decision: "approve" });
+    },
+  );
 
   test("a permission given while no agent was there covers the same request once, and no other", async () => {
     const row = await start();
