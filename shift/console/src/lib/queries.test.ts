@@ -17,11 +17,11 @@ test("live notices leave unrelated lists alone and refresh available agents", ()
   const recent = observe("jobs", "pages", { states: ["completed"], projectId: "here" });
   const running = observe("jobs", { states: ["running"], projectId: "here" });
   const other = observe("jobs", { states: ["running"], projectId: "elsewhere" });
-  const profiles = observe("settings", "profiles", { projectId: "here" });
+  const agents = observe("settings", "agents", { projectId: "here" });
   applyLive({ topic: "log", id: "one", projectId: "here" });
   expect(running()).toBe(false);
   applyLive({ topic: "node", id: "machine" });
-  expect(profiles()).toBe(true);
+  expect(agents()).toBe(true);
   expect(running()).toBe(false);
   applyLive({ topic: "job", id: "one", projectId: "here", states: ["assigned", "running"] });
   expect(running()).toBe(true);

@@ -10,7 +10,7 @@ import type {
   secretScopes,
   OrganizationRole,
   ChangeState,
-  Harness,
+  CodingTool,
   JobEventType,
   JobState,
   MachineReport,
@@ -215,7 +215,7 @@ export const enrollmentToken = pgTable("enrollment_token", {
 });
 
 export const node = pgTable(
-  "node",
+  "machine",
   {
     id: text("id").primaryKey(),
     organizationId: org(),
@@ -233,7 +233,7 @@ export const node = pgTable(
     lastError: jsonb("last_error").$type<{ message: string; at: string } | null>(),
     createdAt: created(),
   },
-  (t) => [index("node_org").on(t.organizationId)],
+  (t) => [index("machine_org").on(t.organizationId)],
 );
 
 // ----------------------------------------------------------------- models
@@ -251,15 +251,15 @@ export const modelConnection = pgTable(
     wires: jsonb("wires").$type<ModelWire[]>().notNull(),
     baseUrl: text("base_url"),
     secretId: text("secret_id").references(() => secret.id, { onDelete: "set null" }),
-    /** Set for `harness-login`: whose sign-in the secret is. */
-    harness: text("harness").$type<Harness>(),
+    /** Set for `coding-tool-login`: whose sign-in the secret is. */
+    codingTool: text("coding_tool").$type<CodingTool>(),
     models: jsonb("models").$type<ModelEntry[]>().notNull(),
     enabled: boolean("enabled").notNull().default(true),
     /** Why the provider did not answer when it was last asked, at `checkedAt`. */
     problem: text("problem"),
     checkedAt: at("checked_at"),
     createdAt: created(),
-    /** Its secret is gone. The row stays for the archived profiles that name it. */
+    /** Its secret is gone. The row stays for the archived agents that name it. */
     removedAt: at("removed_at"),
   },
   (t) => [
@@ -269,16 +269,16 @@ export const modelConnection = pgTable(
   ],
 );
 
-export const profile = pgTable(
-  "profile",
+export const agent = pgTable(
+  "agent",
   {
     id: text("id").primaryKey(),
     organizationId: org(),
     name: text("name").notNull(),
-    harness: text("harness").$type<Harness>().notNull(),
+    codingTool: text("coding_tool").$type<CodingTool>().notNull(),
     connectionId: text("connection_id").references(() => modelConnection.id),
     model: text("model"),
-    /** Profiles it may hand parts of a job to. */
+    /** Agents it may hand parts of a job to. */
     helpers: jsonb("helpers").$type<string[]>().notNull().default([]),
     options: jsonb("options").$type<Record<string, string | boolean>>().notNull().default({}),
     runtimeMode: text("runtime_mode").$type<RuntimeMode>().notNull(),
@@ -287,7 +287,7 @@ export const profile = pgTable(
     createdAt: created(),
   },
   (t) => [
-    uniqueIndex("profile_name")
+    uniqueIndex("agent_name")
       .on(t.organizationId, t.name)
       .where(sql`${t.archivedAt} is null`),
   ],
@@ -305,7 +305,7 @@ export const gatewayKey = pgTable(
     connectionId: text("connection_id")
       .notNull()
       .references(() => modelConnection.id, { onDelete: "cascade" }),
-    /** The only models it may ask for, as the profile named them when the attempt began. */
+    /** The only models it may ask for, as the agent named them when the attempt began. */
     models: jsonb("models").$type<string[]>().notNull(),
     /** The project or its machine named the hosts this attempt reaches. */
     hostsLimited: boolean("hosts_limited").notNull().default(false),
@@ -329,7 +329,7 @@ export const modelCall = pgTable(
   (t) => [index("model_call_org").on(t.organizationId)],
 );
 
-/** One row per model call that went through the gateway, or per usage report of a harness that signs in by itself. */
+/** One row per model call that went through the gateway, or per usage report of a coding tool that signs in by itself. */
 export const usageRecord = pgTable(
   "usage_record",
   {
@@ -339,7 +339,7 @@ export const usageRecord = pgTable(
     jobId: text("job_id").notNull(),
     attemptId: text("attempt_id").notNull(),
     model: text("model"),
-    source: text("source").$type<"gateway" | "harness">().notNull(),
+    source: text("source").$type<"gateway" | "codingTool">().notNull(),
     /** All input, with what was read from and written to a cache. */
     inputTokens: bigint("input_tokens", { mode: "number" }).notNull(),
     cachedInputTokens: bigint("cached_input_tokens", { mode: "number" }).notNull(),
@@ -407,7 +407,7 @@ export const project = pgTable(
     repository: text("repository").notNull(),
     cloneUrl: text("clone_url").notNull(),
     defaultBranch: text("default_branch").notNull(),
-    defaultProfileId: text("default_profile_id").references(() => profile.id),
+    defaultAgentId: text("default_agent_id").references(() => agent.id),
     instructions: text("instructions").notNull().default(""),
     setupCommand: text("setup_command"),
     /** Read through `projectEnvironment`, which knows the defaults. */
@@ -472,7 +472,7 @@ export const schedule = pgTable(
       .references(() => project.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
     task: text("task").notNull(),
-    profileId: text("profile_id").references(() => profile.id),
+    agentId: text("agent_id").references(() => agent.id),
     cron: text("cron").notNull(),
     timeZone: text("time_zone").notNull(),
     enabled: boolean("enabled").notNull().default(true),
@@ -508,9 +508,9 @@ export const trigger = pgTable(
       .references(() => project.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     template: text("template").notNull(),
-    profileId: text("profile_id")
+    agentId: text("agent_id")
       .notNull()
-      .references(() => profile.id),
+      .references(() => agent.id),
     secretHash: text("secret_hash").notNull(),
     /** Who made the secret, and so may know it. */
     secretBy: text("secret_by").references(() => user.id, { onDelete: "set null" }),
@@ -560,9 +560,9 @@ export const job = pgTable(
     requestedByToken: text("requested_by_token").references(() => apiToken.id, {
       onDelete: "set null",
     }),
-    profileId: text("profile_id")
+    agentId: text("agent_id")
       .notNull()
-      .references(() => profile.id),
+      .references(() => agent.id),
     baseBranch: text("base_branch").notNull(),
     baseSha: text("base_sha"),
     branch: text("branch").notNull(),
@@ -670,7 +670,7 @@ export const attempt = pgTable(
       .notNull()
       .references(() => job.id, { onDelete: "cascade" }),
     generation: integer("generation").notNull(),
-    nodeId: text("node_id")
+    nodeId: text("machine_id")
       .notNull()
       .references(() => node.id),
     state: text("state").$type<AttemptState>().notNull().default("assigned"),
@@ -710,7 +710,7 @@ export const attempt = pgTable(
     uniqueIndex("attempt_live")
       .on(t.jobId)
       .where(sql`${t.state} in ('assigned','running','waiting')`),
-    index("attempt_node_live")
+    index("attempt_machine_live")
       .on(t.nodeId)
       .where(sql`${t.state} in ('assigned','running','waiting')`),
   ],
@@ -753,7 +753,7 @@ export const jobSession = pgTable("job_session", {
   organizationId: org(),
   attemptId: text("attempt_id").notNull(),
   /** Only the same agent can take it up. */
-  profileId: text("profile_id").notNull(),
+  agentId: text("agent_id").notNull(),
   /** People's input up to here is in it. */
   inputSeq: integer("input_seq").notNull(),
   archive: bytea("archive").notNull(),
@@ -929,7 +929,7 @@ export const evidence = pgTable(
       .notNull()
       .references(() => job.id, { onDelete: "cascade" }),
     headSha: text("head_sha").notNull(),
-    /** check: CI on the host. review: a person on the host. agent_review: the review profile. approval: a person in Shift. */
+    /** check: CI on the host. review: a person on the host. agent_review: the review agent. approval: a person in Shift. */
     kind: text("kind").$type<"check" | "review" | "agent_review" | "approval">().notNull(),
     name: text("name").notNull(),
     conclusion: text("conclusion").$type<"pending" | "success" | "failure" | "neutral">().notNull(),
@@ -990,7 +990,7 @@ export const auditEntry = pgTable(
     id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
     organizationId: text("organization_id").notNull(),
     actor: jsonb("actor")
-      .$type<{ kind: "person" | "service" | "system" | "node"; id: string; tokenId?: string }>()
+      .$type<{ kind: "person" | "service" | "system" | "machine"; id: string; tokenId?: string }>()
       .notNull(),
     action: text("action").notNull(),
     target: jsonb("target").$type<{ kind: string; id: string }>().notNull(),
@@ -1048,7 +1048,7 @@ export const usageTotal = pgTable("usage_total", {
   organizationId: org(),
   projectId: text("project_id").notNull(),
   day: date("day", { mode: "string" }).notNull(),
-  profileId: text("profile_id").notNull(),
+  agentId: text("agent_id").notNull(),
   requestedBy: text("requested_by"),
   model: text("model"),
   inputTokens: bigint("input_tokens", { mode: "number" }).notNull(),

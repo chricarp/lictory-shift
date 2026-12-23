@@ -244,9 +244,9 @@ export function ProjectJobs() {
 /** What would keep a job here from starting or merging, and what a month of work came to. */
 function Health() {
   const { project, managed } = useProject();
-  const { data: agents } = useQuery(queries.profiles(false));
+  const { data: agents } = useQuery(queries.agents(false));
   const { data: got } = useQuery(queries.outcomes({ ...lastDays(30), projectId: project.id }));
-  const agent = agents?.find((a) => a.id === project.defaultProfileId);
+  const agent = agents?.find((a) => a.id === project.defaultAgentId);
   const month = got?.projects[0];
   const wrong = [
     managed &&

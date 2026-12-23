@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-// An execution profile joins a harness, a model, where its calls go and what it may do alone.
+// An agent joins a coding tool, a model, where its calls go and what it may do alone.
 
 export type SignIn = {
   variable: string;
@@ -10,7 +10,7 @@ export type SignIn = {
   /** Where the vendor says what a sign-in may be used for, if that is less than any work. */
   terms?: string;
 };
-export const harnesses = {
+export const codingTools = {
   claude: {
     label: "Claude Code",
     driver: "claudeAgent",
@@ -55,19 +55,19 @@ export const harnesses = {
     driver: string;
     wires: readonly ModelWire[];
     /**
-     * The environment variable the harness reads its own sign-in from, for a `harness-login`
+     * The environment variable the coding tool reads its own sign-in from, for a `coding-tool-login`
      * connection. `shared: false`: the token is one person's subscription, never a company credential.
      */
     signIn: SignIn | null;
   }
 >;
-export type Harness = keyof typeof harnesses;
-export const harnessIds = Object.keys(harnesses) as [Harness, ...Harness[]];
-export const harness = z.enum(harnessIds);
-/** `values: null` is on or off. Which values a model accepts is the harness's to say; these are the usual ones. */
-export type HarnessOption = { id: string; label: string; values: readonly string[] | null };
+export type CodingTool = keyof typeof codingTools;
+export const codingToolIds = Object.keys(codingTools) as [CodingTool, ...CodingTool[]];
+export const codingTool = z.enum(codingToolIds);
+/** `values: null` is on or off. Which values a model accepts is the coding tool's to say; these are the usual ones. */
+export type CodingToolOption = { id: string; label: string; values: readonly string[] | null };
 /** Null: the agent names its options itself when it starts, so any are accepted. */
-export const harnessOptions: Record<Harness, readonly HarnessOption[] | null> = {
+export const codingToolOptions: Record<CodingTool, readonly CodingToolOption[] | null> = {
   claude: [
     { id: "effort", label: "Reasoning", values: ["low", "medium", "high", "xhigh", "max"] },
     { id: "fastMode", label: "Fast mode", values: null },
@@ -113,7 +113,7 @@ export const modelProviders = [
   "vertex",
   "openrouter",
   "self-hosted",
-  "harness-login",
+  "coding-tool-login",
 ] as const;
 export type ModelProvider = (typeof modelProviders)[number];
 
@@ -193,7 +193,7 @@ export const providerFacts: Record<ModelProvider, ProviderFacts> = {
     secret: "optional",
     secretHint: "API key, if the server asks for one",
   },
-  "harness-login": {
+  "coding-tool-login": {
     label: "The agent's own sign-in",
     wires: [],
     baseUrl: null,
@@ -234,11 +234,11 @@ export type ModelEntry = z.infer<typeof modelEntry>;
 
 export const modelConnectionInput = z.object({
   name: z.string().trim().min(1).max(80),
-  /** The provider, the kind and the harness of a connection never change: add another connection. */
+  /** The provider, the kind and the coding tool of a connection never change: add another connection. */
   provider: z.enum(modelProviders),
   credentialKind: z.enum(credentialKinds),
-  /** For `harness-login`: the harness this sign-in belongs to. */
-  harness: harness.nullable().default(null),
+  /** For `coding-tool-login`: the coding tool this sign-in belongs to. */
+  codingTool: codingTool.nullable().default(null),
   /** Which protocols the endpoint itself speaks. The gateway never translates between them. Empty: all the provider has, or for a server of one's own, what it turns out to speak. */
   wires: z.array(z.enum(modelWires)).max(3).default([]),
   baseUrl: z
@@ -260,8 +260,8 @@ export type ModelConnectionView = {
   /** Set for `person`. */
   owner: { id: string; name: string } | null;
   enabled: boolean;
-  /** Profiles in use that name it. */
-  profiles: number;
+  /** Agents in use that name it. */
+  agents: number;
   steps: ("update" | "test" | "enable" | "disable" | "remove")[];
   /** Why the provider did not answer when it was last asked, or null. */
   problem: string | null;
@@ -270,7 +270,7 @@ export type ModelConnectionView = {
   /** Null for a colleague's own connection, of which only the name is shown. */
   settings: {
     provider: ModelProvider;
-    harness: Harness | null;
+    codingTool: CodingTool | null;
     wires: ModelWire[];
     baseUrl: string | null;
     hasSecret: boolean;
@@ -285,23 +285,23 @@ export type ModelConnectionView = {
 export const runtimeModes = ["full-access", "auto-accept-edits"] as const;
 export type RuntimeMode = (typeof runtimeModes)[number];
 
-export const profileInput = z.object({
+export const agentInput = z.object({
   name: z.string().trim().min(1).max(80),
-  harness,
+  codingTool,
   /** Left out: the only one there is that fits. */
   connectionId: z.string().nullable().default(null),
   /** Null: the first of its connection, or what a subscription calls its default. */
   model: z.string().min(1).max(200).nullable().default(null),
-  /** Other profiles this one may hand parts of a job to, each on its own model and connection. */
+  /** Other agents this one may hand parts of a job to, each on its own model and connection. */
   helpers: z.array(z.string().max(100)).max(8).default([]),
-  /** Harness options by the engine's option id, such as `effort`. */
+  /** Coding tool options by the engine's option id, such as `effort`. */
   options: z.record(z.string().max(80), z.union([z.string().max(200), z.boolean()])).default({}),
   runtimeMode: z.enum(runtimeModes).default("full-access"),
   maxMinutes: z.number().int().min(1).max(1440).default(120),
 });
-export type ProfileInput = z.infer<typeof profileInput>;
+export type AgentInput = z.infer<typeof agentInput>;
 
-export type ProfileView = z.output<typeof profileInput> & {
+export type AgentView = z.output<typeof agentInput> & {
   id: string;
   /** Joined by name, so a list needs no second request. */
   connection: { id: string; name: string } | null;

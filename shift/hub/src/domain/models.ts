@@ -1,18 +1,18 @@
 import {
-  harnesses,
-  harnessOptions,
-  profileInput,
+  codingTools,
+  codingToolOptions,
+  agentInput,
   providerFacts,
   modelConnectionInput,
   type ModelConnectionView,
   type ModelEntry,
-  type ProfileView,
+  type AgentView,
 } from "@lictory/shift-contracts";
 import { and, asc, eq, isNull, isNotNull, ne, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
 import { user } from "../db/auth-schema.ts";
-import { modelConnection, profile, project, projectMember, schedule } from "../db/schema.ts";
+import { modelConnection, agent, project, projectMember, schedule } from "../db/schema.ts";
 import {
   endpointOf,
   hostProblem,
@@ -36,12 +36,12 @@ import { closeBreaker } from "./breaker.ts";
 import { lockModelSettings, requirePrices } from "./budgets.ts";
 import { newId, notFound, ShiftError, write, type Actor, type Hub, type Write } from "./core.ts";
 import { checkHelpers } from "./helpers.ts";
-import { MODEL_SECRET, profileProblem } from "./model-access.ts";
+import { MODEL_SECRET, agentProblem } from "./model-access.ts";
 import { deleteSecret, storeSecret } from "./secrets.ts";
 import { organizationRules } from "./settings.ts";
 
 type Connection = typeof modelConnection.$inferSelect;
-type Profile = typeof profile.$inferSelect;
+type Agent = typeof agent.$inferSelect;
 type ConnectionInput = z.output<typeof modelConnectionInput>;
 
 const unique = (what: string) => (error: unknown) => {
@@ -62,8 +62,8 @@ function connectionSteps(p: Principal, row: Connection): ConnectionStep[] {
   if (row.credentialKind !== "person" && !manages) return [];
   return [
     "update",
-    // Only the harness itself can say whether its own sign-in works.
-    ...(row.provider === "harness-login" ? [] : (["test"] as const)),
+    // Only the coding tool itself can say whether its own sign-in works.
+    ...(row.provider === "coding-tool-login" ? [] : (["test"] as const)),
     row.enabled ? "disable" : "enable",
     "remove",
   ];
@@ -89,7 +89,7 @@ export async function requireConnection(
   if (!row || !steps.length) throw notFound("model connection");
   if (steps.includes(step)) return row;
   if ((step === "enable" || step === "disable") && steps.includes("update")) return row;
-  throw step === "test" && row.provider === "harness-login"
+  throw step === "test" && row.provider === "coding-tool-login"
     ? new ShiftError(
         "invalid",
         "Only the agent itself can check this sign-in. Start a job with it.",
@@ -109,10 +109,10 @@ function checkConnection(hub: Hub, input: ConnectionInput): ConnectionInput {
   if (input.secret !== undefined) invalid(secretProblem(provider, input.secret));
   if (new Set(input.models.map((m) => m.id)).size < input.models.length)
     invalid("A model is listed twice. Remove one of them.");
-  if (provider === "harness-login") {
-    if (!input.harness)
+  if (provider === "coding-tool-login") {
+    if (!input.codingTool)
       throw new ShiftError("invalid", "Choose the agent this sign-in belongs to.");
-    const { label, signIn } = harnesses[input.harness];
+    const { label, signIn } = codingTools[input.codingTool];
     if (!signIn) throw new ShiftError("invalid", `${label} takes no sign-in from outside.`);
     if (!signIn.shared && kind !== "person")
       invalid(
@@ -121,7 +121,7 @@ function checkConnection(hub: Hub, input: ConnectionInput): ConnectionInput {
     return { ...input, wires: [], baseUrl: null };
   }
   const baseUrl = fromContainer(hub, provider, input.baseUrl);
-  if (input.harness) invalid("Only an agent's own sign-in belongs to one agent.");
+  if (input.codingTool) invalid("Only an agent's own sign-in belongs to one agent.");
   if (baseUrl) invalid(urlProblem(baseUrl, kind === "person"));
   invalid(hostProblem(provider, baseUrl));
   const other = input.wires.find((w) => !facts.wires.includes(w));
@@ -142,7 +142,7 @@ const audited = ({
   name,
   provider,
   credentialKind,
-  harness,
+  codingTool,
   wires,
   baseUrl,
   models,
@@ -150,7 +150,7 @@ const audited = ({
   name,
   provider,
   credentialKind,
-  harness,
+  codingTool,
   wires,
   baseUrl,
   models: models.map((m) => m.id),
@@ -229,7 +229,7 @@ export function updateConnection(
     if (
       row.provider !== input.provider ||
       row.credentialKind !== input.credentialKind ||
-      row.harness !== input.harness
+      row.codingTool !== input.codingTool
     )
       throw new ShiftError(
         "invalid",
@@ -246,9 +246,9 @@ export function updateConnection(
         ? await storeSecret(w.tx, hub.config, w.organizationId, MODEL_SECRET, secret)
         : row.secretId,
     };
-    for (const p of await profilesOf(w.tx, row)) {
-      const broken = profileProblem(p, { ...next, enabled: true });
-      if (broken && !profileProblem(p, { ...row, enabled: true }))
+    for (const p of await agentsOf(w.tx, row)) {
+      const broken = agentProblem(p, { ...next, enabled: true });
+      if (broken && !agentProblem(p, { ...row, enabled: true }))
         throw new ShiftError("conflict", `The agent ${p.name} would stop working. ${broken}`);
     }
     await w.tx.update(modelConnection).set(next).where(eq(modelConnection.id, id));
@@ -263,19 +263,19 @@ export function updateConnection(
     await changed(w, id);
   }).catch(unique("model connection"));
 }
-/** Profiles in use that name this connection. */
-const profilesOf = (tx: Executor, row: Pick<Connection, "id" | "organizationId">) =>
+/** Agents in use that name this connection. */
+const agentsOf = (tx: Executor, row: Pick<Connection, "id" | "organizationId">) =>
   tx
     .select()
-    .from(profile)
+    .from(agent)
     .where(
       and(
-        eq(profile.connectionId, row.id),
-        eq(profile.organizationId, row.organizationId),
-        isNull(profile.archivedAt),
+        eq(agent.connectionId, row.id),
+        eq(agent.organizationId, row.organizationId),
+        isNull(agent.archivedAt),
       ),
     )
-    .orderBy(asc(profile.name));
+    .orderBy(asc(agent.name));
 
 export const setConnectionEnabled = (
   hub: Hub,
@@ -299,26 +299,26 @@ export const setConnectionEnabled = (
 export const removeConnection = (hub: Hub, principal: Principal, id: string): Promise<void> =>
   settings(hub, principal, async (w, now) => {
     const row = await requireConnection(w.tx, now, id, "remove");
-    const used = await profilesOf(w.tx, row);
-    // An administrator cannot edit a person's own profiles, so theirs go with the connection.
+    const used = await agentsOf(w.tx, row);
+    // An administrator cannot edit a person's own agents, so theirs go with the connection.
     const theirs = row.credentialKind === "person" && !isOwn(now, row);
     if (used.length && !theirs)
       throw new ShiftError(
         "conflict",
-        `Used by ${used.map((p) => p.name).join(", ")}. Give those profiles another connection or archive them first.`,
+        `Used by ${used.map((p) => p.name).join(", ")}. Give those agents another connection or archive them first.`,
       );
     await drop(w, actor(now), row, used);
   });
 async function drop(w: Write, by: Actor, row: Connection, used: { name: string }[]) {
   if (used.length)
     await w.tx
-      .update(profile)
+      .update(agent)
       .set({ archivedAt: new Date() })
       .where(
         and(
-          eq(profile.connectionId, row.id),
-          eq(profile.organizationId, w.organizationId),
-          isNull(profile.archivedAt),
+          eq(agent.connectionId, row.id),
+          eq(agent.organizationId, w.organizationId),
+          isNull(agent.archivedAt),
         ),
       );
   await w.tx
@@ -327,7 +327,7 @@ async function drop(w: Write, by: Actor, row: Connection, used: { name: string }
     .where(eq(modelConnection.id, row.id));
   if (row.secretId) await deleteSecret(w.tx, w.organizationId, row.secretId);
   await w.audit(by, "model_connection.remove", target(row), {
-    archivedProfiles: used.map((p) => p.name),
+    archivedAgents: used.map((p) => p.name),
   });
   await changed(w, row.id);
 }
@@ -343,7 +343,7 @@ export async function dropOwnConnections(w: Write, by: Actor, userId: string): P
         isNull(modelConnection.removedAt),
       ),
     );
-  for (const row of rows) await drop(w, by, row, await profilesOf(w.tx, row));
+  for (const row of rows) await drop(w, by, row, await agentsOf(w.tx, row));
 }
 
 export async function listConnections(
@@ -355,7 +355,7 @@ export async function listConnections(
     .select({
       row: modelConnection,
       owner: user.name,
-      profiles: sql<number>`(select count(*)::int from ${profile} p where p.connection_id = ${modelConnection.id} and p.archived_at is null)`,
+      agents: sql<number>`(select count(*)::int from ${agent} p where p.connection_id = ${modelConnection.id} and p.archived_at is null)`,
     })
     .from(modelConnection)
     .leftJoin(user, eq(user.id, modelConnection.ownerUserId))
@@ -367,21 +367,21 @@ export async function listConnections(
       ),
     )
     .orderBy(asc(sql`lower(${modelConnection.name})`));
-  return rows.map(({ row, owner, profiles }) => {
+  return rows.map(({ row, owner, agents }) => {
     const steps = connectionSteps(principal, row);
-    const { provider, harness, wires, baseUrl, models, secretId } = row;
+    const { provider, codingTool, wires, baseUrl, models, secretId } = row;
     return {
       id: row.id,
       name: row.name,
       credentialKind: row.credentialKind,
       owner: row.ownerUserId ? { id: row.ownerUserId, name: owner ?? "Former member" } : null,
       enabled: row.enabled,
-      profiles,
+      agents,
       steps,
       problem: row.problem,
       checkedAt: row.checkedAt?.toISOString() ?? null,
       settings: steps.includes("update")
-        ? { provider, harness, wires, baseUrl, hasSecret: secretId !== null, models }
+        ? { provider, codingTool, wires, baseUrl, hasSecret: secretId !== null, models }
         : null,
     };
   });
@@ -418,33 +418,33 @@ export async function discoverModels(
   );
 }
 
-// --------------------------------------------------------------- profiles
+// --------------------------------------------------------------- agents
 
 const isPersonal = (connection: Pick<Connection, "credentialKind"> | null) =>
   connection?.credentialKind === "person";
-type Chosen = { profile: Profile; connection: Connection | null };
+type Chosen = { agent: Agent; connection: Connection | null };
 
-async function requireProfile(w: Write, p: Principal, id: string): Promise<Chosen> {
+async function requireAgent(w: Write, p: Principal, id: string): Promise<Chosen> {
   const [found] = await w.tx
-    .select({ profile, connection: modelConnection })
-    .from(profile)
-    .leftJoin(modelConnection, eq(modelConnection.id, profile.connectionId))
-    .where(and(eq(profile.id, id), eq(profile.organizationId, w.organizationId)))
-    .for("update", { of: profile });
+    .select({ agent, connection: modelConnection })
+    .from(agent)
+    .leftJoin(modelConnection, eq(modelConnection.id, agent.connectionId))
+    .where(and(eq(agent.id, id), eq(agent.organizationId, w.organizationId)))
+    .for("update", { of: agent });
   if (!found) throw notFound("agent");
   if (isPersonal(found.connection)) {
     if (!isOwn(p, found.connection!)) throw notFound("agent");
-  } else requireCan(p, "manageProfiles");
+  } else requireCan(p, "manageAgents");
   return found;
 }
-/** Checks that harness, connection, models and options fit, and that the person may join them. */
-async function checkProfile(
+/** Checks that coding tool, connection, models and options fit, and that the person may join them. */
+async function checkAgent(
   w: Write,
   now: Principal,
-  input: z.output<typeof profileInput>,
+  input: z.output<typeof agentInput>,
   id?: string,
-): Promise<{ row: z.output<typeof profileInput>; connection: Connection | null }> {
-  const { label } = harnesses[input.harness];
+): Promise<{ row: z.output<typeof agentInput>; connection: Connection | null }> {
+  const { label } = codingTools[input.codingTool];
   const [connection] = input.connectionId
     ? await w.tx
         .select()
@@ -458,11 +458,11 @@ async function checkProfile(
         )
     : [];
   const visible =
-    connection && (isPersonal(connection) ? isOwn(now, connection) : can(now, "manageProfiles"));
+    connection && (isPersonal(connection) ? isOwn(now, connection) : can(now, "manageAgents"));
   if (input.connectionId && !visible) throw notFound("model connection");
-  if (!isPersonal(connection ?? null)) requireCan(now, "manageProfiles");
+  if (!isPersonal(connection ?? null)) requireCan(now, "manageAgents");
 
-  const known = harnessOptions[input.harness];
+  const known = codingToolOptions[input.codingTool];
   for (const [id, value] of known ? Object.entries(input.options) : []) {
     const option = known!.find((o) => o.id === id);
     if (!option) invalid(`${label} has no option ${id}.`);
@@ -474,7 +474,7 @@ async function checkProfile(
   const row = { ...input, helpers: [...new Set(input.helpers)].filter((h) => h !== id) };
   await checkHelpers(w, row.helpers, connection ?? null);
   invalid(
-    profileProblem(
+    agentProblem(
       { ...row, archivedAt: null },
       connection ? { ...connection, enabled: true } : null,
     ),
@@ -485,8 +485,8 @@ async function checkProfile(
 async function connected(
   w: Write,
   now: Principal,
-  input: z.output<typeof profileInput>,
-): Promise<z.output<typeof profileInput>> {
+  input: z.output<typeof agentInput>,
+): Promise<z.output<typeof agentInput>> {
   if (input.connectionId) return input;
   const rows = await w.tx
     .select()
@@ -497,17 +497,17 @@ async function connected(
         eq(modelConnection.enabled, true),
         isNull(modelConnection.problem),
         isNull(modelConnection.removedAt),
-        can(now, "manageProfiles")
+        can(now, "manageAgents")
           ? ne(modelConnection.credentialKind, "person")
           : eq(modelConnection.ownerUserId, now.kind === "person" ? now.userId : ""),
       ),
     );
   const model = (row: Connection) => input.model ?? row.models[0]?.id ?? null;
   const fitting = rows.filter(
-    (row) => !profileProblem({ ...input, model: model(row), archivedAt: null }, row),
+    (row) => !agentProblem({ ...input, model: model(row), archivedAt: null }, row),
   );
-  const { label } = harnesses[input.harness];
-  if (!fitting.length && !rows.length) requireCan(now, "manageProfiles");
+  const { label } = codingTools[input.codingTool];
+  if (!fitting.length && !rows.length) requireCan(now, "manageAgents");
   if (!fitting.length)
     throw new ShiftError(
       "invalid",
@@ -520,56 +520,56 @@ async function connected(
     );
   return { ...input, connectionId: fitting[0]!.id, model: model(fitting[0]!) };
 }
-const profileTarget = (id: string, name: string) => ({ kind: "profile", id, name });
+const agentTarget = (id: string, name: string) => ({ kind: "agent", id, name });
 
-export function createProfile(
+export function createAgent(
   hub: Hub,
   principal: Principal,
-  raw: z.input<typeof profileInput>,
+  raw: z.input<typeof agentInput>,
 ): Promise<string> {
-  const input = profileInput.parse(raw);
+  const input = agentInput.parse(raw);
   return settings(hub, principal, async (w, now) => {
-    const { row } = await checkProfile(w, now, await connected(w, now, input));
+    const { row } = await checkAgent(w, now, await connected(w, now, input));
     const id = newId("prof");
-    await w.tx.insert(profile).values({ id, organizationId: w.organizationId, ...row });
+    await w.tx.insert(agent).values({ id, organizationId: w.organizationId, ...row });
     await requirePrices(w);
-    await w.audit(actor(now), "profile.create", profileTarget(id, row.name), row);
+    await w.audit(actor(now), "agent.create", agentTarget(id, row.name), row);
     await changed(w, id);
     return id;
-  }).catch(unique("profile"));
+  }).catch(unique("agent"));
 }
-export function updateProfile(
+export function updateAgent(
   hub: Hub,
   principal: Principal,
   id: string,
-  raw: z.input<typeof profileInput>,
+  raw: z.input<typeof agentInput>,
 ): Promise<void> {
-  const input = profileInput.parse(raw);
+  const input = agentInput.parse(raw);
   return settings(hub, principal, async (w, now) => {
-    const before = await requireProfile(w, now, id);
+    const before = await requireAgent(w, now, id);
     if (before.connection && !input.connectionId)
       throw new ShiftError("invalid", "Choose where this agent gets its models.");
-    const { row, connection } = await checkProfile(w, now, input, id);
+    const { row, connection } = await checkAgent(w, now, input, id);
     if (isPersonal(before.connection) !== isPersonal(connection))
       throw new ShiftError(
         "invalid",
         "A shared agent and a personal one do not turn into each other. Create another agent.",
       );
-    await w.tx.update(profile).set(row).where(eq(profile.id, id));
+    await w.tx.update(agent).set(row).where(eq(agent.id, id));
     await requirePrices(w);
-    await w.audit(actor(now), "profile.update", profileTarget(id, row.name), row);
+    await w.audit(actor(now), "agent.update", agentTarget(id, row.name), row);
     await changed(w, id);
-  }).catch(unique("profile"));
+  }).catch(unique("agent"));
 }
-export const setProfileArchived = (
+export const setAgentArchived = (
   hub: Hub,
   principal: Principal,
   id: string,
   archived: boolean,
 ): Promise<void> =>
   settings(hub, principal, async (w, now) => {
-    const found = await requireProfile(w, now, id);
-    if ((found.profile.archivedAt !== null) === archived) return;
+    const found = await requireAgent(w, now, id);
+    if ((found.agent.archivedAt !== null) === archived) return;
     if (archived) {
       const [projects] = await w.tx
         .select({ n: sql<number>`count(*)::int` })
@@ -578,10 +578,7 @@ export const setProfileArchived = (
           and(
             eq(project.organizationId, w.organizationId),
             isNull(project.archivedAt),
-            or(
-              eq(project.defaultProfileId, id),
-              sql`${project.policy}->>'reviewProfileId' = ${id}`,
-            ),
+            or(eq(project.defaultAgentId, id), sql`${project.policy}->>'reviewAgentId' = ${id}`),
           ),
         );
       const [schedules] = await w.tx
@@ -590,53 +587,53 @@ export const setProfileArchived = (
         .where(
           and(
             eq(schedule.organizationId, w.organizationId),
-            eq(schedule.profileId, id),
+            eq(schedule.agentId, id),
             eq(schedule.enabled, true),
           ),
         );
       const [leads] = await w.tx
         .select({ n: sql<number>`count(*)::int` })
-        .from(profile)
+        .from(agent)
         .where(
           and(
-            eq(profile.organizationId, w.organizationId),
-            isNull(profile.archivedAt),
-            sql`${profile.helpers} ? ${id}`,
+            eq(agent.organizationId, w.organizationId),
+            isNull(agent.archivedAt),
+            sql`${agent.helpers} ? ${id}`,
           ),
         );
       const users = [
-        leads!.n && `${leads!.n} profile${leads!.n > 1 ? "s" : ""}`,
+        leads!.n && `${leads!.n} agent${leads!.n > 1 ? "s" : ""}`,
         projects!.n && `${projects!.n} project${projects!.n > 1 ? "s" : ""}`,
         schedules!.n && `${schedules!.n} schedule${schedules!.n > 1 ? "s" : ""}`,
       ].filter(Boolean);
       if (users.length)
         throw new ShiftError(
           "conflict",
-          `${users.join(" and ")} still use ${found.profile.name}. Choose another agent there first.`,
+          `${users.join(" and ")} still use ${found.agent.name}. Choose another agent there first.`,
         );
     } else
       invalid(
-        profileProblem(
-          { ...found.profile, archivedAt: null },
+        agentProblem(
+          { ...found.agent, archivedAt: null },
           found.connection && { ...found.connection, enabled: found.connection.removedAt === null },
         ),
       );
     await w.tx
-      .update(profile)
+      .update(agent)
       .set({ archivedAt: archived ? new Date() : null })
-      .where(eq(profile.id, id));
+      .where(eq(agent.id, id));
     if (!archived) await requirePrices(w);
     await w.audit(
       actor(now),
-      archived ? "profile.archive" : "profile.restore",
-      profileTarget(id, found.profile.name),
+      archived ? "agent.archive" : "agent.restore",
+      agentTarget(id, found.agent.name),
     );
     await changed(w, id);
-  }).catch(unique("profile"));
+  }).catch(unique("agent"));
 
 /** Whoever can start work somewhere, or set up the project it starts in, may see what to start it with. */
 async function requireStarter(hub: Hub, p: Principal): Promise<void> {
-  if (can(p, "manageProfiles") || can(p, "createProject")) return;
+  if (can(p, "manageAgents") || can(p, "createProject")) return;
   const rows = await hub.db
     .select({ id: project.id, visibility: project.visibility, memberRole: projectMember.role })
     .from(project)
@@ -655,40 +652,40 @@ async function requireStarter(hub: Hub, p: Principal): Promise<void> {
     );
 }
 
-export async function listProfiles(
+export async function listAgents(
   hub: Hub,
   principal: Principal,
   archived = false,
   projectId?: string,
   scheduled = false,
-): Promise<ProfileView[]> {
+): Promise<AgentView[]> {
   await requireStarter(hub, principal);
-  const manages = can(principal, "manageProfiles");
+  const manages = can(principal, "manageAgents");
   const own = principal.kind === "person" ? principal.userId : "";
   const target = projectId ? await requireProject(hub.db, principal, projectId, "startJob") : null;
   const [rows, check] = await Promise.all([
     hub.db
-      .select({ profile, connection: modelConnection, owner: user.name })
-      .from(profile)
-      .leftJoin(modelConnection, eq(modelConnection.id, profile.connectionId))
+      .select({ agent, connection: modelConnection, owner: user.name })
+      .from(agent)
+      .leftJoin(modelConnection, eq(modelConnection.id, agent.connectionId))
       .leftJoin(user, eq(user.id, modelConnection.ownerUserId))
       .where(
         and(
-          eq(profile.organizationId, principal.organizationId),
-          archived ? isNotNull(profile.archivedAt) : isNull(profile.archivedAt),
+          eq(agent.organizationId, principal.organizationId),
+          archived ? isNotNull(agent.archivedAt) : isNull(agent.archivedAt),
           manages
             ? undefined
             : or(
-                isNull(profile.connectionId),
+                isNull(agent.connectionId),
                 ne(modelConnection.credentialKind, "person"),
                 eq(modelConnection.ownerUserId, own),
               ),
         ),
       )
-      .orderBy(asc(sql`lower(${profile.name})`)),
+      .orderBy(asc(sql`lower(${agent.name})`)),
     availability(hub.db, principal.organizationId, target ? [target.id] : []),
   ]);
-  return rows.map(({ profile: p, connection, owner }) => {
+  return rows.map(({ agent: p, connection, owner }) => {
     const personal = isPersonal(connection);
     const mine = personal && isOwn(principal, connection!);
     const { organizationId: _, archivedAt, createdAt: __, ...fields } = p;
@@ -699,7 +696,7 @@ export async function listProfiles(
       archived: archivedAt !== null,
       ...check(
         target,
-        { profile: p, connection },
+        { agent: p, connection },
         {
           sourceKind: scheduled ? "schedule" : principal.token ? "api" : "person",
           requestedBy: own,
@@ -713,15 +710,11 @@ export async function listProfiles(
     };
   });
 }
-export async function readProfile(
-  hub: Hub,
-  principal: Principal,
-  id: string,
-): Promise<ProfileView> {
-  const all = await listProfiles(hub, principal);
+export async function readAgent(hub: Hub, principal: Principal, id: string): Promise<AgentView> {
+  const all = await listAgents(hub, principal);
   const found =
     all.find((p) => p.id === id) ??
-    (await listProfiles(hub, principal, true)).find((p) => p.id === id);
+    (await listAgents(hub, principal, true)).find((p) => p.id === id);
   if (!found) throw notFound("agent");
   return found;
 }

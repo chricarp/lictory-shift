@@ -22,7 +22,7 @@ export const startJobInput = z.object({
   projectId: z.string(),
   title: z.string().trim().min(1).max(200),
   task: z.string().trim().min(1).max(50_000),
-  profileId: z.string().nullable().default(null),
+  agentId: z.string().nullable().default(null),
   baseBranch: z.string().max(250).nullable().default(null),
   /** Kept open: it ends when a person finishes it, not when a turn does. Can change while the job lives. */
   interactive: z.boolean().default(false),
@@ -32,7 +32,7 @@ export const messageInput = z.object({ text: z.string().trim().min(1).max(50_000
 /** What a person may change when they run a failed or canceled job again. */
 export const retryInput = z.object({
   message: z.string().trim().min(1).max(50_000).nullable().default(null),
-  profileId: z.string().nullable().default(null),
+  agentId: z.string().nullable().default(null),
   baseBranch: z.string().max(250).nullable().default(null),
 });
 export const answerInput = z.object({
@@ -107,10 +107,15 @@ export const jobView = z.object({
   }),
   authority: z.enum(jobAuthorities),
   requestedBy: personRef.nullable(),
-  profile: z
-    .object({ id: z.string(), name: z.string(), harness: z.string(), model: z.string().nullable() })
+  agent: z
+    .object({
+      id: z.string(),
+      name: z.string(),
+      codingTool: z.string(),
+      model: z.string().nullable(),
+    })
     .nullable(),
-  node: z.object({ id: z.string(), name: z.string() }).nullable(),
+  machine: z.object({ id: z.string(), name: z.string() }).nullable(),
   generation: z.number().int(),
   openRequests: z.number().int(),
   change: changeView,
@@ -136,7 +141,7 @@ export const jobDetail = jobView.extend({
       generation: z.number().int(),
       state: z.string(),
       reason: z.string(),
-      node: z.string(),
+      machine: z.string(),
       startedAt: z.string().nullable(),
       endedAt: z.string().nullable(),
       cause: z.enum(causes).nullable(),

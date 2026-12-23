@@ -27,13 +27,13 @@ let shop: Shop;
 beforeEach(async () => {
   shop = await addShop(hub);
 });
-const queue = async (profileId = shop.profileId) =>
+const queue = async (agentId = shop.agentId) =>
   (
     await startJob(hub, shop.owner, {
       projectId: shop.project.id,
       title: "Test",
       task: "Test",
-      profileId,
+      agentId,
     })
   ).job;
 const take = async () => {
@@ -44,8 +44,8 @@ const take = async () => {
   });
   return given;
 };
-const run = async (profileId?: string) => {
-  await queue(profileId);
+const run = async (agentId?: string) => {
+  await queue(agentId);
   return take();
 };
 const finish = (a: Awaited<ReturnType<typeof take>>) =>
@@ -112,10 +112,10 @@ test("the claim cursor covers only messages delivered in full", async () => {
 });
 
 test("a colleague cannot supply instructions as answers on a personal subscription", async () => {
-  const { profileId } = await addModel(hub, shop, "https://example.test", {
+  const { agentId } = await addModel(hub, shop, "https://example.test", {
     connection: { credentialKind: "person" },
   });
-  const a = await run(profileId);
+  const a = await run(agentId);
   await appendEvents(hub, shop.node, a.attemptId, {
     leaseToken: a.leaseToken,
     events: [
@@ -136,10 +136,10 @@ test("a colleague cannot supply instructions as answers on a personal subscripti
 });
 
 test("the first twenty unpriced jobs cannot starve a priced job", async () => {
-  const { profileId } = await addModel(hub, shop, "https://example.test");
+  const { agentId } = await addModel(hub, shop, "https://example.test");
   await hub.db
     .update(project)
-    .set({ defaultProfileId: profileId })
+    .set({ defaultAgentId: agentId })
     .where(eq(project.id, shop.project.id));
   for (let i = 0; i < 20; i++) await queue();
   await createBudget(hub, shop.owner, {
@@ -149,7 +149,7 @@ test("the first twenty unpriced jobs cannot starve a priced job", async () => {
     limitTokens: null,
   });
   await expect(queue()).rejects.toMatchObject({ kind: "invalid" });
-  const next = await queue(profileId);
+  const next = await queue(agentId);
   expect((await claim(hub, shop.node))?.job.id).toBe(next.id);
 });
 
@@ -180,7 +180,7 @@ test("usage totals include all models beyond the first thousand groups", async (
   expect(report.total.calls).toBe(1001);
 });
 
-test("a harness crossing UTC midnight reports only the new tokens today", async () => {
+test("a coding tool crossing UTC midnight reports only the new tokens today", async () => {
   const a = await run();
   const report = (n: number) =>
     appendEvents(hub, shop.node, a.attemptId, {

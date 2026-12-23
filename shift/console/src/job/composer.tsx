@@ -50,7 +50,7 @@ export function Composer({
   const picker = useRef<HTMLInputElement>(null);
   const comments = settle(now).comments.length;
   const [busy, setBusy] = useState(false);
-  const [profileId, setProfileId] = useState<string | null>(null);
+  const [agentId, setAgentId] = useState<string | null>(null);
   const nothing = isEmpty(settle(now));
 
   const submit = async (event?: FormEvent) => {
@@ -67,7 +67,7 @@ export function Composer({
       const links: string[] = [];
       for (const file of draft.get().files) links.push(await upload(job.id, file));
       const message = compose(settle(draft.get()), job.change.headSha, links);
-      return say(job.id, mode, message, profileId);
+      return say(job.id, mode, message, agentId);
     });
     if (worked) {
       clearDraft(draft);
@@ -186,7 +186,7 @@ export function Composer({
             className="field-sizing-content max-h-52 min-h-8 min-w-0 flex-1 resize-none bg-transparent px-2 py-1 text-sm leading-6 outline-none! touch:text-base"
           />
           {mode === "retry" && !nothing && (
-            <OtherAgent job={job} value={profileId} onChange={setProfileId} />
+            <OtherAgent job={job} value={agentId} onChange={setAgentId} />
           )}
           {job.steps.includes("interrupt") && (
             <Button
@@ -250,12 +250,12 @@ function OtherAgent({
   value: string | null;
   onChange: (id: string) => void;
 }) {
-  const { data } = useQuery(queries.profiles(false, job.projectId));
+  const { data } = useQuery(queries.agents(false, job.projectId));
   return (
     <Select
       look="quiet"
       label="Agent"
-      value={value ?? job.profile?.id ?? null}
+      value={value ?? job.agent?.id ?? null}
       onChange={onChange}
       options={(data ?? []).map((p) => ({
         value: p.id,

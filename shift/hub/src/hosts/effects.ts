@@ -27,7 +27,7 @@ async function snapshot(host: Host, { p, j }: Context, number: number): Promise<
   if (pull.state !== "open") return { pull, proof: [], files: [], diff: null };
   const { headSha } = pull;
   const [comparison, checks] = await Promise.all([
-    host.compare(number, headSha, !!p.policy.reviewProfileId),
+    host.compare(number, headSha, !!p.policy.reviewAgentId),
     host.checks(headSha),
   ]);
   const reviews = await host.reviews(number, headSha);

@@ -98,7 +98,7 @@ export const jobMachine = machine("job", jobStates, {
     from: ["assigned", "running", "waiting"],
     to: ["queued", "failed", "held"],
     automatic: true,
-    refused: "This job has no node.",
+    refused: "This job has no machine.",
   },
   // Red checks or requested changes send the agent back to the same branch.
   followUp: {
@@ -218,20 +218,20 @@ export const requestMachine = machine("request", requestStates, {
 export const nodeStates = ["active", "draining", "quarantined", "removed"] as const;
 export type NodeState = (typeof nodeStates)[number];
 export const nodeMachine = machine("node", nodeStates, {
-  drain: { from: ["active"], to: ["draining"], refused: "Only an active node can be drained." },
+  drain: { from: ["active"], to: ["draining"], refused: "Only an active machine can be drained." },
   resume: {
     from: ["draining", "quarantined"],
     to: ["active"],
-    refused: "This node already takes work.",
+    refused: "This machine already takes work.",
   },
   quarantine: {
     from: ["active", "draining"],
     to: ["quarantined"],
-    refused: "This node is already out of service.",
+    refused: "This machine is already out of service.",
   },
   remove: {
     from: ["active", "draining", "quarantined"],
     to: ["removed"],
-    refused: "This node was already removed.",
+    refused: "This machine was already removed.",
   },
 });

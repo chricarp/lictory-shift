@@ -50,7 +50,7 @@ const spend = (tokens: number, microUsd = 0, day = sql`(now() at time zone 'utc'
     organizationId: shop.organizationId,
     projectId: shop.project.id,
     day,
-    profileId: shop.profileId,
+    agentId: shop.agentId,
     inputTokens: tokens,
     cachedInputTokens: 0,
     cacheWriteTokens: 0,
@@ -71,7 +71,7 @@ describe("a budget", () => {
     expect(refused).toMatchObject({ status: 402, body: { error: { type: "billing_error" } } });
     expect(refused.headers.get("x-should-retry")).toBe("false");
     expect(provider.seen).toHaveLength(2);
-    const next = await runJob(hub, shop, at.profileId);
+    const next = await runJob(hub, shop, at.agentId);
     expect(next.assignment).toBeNull();
     expect(await readJob(hub, shop.owner, next.job.id)).toMatchObject({
       state: "queued",
@@ -140,21 +140,21 @@ describe("a budget", () => {
         fullName: "acme/ledger",
         cloneUrl: "https://git.example.test/l.git",
       },
-      defaultProfileId: null,
+      defaultAgentId: null,
     });
-    const { profileId } = await addModel(hub, shop, provider.url);
+    const { agentId } = await addModel(hub, shop, provider.url);
     await createBudget(hub, shop.owner, limit({ projectId: shop.project.id }));
     await spend(5000);
-    expect((await runJob(hub, shop, profileId)).assignment).toBeNull();
-    expect((await runJob(hub, shop, profileId, shop.owner, other.id)).assignment).not.toBeNull();
+    expect((await runJob(hub, shop, agentId)).assignment).toBeNull();
+    expect((await runJob(hub, shop, agentId, shop.owner, other.id)).assignment).not.toBeNull();
     await createBudget(hub, shop.owner, limit());
-    expect((await runJob(hub, shop, profileId, shop.owner, other.id)).assignment).toBeNull();
+    expect((await runJob(hub, shop, agentId, shop.owner, other.id)).assignment).toBeNull();
     const neighbor = await addShop(hub);
     const theirs = await addModel(hub, neighbor, provider.url);
-    expect((await runJob(hub, neighbor, theirs.profileId)).assignment).not.toBeNull();
+    expect((await runJob(hub, neighbor, theirs.agentId)).assignment).not.toBeNull();
   });
   test("starts again with its day or month", async () => {
-    const { profileId } = await addModel(hub, shop, provider.url);
+    const { agentId } = await addModel(hub, shop, provider.url);
     await spend(
       9000,
       0,
@@ -162,25 +162,25 @@ describe("a budget", () => {
     );
     await createBudget(hub, shop.owner, limit());
     await createBudget(hub, shop.owner, limit({ period: "month" }));
-    expect((await runJob(hub, shop, profileId)).assignment).not.toBeNull();
+    expect((await runJob(hub, shop, agentId)).assignment).not.toBeNull();
   });
 });
 
 describe("a cost budget", () => {
   const cost = limit({ limitMicroUsd: 1_000_000, limitTokens: null });
-  test("is refused while a profile it covers has no price", async () => {
+  test("is refused while an agent it covers has no price", async () => {
     await expect(createBudget(hub, shop.owner, cost)).rejects.toMatchObject({ kind: "invalid" });
-    const { profileId } = await addModel(hub, shop, provider.url);
+    const { agentId } = await addModel(hub, shop, provider.url);
     await hub.db
       .update(project)
-      .set({ defaultProfileId: profileId })
+      .set({ defaultAgentId: agentId })
       .where(eq(project.id, shop.project.id));
     // Its project uses only the priced one.
     await createBudget(hub, shop.owner, { ...cost, projectId: shop.project.id });
   });
   test("stops work whose cost nobody knows, at the claim and in the gateway", async () => {
     const priced = await openAttempt(hub, shop, provider.url);
-    const blind = await openAttempt(hub, shop, provider.url, { profile: { model: "other" } });
+    const blind = await openAttempt(hub, shop, provider.url, { agent: { model: "other" } });
     // Set past the check, as when a price is taken out of a running job's connection.
     await hub.db
       .insert(budget)
@@ -189,9 +189,9 @@ describe("a cost budget", () => {
     expect((await ask(priced.key, { service_tier: "priority" })).status).toBe(402);
     expect(provider.seen).toEqual([]);
     expect((await ask(priced.key)).status).toBe(200);
-    await expect(runJob(hub, shop, shop.profileId)).rejects.toMatchObject({ kind: "invalid" });
-    await expect(runJob(hub, shop, blind.profileId)).rejects.toMatchObject({ kind: "invalid" });
-    expect((await runJob(hub, shop, priced.profileId)).assignment).not.toBeNull();
+    await expect(runJob(hub, shop, shop.agentId)).rejects.toMatchObject({ kind: "invalid" });
+    await expect(runJob(hub, shop, blind.agentId)).rejects.toMatchObject({ kind: "invalid" });
+    expect((await runJob(hub, shop, priced.agentId)).assignment).not.toBeNull();
   });
 });
 
@@ -224,10 +224,10 @@ describe("usage", () => {
   test("is grouped for those who may read it, and is one's own for everyone else", async () => {
     const at = await openAttempt(hub, shop, provider.url);
     await ask(at.key);
-    const small = await openAttempt(hub, shop, provider.url, { profile: { model: "small" } });
+    const small = await openAttempt(hub, shop, provider.url, { agent: { model: "small" } });
     expect((await ask(small.key, { model: "small" })).status).toBe(200);
     const member = await addMember(hub, shop.organizationId, "member", "Mika");
-    const other = await runJob(hub, shop, at.profileId, member);
+    const other = await runJob(hub, shop, at.agentId, member);
     await ask(other.assignment!.profile.gateway!.key);
 
     for (const since of [new Date(Date.now() - 60000).toISOString(), "2020-01-01T00:00:00.000Z"]) {
@@ -265,8 +265,8 @@ describe("usage", () => {
     expect((await groups((await addShop(hub)).owner)).groups).toEqual([]);
     expect((await apiOf(hub, shop.owner)("GET", "/usage?from=2020-01-01")).status).toBe(400);
   });
-  test("a harness's own count is taken once, where no gateway counted", async () => {
-    const { job, assignment } = await runJob(hub, shop, shop.profileId);
+  test("a coding tool's own count is taken once, where no gateway counted", async () => {
+    const { job, assignment } = await runJob(hub, shop, shop.agentId);
     const lease = { leaseToken: assignment!.leaseToken };
     await started(hub, shop.node, assignment!.attemptId, { ...lease, baseSha: "a".repeat(40) });
     const end = () =>
@@ -281,7 +281,7 @@ describe("usage", () => {
       } as unknown as Parameters<typeof finished>[3]);
     await Promise.all([end(), end()]);
     expect(await recordsOf(hub, job.id)).toMatchObject([
-      { source: "harness", inputTokens: 500, outputTokens: 20, costMicroUsd: null },
+      { source: "codingTool", inputTokens: 500, outputTokens: 20, costMicroUsd: null },
     ]);
     const [day] = await hub.db
       .select()

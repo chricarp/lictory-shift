@@ -31,7 +31,7 @@ test("a review sees the change and leaves nothing on the host, whatever its agen
         ]),
         priority: "normal",
         interactive: false,
-        profileId: null,
+        agentId: null,
         requestedBy: org.owner.userId,
         baseBranch: "main",
         branch: change.branch!,

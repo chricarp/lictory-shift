@@ -3,7 +3,7 @@ import { CronExpressionParser } from "cron-parser";
 import { and, eq, isNull, like, lte, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { organization } from "../db/auth-schema.ts";
-import { job, modelConnection, profile, project, schedule } from "../db/schema.ts";
+import { job, modelConnection, agent, project, schedule } from "../db/schema.ts";
 import {
   actor,
   loadPerson,
@@ -100,23 +100,23 @@ export function saveSchedule(hub: Hub, principal: Principal, input: Input, id?: 
     if (id && (await find(w, id)).projectId !== p.id) throw notFound("schedule");
     if (p.lictoryConnectionId || p.archivedAt)
       throw new ShiftError("conflict", "Choose an active project managed by Shift.");
-    const chosen = input.profileId ?? p.defaultProfileId;
+    const chosen = input.agentId ?? p.defaultAgentId;
     if (!chosen) throw new ShiftError("invalid", "Choose an agent for this schedule.");
     const [available] = await w.tx
-      .select({ profile, connection: modelConnection })
-      .from(profile)
+      .select({ agent, connection: modelConnection })
+      .from(agent)
       .leftJoin(
         modelConnection,
         and(
-          eq(modelConnection.id, profile.connectionId),
+          eq(modelConnection.id, agent.connectionId),
           eq(modelConnection.organizationId, w.organizationId),
         ),
       )
       .where(
         and(
-          eq(profile.organizationId, w.organizationId),
-          eq(profile.id, chosen),
-          isNull(profile.archivedAt),
+          eq(agent.organizationId, w.organizationId),
+          eq(agent.id, chosen),
+          isNull(agent.archivedAt),
         ),
       );
     if (!available) throw notFound("agent");
@@ -200,7 +200,7 @@ async function launch(w: Write, s: Row, at: Date, by: Actor): Promise<{ jobId: s
     {
       title: s.title,
       task: s.task,
-      profileId: s.profileId,
+      agentId: s.agentId,
       priority: "normal",
       interactive: false,
       baseBranch: null,

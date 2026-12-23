@@ -1,13 +1,14 @@
 import {
-  harnesses,
-  harnessIds,
-  harnessOptions,
+  codingTools,
+  codingToolIds,
+  codingToolOptions,
   runtimeModes,
-  type Harness,
-  type HarnessOption,
+  type CodingTool,
+  type CodingToolOption,
   type RuntimeMode,
 } from "@lictory/shift-contracts/profiles";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { Archive, ArchiveRestore, Bot, Ellipsis, Pencil, Plus } from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
@@ -16,7 +17,7 @@ import { queries, refreshSettings } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { useNewOnArrival } from "../shell/arrival.ts";
 import { Segmented } from "../ui/bits.tsx";
-import { Button, IconButton } from "../ui/button.tsx";
+import { Button, buttonClass, IconButton } from "../ui/button.tsx";
 import { Checks, Field, flip, Panel, TextArea, TextInput, Toggle } from "../ui/form.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
 import { Menu, MenuItem } from "../ui/menu.tsx";
@@ -27,9 +28,7 @@ import { act } from "../ui/toast.tsx";
 import { optionsOf, optionsText } from "./model-form.ts";
 import { SettingsActions } from "./settings.tsx";
 
-type Profile = Awaited<
-  ReturnType<NonNullable<ReturnType<typeof queries.profiles>["queryFn"]>>
->[number];
+type Agent = Awaited<ReturnType<NonNullable<ReturnType<typeof queries.agents>["queryFn"]>>>[number];
 type Connection = Awaited<
   ReturnType<NonNullable<ReturnType<typeof queries.models>["queryFn"]>>
 >[number];
@@ -37,22 +36,29 @@ type Connection = Awaited<
 export default function Agents() {
   const { can } = useMe();
   const [archived, setArchived] = useState(false);
-  const query = useQuery(queries.profiles(archived));
+  const query = useQuery(queries.agents(archived));
   const { data: connections } = useQuery(queries.models());
-  const [editing, setEditing] = useState<Profile | "new" | null>(null);
+  const [editing, setEditing] = useState<Agent | "new" | null>(null);
   useNewOnArrival(() => setEditing("new"));
-  // Without the right to shared profiles, only one on a connection of one's own can be made.
-  const may = can("manageProfiles") || connections?.some((c) => c.owner && c.settings);
-  const add = may && (
-    <Button onClick={() => setEditing("new")}>
-      <Plus aria-hidden />
-      New agent
-    </Button>
-  );
-  const take = (p: Profile, step: "archive" | "restore") =>
+  // Without the right to shared agents, only one on a connection of one's own can be made.
+  const may = can("manageAgents") || connections?.some((c) => c.owner && c.settings);
+  const add =
+    may &&
+    connections &&
+    (connections.some((c) => c.settings && c.enabled) ? (
+      <Button onClick={() => setEditing("new")}>
+        <Plus aria-hidden />
+        New agent
+      </Button>
+    ) : (
+      <Link to="/settings/$section" params={{ section: "models" }} className={buttonClass()}>
+        Connect a model first
+      </Link>
+    ));
+  const take = (p: Agent, step: "archive" | "restore") =>
     act(
       async () => {
-        await read(api.profiles[":id"].steps.$post({ param: { id: p.id }, json: { step } }));
+        await read(api.agents[":id"].steps.$post({ param: { id: p.id }, json: { step } }));
         await refreshSettings();
       },
       step === "archive" ? `${p.name} is archived` : `${p.name} is back`,
@@ -79,7 +85,7 @@ export default function Agents() {
               "Nothing is archived."
             ) : (
               <Empty icon={<Bot />} title="No agents yet" action={add || undefined}>
-                A coding agent, its model and how it works.
+                A coding tool, its model and how it works.
               </Empty>
             )
           }
@@ -92,7 +98,7 @@ export default function Agents() {
               meta={
                 <>
                   {[
-                    harnesses[p.harness].label,
+                    codingTools[p.codingTool].label,
                     p.model,
                     p.connection?.name,
                     runtimeModeLabel[p.runtimeMode],
@@ -139,10 +145,10 @@ export default function Agents() {
         </Rows>
       </Panel>
       {editing && connections && (
-        <EditProfile
-          profile={editing === "new" ? null : editing}
+        <EditAgent
+          agent={editing === "new" ? null : editing}
           connections={connections}
-          shared={can("manageProfiles")}
+          shared={can("manageAgents")}
           onClose={() => setEditing(null)}
         />
       )}
@@ -150,7 +156,7 @@ export default function Agents() {
   );
 }
 
-const agents = harnessIds.map((value) => ({ value, label: harnesses[value].label }));
+const tools = codingToolIds.map((value) => ({ value, label: codingTools[value].label }));
 const modes = runtimeModes.map((value) => ({
   value,
   label: runtimeModeLabel[value],
@@ -160,59 +166,58 @@ const modes = runtimeModes.map((value) => ({
   }[value],
 }));
 /** Whether this agent can work through this connection. The API decides again. */
-const fits = (harness: Harness, { settings }: Connection) =>
+const fits = (codingTool: CodingTool, { settings }: Connection) =>
   settings !== null &&
-  (settings.harness
-    ? settings.harness === harness
-    : settings.wires.some((w) => (harnesses[harness].wires as readonly string[]).includes(w)));
+  (settings.codingTool
+    ? settings.codingTool === codingTool
+    : settings.wires.some((w) => (codingTools[codingTool].wires as readonly string[]).includes(w)));
 const SELF = "";
 
-function EditProfile({
-  profile,
+function EditAgent({
+  agent,
   connections,
   shared,
   onClose,
 }: {
-  profile: Profile | null;
+  agent: Agent | null;
   connections: readonly Connection[];
   shared: boolean;
   onClose: () => void;
 }) {
-  const usable = (harness: Harness) =>
+  const usable = (codingTool: CodingTool) =>
     connections.filter(
       (c) =>
-        fits(harness, c) &&
-        (c.owner ? !profile || profile.owner !== null : shared && !profile?.owner),
+        fits(codingTool, c) && (c.owner ? !agent || agent.owner !== null : shared && !agent?.owner),
     );
-  const first = agents.find((a) => usable(a.value).length)?.value ?? "claude";
-  const [name, setName] = useState(profile?.name ?? harnesses[first].label);
-  const [harness, setHarness] = useState<Harness>(profile?.harness ?? first);
+  const first = tools.find((a) => usable(a.value).length)?.value ?? "claude";
+  const [name, setName] = useState(agent?.name ?? codingTools[first].label);
+  const [codingTool, setCodingTool] = useState<CodingTool>(agent?.codingTool ?? first);
   const [connectionId, setConnectionId] = useState(
-    profile ? profile.connectionId : (usable(first)[0]?.id ?? null),
+    agent ? agent.connectionId : (usable(first)[0]?.id ?? null),
   );
-  const choices = usable(harness);
+  const choices = usable(codingTool);
   const connection = choices.find((c) => c.id === connectionId) ?? null;
   const models = connection?.settings?.models ?? [];
-  const [model, setModel] = useState(profile ? profile.model : (models[0]?.id ?? null));
-  const { data: profiles } = useQuery(queries.profiles(false));
-  const [helpers, setHelpers] = useState<readonly string[]>(profile?.helpers ?? []);
-  const [options, setOptions] = useState<Record<string, string | boolean>>(profile?.options ?? {});
-  const [free, setFree] = useState(optionsText(profile?.options ?? {}));
-  const [mode, setMode] = useState<RuntimeMode>(profile?.runtimeMode ?? "full-access");
-  const [minutes, setMinutes] = useState(String(profile?.maxMinutes ?? 120));
-  const known = harnessOptions[harness];
-  // One person's own profile helps only their own.
-  const candidates = (profiles ?? []).filter(
-    (p) => p.id !== profile?.id && (!p.owner || p.owner.id === connection?.owner?.id),
+  const [model, setModel] = useState(agent ? agent.model : (models[0]?.id ?? null));
+  const { data: agents } = useQuery(queries.agents(false));
+  const [helpers, setHelpers] = useState<readonly string[]>(agent?.helpers ?? []);
+  const [options, setOptions] = useState<Record<string, string | boolean>>(agent?.options ?? {});
+  const [free, setFree] = useState(optionsText(agent?.options ?? {}));
+  const [mode, setMode] = useState<RuntimeMode>(agent?.runtimeMode ?? "full-access");
+  const [minutes, setMinutes] = useState(String(agent?.maxMinutes ?? 120));
+  const known = codingToolOptions[codingTool];
+  // One person's own agent helps only their own.
+  const candidates = (agents ?? []).filter(
+    (p) => p.id !== agent?.id && (!p.owner || p.owner.id === connection?.owner?.id),
   );
   const connect = (next: Connection | null) => {
     setConnectionId(next?.id ?? null);
     const offered = next?.settings?.models ?? [];
     if (!offered.some((m) => m.id === model)) setModel(offered[0]?.id ?? null);
   };
-  const chooseAgent = (next: Harness) => {
-    if (name === harnesses[harness].label) setName(harnesses[next].label);
-    setHarness(next);
+  const chooseAgent = (next: CodingTool) => {
+    if (name === codingTools[codingTool].label) setName(codingTools[next].label);
+    setCodingTool(next);
     setOptions({});
     setFree("");
     const others = usable(next);
@@ -220,14 +225,14 @@ function EditProfile({
   };
   return (
     <FormDialog
-      title={profile ? `Edit ${profile.name}` : "New agent"}
-      action={profile ? "Save" : "Create"}
+      title={agent ? `Edit ${agent.name}` : "New agent"}
+      action={agent ? "Save" : "Create"}
       width="max-w-xl"
       onClose={onClose}
       run={async () => {
         const json = {
           name,
-          harness,
+          codingTool,
           connectionId: connection?.id ?? null,
           model: model?.trim() || null,
           helpers: helpers.filter((h) => candidates.some((c) => c.id === h)),
@@ -236,9 +241,9 @@ function EditProfile({
           maxMinutes: Number(minutes),
         };
         await read(
-          profile
-            ? api.profiles[":id"].$put({ param: { id: profile.id }, json })
-            : api.profiles.$post({ json }),
+          agent
+            ? api.agents[":id"].$put({ param: { id: agent.id }, json })
+            : api.agents.$post({ json }),
         );
         await refreshSettings();
         onClose();
@@ -256,17 +261,20 @@ function EditProfile({
         )}
       </Field>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Coding agent">
+        <Field label="Coding tool">
           {({ id }) => (
             <Select
               id={id}
-              value={harness}
+              value={codingTool}
               onChange={chooseAgent}
-              options={
-                agents.some((a) => a.value === harness)
-                  ? agents
-                  : [...agents, { value: harness, label: harnesses[harness].label }]
-              }
+              options={tools.map((tool) => ({
+                ...tool,
+                ...(tool.value !== codingTool &&
+                  !usable(tool.value).length && {
+                    disabled: true,
+                    note: "Nothing connected has models for it",
+                  }),
+              }))}
             />
           )}
         </Field>
@@ -274,24 +282,13 @@ function EditProfile({
           {({ id }) => (
             <Select
               id={id}
-              value={connection?.id ?? SELF}
+              value={connection?.id ?? null}
               onChange={(next) => connect(choices.find((c) => c.id === next) ?? null)}
-              options={[
-                ...choices.map((c) => ({
-                  value: c.id,
-                  label: c.name,
-                  ...(c.owner && { note: "Only for your own work" }),
-                })),
-                ...(shared && !profile?.owner
-                  ? [
-                      {
-                        value: SELF,
-                        label: "The machine",
-                        note: "The agent signs in there by itself",
-                      },
-                    ]
-                  : []),
-              ]}
+              options={choices.map((c) => ({
+                value: c.id,
+                label: c.name,
+                ...(c.owner && { note: "Only for your own work" }),
+              }))}
             />
           )}
         </Field>
@@ -385,7 +382,7 @@ function OptionField({
   value,
   onChange,
 }: {
-  option: HarnessOption;
+  option: CodingToolOption;
   value: string | boolean | undefined;
   onChange: (value: string | boolean | undefined) => void;
 }) {

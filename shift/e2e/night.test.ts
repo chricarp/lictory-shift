@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { job as jobs, jobSession, profile, usageTotal } from "@lictory/shift-hub/db/schema";
+import { job as jobs, jobSession, agent, usageTotal } from "@lictory/shift-hub/db/schema";
 import { createBudget, removeBudget } from "@lictory/shift-hub/domain/budgets";
 import { answerRequest, messageJob } from "@lictory/shift-hub/domain/jobs";
 import { createConnection } from "@lictory/shift-hub/domain/models";
@@ -51,7 +51,7 @@ const server = createServer(async (req, res) => {
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 afterAll(() => void server.close());
 
-// A harness that speaks to its model through the gateway, played by the scripted agent.
+// A coding tool that speaks to its model through the gateway, played by the scripted agent.
 const node = (name: string) => factory.node(name);
 
 // A failure is about how a job went, so it is shown.
@@ -79,10 +79,7 @@ beforeAll(async () => {
     secret: "the-company-key-0123456789",
     models: [{ id: "big" }],
   });
-  await hub.db
-    .update(profile)
-    .set({ connectionId, model: "big" })
-    .where(eq(profile.id, org.profileId));
+  await hub.db.update(agent).set({ connectionId, model: "big" }).where(eq(agent.id, org.agentId));
   first = await node("first");
 }, 60_000);
 
@@ -215,7 +212,7 @@ test("a question nobody answers costs nothing, and its answer is taken up on ano
   const [request] = await listRequests(hub, org.owner, { jobId: id, open: true });
   await answerRequest(hub, org.owner, request!.id, { decision: "approve" });
   const job = await whole(id, "asked.txt", "allowed.txt");
-  expect(job.attempts.map((a) => a.node)).toEqual(["first", "second"]);
+  expect(job.attempts.map((a) => a.machine)).toEqual(["first", "second"]);
   second.child.kill("SIGTERM");
   await until("the second machine to stop", () => second.child.exitCode !== null, 30_000);
 });

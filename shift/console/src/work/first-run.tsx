@@ -26,7 +26,7 @@ const EditConnection = lazy(() =>
 /** Whether this person can bring an empty organization to its first job. */
 export function useMaySetUp() {
   const { can } = useMe();
-  return (["manageConnections", "manageFleet", "manageProfiles", "createProject"] as const).every(
+  return (["manageConnections", "manageFleet", "manageAgents", "createProject"] as const).every(
     can,
   );
 }
@@ -53,8 +53,8 @@ export function FirstRun() {
   const fleet = useQuery({ ...queries.fleet(), refetchInterval: 15_000 });
   const projects = useProjects();
   const [project] = projects.startable;
-  const profiles = useQuery(queries.profiles(false, project?.id));
-  const all = [models, hosts, fleet, profiles];
+  const agents = useQuery(queries.agents(false, project?.id));
+  const all = [models, hosts, fleet, agents];
   const failed = all.find((q) => q.isError && !q.data);
   if (failed)
     return (
@@ -63,20 +63,17 @@ export function FirstRun() {
         retry={() => all.filter((q) => q.isError).forEach((q) => void q.refetch())}
       />
     );
-  if (!models.data || !hosts.data || !fleet.data || !profiles.data || !projects.ready)
+  if (!models.data || !hosts.data || !fleet.data || !agents.data || !projects.ready)
     return <RowsLoading rows={4} />;
 
   const enabled = models.data.filter((m) => m.enabled);
-  const model = enabled.find((m) => !m.problem && (m.checkedAt || m.settings?.harness));
+  const model = enabled.find((m) => !m.problem && (m.checkedAt || m.settings?.codingTool));
   const brokenModel = enabled.find((m) => m.problem && m.settings);
-  // An agent may also sign in by itself on the machine.
-  const agent = profiles.data.find(
-    (p) => !p.problem && (p.connection ? p.connection.id === model?.id : p.wait?.on !== "machine"),
-  );
+  const agent = agents.data.find((p) => !p.problem && p.connection?.id === model?.id);
   const host = hosts.data.find((h) => h.configured && !h.problem);
   const unfinished = hosts.data.find((h) => !h.configured);
   const brokenHost = hosts.data.find((h) => h.configured && h.problem);
-  const online = fleet.data.nodes.filter((n) => n.online && n.state === "active");
+  const online = fleet.data.machines.filter((n) => n.online && n.state === "active");
   const machine = agent?.wait?.on === "machine" ? undefined : online.find((n) => !n.refusing);
   const pool = fleet.data.pools.find((p) => p.isDefault);
 
@@ -85,7 +82,7 @@ export function FirstRun() {
       title: "Connect a model",
       meta: agent
         ? [agent.name, agent.model].filter(Boolean).join(" · ") +
-          (model?.settings?.harness ? " · the first job checks its sign-in" : "")
+          (model?.settings?.codingTool ? " · the first job checks its sign-in" : "")
         : "A key, or a server of your own",
       done: agent !== undefined,
       problem: agent ? null : brokenModel?.problem,
@@ -176,13 +173,31 @@ export function FirstRun() {
           <AddNode
             poolId={pool.id}
             pools={fleet.data.pools}
-            nodes={fleet.data.nodes}
+            nodes={fleet.data.machines}
             release={fleet.data.release}
             onClose={close}
           />
         )}
       </Suspense>
     </Column>
+  );
+}
+
+/** Who has seen the sample work wants it for their own code. */
+export function OwnRepository() {
+  const [open, setOpen] = useState(false);
+  const projects = useProjects();
+  const may = useMaySetUp();
+  if (!may || !projects.list.length) return null;
+  if (projects.list.some((p) => p.repository.fullName !== sample.fullName)) return null;
+  return (
+    <div className="flex items-center gap-3 border-b bg-muted/50 px-4 py-2 md:px-5">
+      <p className="flex-1">Next: your own repository</p>
+      <Button size="sm" variant="primary" onClick={() => setOpen(true)}>
+        Choose
+      </Button>
+      <Suspense>{open && <NewProject onClose={() => setOpen(false)} />}</Suspense>
+    </div>
   );
 }
 

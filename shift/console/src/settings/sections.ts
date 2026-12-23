@@ -173,7 +173,7 @@ export function useSettingsPages() {
   const { can } = useMe();
   const projects = useProjects();
   const starter =
-    can("manageProfiles") ||
+    can("manageAgents") ||
     can("createProject") ||
     projects.list.some((p) => p.capabilities.includes("startJob"));
   return settingsPages

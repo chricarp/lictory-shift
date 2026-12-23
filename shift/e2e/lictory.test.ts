@@ -14,7 +14,7 @@ afterAll(() => lictory.close());
 test("an agent works with Lictory's tools, asks a person there and ends when Lictory says so", async () => {
   await factory.node("node-1");
   Object.assign(lictory.task, {
-    agent: { ...lictory.task.agent, fleetAgentId: org.profileId },
+    agent: { ...lictory.task.agent, fleetAgentId: org.agentId },
     // Without a repository there is still a place to work.
     repository: null,
     prompt: script([

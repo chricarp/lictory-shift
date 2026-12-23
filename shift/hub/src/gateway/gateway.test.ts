@@ -1,4 +1,4 @@
-import { harnesses, modelWires, type ModelWire } from "@lictory/shift-contracts";
+import { codingTools, modelWires, type ModelWire } from "@lictory/shift-contracts";
 import { and, eq, sql } from "drizzle-orm";
 import { generateKeyPairSync } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
@@ -196,7 +196,7 @@ describe("a key", () => {
       usage: { inputTokens: 9, cachedInputTokens: 0, outputTokens: 9 },
     } as Parameters<typeof finished>[3]);
     expect((await call(at.key, "anthropic-messages")).status).toBe(401);
-    // What the harness says it used is what the gateway already counted.
+    // What the coding tool says it used is what the gateway already counted.
     expect((await recorded(at.jobId, 1)).map((r) => r.source)).toEqual(["gateway"]);
   });
   test("stops with the lease, also while the call waits for its first byte", async () => {
@@ -241,7 +241,7 @@ describe("a key", () => {
     ).toBe(401);
     expect(provider.seen).toEqual([]);
   });
-  test("reaches only the models of its profile, however the request names them", async () => {
+  test("reaches only the models of its agent, however the request names them", async () => {
     provider.answer = json(200, bodies["openai-chat"]);
     const at = await openAt("openai-chat");
     const listed = await fetch(`${server.url}/gateway/v1/models`, {
@@ -377,7 +377,7 @@ describe("requests", () => {
   });
   test("an unknown price makes the cost unknown, never zero", async () => {
     provider.answer = json(200, bodies["anthropic-messages"]);
-    const at = await openAt("anthropic-messages", { profile: { model: "other" } });
+    const at = await openAt("anthropic-messages", { agent: { model: "other" } });
     await call(at.key, "anthropic-messages", { model: "other", stream: false });
     const [cost] = await recorded(at.jobId, 1);
     expect(cost).toMatchObject({ model: "other", costMicroUsd: null });
@@ -456,21 +456,21 @@ describe("providers", () => {
     expect(provider.seen[0]!.headers[header]).toContain(SECRET);
   });
   test("an agent's own sign-in reaches the node as its one variable, and no gateway key exists", async () => {
-    const { profileId } = await addModel(hub, shop, provider.url, {
+    const { agentId } = await addModel(hub, shop, provider.url, {
       wire: "openai-responses",
       connection: {
-        provider: "harness-login",
-        harness: "codex",
+        provider: "coding-tool-login",
+        codingTool: "codex",
         baseUrl: null,
         wires: [],
         models: [],
       },
-      profile: { model: null },
+      agent: { model: null },
     });
-    const { assignment } = await runJob(hub, shop, profileId);
+    const { assignment } = await runJob(hub, shop, agentId);
     expect(assignment!.profile).toMatchObject({
       gateway: null,
-      environment: { [harnesses.codex.signIn.variable]: SECRET },
+      environment: { [codingTools.codex.signIn.variable]: SECRET },
     });
   });
   test("a changed key serves the next call of a running attempt", async () => {
@@ -675,7 +675,7 @@ test("a job whose hosts are limited cannot have its provider go further, and its
 });
 test("a machine that limits hosts limits the model's requests too", async () => {
   await hub.db.execute(
-    sql`update node set machine = machine || '{"hostsLimited": true}' where id = ${shop.node.id}`,
+    sql`update machine set machine = machine || '{"hostsLimited": true}' where id = ${shop.node.id}`,
   );
   const at = await openAt();
   const keys = await hub.db

@@ -38,19 +38,19 @@ const useSteps = (node: Node) => {
     has: (step: Node["steps"][number]) => manage && node.steps.includes(step),
     take: (step: "drain" | "resume", done: string) =>
       act(async () => {
-        await read(api.nodes[":id"].steps.$post({ param: { id: node.id }, json: { step } }));
+        await read(api.machines[":id"].steps.$post({ param: { id: node.id }, json: { step } }));
         await refreshFleet();
       }, done),
     admits: node.reach === "organization" && role !== undefined && nodeReachOf(role) === "private",
     admit: () =>
       act(async () => {
-        await read(api.nodes[":id"].admit.$post({ param: { id: node.id } }));
+        await read(api.machines[":id"].admit.$post({ param: { id: node.id } }));
         await refreshFleet();
       }, `${node.name} may run private projects too`),
     resume: () =>
       act(async () => {
         await read(
-          api.nodes[":id"].steps.$post({ param: { id: node.id }, json: { step: "resume" } }),
+          api.machines[":id"].steps.$post({ param: { id: node.id }, json: { step: "resume" } }),
         );
         await refreshFleet();
       }, `${node.name} can take jobs when online`),
@@ -282,7 +282,7 @@ export function MachineMenu({
         action={asking === "remove" ? "Remove machine" : "Quarantine"}
         run={async () => {
           await read(
-            api.nodes[":id"].steps.$post({ param: { id: node.id }, json: { step: asking! } }),
+            api.machines[":id"].steps.$post({ param: { id: node.id }, json: { step: asking! } }),
           );
           if (asking === "remove") await navigate({ to: "/machines" });
           await refreshFleet();

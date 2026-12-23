@@ -139,7 +139,7 @@ export const createEnrollment = (hub: Hub, principal: Principal, poolId: string)
       createdBy: by.id,
       expiresAt,
     });
-    await w.audit(by, "node.invite", { kind: "pool", id: poolId, name: row.name });
+    await w.audit(by, "machine.invite", { kind: "pool", id: poolId, name: row.name });
     return { token, expiresAt };
   });
 
@@ -185,9 +185,9 @@ export async function enroll(
       reach: nodeReachOf(by.role),
     });
     await w.audit(
-      { kind: "node", id: nodeId, name: input.name },
-      "node.join",
-      { kind: "node", id: nodeId, name: input.name },
+      { kind: "machine", id: nodeId, name: input.name },
+      "machine.join",
+      { kind: "machine", id: nodeId, name: input.name },
       { invitedBy: used.createdBy, hostname: input.machine.hostname, reach: nodeReachOf(by.role) },
     );
     await w.notify("node", nodeId);
@@ -208,7 +208,7 @@ export async function nodeByCredential(hub: Hub, credential: string): Promise<No
   if (!row || !nodeMachine.allows(row.state, "remove"))
     throw new ProtocolError(
       "unauthorized",
-      "This node's credential is not valid. The node was removed, or must join again.",
+      "This machine's credential is not valid. The machine was removed, or must join again.",
     );
   return row;
 }
@@ -263,8 +263,8 @@ export const setNode = (
         );
     await w.audit(
       by,
-      `node.${step}`,
-      { kind: "node", id, name: row.name },
+      `machine.${step}`,
+      { kind: "machine", id, name: row.name },
       { running: running.length },
     );
     await w.notify("node", id);
@@ -287,8 +287,8 @@ export const admitNode = (hub: Hub, principal: Principal, id: string) =>
       .where(own(node, w.organizationId, id));
     await w.audit(
       by,
-      "node.admit",
-      { kind: "node", id, name: row.name },
+      "machine.admit",
+      { kind: "machine", id, name: row.name },
       { from: row.reach, reach },
     );
     await w.notify("node", id);
@@ -309,8 +309,8 @@ export const moveNode = (
       .where(own(node, w.organizationId, id));
     await w.audit(
       by,
-      "node.update",
-      { kind: "node", id, name: input.name },
+      "machine.update",
+      { kind: "machine", id, name: input.name },
       { from: { name: row.name, poolId: row.poolId }, to: input },
     );
     await w.notify("node", id);
@@ -324,7 +324,7 @@ export async function readFleet(hub: Hub, principal: Principal) {
     .from(pool)
     .where(eq(pool.organizationId, principal.organizationId))
     .orderBy(asc(pool.createdAt));
-  const running = sql<number>`(select count(*)::int from attempt a where a.node_id = "node"."id" and a.state in ('assigned','running','waiting'))`;
+  const running = sql<number>`(select count(*)::int from attempt a where a.machine_id = "machine"."id" and a.state in ('assigned','running','waiting'))`;
   const nodes = await hub.db
     .select({
       id: node.id,
@@ -352,7 +352,11 @@ export async function readFleet(hub: Hub, principal: Principal) {
       isDefault,
       projectIds,
     })),
-    nodes: nodes.map((n) => ({ ...n, steps: nodeMachine.available(n.state) })),
+    machines: nodes.map(({ machine: { harnesses, ...machine }, ...n }) => ({
+      ...n,
+      machine: { ...machine, codingTools: harnesses },
+      steps: nodeMachine.available(n.state),
+    })),
   };
 }
 

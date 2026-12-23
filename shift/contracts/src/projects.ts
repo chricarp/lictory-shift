@@ -11,8 +11,8 @@ export const projectPolicy = z.object({
   maxConcurrentJobs: z.number().int().min(1).max(100).default(3),
   /** Check names that must report success on the head commit. */
   requiredChecks: z.array(z.string().min(1).max(200)).max(50).default([]),
-  /** A second agent reviews each head commit with this profile. */
-  reviewProfileId: z.string().nullable().default(null),
+  /** A second agent reviews each head commit with this agent. */
+  reviewAgentId: z.string().nullable().default(null),
   mergeMethod: z.enum(["merge", "squash", "rebase"]).default("merge"),
   /** How often red checks or requested changes send the agent back by itself. */
   maxFollowUps: z.number().int().min(0).max(10).default(3),
@@ -65,7 +65,7 @@ export const projectInput = z.object({
     /** Left out: the one the repository calls its default. */
     defaultBranch: z.string().min(1).max(250).optional(),
   }),
-  defaultProfileId: z.string().nullable().default(null),
+  defaultAgentId: z.string().nullable().default(null),
   /** Standing instructions every job of the project starts with. */
   instructions: z.string().max(20_000).default(""),
   setupCommand: z.string().max(4000).nullable().default(null),
@@ -85,7 +85,7 @@ export const scheduleInput = z.object({
   projectId: z.string(),
   title: z.string().trim().min(1).max(200),
   task: z.string().trim().min(1).max(50_000),
-  profileId: z.string().nullable().default(null),
+  agentId: z.string().nullable().default(null),
   /** Five-field cron, read in `timeZone`. */
   cron: z.string().min(9).max(100),
   timeZone: z.string().min(1).max(60).default("UTC"),

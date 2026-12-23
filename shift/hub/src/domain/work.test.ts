@@ -131,7 +131,7 @@ test("work the host refuses is kept, and published later without a model or a bu
   expect(second).toMatchObject({
     job: { publishOnly: true },
     repository: { resumeRef: null, resumeSha: A },
-    profile: { gateway: null, environment: {} },
+    agent: { gateway: null, environment: {} },
   });
   const read = await call(second, "work/read", {});
   expect(read.body.toString()).toBe("bundle \0 one");

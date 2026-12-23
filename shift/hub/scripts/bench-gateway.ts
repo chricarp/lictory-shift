@@ -72,10 +72,10 @@ async function hub(databaseUrl: string, providerUrl: string) {
   });
   const world = { db: connection.db, config, bus: await openBus(connection.sql) };
   const shop = await addShop(world);
-  const { profileId } = await addModel(world, shop, providerUrl);
+  const { agentId } = await addModel(world, shop, providerUrl);
   const keys: string[] = [];
   for (let i = 0; i < STREAMS; i++)
-    keys.push((await runJob(world, shop, profileId)).assignment!.profile.gateway!.key);
+    keys.push((await runJob(world, shop, agentId)).assignment!.profile.gateway!.key);
   await world.db.execute("update attempt set lease_expires_at = now() + interval '1 hour'");
   const server = await listen(createApp(world, createAuth(config, connection.db)));
   process.on("message", async (what) => {

@@ -36,5 +36,5 @@ export const remedy: Partial<
   host: { to: "/settings/code-hosts", label: "Code hosts", needs: "manageConnections" },
   machine: { to: "/machines", label: "Machines", needs: "manageFleet" },
   node: { to: "/machines", label: "Machines", needs: "readFleet" },
-  setup: { to: "/settings/agents", label: "Agents", needs: "manageProfiles" },
+  setup: { to: "/settings/agents", label: "Agents", needs: "manageAgents" },
 };

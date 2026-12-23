@@ -6,12 +6,12 @@ import { startJob } from "./jobs.ts";
 import { listJobs, readJob } from "./views.ts";
 import { change, job, jobRequest } from "../db/schema.ts";
 import { claim, heartbeat } from "./leases.ts";
-import { listProfiles } from "./models.ts";
+import { listAgents } from "./models.ts";
 import { outcomes } from "./usage.ts";
 const { hub, sql } = await openWorld();
 
 test("an older exact name ranks first across pages, and files, branches, numbers and tasks are searchable", async () => {
-  const { project, owner, organizationId, profileId } = await addOrganization(hub);
+  const { project, owner, organizationId, agentId } = await addOrganization(hub);
   const first = await startJob(hub, owner, {
     projectId: project.id,
     title: "Refunds",
@@ -21,8 +21,8 @@ test("an older exact name ranks first across pages, and files, branches, numbers
     .update(change)
     .set({ number: 721, files: ["src/ledger/refunds.ts"] })
     .where(eq(change.jobId, first.job.id));
-  await sql`insert into job(id,organization_id,project_id,number,title,task,source_kind,profile_id,base_branch,branch,state)
- select 'search'||i,${organizationId},${project.id},i,'Change PAY-1','Pay','person',${profileId},'main','shift/pay-'||i,'completed' from generate_series(2,201)i`;
+  await sql`insert into job(id,organization_id,project_id,number,title,task,source_kind,agent_id,base_branch,branch,state)
+ select 'search'||i,${organizationId},${project.id},i,'Change PAY-1','Pay','person',${agentId},'main','shift/pay-'||i,'completed' from generate_series(2,201)i`;
   await sql`insert into change(job_id,organization_id,project_id,branch) select id,organization_id,project_id,branch from job where organization_id=${organizationId} and number>1`;
   await sql`insert into job_change(job_id,organization_id,attempt_id,base,head,files,truncated)
   values(${first.job.id},${organizationId},'test','base','head','[{"path":"local/credits.ts","previousPath":"previous/entries.ts","patch":"outsideindex"}]',false)`;
@@ -117,11 +117,11 @@ test("a machine refusing work agrees with the picker and queue, then recovers", 
   });
   const beat = { machine: node.machine, attempts: [], lastError: null };
   await heartbeat(hub, node, { ...beat, refusing: true });
-  expect((await listProfiles(hub, owner, false, project.id))[0]?.wait?.on).toBe("machine");
+  expect((await listAgents(hub, owner, false, project.id))[0]?.wait?.on).toBe("machine");
   expect((await readJob(hub, owner, job.id)).wait?.on).toBe("machine");
   expect(await claim(hub, node)).toBeNull();
   await heartbeat(hub, node, beat);
-  expect((await listProfiles(hub, owner, false, project.id))[0]?.wait).toBeNull();
+  expect((await listAgents(hub, owner, false, project.id))[0]?.wait).toBeNull();
   expect((await claim(hub, node))?.job.id).toBe(job.id);
 });
 

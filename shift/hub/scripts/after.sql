@@ -79,9 +79,9 @@ CREATE TRIGGER mark_job BEFORE UPDATE OF state ON job FOR EACH ROW EXECUTE FUNCT
 --> statement-breakpoint
 CREATE TRIGGER mark_merge BEFORE UPDATE OF state ON change FOR EACH ROW EXECUTE FUNCTION mark_transition();
 --> statement-breakpoint
-CREATE UNIQUE INDEX usage_dimensions ON usage_total (organization_id,day,project_id,profile_id,requested_by,model) NULLS NOT DISTINCT;
+CREATE UNIQUE INDEX usage_dimensions ON usage_total (organization_id,day,project_id,agent_id,requested_by,model) NULLS NOT DISTINCT;
 --> statement-breakpoint
--- Retention deletes individual calls, never their historical totals. Harness corrections
+-- Retention deletes individual calls, never their historical totals. CodingTool corrections
 -- replace one subtotal, so subtract the old contribution before adding the new one.
 CREATE FUNCTION total_usage() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
@@ -92,11 +92,11 @@ BEGIN
     IF sign=-1 THEN item := OLD; ELSE item := NEW; END IF;
     INSERT INTO usage_total AS t
     SELECT item.organization_id,item.project_id,(item.created_at AT TIME ZONE 'utc')::date,
-      j.profile_id,coalesce(j.requested_by,'lictory:'||(j.requester->>'id')),item.model,sign*item.input_tokens,sign*item.cached_input_tokens,
+      j.agent_id,coalesce(j.requested_by,'lictory:'||(j.requester->>'id')),item.model,sign*item.input_tokens,sign*item.cached_input_tokens,
       sign*item.cache_write_tokens,sign*item.output_tokens,sign*coalesce(item.cost_micro_usd,0),
       sign,sign*(item.cost_micro_usd IS NULL)::int,sign*item.estimated::int,sign*item.unpriced_micro_usd
     FROM job j WHERE j.organization_id=item.organization_id AND j.id=item.job_id
-    ON CONFLICT (organization_id,day,project_id,profile_id,requested_by,model) DO UPDATE SET
+    ON CONFLICT (organization_id,day,project_id,agent_id,requested_by,model) DO UPDATE SET
       input_tokens=t.input_tokens+excluded.input_tokens,cached_input_tokens=t.cached_input_tokens+excluded.cached_input_tokens,
       cache_write_tokens=t.cache_write_tokens+excluded.cache_write_tokens,output_tokens=t.output_tokens+excluded.output_tokens,
       cost_micro_usd=t.cost_micro_usd+excluded.cost_micro_usd,calls=t.calls+excluded.calls,

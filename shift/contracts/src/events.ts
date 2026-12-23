@@ -49,7 +49,7 @@ const growing = z.object({
 
 /**
  * Any event may name in `agent` who it comes from, when that is not the job's own agent: a helper by
- * its profile's name. The id tells two of the same name apart.
+ * its agent's name. The id tells two of the same name apart.
  */
 export const eventAgent = z.object({ id: z.string().max(300), name: z.string().max(400) });
 export type EventAgent = z.infer<typeof eventAgent>;
@@ -77,7 +77,7 @@ export const nodeEventData = {
         z.object({
           path: z.string().max(1000),
           kind: z.enum(["add", "modify", "delete", "rename"]),
-          /** Absent when the harness did not say what it changed. */
+          /** Absent when the coding tool did not say what it changed. */
           additions: z.number().int().nonnegative().optional(),
           deletions: z.number().int().nonnegative().optional(),
         }),
@@ -90,9 +90,9 @@ export const nodeEventData = {
   subagent: z.object({
     itemId: z.string().max(300),
     title: z.string().max(400),
-    /** The profile it works with, when it is not the job's own. */
+    /** The agent it works with, when it is not the job's own. */
     name: z.string().max(80).optional(),
-    harness: z.string().max(80).optional(),
+    codingTool: z.string().max(80).optional(),
     status: z.string().max(40),
   }),
   request: z.object({

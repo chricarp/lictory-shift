@@ -12,7 +12,7 @@ import {
   jobInput,
   lictorySession as session,
   modelConnection,
-  profile,
+  agent,
   project,
 } from "../db/schema.ts";
 import {
@@ -303,7 +303,7 @@ async function sync(b: Bridge, s: Session, a: wire.Assignment, { status, check }
         ? { back: s.returned ?? barred, stuckSince: null }
         : givesBack(
             row,
-            check(target, { profile: found.profile, connection: models }, row),
+            check(target, { agent: found.agent, connection: models }, row),
             s.stuckSince,
           );
     if (stuckSince?.getTime() !== s.stuckSince?.getTime())
@@ -390,8 +390,8 @@ async function jobOf(hub: Hub, s: Session) {
     .select({
       row: job,
       change,
-      profile,
-      model: profile.model,
+      agent,
+      model: agent.model,
       connection: modelConnection,
       target: project,
       live: sql<boolean>`exists (select 1 from ${attempt} a where a.organization_id = ${org}
@@ -399,10 +399,10 @@ async function jobOf(hub: Hub, s: Session) {
     })
     .from(job)
     .innerJoin(change, and(eq(change.jobId, job.id), eq(change.organizationId, org)))
-    .innerJoin(profile, and(eq(profile.id, job.profileId), eq(profile.organizationId, org)))
+    .innerJoin(agent, and(eq(agent.id, job.agentId), eq(agent.organizationId, org)))
     .leftJoin(
       modelConnection,
-      and(eq(modelConnection.id, profile.connectionId), eq(modelConnection.organizationId, org)),
+      and(eq(modelConnection.id, agent.connectionId), eq(modelConnection.organizationId, org)),
     )
     .innerJoin(project, and(eq(project.id, job.projectId), eq(project.organizationId, org)))
     .where(and(eq(job.organizationId, org), eq(job.id, s.jobId!)));

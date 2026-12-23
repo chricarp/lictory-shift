@@ -8,7 +8,7 @@ import { createAuth } from "../auth/auth.ts";
 import { configSchema } from "../config.ts";
 import { connect } from "../db/client.ts";
 import { member, user } from "../db/auth-schema.ts";
-import { pool, profile } from "../db/schema.ts";
+import { pool, agent } from "../db/schema.ts";
 import { loadPerson, type Person } from "../domain/access.ts";
 import { newId, write, type Hub } from "../domain/core.ts";
 import { createEnrollment, enroll, nodeByCredential } from "../domain/fleet.ts";
@@ -89,7 +89,7 @@ export const machine: MachineReport = {
   harnesses: [{ id: "claude", version: "1" }],
 };
 
-/** An organization with its owner, a profile and a project ready to run jobs. */
+/** An organization with its owner, an agent and a project ready to run jobs. */
 export async function addOrganization(hub: Hub, over: Partial<z.input<typeof projectInput>> = {}) {
   const organizationId = newId("org");
   const ownerId = await addUser(hub, "Olivia Owner");
@@ -101,12 +101,12 @@ export async function addOrganization(hub: Hub, over: Partial<z.input<typeof pro
     ),
   );
   const owner = (await loadPerson(hub.db, organizationId, ownerId))!;
-  const profileId = newId("prof");
-  await hub.db.insert(profile).values({
-    id: profileId,
+  const agentId = newId("prof");
+  await hub.db.insert(agent).values({
+    id: agentId,
     organizationId,
     name: "Default",
-    harness: "claude",
+    codingTool: "claude",
     runtimeMode: "auto-accept-edits",
   });
   const project = await createProject(hub, owner, {
@@ -117,14 +117,14 @@ export async function addOrganization(hub: Hub, over: Partial<z.input<typeof pro
       fullName: "acme/payments",
       cloneUrl: "https://git.example.test/acme/payments.git",
     },
-    defaultProfileId: profileId,
+    defaultAgentId: agentId,
     ...over,
   } satisfies z.input<typeof projectInput>);
   const [defaultPool] = await hub.db
     .select()
     .from(pool)
     .where(and(eq(pool.organizationId, organizationId), eq(pool.isDefault, true)));
-  return { organizationId, owner, profileId, project, poolId: defaultPool!.id };
+  return { organizationId, owner, agentId, project, poolId: defaultPool!.id };
 }
 
 export async function addNode(

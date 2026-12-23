@@ -71,10 +71,10 @@ test("the orchestrator can use names, resume a listing and inspect the change", 
   const call = async (name: string, args: object) =>
     JSON.parse((await use(name, args)).content[0].text);
   const agents = await call("list_agents", { projectId: "PAY" });
-  expect(agents).toContainEqual(expect.objectContaining({ id: org.profileId }));
+  expect(agents).toContainEqual(expect.objectContaining({ id: org.agentId }));
   const job = await call("start_job", {
     projectId: "PAY",
-    profileId: "Default",
+    agentId: "Default",
     title: "Ledger",
     task: "Check totals",
   });

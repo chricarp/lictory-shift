@@ -23,7 +23,7 @@ import { Dot, MachineChips, MachineMenu, Slots, Troubles } from "./parts.tsx";
 import { troubles } from "./trouble.ts";
 import { versionState } from "./versions.ts";
 
-export type Node = Fleet["nodes"][number];
+export type Node = Fleet["machines"][number];
 export type Pool = Fleet["pools"][number];
 export const refreshFleet = () => client.invalidateQueries({ queryKey: ["fleet"] });
 
@@ -43,13 +43,13 @@ export function FleetPage() {
   const defaultPool = data?.pools.find((p) => p.isDefault);
   useNewOnArrival(() => setAdding(defaultPool!.id), manage && defaultPool !== undefined);
   const bars = useMemo(() => Map.groupBy(band?.bars ?? [], (b) => b.machineId), [band]);
-  const online = data?.nodes.filter((n) => n.online) ?? [];
+  const online = data?.machines.filter((n) => n.online) ?? [];
   const working = online.filter((n) => n.state === "active" && !n.refusing);
   const slots = working.reduce((sum, n) => sum + n.machine.slots, 0);
   const running = working.reduce((sum, n) => sum + n.running, 0);
-  const behind = data?.nodes.filter((n) => versionState(n, data.release)).length ?? 0;
+  const behind = data?.machines.filter((n) => versionState(n, data.release)).length ?? 0;
   const wanted = term.trim().toLowerCase();
-  const found = (data?.nodes ?? []).filter(
+  const found = (data?.machines ?? []).filter(
     (n) => !wanted || `${n.name} ${n.machine.hostname}`.toLowerCase().includes(wanted),
   );
   return (
@@ -102,16 +102,16 @@ export function FleetPage() {
       ) : (
         <Column wide>
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3 empty:hidden">
-            {data.nodes.length > 0 && (
+            {data.machines.length > 0 && (
               <p className="flex-1 text-muted-foreground">
                 <strong className="font-medium text-foreground">
-                  {online.length} of {plural(data.nodes.length, "machine")} online
+                  {online.length} of {plural(data.machines.length, "machine")} online
                 </strong>
                 {slots > 0 && ` · ${running} of ${plural(slots, "slot")} in use`}
                 {behind > 0 && ` · ${behind} not on version ${data.release}`}
               </p>
             )}
-            {data.nodes.length > MANY && (
+            {data.machines.length > MANY && (
               <div className="relative w-full sm:w-60">
                 <Search
                   className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
@@ -155,7 +155,7 @@ export function FleetPage() {
         <AddNode
           poolId={adding}
           pools={data.pools}
-          nodes={data.nodes}
+          nodes={data.machines}
           release={data.release}
           onClose={() => setAdding(null)}
         />

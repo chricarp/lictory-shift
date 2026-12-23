@@ -1,50 +1,50 @@
 import {
   connectionAllowed,
-  harnesses,
+  codingTools,
   providerFacts,
   type ModelWire,
   type ProjectPolicy,
 } from "@lictory/shift-contracts";
 import { and, eq } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
-import { gatewayKey, job, modelConnection, profile, type AttemptReason } from "../db/schema.ts";
+import { gatewayKey, job, modelConnection, agent, type AttemptReason } from "../db/schema.ts";
 import { hash, newSecret, ShiftError, type Actor, type Hub, type Write } from "./core.ts";
 import { readSecret } from "./secrets.ts";
 
 type Job = typeof job.$inferSelect;
-type Profile = typeof profile.$inferSelect;
+type Agent = typeof agent.$inferSelect;
 type Connection = typeof modelConnection.$inferSelect;
 
 export const MODEL_SECRET = "model-connection";
 export const GATEWAY_KEY = "shiftmodel";
 
-/** The protocols this harness and this connection have in common. */
-export const sharedWires = (profile: Pick<Profile, "harness">, wires: readonly ModelWire[]) =>
-  wires.filter((w) => (harnesses[profile.harness].wires as readonly ModelWire[]).includes(w));
+/** The protocols this coding tool and this connection have in common. */
+export const sharedWires = (agent: Pick<Agent, "codingTool">, wires: readonly ModelWire[]) =>
+  wires.filter((w) => (codingTools[agent.codingTool].wires as readonly ModelWire[]).includes(w));
 
-/** Why nothing can run with this profile, whoever asks, or null. */
-export function profileProblem(
-  profile: Pick<Profile, "name" | "harness" | "model" | "archivedAt">,
+/** Why nothing can run with this agent, whoever asks, or null. */
+export function agentProblem(
+  agent: Pick<Agent, "name" | "codingTool" | "model" | "archivedAt">,
   connection: Connection | null,
 ): string | null {
-  const { label, signIn } = harnesses[profile.harness];
-  if (profile.archivedAt) return `The agent ${profile.name} is archived. Choose another.`;
+  const { label, signIn } = codingTools[agent.codingTool];
+  if (agent.archivedAt) return `The agent ${agent.name} is archived. Choose another.`;
   if (!connection) return null;
   if (connection.removedAt)
-    return `The model connection ${connection.name} was removed. Choose another for ${profile.name}.`;
+    return `The model connection ${connection.name} was removed. Choose another for ${agent.name}.`;
   if (!connection.enabled) return `The model connection ${connection.name} is turned off.`;
   if (providerFacts[connection.provider].secret === "required" && !connection.secretId)
     return `The model connection ${connection.name} has no credential. Add it again.`;
-  if (connection.provider === "harness-login")
-    return signIn && connection.harness === profile.harness
+  if (connection.provider === "coding-tool-login")
+    return signIn && connection.codingTool === agent.codingTool
       ? null
       : `${connection.name} signs in another agent than ${label}. Choose another connection.`;
-  if (!sharedWires(profile, connection.wires).length)
+  if (!sharedWires(agent, connection.wires).length)
     return `${label} cannot talk to ${connection.name}: they share no protocol. Choose another connection.`;
-  if (profile.model === null) return `Choose a model of ${connection.name} for ${profile.name}.`;
-  return connection.models.some((m) => m.id === profile.model)
+  if (agent.model === null) return `Choose a model of ${connection.name} for ${agent.name}.`;
+  return connection.models.some((m) => m.id === agent.model)
     ? null
-    : `${connection.name} has no model ${profile.model}. Add it there or choose another.`;
+    : `${connection.name} has no model ${agent.model}. Add it there or choose another.`;
 }
 
 export const oneOwner = (connection: Connection) =>
@@ -56,14 +56,14 @@ export const oneOwner = (connection: Connection) =>
  * the company's. `policy` is the one the project runs under, or null when no project is chosen yet.
  */
 export function credentialProblem(
-  profile: Profile,
+  agent: Agent,
   connection: Connection | null,
   job: Pick<Job, "sourceKind" | "requestedBy" | "requestedByToken"> & {
     runBy?: string | null;
   },
   policy: ProjectPolicy | null,
 ): string | null {
-  const problem = profileProblem(profile, connection);
+  const problem = agentProblem(agent, connection);
   if (problem) return problem;
   if (policy && !connectionAllowed(policy, connection))
     return connection?.credentialKind === "person"
@@ -83,14 +83,14 @@ export function credentialProblem(
 /** Refuses a colleague's instructions to a job that runs on someone's own subscription. */
 export async function requireOwnCredential(
   tx: Executor,
-  row: Pick<Job, "organizationId" | "profileId">,
+  row: Pick<Job, "organizationId" | "agentId">,
   by: Actor,
 ): Promise<void> {
   const [found] = await tx
     .select({ connection: modelConnection })
-    .from(profile)
-    .innerJoin(modelConnection, eq(modelConnection.id, profile.connectionId))
-    .where(and(eq(profile.id, row.profileId), eq(profile.organizationId, row.organizationId)));
+    .from(agent)
+    .innerJoin(modelConnection, eq(modelConnection.id, agent.connectionId))
+    .where(and(eq(agent.id, row.agentId), eq(agent.organizationId, row.organizationId)));
   if (found?.connection.credentialKind !== "person") return;
   if (by.kind !== "person" || by.tokenId || by.id !== found.connection.ownerUserId)
     throw new ShiftError("conflict", oneOwner(found.connection));
@@ -117,13 +117,13 @@ export async function grantModelAccess(
     jobId: string;
     reason: AttemptReason;
     hostsLimited: boolean;
-    profile: Profile;
+    agent: Agent;
     connection: Connection | null;
   },
 ): Promise<ModelAccess> {
-  const { profile, connection } = input;
+  const { agent, connection } = input;
   if (!connection) return { gateway: null, environment: {} };
-  if (connection.provider === "harness-login") {
+  if (connection.provider === "coding-tool-login") {
     const secret = await readSecret(
       w.tx,
       hub.config,
@@ -133,7 +133,7 @@ export async function grantModelAccess(
     );
     return {
       gateway: null,
-      environment: { [harnesses[profile.harness].signIn!.variable]: secret },
+      environment: { [codingTools[agent.codingTool].signIn!.variable]: secret },
     };
   }
   const key = newSecret(GATEWAY_KEY);
@@ -142,14 +142,14 @@ export async function grantModelAccess(
     organizationId: w.organizationId,
     attemptId: input.attemptId,
     connectionId: connection.id,
-    models: profile.model === null ? [] : [profile.model],
+    models: agent.model === null ? [] : [agent.model],
     hostsLimited: input.hostsLimited,
   });
   return {
     gateway: {
       baseUrl: `${hub.config.SHIFT_URL.replace(/\/+$/, "")}/gateway`,
       key,
-      wires: sharedWires(profile, connection.wires),
+      wires: sharedWires(agent, connection.wires),
       hostsLimited: input.hostsLimited,
     },
     environment: {},

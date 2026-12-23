@@ -20,7 +20,7 @@ import {
   messageReceipt,
   jobRequest,
   modelConnection,
-  profile,
+  agent,
   project,
   projectMember,
 } from "../db/schema.ts";
@@ -162,18 +162,18 @@ function requireBranches(target: ProjectRow, baseBranch: string, branch: string)
   if (branch === target.defaultBranch || branch === baseBranch)
     throw new ShiftError("invalid", "A job cannot work directly on its base branch.");
 }
-/** Refuses a profile this work can never run with. */
-export async function requireProfile(
+/** Refuses an agent this work can never run with. */
+export async function requireAgent(
   w: Write,
   target: ProjectRow,
-  profileId: string,
+  agentId: string,
   by: Pick<JobRow, "sourceKind" | "requestedBy" | "runBy" | "requestedByToken">,
 ) {
   const [chosen] = await w.tx
-    .select({ profile, connection: modelConnection })
-    .from(profile)
-    .leftJoin(modelConnection, own(modelConnection, profile.organizationId, profile.connectionId))
-    .where(and(eq(profile.id, profileId), eq(profile.organizationId, w.organizationId)));
+    .select({ agent, connection: modelConnection })
+    .from(agent)
+    .leftJoin(modelConnection, own(modelConnection, agent.organizationId, agent.connectionId))
+    .where(and(eq(agent.id, agentId), eq(agent.organizationId, w.organizationId)));
   if (!chosen) throw notFound("agent");
   const { problem } = (await availability(w.tx, w.organizationId, [target.id]))(target, chosen, by);
   if (problem) throw new ShiftError("invalid", problem);
@@ -209,7 +209,7 @@ export async function requesterProblem(
 export type NewJob = {
   title: string;
   task: string;
-  profileId: string | null;
+  agentId: string | null;
   baseBranch: string | null;
   interactive: boolean;
   priority: JobRow["priority"];
@@ -263,9 +263,9 @@ export async function createJob(
   if (target.lictoryConnectionId && authority !== "lictory" && input.source.kind !== "review")
     throw new ShiftError("conflict", "Lictory decides about this project's work. Start it there.");
 
-  const profileId = input.profileId ?? target.defaultProfileId;
-  if (!profileId) throw new ShiftError("invalid", "Choose an agent, or set the project's own.");
-  await requireProfile(w, target, profileId, {
+  const agentId = input.agentId ?? target.defaultAgentId;
+  if (!agentId) throw new ShiftError("invalid", "Choose an agent, or set the project's own.");
+  await requireAgent(w, target, agentId, {
     sourceKind: input.source.kind,
     requestedBy: input.requestedBy,
     runBy: input.requestedBy,
@@ -306,7 +306,7 @@ export async function createJob(
       runBy: input.requestedBy,
       requestedByToken: input.requestedByToken ?? null,
       requester: input.requester ?? null,
-      profileId,
+      agentId,
       baseBranch,
       branch,
     })
@@ -324,7 +324,7 @@ export async function createJob(
     {
       projectId: target.id,
       source: input.source.kind,
-      profileId,
+      agentId,
       authority,
       ...(input.requester && { requester: input.requester.id }),
     },
@@ -736,9 +736,9 @@ export const retryJob = (
     requireStartable(target);
     requireStep(jobMachine, row.state, "retry");
     const taken = await takeOver(w, row, target, by);
-    const profileId = input.profileId ?? row.profileId;
-    if (input.profileId)
-      await requireProfile(w, target, profileId, {
+    const agentId = input.agentId ?? row.agentId;
+    if (input.agentId)
+      await requireAgent(w, target, agentId, {
         sourceKind: row.sourceKind,
         requestedBy: taken.requestedBy ?? row.requestedBy,
         requestedByToken: taken.requestedBy
@@ -764,7 +764,7 @@ export const retryJob = (
       {
         ...runBy(by),
         ...taken,
-        profileId,
+        agentId,
         ...(baseBranch && { baseBranch, baseSha: null }),
         nextReason: "retry",
         handoff: row.error,

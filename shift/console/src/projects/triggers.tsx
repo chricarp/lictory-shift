@@ -10,7 +10,7 @@ import { Confirm, Dialog } from "../ui/dialog.tsx";
 import { Field, Panel, TextArea, TextInput, Toggle } from "../ui/form.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
 import { CopyText, Row, Rows } from "../ui/rows.tsx";
-import { ProfileField } from "./repository-fields.tsx";
+import { AgentField } from "./repository-fields.tsx";
 
 type Trigger = (typeof triggerInput)["_output"] & { address: string };
 type Made = { url: string; secret: string | null };
@@ -128,7 +128,7 @@ function EditTrigger({
 }) {
   const [name, setName] = useState(trigger?.name ?? "");
   const [template, setTemplate] = useState(trigger?.template ?? "");
-  const [profileId, setProfileId] = useState(trigger?.profileId ?? null);
+  const [agentId, setAgentId] = useState(trigger?.agentId ?? null);
   const [enabled, setEnabled] = useState(trigger?.enabled ?? true);
   const [rotate, setRotate] = useState(false);
   return (
@@ -137,7 +137,7 @@ function EditTrigger({
       action={trigger ? "Save" : "Create trigger"}
       width="max-w-lg"
       onClose={onClose}
-      ready={profileId !== null}
+      ready={agentId !== null}
       run={async () => {
         const secret = !trigger || rotate ? newSecret() : null;
         const { address } = await read(
@@ -146,7 +146,7 @@ function EditTrigger({
             json: {
               name,
               template,
-              profileId: profileId!,
+              agentId: agentId!,
               enabled,
               ...(secret && { secret }),
             },
@@ -187,13 +187,13 @@ function EditTrigger({
           />
         )}
       </Field>
-      <ProfileField
+      <AgentField
         projectId={projectId}
         scheduled
         label="Agent"
         none="Choose an agent"
-        value={profileId}
-        onChange={setProfileId}
+        value={agentId}
+        onChange={setAgentId}
       />
       <Toggle label="On" checked={enabled} onChange={setEnabled} />
       {trigger && (

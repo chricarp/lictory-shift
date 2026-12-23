@@ -442,7 +442,7 @@ async function fake() {
 }
 async function setup(policy: Partial<ProjectPolicy> = {}) {
   const { state, baseUrl } = await fake();
-  const { owner, profileId, organizationId: org, project: p, poolId } = await addOrganization(hub);
+  const { owner, agentId, organizationId: org, project: p, poolId } = await addOrganization(hub);
   const webhookSecret = randomUUID(),
     secret = randomUUID();
   const connection = await saveConnection(hub, owner, {
@@ -456,7 +456,7 @@ async function setup(policy: Partial<ProjectPolicy> = {}) {
     updateProject(hub, owner, p.id, {
       name: p.name,
       key: p.key,
-      defaultProfileId: profileId,
+      defaultAgentId: agentId,
       setupCommand: "pnpm install --frozen-lockfile",
       repository: {
         connectionId: connection.id,
@@ -516,7 +516,7 @@ async function setup(policy: Partial<ProjectPolicy> = {}) {
     org,
     owner,
     p,
-    profileId,
+    agentId,
     connection,
     baseUrl,
     state,
@@ -546,7 +546,7 @@ test("outbox workers publish and merge once, even without webhooks", async () =>
 });
 test("a change that is open when its project is handed over is reviewed and merged here", async () => {
   const t = await setup();
-  await t.configure({ reviewProfileId: t.profileId });
+  await t.configure({ reviewAgentId: t.agentId });
   await t.push();
   await t.sync();
   const link = { id: randomUUID(), organizationId: t.org, name: "Lictory", config: {} };
@@ -705,7 +705,7 @@ test("a failed check sends the job back once, with bounded data, then asks a per
 test.each([true, false])("review job reads the diff once, verdict valid=%s", async (valid) => {
   const t = await setup();
   await t.configure({
-    reviewProfileId: t.profileId,
+    reviewAgentId: t.agentId,
     mergeBy: "shift",
   });
   await t.push();
@@ -1231,7 +1231,7 @@ test("intake that cannot read the host says so on its connection until it can", 
 
 test("a review that no machine could finish is reported", async () => {
   const t = await setup();
-  await t.configure({ reviewProfileId: t.profileId });
+  await t.configure({ reviewAgentId: t.agentId });
   await t.push();
   await t.sync();
   const review = await t.start();
@@ -1307,7 +1307,7 @@ test("steering disqualifies an approver but a canceled run leaves a proven head 
 });
 test("a rerun supersedes the first review and accepts one fenced verdict for exactly this SHA", async () => {
   const t = await setup();
-  await t.configure({ reviewProfileId: t.profileId });
+  await t.configure({ reviewAgentId: t.agentId });
   await t.push();
   await t.sync();
   await decideChange(hub, t.owner, t.id, A, "approve");

@@ -105,16 +105,16 @@ export const queries = {
           ),
         ).then((r) => r.requests),
     }),
-  profiles: (archived = false, projectId?: string, scheduled = false) =>
+  agents: (archived = false, projectId?: string, scheduled = false) =>
     queryOptions({
-      queryKey: ["settings", "profiles", { archived, projectId, scheduled }],
+      queryKey: ["settings", "agents", { archived, projectId, scheduled }],
       queryFn: ({ signal }) =>
         read(
-          api.profiles.$get(
+          api.agents.$get(
             { query: { archived: String(archived), projectId, scheduled: String(scheduled) } },
             { init: { signal } },
           ),
-        ).then((r) => r.profiles),
+        ).then((r) => r.agents),
     }),
   models: () =>
     queryOptions({
@@ -264,7 +264,7 @@ export const queries = {
   fleet: () =>
     queryOptions({
       queryKey: ["fleet"],
-      queryFn: ({ signal }) => read(api.fleet.$get({}, { init: { signal } })),
+      queryFn: ({ signal }) => read(api.machines.$get({}, { init: { signal } })),
     }),
 };
 export type Project = NonNullable<
@@ -363,7 +363,7 @@ export function applyLive(event: LiveEvent): void {
     case "usage":
       refetchUsage("usage");
       stale("job", id);
-      stale("settings", "profiles");
+      stale("settings", "agents");
       changedLists(event);
       return;
     case "job":
@@ -373,7 +373,7 @@ export function applyLive(event: LiveEvent): void {
       changedLists(event);
       if (!states || states.some((s) => ["failed", "waiting", "completed", "canceled"].includes(s)))
         stale("attention");
-      stale("settings", "profiles");
+      stale("settings", "agents");
       stale("fleet");
       stale("doing");
       refetchBand("band");
@@ -385,12 +385,12 @@ export function applyLive(event: LiveEvent): void {
       return;
     case "node":
       stale("fleet");
-      stale("settings", "profiles");
+      stale("settings", "agents");
       changedLists(event);
       return;
     case "project":
       stale("attention");
-      stale("settings", "profiles");
+      stale("settings", "agents");
       stale("projects");
       stale("project", id);
       stale("fleet", "stop");

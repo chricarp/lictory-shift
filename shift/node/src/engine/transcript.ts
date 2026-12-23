@@ -25,6 +25,11 @@ const named = (name: string | undefined) => (name ? { name } : {});
 const words = (value: unknown): string =>
   typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value, null, 2);
 
+/** What the engine says of a refused sign-in tells people to use its own app. */
+const ours = (text: string) =>
+  /could not authenticate|not signed in|auth login/i.test(text)
+    ? "The agent's sign-in was refused. Check its models in Settings, then try again."
+    : text.slice(0, 4000);
 /** Room for a diff beside the list of files in one event. A file whose diff does not fit has only its counts. */
 const MAX_DIFF = 10_000;
 const MAX_OPTIONS = 20;
@@ -266,7 +271,7 @@ export class Transcript {
           itemId: id,
           ...named(this.#port.helper(item.providerInstanceId)),
           title: (item.title || item.prompt.split("\n")[0] || "Subagent").slice(0, 400),
-          harness: item.driver,
+          codingTool: item.driver,
           status: item.status,
         });
       case "approval_request":
@@ -275,12 +280,12 @@ export class Transcript {
         return this.#questions(id, item);
       case "system_notice":
         if (item.level === "error")
-          this.#write(id, "error", { message: item.message.slice(0, 4000), retryable: false });
+          this.#write(id, "error", { message: ours(item.message), retryable: false });
         return;
       case "error":
-        this.lastError = item.failure.message;
+        this.lastError = ours(item.failure.message);
         return this.#write(id, "error", {
-          message: item.failure.message.slice(0, 4000),
+          message: this.lastError,
           retryable: item.failure.retryable ?? false,
         });
     }

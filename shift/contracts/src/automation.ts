@@ -3,7 +3,7 @@ import { z } from "zod";
 export const triggerInput = z.object({
   name: z.string().regex(/^[a-z][a-z0-9-]{0,59}$/),
   template: z.string().trim().min(1).max(8000),
-  profileId: z.string().min(1),
+  agentId: z.string().min(1),
   enabled: z.boolean().default(true),
 });
 // Zod strips unknown fields by default, including in nested objects and unions.

@@ -1,6 +1,6 @@
 import {
   applyFloor,
-  harnesses,
+  codingTools,
   nodeMachine,
   nodeReaches,
   ONLINE_SECONDS,
@@ -8,7 +8,7 @@ import {
 import type { Wait } from "@lictory/shift-contracts/causes";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
-import { job, node, pool, type modelConnection, type profile, type project } from "../db/schema.ts";
+import { job, node, pool, type modelConnection, type agent, type project } from "../db/schema.ts";
 import { openBreakers } from "./breaker.ts";
 import { budgetCheck } from "./budgets.ts";
 import type { JobRow } from "./jobs.ts";
@@ -17,7 +17,7 @@ import { organizationRules, type Rules } from "./settings.ts";
 
 type Target = typeof project.$inferSelect;
 type Choice = {
-  profile: typeof profile.$inferSelect;
+  agent: typeof agent.$inferSelect;
   connection: typeof modelConnection.$inferSelect | null;
 };
 type Requester = Parameters<typeof credentialProblem>[2] & { nextReason?: JobRow["nextReason"] };
@@ -37,7 +37,7 @@ export async function availability(tx: Executor, org: string, projects: string[]
       .select({
         pool,
         node,
-        running: sql<number>`(select count(*)::int from attempt a where a.organization_id=${org} and a.node_id=${node.id} and a.state in ('assigned','running','waiting'))`,
+        running: sql<number>`(select count(*)::int from attempt a where a.organization_id=${org} and a.machine_id=${node.id} and a.state in ('assigned','running','waiting'))`,
       })
       .from(pool)
       .leftJoin(node, and(eq(node.poolId, pool.id), eq(node.organizationId, org)))
@@ -87,7 +87,7 @@ export function eligibility(
     problem: null,
     wait: { on, text, ...(until && { until }) },
   });
-  const { profile: f, connection } = chosen;
+  const { agent: f, connection } = chosen;
   // What only has to be published needs no model.
   const free = by.nextReason === "publish";
   const invalid = free
@@ -122,9 +122,9 @@ export function eligibility(
     );
   const installed = pools.filter(
     ({ node: n }) =>
-      n && n.state !== "removed" && n.machine.harnesses.some((h) => h.id === f.harness),
+      n && n.state !== "removed" && n.machine.harnesses.some((h) => h.id === f.codingTool),
   );
-  const label = harnesses[f.harness].label;
+  const label = codingTools[f.codingTool].label;
   if (!installed.length)
     return waits(
       "machine",

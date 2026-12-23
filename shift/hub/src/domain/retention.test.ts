@@ -39,8 +39,8 @@ const { hub } = await openWorld();
 
 /** A canceled job with a transcript, as if it ended so many days ago. */
 async function ended(shop: Awaited<ReturnType<typeof addShop>>, days: number) {
-  const { profileId } = await addModel(hub, shop, "https://models.example.test");
-  const { job: row } = await runJob(hub, shop, profileId);
+  const { agentId } = await addModel(hub, shop, "https://models.example.test");
+  const { job: row } = await runJob(hub, shop, agentId);
   await messageJob(hub, shop.owner, row.id, "The customer is called Miller.");
   await cancelJob(hub, shop.owner, row.id);
   await hub.db.execute(
@@ -87,9 +87,9 @@ test("what was said goes after the organization's own time, and the job and who 
 
 test("dead keys and settled work go, live ones stay", async () => {
   const shop = await addShop(hub);
-  const { profileId } = await addModel(hub, shop, "https://models.example.test");
+  const { agentId } = await addModel(hub, shop, "https://models.example.test");
   await ended(shop, 2);
-  const live = await runJob(hub, shop, profileId);
+  const live = await runJob(hub, shop, agentId);
   const effect = (state: "done" | "queued") => ({
     id: newId("out"),
     organizationId: shop.organizationId,
@@ -114,7 +114,7 @@ test("a deleted project takes its jobs with it and leaves the log and the costs"
   const shop = await addShop(hub);
   const id = await ended(shop, 1);
   await hub.db
-    .execute(sql`insert into usage_total (organization_id, project_id, day, profile_id, input_tokens,
+    .execute(sql`insert into usage_total (organization_id, project_id, day, agent_id, input_tokens,
     cached_input_tokens, cache_write_tokens, output_tokens, cost_micro_usd, calls, unpriced, estimated)
     values (${shop.organizationId}, ${shop.project.id}, now(), 'p', 1, 0, 0, 1, 5, 1, 0, 0)`);
   const remove = (who = shop.owner) => deleteProject(hub, who, shop.project.id);
@@ -156,7 +156,7 @@ test("a new key takes over while the old one still reads, and nothing is left be
   });
   const file = await addFile(hub, shop.owner, open.id, "notes.txt", Buffer.from("an attachment"));
   const talk = Buffer.from("a conversation");
-  const kept = { jobId: open.id, organizationId, attemptId: "att", profileId: "prof", inputSeq: 0 };
+  const kept = { jobId: open.id, organizationId, attemptId: "att", agentId: "prof", inputSeq: 0 };
   const talked = seal(before, organizationId, open.id, purposes.session, talk);
   await hub.db.insert(jobSession).values({ ...kept, archive: talked });
   const both = {

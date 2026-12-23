@@ -13,17 +13,15 @@ async function token(
   over: { userId?: string | null; projectIds?: string[] | null } = {},
 ) {
   const value = newSecret("shift");
-  await hub.db
-    .insert(apiToken)
-    .values({
-      id: newId("tok"),
-      organizationId: org.organizationId,
-      name: "CI",
-      hash: hash(value),
-      userId: org.owner.userId,
-      scopes,
-      ...over,
-    });
+  await hub.db.insert(apiToken).values({
+    id: newId("tok"),
+    organizationId: org.organizationId,
+    name: "CI",
+    hash: hash(value),
+    userId: org.owner.userId,
+    scopes,
+    ...over,
+  });
   return value;
 }
 const call = (
@@ -71,7 +69,7 @@ describe("the public API", () => {
         })
       ).status,
     ).toBe(403);
-    expect((await call("/api/v1/fleet", reads)).status).toBe(403);
+    expect((await call("/api/v1/machines", reads)).status).toBe(403);
     const elsewhere = await token(["jobs:read"], { projectIds: [] });
     expect(await (await call("/api/v1/jobs", elsewhere)).json()).toMatchObject({ jobs: [] });
     const service = await token(["jobs:write"], { userId: null, projectIds: [org.project.id] });
@@ -109,7 +107,7 @@ describe("the node protocol", () => {
     });
     expect(await (await waiting).json()).toMatchObject({ assignment: { job: { title: "Now" } } });
     expect(Date.now() - from).toBeLessThan(3000);
-    const fleet = await (await call("/api/v1/fleet", await token(["fleet:read"]))).json();
+    const fleet = await (await call("/api/v1/machines", await token(["machines:read"]))).json();
     expect(fleet).toMatchObject({ nodes: [{ running: 2, online: true }] });
   });
   test("a join token works once", async () => {

@@ -18,7 +18,7 @@ import { act } from "../ui/toast.tsx";
 import { Select } from "../ui/select.tsx";
 import { describeCron, presets } from "./cron.ts";
 import { useProject } from "./project.tsx";
-import { ProfileField } from "./repository-fields.tsx";
+import { AgentField } from "./repository-fields.tsx";
 import { Triggers } from "./triggers.tsx";
 
 type ScheduleInput = (typeof scheduleInput)["_output"];
@@ -170,7 +170,7 @@ function EditSchedule({
     projectId,
     title: schedule?.title ?? "",
     task: schedule?.task ?? "",
-    profileId: schedule?.profileId ?? null,
+    agentId: schedule?.agentId ?? null,
     cron: schedule?.cron ?? presets[0]!.cron,
     timeZone: schedule?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
     enabled: schedule?.enabled ?? true,
@@ -230,13 +230,13 @@ function EditSchedule({
           />
         )}
       </Field>
-      <ProfileField
+      <AgentField
         projectId={projectId}
         scheduled
         label="Agent"
         none="The project's agent"
-        value={draft.profileId}
-        onChange={(profileId) => change({ profileId })}
+        value={draft.agentId}
+        onChange={(agentId) => change({ agentId })}
       />
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Repeats">

@@ -89,10 +89,10 @@ test("start and steer keys bind the input, even across a lost response and a sta
   expect((await (await setup()).request("/jobs/pay-1")).status).toBe(404);
 });
 test("a trigger authenticates, deduplicates and never takes settings from the event", async () => {
-  const { projectId, request, profileId, organizationId, owner } = await setup();
+  const { projectId, request, agentId, organizationId, owner } = await setup();
   const secret = newSecret("test");
   const path = "/projects/" + projectId + "/triggers";
-  const config = { name: "ci", template: "Fix red CI", profileId };
+  const config = { name: "ci", template: "Fix red CI", agentId };
   expect((await request(path, { ...config, secret }, undefined, "PUT")).status).toBe(403);
   const email = "maintainer@example.test",
     password = newSecret("test");
@@ -121,7 +121,7 @@ test("a trigger authenticates, deduplicates and never takes settings from the ev
   };
   expect(await (await manage("GET")).text()).not.toContain(secret);
   const call = (value: string) =>
-    request(address.slice(7), { profileId: "bad", priority: "urgent" }, "1", "POST", value);
+    request(address.slice(7), { agentId: "bad", priority: "urgent" }, "1", "POST", value);
   expect((await call("wrong")).status).toBe(404);
   const res = await call(secret);
   expect(res.status).toBe(202);
@@ -129,7 +129,7 @@ test("a trigger authenticates, deduplicates and never takes settings from the ev
   const [saved] = await hub.db.select().from(job).where(eq(job.organizationId, organizationId));
   expect(saved).toMatchObject({
     priority: "normal",
-    profileId,
+    agentId,
     task: expect.stringContaining("bad"),
   });
   await manage("PUT", { ...config, enabled: false });

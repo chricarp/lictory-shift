@@ -1,4 +1,4 @@
-// A harness's request is forwarded byte for byte, so the gateway never builds the whole document: it
+// A coding tool's request is forwarded byte for byte, so the gateway never builds the whole document: it
 // finds what it needs where that stands.
 
 type Problem = "invalid" | "model" | HostRule;

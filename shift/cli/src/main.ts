@@ -10,7 +10,7 @@ import { question, timeout, watch } from "./watch.ts";
 
 const help = `Lictory Shift
   login <hub> | logout
-  projects | agents | fleet
+  projects | agents | machines
   start <title> [task|-]          Use - to read stdin (50,000 characters)
       -p, --project <key>  --agent <name>  --base <branch>
       --priority <urgent|normal|low>  --interactive  --watch
@@ -32,7 +32,6 @@ const flag = { type: "boolean" } as const;
 const options = {
   project: { ...str, short: "p" },
   agent: str,
-  profile: str,
   base: str,
   priority: str,
   interactive: flag,
@@ -147,7 +146,7 @@ async function main() {
     return choices[0]!;
   };
   const agents = async (projectId: string) =>
-    (await read(api.profiles.$get({ query: { projectId } }))).profiles;
+    (await read(api.agents.$get({ query: { projectId } }))).agents;
   const find = () => read(api.jobs[":id"].$get({ param: { id: need(args[0], "job") } }));
   const once =
     f.once === undefined
@@ -179,22 +178,26 @@ async function main() {
         list,
         table([
           ["AGENT", "MODEL", "AVAILABILITY"],
-          ...list.map((p) => [p.name, p.model ?? p.harness, p.problem ?? p.wait?.text ?? "ready"]),
+          ...list.map((p) => [
+            p.name,
+            p.model ?? p.codingTool,
+            p.problem ?? p.wait?.text ?? "ready",
+          ]),
         ]),
       );
       break;
     }
-    case "fleet": {
-      const fleet = await read(api.fleet.$get());
+    case "machines": {
+      const fleet = await read(api.machines.$get());
       show(
         fleet,
         table([
-          ["MACHINE", "STATE", "JOBS", "AGENTS"],
-          ...fleet.nodes.map((n) => [
+          ["MACHINE", "STATE", "JOBS", "CODING TOOLS"],
+          ...fleet.machines.map((n) => [
             n.name,
             n.online ? n.state : "offline",
             n.running + "/" + n.machine.slots,
-            n.machine.harnesses.map((h) => h.id).join(" "),
+            n.machine.codingTools.map((h) => h.id).join(" "),
           ]),
         ]),
       );
@@ -262,8 +265,8 @@ async function main() {
       const title = need(args[0], "title"),
         text = await task(args[1] ?? title);
       const p = await project();
-      const agent = f.agent ?? f.profile;
-      const profileId = agent
+      const agent = f.agent;
+      const agentId = agent
         ? need(
             (await agents(p.id)).find(
               (a) => a.id === agent || a.name.toLowerCase() === agent.toLowerCase(),
@@ -278,7 +281,7 @@ async function main() {
               projectId: p.id,
               title,
               task: text,
-              profileId,
+              agentId,
               baseBranch: f.base ?? null,
               interactive: !!f.interactive,
               priority: (f.priority ?? "normal") as "normal",

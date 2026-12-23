@@ -94,7 +94,7 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
   const objections = people.filter((r) => r.conclusion === "failure");
   const waiting = people.filter((r) => r.conclusion === "pending");
   const approved = people.some((r) => r.conclusion === "success");
-  const agent = of("agent_review").find((e) => e.name === policy.reviewProfileId);
+  const agent = of("agent_review").find((e) => e.name === policy.reviewAgentId);
   const guarded = files.filter((f) => policy.protectedPaths.some((p) => matchesPath(p, f)));
 
   const blockers: string[] = [];
@@ -110,7 +110,7 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
       `Changes requested on an earlier commit by ${waiting.map((r) => r.name).join(", ")}. Ask for another look.`,
     );
   if (policy.mergeBy !== "shift" && !approved) blockers.push("Needs a person's approval.");
-  if (policy.reviewProfileId && agent?.conclusion !== "success")
+  if (policy.reviewAgentId && agent?.conclusion !== "success")
     blockers.push(
       agent?.conclusion === "failure"
         ? "The reviewing agent asks for changes."

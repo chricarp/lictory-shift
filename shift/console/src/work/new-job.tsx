@@ -16,7 +16,7 @@ import type { JobView } from "@lictory/shift-contracts/api";
 import { api, messageOf, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { duration } from "../lib/format.ts";
-import { harnessLabel, priorityLabel, runtimeModeLabel } from "../lib/labels.ts";
+import { codingToolLabel, priorityLabel, runtimeModeLabel } from "../lib/labels.ts";
 import { client, queries, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { storage } from "../lib/store.ts";
@@ -40,7 +40,7 @@ import {
 } from "./drafts.ts";
 
 /** What a person used last: the project, and by project the agent, which seldom fits another. */
-type Used = { projectId: string | null; profiles: Record<string, string> };
+type Used = { projectId: string | null; agents: Record<string, string> };
 
 /** The first line says what the job is about, unless the person writes a title. */
 const titleFrom = (task: string) => {
@@ -69,7 +69,7 @@ export default function NewJob() {
   const { startable } = useProjects();
   const here = useProjectHere();
   const [used, setUsed] = useState(() =>
-    storage.read<Used>(`job.used.${key}`, { projectId: null, profiles: {} }),
+    storage.read<Used>(`job.used.${key}`, { projectId: null, agents: {} }),
   );
   const [projectId, setProjectId] = useState(() =>
     projectOf([newJob.get()?.projectId, here, storedDrafts(key).last, used.projectId], startable),
@@ -97,14 +97,14 @@ export default function NewJob() {
   const optionsId = useId();
 
   const project = startable.find((p) => p.id === projectId);
-  const { data: profiles } = useQuery({
-    ...queries.profiles(false, project?.id),
+  const { data: agents } = useQuery({
+    ...queries.agents(false, project?.id),
     enabled: project !== undefined,
   });
-  const usable = profiles?.filter((p) => !p.problem) ?? [];
+  const usable = agents?.filter((p) => !p.problem) ?? [];
   const agent =
-    profiles?.find((p) => p.id === used.profiles[projectId ?? ""]) ??
-    usable.find((p) => p.id === project?.defaultProfileId) ??
+    agents?.find((p) => p.id === used.agents[projectId ?? ""]) ??
+    usable.find((p) => p.id === project?.defaultAgentId) ??
     (usable.length === 1 ? usable[0] : undefined);
   const close = () => newJob.set(null);
 
@@ -130,7 +130,7 @@ export default function NewJob() {
       projectId: project.id,
       title: draft.title.trim() || titleFrom(draft.task),
       task: draft.task.trim(),
-      profileId: agent.id,
+      agentId: agent.id,
       baseBranch: draft.branch.trim() || null,
       priority: draft.priority,
       interactive: draft.interactive,
@@ -220,24 +220,24 @@ export default function NewJob() {
                 disabled={busy}
                 look="pill"
                 label="Agent"
-                placeholder={profiles && !usable.length ? "No agent can run" : "Choose an agent"}
+                placeholder={agents && !usable.length ? "No agent can run" : "Choose an agent"}
                 icon={<Bot aria-hidden />}
                 value={agent?.id ?? null}
                 onChange={(id) => {
-                  remember({ profiles: { ...used.profiles, [project.id]: id } });
+                  remember({ agents: { ...used.agents, [project.id]: id } });
                   setProblem(null);
                 }}
-                options={(profiles ?? []).map((p) => ({
+                options={(agents ?? []).map((p) => ({
                   value: p.id,
                   label: p.name,
-                  note: p.problem ?? p.wait?.text ?? (p.model || harnessLabel[p.harness]),
+                  note: p.problem ?? p.wait?.text ?? (p.model || codingToolLabel[p.codingTool]),
                   icon: <Bot aria-hidden />,
                   disabled: Boolean(p.problem),
                 }))}
               />
             )}
           </div>
-          {project && profiles && <How agent={agent} none={!usable.length} />}
+          {project && agents && <How agent={agent} none={!usable.length} />}
           <div>
             <button
               type="button"
@@ -344,17 +344,15 @@ function Option({ label, children }: { label: string; children: (id: string) => 
   );
 }
 
-type Profile = Awaited<
-  ReturnType<NonNullable<ReturnType<typeof queries.profiles>["queryFn"]>>
->[number];
+type Agent = Awaited<ReturnType<NonNullable<ReturnType<typeof queries.agents>["queryFn"]>>>[number];
 /** How the agent works and whether it can begin: what a person has to know before they walk away. */
-function How({ agent, none }: { agent: Profile | undefined; none: boolean }) {
+function How({ agent, none }: { agent: Agent | undefined; none: boolean }) {
   const { can } = useMe();
   if (!agent)
     return none ? (
       <p role="status" className="flex items-center gap-2 px-1 text-xs text-destructive">
         <CircleAlert className="size-3.5 shrink-0" aria-hidden />
-        {can("manageProfiles")
+        {can("manageAgents")
           ? "Add an agent in Settings first."
           : "No agent can run here. Ask an admin to add one."}
       </p>
@@ -362,7 +360,7 @@ function How({ agent, none }: { agent: Profile | undefined; none: boolean }) {
   const how = [
     runtimeModeLabel[agent.runtimeMode],
     `${duration(agent.maxMinutes * 60_000)} at most`,
-    agent.model || harnessLabel[agent.harness],
+    agent.model || codingToolLabel[agent.codingTool],
   ].join(" · ");
   const held = agent.problem ?? agent.wait?.text;
   const Icon = agent.problem ? CircleAlert : agent.wait ? Clock : Play;

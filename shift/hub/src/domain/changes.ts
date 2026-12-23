@@ -322,7 +322,7 @@ export function decideChange(
       await append(w, j, headSha, [
         {
           kind: "agent_review",
-          name: p.policy.reviewProfileId!,
+          name: p.policy.reviewAgentId!,
           userId: by.id,
           conclusion: "success",
           detail: reason.trim(),
@@ -353,11 +353,11 @@ async function cancelReview(w: Write, c: Change) {
     await cancelLocked(w, row, system, "The change no longer needs this review.");
 }
 async function startReview(w: Write, { p, j, c }: Context, diff: string | null, force = false) {
-  const profile = p.policy.reviewProfileId!;
+  const agent = p.policy.reviewAgentId!;
   const headSha = c.headSha!;
   if (c.reviewJobId) {
     const prior = await lockJob(w.tx, w.organizationId, c.reviewJobId);
-    if (!force && prior.profileId === profile && prior.sourceKey?.split(":")[1] === headSha) return;
+    if (!force && prior.agentId === agent && prior.sourceKey?.split(":")[1] === headSha) return;
     await cancelReview(w, c);
   }
   const task = [
@@ -379,7 +379,7 @@ async function startReview(w: Write, { p, j, c }: Context, diff: string | null, 
     {
       title: ("Review " + j.title).slice(0, 200),
       task,
-      profileId: profile,
+      agentId: agent,
       priority: "normal",
       interactive: false,
       requestedBy: null,
@@ -396,7 +396,7 @@ async function startReview(w: Write, { p, j, c }: Context, diff: string | null, 
   );
   await saveJob(w, review.job, { nextReason: "review" });
   await updateChange(w, j.id, { reviewJobId: review.job.id, problem: null });
-  await append(w, j, headSha, [{ kind: "agent_review", name: profile, conclusion: "pending" }]);
+  await append(w, j, headSha, [{ kind: "agent_review", name: agent, conclusion: "pending" }]);
 }
 export async function refuse(w: Write, c: Change, problem: string) {
   requireStep(changeMachine, c.state, "mergeRefused");
@@ -434,7 +434,7 @@ export async function applyObservation(
   const common = { headSha, number, url, mergedSha, observedAt: await databaseNow(w.tx) };
   if (
     old.reviewJobId &&
-    (pull.state !== "open" || old.headSha !== headSha || !p.policy.reviewProfileId)
+    (pull.state !== "open" || old.headSha !== headSha || !p.policy.reviewAgentId)
   ) {
     await cancelReview(w, old);
     await updateChange(w, j.id, { reviewJobId: null });
@@ -504,8 +504,8 @@ export async function applyObservation(
     return true;
   }
   if (order || draft || p.pausedAt || p.archivedAt) return false;
-  const profile = p.policy.reviewProfileId;
-  if (profile) {
+  const agent = p.policy.reviewAgentId;
+  if (agent) {
     try {
       await startReview(w, { p, j, c }, diff);
     } catch (error) {
@@ -528,11 +528,11 @@ export async function applyObservation(
       detail: "Update the job branch from origin/" + j.baseBranch + " and resolve conflicts.",
       url,
     });
-  const verdict = gate.evidence.find((e) => e.kind === "agent_review" && e.name === profile);
+  const verdict = gate.evidence.find((e) => e.kind === "agent_review" && e.name === agent);
   if (verdict?.conclusion === "failure")
     failures.push({
       kind: "review",
-      name: "Agent " + profile,
+      name: "Agent " + agent,
       conclusion: "failure",
       detail: verdict.detail,
       url: verdict.url,
@@ -613,13 +613,13 @@ export async function reviewFinished(w: Write, row: JobRow) {
       : null;
   const conclusion = result ? (result.verdict === "approve" ? "success" : "failure") : "neutral";
   const prior = (await facts(w, j.id, head!)).find(
-    (e) => e.kind === "agent_review" && e.name === current.profileId,
+    (e) => e.kind === "agent_review" && e.name === current.agentId,
   );
   if (prior?.conclusion === "pending")
     await append(w, j, head!, [
       {
         kind: "agent_review",
-        name: current.profileId,
+        name: current.agentId,
         conclusion,
         detail: result?.summary ?? null,
         url: null,

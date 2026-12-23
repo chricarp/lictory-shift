@@ -146,7 +146,7 @@ export const JobRow = memo(function JobRow({
             {(job.usage.costMicroUsd ?? 0) > 0 && cost(job.usage.costMicroUsd)}
           </span>
           <span className="w-28 truncate text-xs text-muted-foreground max-xl:hidden">
-            {job.profile?.name}
+            {job.agent?.name}
           </span>
           <span className="max-lg:hidden">
             {job.requestedBy ? (

@@ -24,7 +24,7 @@ import { RequestProblem } from "./scan.ts";
 import { decoded, readSmall, send, UpstreamError } from "./upstream.ts";
 
 // What engines call for their models, authenticated by the attempt's own key. A request goes on as the
-// harness wrote it and the answer comes back as the provider sent it: the gateway changes the key,
+// coding tool wrote it and the answer comes back as the provider sent it: the gateway changes the key,
 // checks the model, and reads the usage as it passes.
 
 const MAX_BODY = 32 * 1024 * 1024;
@@ -392,7 +392,7 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
             await judge(true);
             providerFailure(hub, connection.id, 502);
           }
-          // Cut off, not closed: a harness takes a clean end for a complete answer.
+          // Cut off, not closed: a coding tool takes a clean end for a complete answer.
           controller.error(error);
         }
       },
@@ -409,7 +409,7 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
 }
 
 type Refused = { status: ContentfulStatusCode; body: string; headers: Record<string, string> };
-/** What the provider said, as it said it: harnesses recognize its wording and try again without what it refused. */
+/** What the provider said, as it said it: coding tools recognize its wording and try again without what it refused. */
 async function refusedBy(
   response: IncomingMessage,
   secret: string | null,

@@ -1,21 +1,20 @@
-import { modelConnectionInput, profileInput } from "@lictory/shift-contracts";
+import { modelConnectionInput, agentInput } from "@lictory/shift-contracts";
 import { z } from "zod";
 import { requireCan } from "../domain/access.ts";
-import { checkConnection } from "../domain/checks.ts";
+import { checkConnection, connectModels } from "../domain/checks.ts";
 import {
-  createConnection,
-  createProfile,
+  createAgent,
   discoverModels,
   listConnections,
-  listProfiles,
+  listAgents,
   readConnection,
-  readProfile,
+  readAgent,
   removeConnection,
   requireConnection,
   setConnectionEnabled,
-  setProfileArchived,
+  setAgentArchived,
   updateConnection,
-  updateProfile,
+  updateAgent,
 } from "../domain/models.ts";
 import { body, done, query, router } from "./kit.ts";
 
@@ -25,10 +24,7 @@ export const models = router()
     return c.json({ connections: await listConnections(c.var.hub, c.var.principal) });
   })
   .post("/model-connections", body(modelConnectionInput), async (c) => {
-    const { hub, principal } = c.var;
-    const id = await createConnection(hub, principal, c.req.valid("json"));
-    await checkConnection(hub, principal, id);
-    return c.json(await readConnection(hub, principal, id), 201);
+    return c.json(await connectModels(c.var.hub, c.var.principal, c.req.valid("json")), 201);
   })
   .get("/model-connections/:id", async (c) =>
     c.json(await readConnection(c.var.hub, c.var.principal, c.req.param("id"))),
@@ -63,7 +59,7 @@ export const models = router()
     },
   )
   .get(
-    "/profiles",
+    "/agents",
     query(
       z.object({
         projectId: z.string().optional(),
@@ -73,7 +69,7 @@ export const models = router()
     ),
     async (c) =>
       c.json({
-        profiles: await listProfiles(
+        agents: await listAgents(
           c.var.hub,
           c.var.principal,
           c.req.valid("query").archived,
@@ -82,25 +78,25 @@ export const models = router()
         ),
       }),
   )
-  .post("/profiles", body(profileInput), async (c) => {
+  .post("/agents", body(agentInput), async (c) => {
     const { hub, principal } = c.var;
-    const id = await createProfile(hub, principal, c.req.valid("json"));
-    return c.json(await readProfile(hub, principal, id), 201);
+    const id = await createAgent(hub, principal, c.req.valid("json"));
+    return c.json(await readAgent(hub, principal, id), 201);
   })
-  .get("/profiles/:id", async (c) =>
-    c.json(await readProfile(c.var.hub, c.var.principal, c.req.param("id"))),
+  .get("/agents/:id", async (c) =>
+    c.json(await readAgent(c.var.hub, c.var.principal, c.req.param("id"))),
   )
-  .put("/profiles/:id", body(profileInput), async (c) => {
+  .put("/agents/:id", body(agentInput), async (c) => {
     const { hub, principal } = c.var;
-    await updateProfile(hub, principal, c.req.param("id"), c.req.valid("json"));
-    return c.json(await readProfile(hub, principal, c.req.param("id")));
+    await updateAgent(hub, principal, c.req.param("id"), c.req.valid("json"));
+    return c.json(await readAgent(hub, principal, c.req.param("id")));
   })
   .post(
-    "/profiles/:id/steps",
+    "/agents/:id/steps",
     body(z.object({ step: z.enum(["archive", "restore"]) })),
     async (c) => {
       const archived = c.req.valid("json").step === "archive";
-      await setProfileArchived(c.var.hub, c.var.principal, c.req.param("id"), archived);
+      await setAgentArchived(c.var.hub, c.var.principal, c.req.param("id"), archived);
       return c.json(done);
     },
   );

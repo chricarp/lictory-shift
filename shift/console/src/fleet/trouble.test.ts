@@ -10,7 +10,7 @@ const healthy = {
   running: 0,
   lastError: null,
   lastSeenAt: new Date(0).toISOString(),
-  machine: { version: "2", updates: true, harnesses: [{ id: "claude" }] },
+  machine: { version: "2", updates: true, codingTools: [{ id: "claude" }] },
 } as unknown as Node;
 const fixes = (over: object, release: string | null = "2") =>
   troubles({ ...healthy, ...over } as Node, release).map((t) => t.fix);

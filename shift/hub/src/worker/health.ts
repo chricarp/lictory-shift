@@ -70,7 +70,7 @@ async function metrics(hub: Hub) {
   );
   const [fleet] = await hub.db.execute(
     sql`select count(*) filter(where online) online,count(*) filter(where online and refusing) refusing,count(*) filter(where not online and state='active') offline
- from (select state,refusing,last_seen_at>now()-make_interval(secs=>${ONLINE_SECONDS}) online from node where state<>'removed') n`,
+ from (select state,refusing,last_seen_at>now()-make_interval(secs=>${ONLINE_SECONDS}) online from machine where state<>'removed') n`,
   );
   emit("machines", "Machines in service, by whether they answer.", [
     [fleet!.online, { state: "online" }],

@@ -1,7 +1,7 @@
 import type { ModelConnectionInput } from "@lictory/shift-contracts";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { connection, modelConnection, profile, project } from "../db/schema.ts";
+import { connection, modelConnection, agent, project } from "../db/schema.ts";
 import {
   addModel,
   addShop,
@@ -12,6 +12,7 @@ import {
 } from "../gateway/test/attempt.ts";
 import { bodies, json, openProvider, type Seen } from "../gateway/test/provider.ts";
 import { openWorld } from "../test/world.ts";
+import { openBreakers, reportFailure } from "./breaker.ts";
 import { checkConnections, credentialRefused } from "./checks.ts";
 import * as github from "../hosts/github.ts";
 import {
@@ -24,7 +25,7 @@ import {
   saveConnection,
   startManifest,
 } from "./connections.ts";
-import { newSecret, type Hub } from "./core.ts";
+import { newId, newSecret, type Hub } from "./core.ts";
 
 const { hub } = await openWorld();
 type Answer = Parameters<typeof openProvider>[0];
@@ -50,8 +51,8 @@ beforeEach(async () => {
   shop = await addShop(hub);
   api = apiOf(hub, shop.owner);
   // As a new organization is: no agent yet.
-  await hub.db.update(project).set({ defaultProfileId: null });
-  await hub.db.delete(profile).where(eq(profile.organizationId, shop.organizationId));
+  await hub.db.update(project).set({ defaultAgentId: null });
+  await hub.db.delete(agent).where(eq(agent.organizationId, shop.organizationId));
   provider.seen.length = 0;
 });
 const input: ModelConnectionInput = {
@@ -64,7 +65,7 @@ const input: ModelConnectionInput = {
 const save = (over: Partial<ModelConnectionInput> = {}) =>
   api("POST", "/model-connections", { ...input, ...over });
 const agents = async () =>
-  hub.db.select().from(profile).where(eq(profile.organizationId, shop.organizationId));
+  hub.db.select().from(agent).where(eq(agent.organizationId, shop.organizationId));
 const rowOf = async (id: string) =>
   (await hub.db.select().from(modelConnection).where(eq(modelConnection.id, id)))[0]!;
 /** As if it was last asked an hour or a day ago. */
@@ -79,40 +80,78 @@ describe("a key", () => {
     provider.answer = serves(["claude-haiku-5-5", "claude-opus-5-6", "claude-ancient-1"]);
     const { status, body } = await save();
     expect(status).toBe(201);
-    expect(body).toMatchObject({ problem: null, checkedAt: expect.any(String), profiles: 1 });
+    expect(body).toMatchObject({ problem: null, checkedAt: expect.any(String), agents: 1 });
     expect(body.settings.models.map((m: { id: string }) => m.id)).toEqual([
       "claude-opus-5-6",
       "claude-haiku-5-5",
     ]);
     expect(await agents()).toMatchObject([
-      { harness: "claude", model: "claude-opus-5-6", runtimeMode: "full-access" },
+      { codingTool: "claude", model: "claude-opus-5-6", runtimeMode: "full-access" },
     ]);
     // The project that was made before it has an agent now.
     const [waited] = await hub.db.select().from(project).where(eq(project.id, shop.project.id));
-    expect(waited!.defaultProfileId).toBe((await agents())[0]!.id);
+    expect(waited!.defaultAgentId).toBe((await agents())[0]!.id);
     // Asking again, or a second key, makes no second agent.
     await api("POST", `/model-connections/${body.id}/test`);
     await save({ name: "Spare" });
     expect(await agents()).toHaveLength(1);
   });
-  test("that is refused is kept with what the provider said, and no agent is made", async () => {
+  test("that is refused leaves nothing, and the same form can be sent again with another", async () => {
     provider.answer = serves(["claude-opus-5-6"]);
     const { status, body } = await save({ secret: "sk-wrong" });
-    expect(status).toBe(201);
-    expect(body.problem).toMatch(/refused/);
+    expect(status).toBe(400);
+    expect(body.error.message).toMatch(/refused/);
+    expect((await api("GET", "/model-connections")).body.connections).toEqual([]);
     expect(await agents()).toEqual([]);
-    const { secret: _, ...rest } = input;
-    const again = await api("PUT", `/model-connections/${body.id}`, { ...rest, secret: SECRET });
-    expect(again.body.problem).toBeNull();
+    expect((await save()).status).toBe(201);
     expect(await agents()).toHaveLength(1);
+  });
+  test("repairs the agents that had no models", async () => {
+    const [waiting] = await hub.db
+      .insert(agent)
+      .values({
+        id: newId("prof"),
+        organizationId: shop.organizationId,
+        name: "Waiting",
+        codingTool: "claude",
+        runtimeMode: "full-access",
+      })
+      .returning();
+    provider.answer = serves(["claude-opus-5-6"]);
+    const { body } = await save();
+    expect(await agents()).toMatchObject([
+      { id: waiting!.id, connectionId: body.id, model: "claude-opus-5-6" },
+    ]);
   });
   test("without credit is found out before the first job", async () => {
     provider.answer = (seen, response) =>
       (seen.method === "GET"
         ? listed("claude-opus-5-6")
         : json(400, { error: { message: "Your credit balance is too low" } }))(seen, response);
-    expect((await save()).body.problem).toContain("credit balance is too low");
+    expect((await save()).body.error.message).toContain("credit balance is too low");
     expect(await agents()).toEqual([]);
+  });
+  test("lets the jobs it held up go as soon as it answers, not when it only lists", async () => {
+    provider.answer = serves(["claude-opus-5-6"]);
+    const { body } = await save();
+    const service = { organizationId: shop.organizationId, kind: "model", key: body.id } as const;
+    await reportFailure(hub.db, hub.config, service, {
+      cause: "rate_limit",
+      text: "Too many requests.",
+      until: new Date(Date.now() + 20 * 60_000),
+    });
+    const held = async () =>
+      (await openBreakers(hub.db, shop.organizationId))(body.id, null)?.on ?? null;
+    expect(await held()).toBe("rate_limit");
+    await age(modelConnection, body.id, 7);
+    await checkConnections(hub);
+    expect(await held()).toBe("rate_limit");
+    provider.answer = json(429, {});
+    await api("POST", `/model-connections/${body.id}/test`);
+    expect(await held()).toBe("rate_limit");
+    provider.answer = serves(["claude-opus-5-6"]);
+    await api("POST", `/model-connections/${body.id}/test`);
+    expect(await held()).toBeNull();
   });
   test("refused in the middle of work shows at once", async () => {
     const at = await openAttempt(hub, shop, provider.url);
@@ -148,10 +187,8 @@ describe("a server of one's own", () => {
     });
     expect(body).toMatchObject({ problem: null, settings: { baseUrl: own.baseUrl } });
   });
-  test("where nothing listens says so and stays", async () => {
-    const { body } = await save({ ...own, baseUrl: "http://127.0.0.1:1/v1" });
-    expect(body.problem).toEqual(expect.any(String));
-    expect(await rowOf(body.id)).toMatchObject({ problem: body.problem });
+  test("where nothing listens is not connected", async () => {
+    expect((await save({ ...own, baseUrl: "http://127.0.0.1:1/v1" })).status).toBe(400);
   });
 });
 
@@ -258,16 +295,16 @@ describe("as time goes by", () => {
     expect((await rowOf(body.id)).problem).toMatch(/refused/);
   });
   test("one that failed is asked soon, and works again by itself", async () => {
-    provider.answer = json(503, {});
+    provider.answer = serves(["claude-opus-5-6"]);
     const { body } = await save();
-    expect(body.problem).toContain("503");
+    provider.answer = json(503, {});
+    await age(modelConnection, body.id, 7);
+    await checkConnections(hub);
+    expect((await rowOf(body.id)).problem).toContain("503");
     provider.answer = serves(["claude-opus-5-6"]);
     await age(modelConnection, body.id, 1);
     await checkConnections(hub);
-    expect(await rowOf(body.id)).toMatchObject({
-      problem: null,
-      models: [{ id: "claude-opus-5-6" }],
-    });
+    expect((await rowOf(body.id)).problem).toBeNull();
   });
   test("an answer about a key that was replaced meanwhile is thrown away", async () => {
     provider.answer = serves(["claude-opus-5-6"]);

@@ -20,7 +20,7 @@ const poolInput = z.object({
 });
 
 export const fleet = router()
-  .get("/fleet", async (c) => c.json(await readFleet(c.var.hub, c.var.principal)))
+  .get("/machines", async (c) => c.json(await readFleet(c.var.hub, c.var.principal)))
   .post("/pools", body(poolInput), async (c) =>
     c.json({ id: (await createPool(c.var.hub, c.var.principal, c.req.valid("json"))).id }, 201),
   )
@@ -44,7 +44,7 @@ export const fleet = router()
     );
   })
   .put(
-    "/nodes/:id",
+    "/machines/:id",
     body(z.object({ name: z.string().trim().min(1).max(80), poolId: z.string() })),
     async (c) => {
       await moveNode(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
@@ -52,14 +52,14 @@ export const fleet = router()
     },
   )
   .post(
-    "/nodes/:id/steps",
+    "/machines/:id/steps",
     body(z.object({ step: z.enum(["drain", "resume", "quarantine", "remove"]) })),
     async (c) => {
       await setNode(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json").step);
       return c.json(done);
     },
   )
-  .post("/nodes/:id/admit", async (c) => {
+  .post("/machines/:id/admit", async (c) => {
     await admitNode(c.var.hub, c.var.principal, c.req.param("id"));
     return c.json(done);
   })

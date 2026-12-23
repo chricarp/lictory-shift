@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { harness, modelWires, runtimeModes } from "./profiles.ts";
+import { codingTool as harness, modelWires, runtimeModes } from "./profiles.ts";
 import { causes } from "./causes.ts";
 import { assignedEnvironment } from "./environment.ts";
 import { nodeEvent, eventLimits, storable, usage } from "./events.ts";

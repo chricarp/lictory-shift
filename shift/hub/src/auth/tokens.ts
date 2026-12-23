@@ -85,7 +85,7 @@ export function createToken(
         `Tokens of this organization live ${tokenMaxDays} days at most.`,
       );
     if (input.scopes.includes("audit:read")) requireCan(person, "readAudit");
-    if (input.scopes.includes("fleet:read")) requireCan(person, "readFleet");
+    if (input.scopes.includes("machines:read")) requireCan(person, "readFleet");
     const projectIds = input.projectIds ? [...new Set(input.projectIds)] : null;
     for (const id of projectIds ?? [])
       await requireProject(

@@ -28,16 +28,16 @@ export const keepOpen = (id: string, open: boolean) =>
     () => read(api.jobs[":id"]["keep-open"].$put({ param: { id }, json: { open } })),
     open ? "Stays open until you finish it" : "Ends by itself again",
   );
-type Retry = { message: string | null; profileId?: string | null; baseBranch?: string | null };
+type Retry = { message: string | null; agentId?: string | null; baseBranch?: string | null };
 /** Runs a failed or canceled job again, as it was or with something changed. */
 export const retry = (id: string, json: Retry) =>
   read(api.jobs[":id"].retry.$post({ param: { id }, json }));
 /** Says something to the agent, whatever that does to the job now. */
-export const say = (id: string, mode: Mode, message: string, profileId: string | null = null) =>
+export const say = (id: string, mode: Mode, message: string, agentId: string | null = null) =>
   mode === "back"
     ? read(api.jobs[":id"]["follow-ups"].$post({ param: { id }, json: { text: message } }))
     : mode === "retry"
-      ? retry(id, { message, profileId })
+      ? retry(id, { message, agentId })
       : read(api.jobs[":id"].messages.$post({ param: { id }, json: { text: message } }));
 export const sayAgain = (id: string, mode: Mode, message: string) =>
   tell(id, () => say(id, mode, message), "Sent again");

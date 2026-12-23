@@ -67,12 +67,12 @@ async function seed() {
     await sql`insert into member(id,organization_id,user_id,role,created_at) select 'm'||i,'o','u'||i,case when i<15 then 'admin' else 'member' end,now() from generate_series(0,${users - 1}) i`;
     await sql`insert into session(id,token,user_id,expires_at,updated_at) select 's'||i,encode(sha256(convert_to(${name}::text||'session'||i,'UTF8')),'hex'),'u'||i,now()+interval '1 day',now() from generate_series(0,${users - 1}) i`;
     await sql`insert into pool(id,organization_id,name,is_default) values('pool','o','Default',true)`;
-    await sql`insert into profile(id,organization_id,name,harness,runtime_mode) values('agent','o','Agent','claude','full-access')`;
-    await sql`insert into project(id,organization_id,name,key,visibility,repository,clone_url,default_branch,policy,default_profile_id,next_job_number)
+    await sql`insert into agent(id,organization_id,name,coding_tool,runtime_mode) values('agent','o','Agent','claude','full-access')`;
+    await sql`insert into project(id,organization_id,name,key,visibility,repository,clone_url,default_branch,policy,default_agent_id,next_job_number)
  select 'p'||i,'o','Service '||i,'S'||i,'organization','acme/service','https://git.example.test/service.git','main',${JSON.stringify(projectPolicy.parse({ maxConcurrentJobs: 5 }))}::text::jsonb,'agent',60000 from generate_series(0,39)i`;
-    await sql`insert into node(id,organization_id,pool_id,name,credential_hash,machine,last_seen_at,reach)
+    await sql`insert into machine(id,organization_id,pool_id,name,credential_hash,machine,last_seen_at,reach)
  select 'n'||i,'o','pool','Builder '||i,h,${JSON.stringify(machine)}::text::jsonb,now(),'private' from unnest(${Array.from({ length: 200 }, (_, i) => hash(credential(i)))}::text[]) with ordinality as x(h,n) cross join lateral (select n-1 i)y`;
-    await sql`insert into job(id,organization_id,project_id,number,title,task,state,source_kind,requested_by,run_by,profile_id,base_branch,branch,generation,created_at,updated_at)
+    await sql`insert into job(id,organization_id,project_id,number,title,task,state,source_kind,requested_by,run_by,agent_id,base_branch,branch,generation,created_at,updated_at)
  select 'j'||i,'o','p'||case when i<190 then i%40 when i<1190 or i%10<4 then 0 else 1+i%39 end,
  i+1,'Fix rounding in ledger '||i,repeat('Refuse payments larger than the balance. ',4),
  case when i<190 then 'running' when i<1190 then 'queued' when i%25=0 then 'failed' else 'completed' end,
@@ -80,7 +80,7 @@ async function seed() {
     await sql`insert into change(job_id,organization_id,project_id,state,branch,head_sha,files,number,observed_at)
  select id,'o',project_id,case when number<=1190 then 'none' when number%101=0 then 'open' else 'merged' end,branch,
  case when number>1190 then repeat('a',40) end,'["src/ledger.ts"]',number,now() from job`;
-    await sql`insert into attempt(id,organization_id,job_id,generation,node_id,state,reason,lease_hash,lease_expires_at,deadline,input_cursor,input_acked,prompted)
+    await sql`insert into attempt(id,organization_id,job_id,generation,machine_id,state,reason,lease_hash,lease_expires_at,deadline,input_cursor,input_acked,prompted)
  select 'a'||i,'o','j'||i,1,'n'||i,'running','start',h,now()+interval '90 seconds',now()+interval '2 hours',0,0,0 from unnest(${Array.from({ length: 190 }, (_, i) => hash(lease(i)))}::text[]) with ordinality as x(h,n) cross join lateral (select n-1 i)y`;
     await sql`analyze`;
   } finally {

@@ -4,7 +4,7 @@ import { z } from "zod";
 export const causes = [
   /** The agent gave up, or did what cannot be published. */
   "agent",
-  /** What a person has to correct: a base branch, a setup command, a profile. */
+  /** What a person has to correct: a base branch, a setup command, an agent. */
   "setup",
   "provider",
   "rate_limit",

@@ -1,4 +1,4 @@
-import { assignment as assignmentShape, type Harness } from "@lictory/shift-contracts";
+import { assignment as assignmentShape, type CodingTool } from "@lictory/shift-contracts";
 import { and, eq } from "drizzle-orm";
 import { expect, test } from "vitest";
 import { gatewayKey, jobEvent, jobRequest } from "../db/schema.ts";
@@ -16,11 +16,11 @@ test("each helper reaches its own model with its own key, inside the job's attem
   const helper = await addModel(hub, shop, URL, { wire: "openai-responses" });
   const lead = await addModel(hub, shop, URL, {
     wire: "anthropic-messages",
-    profile: { helpers: [helper.profileId] },
+    agent: { helpers: [helper.agentId] },
   });
-  const { assignment } = await runJob(hub, shop, lead.profileId);
+  const { assignment } = await runJob(hub, shop, lead.agentId);
   const { gateway, helpers } = assignmentShape.parse(assignment).profile;
-  expect(helpers).toMatchObject([{ id: helper.profileId, harness: "codex", model: "big" }]);
+  expect(helpers).toMatchObject([{ id: helper.agentId, harness: "codex", model: "big" }]);
   expect(helpers[0]!.gateway!.key).not.toBe(gateway!.key);
   const keys = await hub.db
     .select()
@@ -34,19 +34,19 @@ test("each helper reaches its own model with its own key, inside the job's attem
 test("a helper that cannot work now is left out and named, and the job starts", async () => {
   const org = await addOrganization(hub);
   const { node } = await addNode(hub, org.owner, org.poolId, {
-    harnesses: [{ id: "claude" as Harness, version: "1" }],
+    harnesses: [{ id: "claude" as CodingTool, version: "1" }],
   });
   const shop = { ...org, node };
   const codex = await addModel(hub, shop, URL, { wire: "openai-responses" });
   const off = await addModel(hub, shop, URL, { wire: "anthropic-messages" });
   const lead = await addModel(hub, shop, URL, {
     wire: "anthropic-messages",
-    profile: { helpers: [codex.profileId, off.profileId] },
+    agent: { helpers: [codex.agentId, off.agentId] },
   });
   await apiOf(hub, org.owner)("POST", `/model-connections/${off.connectionId}/steps`, {
     step: "disable",
   });
-  const { assignment } = await runJob(hub, shop, lead.profileId);
+  const { assignment } = await runJob(hub, shop, lead.agentId);
   const jobId = assignment!.job.id;
   expect(assignment!.profile.helpers).toEqual([]);
   const [assigned] = await hub.db
@@ -56,7 +56,7 @@ test("a helper that cannot work now is left out and named, and the job starts", 
   expect(assigned!.data.missingHelpers).toHaveLength(2);
 });
 
-test("one person's own profile helps no shared one", async () => {
+test("one person's own agent helps no shared one", async () => {
   const shop = await addShop(hub);
   const mika = await addMember(hub, shop.organizationId, "member", "Mika");
   const own = await addModel(hub, shop, URL, {
@@ -67,19 +67,19 @@ test("one person's own profile helps no shared one", async () => {
   await expect(
     addModel(hub, shop, URL, {
       wire: "anthropic-messages",
-      profile: { helpers: [own.profileId] },
+      agent: { helpers: [own.agentId] },
     }),
   ).rejects.toThrow();
 });
 
-test("a profile somebody delegates to cannot be archived away from under them", async () => {
+test("an agent somebody delegates to cannot be archived away from under them", async () => {
   const shop = await addShop(hub);
   const helper = await addModel(hub, shop, URL, { wire: "openai-responses" });
   await addModel(hub, shop, URL, {
     wire: "anthropic-messages",
-    profile: { helpers: [helper.profileId] },
+    agent: { helpers: [helper.agentId] },
   });
-  const { status } = await apiOf(hub, shop.owner)("POST", `/profiles/${helper.profileId}/steps`, {
+  const { status } = await apiOf(hub, shop.owner)("POST", `/agents/${helper.agentId}/steps`, {
     step: "archive",
   });
   expect(status).toBe(409);
@@ -88,7 +88,7 @@ test("a profile somebody delegates to cannot be archived away from under them", 
 test("a request arrives whole or not at all, and its answer says which it was", async () => {
   const shop = await addShop(hub);
   const lead = await addModel(hub, shop, URL, { wire: "anthropic-messages" });
-  const { assignment } = await runJob(hub, shop, lead.profileId);
+  const { assignment } = await runJob(hub, shop, lead.agentId);
   const jobId = assignment!.job.id;
   const send = (seq: number, size: number) =>
     appendEvents(hub, shop.node, assignment!.attemptId, {

@@ -1,6 +1,10 @@
 import { secretsIn, type AssignedEnvironment } from "@lictory/shift-contracts/environment";
 import type { AssignedAgent, Assignment } from "@lictory/shift-contracts/node-protocol";
-import { harnesses, type Harness, type ModelWire } from "@lictory/shift-contracts/profiles";
+import {
+  codingTools as harnesses,
+  type CodingTool as Harness,
+  type ModelWire,
+} from "@lictory/shift-contracts/profiles";
 
 /** The program a node must have to offer a harness. */
 export const programs: Record<Harness, string> = {
@@ -61,8 +65,7 @@ export function agentSetup(profile: AssignedAgent, instanceId: string, name?: st
     if (!found) throw new Error(`${label} and this model connection share no protocol.`);
     return found;
   };
-  if (gateway && !profile.model)
-    throw new Error("A profile with a model connection needs a model.");
+  if (gateway && !profile.model) throw new Error("An agent with a model connection needs a model.");
   if (gateway) environment[KEY] = gateway.key;
 
   switch (harness) {

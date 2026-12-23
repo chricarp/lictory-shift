@@ -72,7 +72,7 @@ describe.skipIf(!image)("large files and submodules", async () => {
     await updateProject(hub, org.owner, org.project.id, {
       name: org.project.name,
       key: org.project.key,
-      defaultProfileId: org.profileId,
+      defaultAgentId: org.agentId,
       repository: {
         connectionId: connection.id,
         fullName: "acme/host",

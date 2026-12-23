@@ -255,7 +255,7 @@ function read(event: JobEventView, task: string): Entry | null {
     case "assigned": {
       const reason = text(data.reason) as AttemptReason;
       return marker(
-        `${attemptText[reason] ?? "Started"} on ${text(data.node) || "a machine"}${generation > 1 ? ` · attempt ${generation}` : ""}${without(data.missingHelpers)}`,
+        `${attemptText[reason] ?? "Started"} on ${text(data.machine) || "a machine"}${generation > 1 ? ` · attempt ${generation}` : ""}${without(data.missingHelpers)}`,
       );
     }
     case "status":
@@ -265,7 +265,7 @@ function read(event: JobEventView, task: string): Entry | null {
     case "undelivered":
       return marker(text(data.message), "warning");
     case "lost":
-      return marker(`${text(data.node) || "The machine"} stopped responding`, "warning");
+      return marker(`${text(data.machine) || "The machine"} stopped responding`, "warning");
     case "state":
       switch (text(data.step)) {
         case "hold":

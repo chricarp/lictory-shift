@@ -32,7 +32,7 @@ const call = async (at: At, stream = false) => {
   await answer.text().catch(() => {});
   return answer.status;
 };
-/** The agent gives up over it, as every harness does in the end. */
+/** The agent gives up over it, as every coding tool does in the end. */
 const giveUp = async (at: At) => {
   await finished(hub, shop.node, at.lease.attemptId, {
     leaseToken: at.lease.leaseToken,

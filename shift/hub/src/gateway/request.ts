@@ -81,14 +81,14 @@ export type ModelRequest = {
   premium: string | null;
   /** The body to send, which differs from what came only when `usageAsked`. */
   body: Buffer;
-  /** Usage at the end of a chat stream was asked for on the harness's behalf. */
+  /** Usage at the end of a chat stream was asked for on the coding tool's behalf. */
   usageAsked: boolean;
 };
 
 const standardTiers = new Set<unknown>([undefined, null, "auto", "default", "standard", "flex"]);
 export const isStandardTier = (tier: unknown) => standardTiers.has(tier) || tier === "batch";
 
-/** Reads what the gateway decides on, and refuses what would step around the profile's models or go unmetered. */
+/** Reads what the gateway decides on, and refuses what would step around the agent's models or go unmetered. */
 export function readRequest(
   body: Buffer,
   wire: ModelWire,

@@ -3,7 +3,7 @@ import { CircleCheck, LoaderCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, messageOf, read } from "../lib/api.ts";
 import { clock, plural } from "../lib/format.ts";
-import { harnessLabel } from "../lib/labels.ts";
+import { codingToolLabel } from "../lib/labels.ts";
 import { useProjects } from "../lib/queries.ts";
 import { CopyButton } from "../ui/bits.tsx";
 import { Button } from "../ui/button.tsx";
@@ -114,7 +114,7 @@ export function AddNode({
 
 /** Up when it answers and says what it can run. Joining alone starts no job. */
 function Joined({ node: { name, online, machine } }: { node: Node }) {
-  const agents = machine.harnesses.map((h) => harnessLabel[h.id]);
+  const agents = machine.codingTools.map((h) => codingToolLabel[h.id]);
   return (
     <div className="flex gap-2">
       {online ? (
@@ -146,7 +146,7 @@ export function EditNode({
   const [name, setName] = useState(node.name);
   const [poolId, setPoolId] = useState(node.poolId);
   const run = async () => {
-    await read(api.nodes[":id"].$put({ param: { id: node.id }, json: { name, poolId } }));
+    await read(api.machines[":id"].$put({ param: { id: node.id }, json: { name, poolId } }));
     await refreshFleet();
     onClose();
   };

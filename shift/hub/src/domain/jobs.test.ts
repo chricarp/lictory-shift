@@ -9,7 +9,7 @@ import {
   jobInput,
   modelConnection,
   outbox,
-  profile,
+  agent,
   project,
   jobRequest,
 } from "../db/schema.ts";
@@ -124,10 +124,10 @@ describe("starting", () => {
       id: connectionId,
       organizationId: org.organizationId,
       name: "Anna's plan",
-      provider: "harness-login",
+      provider: "coding-tool-login",
       credentialKind: "person",
       ownerUserId: anna.userId,
-      harness: "claude",
+      codingTool: "claude",
       secretId: await storeSecret(
         hub.db,
         hub.config,
@@ -138,18 +138,18 @@ describe("starting", () => {
       wires: [],
       models: [],
     });
-    const profileId = newId("prof");
-    await hub.db.insert(profile).values({
-      id: profileId,
+    const agentId = newId("prof");
+    await hub.db.insert(agent).values({
+      id: agentId,
       organizationId: org.organizationId,
       name: "Anna",
-      harness: "claude",
+      codingTool: "claude",
       connectionId,
       runtimeMode: "auto-accept-edits",
     });
-    await expect(start({ profileId })).rejects.toMatchObject({ kind: "invalid" });
+    await expect(start({ agentId })).rejects.toMatchObject({ kind: "invalid" });
     await expect(
-      startJob(hub, anna, { projectId: org.project.id, title: "x", task: "x", profileId }),
+      startJob(hub, anna, { projectId: org.project.id, title: "x", task: "x", agentId }),
     ).resolves.toMatchObject({ created: true });
   });
   test("never works on the base branch", async () => {
@@ -177,7 +177,7 @@ describe("claiming", () => {
     const queued = await listJobs(hub, org.owner, { states: ["queued"] });
     expect(queued.jobs[0]!.reason).toContain("2 of 2");
   });
-  test("a node of another organization, a drained one and one without the harness get nothing", async () => {
+  test("a node of another organization, a drained one and one without the codingTool get nothing", async () => {
     await start();
     const other = await addOrganization(hub);
     expect(await claim(hub, (await addNode(hub, other.owner, other.poolId)).node)).toBeNull();

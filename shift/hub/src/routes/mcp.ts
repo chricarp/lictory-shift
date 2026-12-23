@@ -7,7 +7,7 @@ import type { Principal } from "../domain/access.ts";
 import { ShiftError, type Hub } from "../domain/core.ts";
 import { cancelJob, followUpJob, messageJob, startJob } from "../domain/jobs.ts";
 import { listProjects } from "../domain/projects.ts";
-import { listProfiles } from "../domain/models.ts";
+import { listAgents } from "../domain/models.ts";
 import { readDiff } from "../domain/work.ts";
 import { listRequests, listJobs, readJob, readJobEvents, runningStates } from "../domain/views.ts";
 import { router } from "./kit.ts";
@@ -53,11 +53,11 @@ const tools: Record<string, Tool> = {
     z.object({ projectId: z.string() }),
     true,
     async (hub, by, input) =>
-      (await listProfiles(hub, by, false, await projectId(hub, by, input.projectId))).map(
-        ({ id, name, harness, model, problem, wait }) => ({
+      (await listAgents(hub, by, false, await projectId(hub, by, input.projectId))).map(
+        ({ id, name, codingTool, model, problem, wait }) => ({
           id,
           name,
-          harness,
+          codingTool,
           model,
           problem,
           wait,
@@ -71,13 +71,13 @@ const tools: Record<string, Tool> = {
     async (hub, by, input) => readDiff(hub, by, (await readJob(hub, by, input.jobId)).id),
   ),
   start_job: tool(
-    "Start a job by project key or id and optional agent name or id (profileId). Follow with read_job. Reuse idempotencyKey after a lost response.",
+    "Start a job by project key or id and optional agent name or id (agentId). Follow with read_job. Reuse idempotencyKey after a lost response.",
     startJobInput
       .pick({
         projectId: true,
         title: true,
         task: true,
-        profileId: true,
+        agentId: true,
         baseBranch: true,
         priority: true,
       })
@@ -85,11 +85,11 @@ const tools: Record<string, Tool> = {
     false,
     async (hub, by, { idempotencyKey, ...input }) => {
       input.projectId = await projectId(hub, by, input.projectId);
-      if (input.profileId) {
-        const agents = await listProfiles(hub, by, false, input.projectId);
-        const agent = agents.find((a) => a.id === input.profileId || a.name === input.profileId);
+      if (input.agentId) {
+        const agents = await listAgents(hub, by, false, input.projectId);
+        const agent = agents.find((a) => a.id === input.agentId || a.name === input.agentId);
         if (!agent) throw new ShiftError("not_found", "Choose an agent from list_agents.");
-        input.profileId = agent.id;
+        input.agentId = agent.id;
       }
       return brief(await readJob(hub, by, (await startJob(hub, by, input, idempotencyKey)).job.id));
     },

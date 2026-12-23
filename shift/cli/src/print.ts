@@ -57,9 +57,9 @@ export function eventText({ type, data }: JobEventView): string | null {
     case "state":
       return dim(`— ${data.to}${d.reason ? `: ${at(d.reason)}` : ""}`);
     case "lost":
-      return styleText("yellow", `— ${at(d.node)} stopped responding`);
+      return styleText("yellow", `— ${at(d.machine)} stopped responding`);
     case "assigned":
-      return dim(`— on ${at(d.node)}`);
+      return dim(`— on ${at(d.machine)}`);
     default:
       return null;
   }

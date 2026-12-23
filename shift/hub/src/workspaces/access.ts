@@ -45,7 +45,7 @@ export async function live(db: Executor, p: Principal, id: string) {
     .select({
       projectId: job.projectId,
       generation: job.generation,
-      profileId: job.profileId,
+      agentId: job.agentId,
       organizationId: job.organizationId,
     })
     .from(job)

@@ -23,10 +23,10 @@ export const keepSession = (
 ) =>
   withLease(hub, by, { attemptId, leaseToken }, async (w, row) => {
     if (!archive.length) return void (await w.tx.delete(jobSession).where(of(w, row)));
-    if (!row.profileId) return;
+    if (!row.agentId) return;
     const values = {
       attemptId,
-      profileId: row.profileId,
+      agentId: row.agentId,
       inputSeq,
       archive: seal(hub.config, w.organizationId, row.id, PURPOSE, archive),
       createdAt: sql`now()`,
@@ -40,10 +40,10 @@ export const keepSession = (
 /** Up to where the kept conversations know what people said. Null: there are none for this agent. */
 export async function sessionKnows(w: Write, row: JobRow): Promise<number | null> {
   const [kept] = await w.tx
-    .select({ inputSeq: jobSession.inputSeq, profileId: jobSession.profileId })
+    .select({ inputSeq: jobSession.inputSeq, agentId: jobSession.agentId })
     .from(jobSession)
     .where(of(w, row));
-  return kept && kept.profileId === row.profileId ? kept.inputSeq : null;
+  return kept && kept.agentId === row.agentId ? kept.inputSeq : null;
 }
 
 export const readSession = (
@@ -53,7 +53,7 @@ export const readSession = (
 ): Promise<Buffer> =>
   withLease(hub, by, lease, async (w, row) => {
     const [kept] = await w.tx.select().from(jobSession).where(of(w, row));
-    if (!kept || kept.profileId !== row.profileId)
+    if (!kept || kept.agentId !== row.agentId)
       throw new ProtocolError("invalid", "Nothing is kept for this agent.");
     try {
       return unseal(hub.config, w.organizationId, row.id, PURPOSE, kept.archive);

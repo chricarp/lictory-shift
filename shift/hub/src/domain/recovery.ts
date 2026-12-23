@@ -206,7 +206,7 @@ export async function recoverLost(hub: Hub, limit = 50): Promise<number> {
         .where(and(eq(attempt.id, found.id), live, lt(attempt.leaseExpiresAt, sql`now()`)))
         .for("update");
       if (!still) return;
-      await log(w, row, [{ type: "lost", data: { node: found.node, attemptId: found.id } }]);
+      await log(w, row, [{ type: "lost", data: { machine: found.node, attemptId: found.id } }]);
       await giveBack(hub, w, row, still, {
         state: "lost",
         text: found.stopped
@@ -231,7 +231,7 @@ async function noticeSilent(hub: Hub): Promise<void> {
       insert into worker_pass (id, at) values ('machines', now())
       on conflict (id) do update set at = now()
       returning (select p.at from worker_pass p where p.id = 'machines') as before)
-    select n.organization_id as "organizationId", n.name as machine from node n, looked
+    select n.organization_id as "organizationId", n.name as machine from machine n, looked
     where n.state = 'active' and n.last_seen_at + make_interval(secs => ${ONLINE_SECONDS}) <= now()
       and n.last_seen_at + make_interval(secs => ${ONLINE_SECONDS}) > before`);
   for (const row of rows) logLine("warn", "Machine lost", row);

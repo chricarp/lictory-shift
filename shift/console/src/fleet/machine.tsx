@@ -5,7 +5,7 @@ import { Server } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../lib/cn.ts";
 import { duration, gigabytes, plural, visibleText } from "../lib/format.ts";
-import { causeLabel, harnessLabel } from "../lib/labels.ts";
+import { causeLabel, codingToolLabel } from "../lib/labels.ts";
 import { usePhone } from "../lib/media.ts";
 import { queries } from "../lib/queries.ts";
 import { BackLink, Column, Page } from "../shell/page.tsx";
@@ -23,7 +23,7 @@ const route = getRouteApi("/machines/$nodeId");
 export function MachinePage() {
   const { nodeId } = route.useParams();
   const { data, error, refetch } = useFleet();
-  const node = data?.nodes.find((n) => n.id === nodeId);
+  const node = data?.machines.find((n) => n.id === nodeId);
   return (
     <Page
       title={node?.name ?? "Machine"}
@@ -214,9 +214,9 @@ function Machine({
         <div className="border-t px-4 py-3">
           <p className="text-xs text-muted-foreground">Coding agents</p>
           <p>
-            {machine.harnesses.length
-              ? machine.harnesses
-                  .map((h) => `${harnessLabel[h.id]}${h.version ? ` ${h.version}` : ""}`)
+            {machine.codingTools.length
+              ? machine.codingTools
+                  .map((h) => `${codingToolLabel[h.id]}${h.version ? ` ${h.version}` : ""}`)
                   .join(", ")
               : "None"}
           </p>

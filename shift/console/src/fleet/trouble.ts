@@ -45,7 +45,7 @@ export function troubles(node: Node, release: string | null, now = Date.now()): 
       fix: "update",
       tone: "attention",
     });
-  if (node.online && !node.machine.harnesses.length)
+  if (node.online && !node.machine.codingTools.length)
     all.push({
       text: "No coding agent was found on it.",
       todo: "Install one, then restart the service.",

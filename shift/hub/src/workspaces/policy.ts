@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { HeadersList } from "@lictory/shift-contracts/workspaces";
 
-// What a workspace offers of the engine: this job's conversation, files and terminal. The profile,
+// What a workspace offers of the engine: this job's conversation, files and terminal. The agent,
 // permissions, other threads, projects, settings, sign-ins, pushes and pull requests are Shift's, so
 // everything not named here is refused, also what the next engine adds. This guards the engine's own
 // interface. Someone in the terminal can talk to the engine directly, as the agent can: what must hold
@@ -36,7 +36,7 @@ const calls = new Set([
   "orchestration.subscribeThread",
   "peerLinks.names",
   "preview.list",
-  "preview.reportProfiles",
+  "preview.reportAgents",
   "projects.listEntries",
   "projects.listIgnoredFiles",
   "projects.readFile",

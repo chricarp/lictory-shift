@@ -1,12 +1,13 @@
 import {
-  harnesses,
-  harnessIds,
+  codingTools,
+  codingToolIds,
   providerFacts,
-  type Harness,
+  type CodingTool,
   type ModelConnectionInput,
   type ModelEntry,
   type ModelProvider,
   type ModelWire,
+  type SignIn,
 } from "@lictory/shift-contracts/profiles";
 import { priceList, priceOf } from "@lictory/shift-contracts/prices";
 import { useQuery } from "@tanstack/react-query";
@@ -105,8 +106,8 @@ export default function Models() {
                 meta={
                   c.settings ? (
                     <>
-                      {c.settings.harness
-                        ? `${harnesses[c.settings.harness].label} sign-in`
+                      {c.settings.codingTool
+                        ? `${codingTools[c.settings.codingTool].label} sign-in`
                         : `${providerFacts[c.settings.provider].label} · ${plural(c.settings.models.length, "model")}`}
                       {c.owner && " · Only you"}
                       {unpriced > 0 && ` · ${unpriced} without a price`}
@@ -201,22 +202,19 @@ export default function Models() {
 }
 
 /** A sign-in goes into the job itself, unlike a provider's key, which stays at the hub. */
-const readable = (c: Connection) => Boolean(c.settings?.harness) && c.owner === null;
+const readable = (c: Connection) => Boolean(c.settings?.codingTool) && c.owner === null;
 const readableNote = "Every job that uses it can read this sign-in";
 
 const providers = (Object.keys(providerFacts) as ModelProvider[]).map((value) => ({
   value,
   label: providerFacts[value].label,
-  ...(value === "harness-login" && { note: "A subscription or key the agent signs in with" }),
+  ...(value === "coding-tool-login" && { note: "A subscription or key the agent signs in with" }),
 }));
-const signIns = harnessIds
-  .filter((h) => harnesses[h].signIn)
-  .map((value) => ({ value, label: harnesses[value].label }));
+const signIns = codingToolIds
+  .filter((h) => codingTools[h].signIn)
+  .map((value) => ({ value, label: codingTools[value].label }));
 
-/**
- * Connects models, or changes a connection. The hub asks the provider before it answers: what it
- * refuses is saved all the same, and the form stays open on it to be put right.
- */
+/** Connects models, or changes a connection. The hub asks the provider before it answers. */
 export function EditConnection({
   connection,
   onClose,
@@ -227,19 +225,18 @@ export function EditConnection({
   const { can } = useMe();
   const shares = can("manageConnections");
   const { data: others = [] } = useQuery(queries.models());
-  // What this form has saved so far, if the provider did not take it.
-  const [made, setMade] = useState<Connection | null>(null);
   const stored = connection?.settings;
   const [provider, setProvider] = useState<ModelProvider>(stored?.provider ?? "anthropic");
   const facts = providerFacts[provider];
   const [name, setName] = useState(connection?.name ?? "");
-  const [harness, setHarness] = useState<Harness>(stored?.harness ?? "claude");
+  const [codingTool, setCodingTool] = useState<CodingTool>(stored?.codingTool ?? "claude");
   const [own, setOwn] = useState(connection ? connection.owner !== null : !shares);
   const [baseUrl, setBaseUrl] = useState(stored?.baseUrl ?? "");
   const [wires, setWires] = useState<readonly ModelWire[]>(stored?.wires ?? []);
   const [secret, setSecret] = useState("");
   const [models, setModels] = useState<readonly ModelDraft[]>(stored?.models.map(draftOf) ?? []);
-  const signIn = provider === "harness-login" ? harnesses[harness].signIn : null;
+  const signIn: SignIn | null =
+    provider === "coding-tool-login" ? codingTools[codingTool].signIn : null;
   // A subscription belongs to one person, whoever adds it.
   const mustOwn = !shares || signIn?.shared === false;
   const secretKept = Boolean(stored?.hasSecret) && baseUrl.trim() === (stored?.baseUrl ?? "");
@@ -266,13 +263,13 @@ export function EditConnection({
   const run = async () => {
     const half = models.find(halfPriced);
     if (half) throw new Failure("invalid", `Enter the input and output price of ${half.id}.`);
-    const base = signIn ? harnesses[harness].label : facts.label;
+    const base = signIn ? codingTools[codingTool].label : facts.label;
     const json: ModelConnectionInput = {
       provider,
       credentialKind:
         connection?.credentialKind ??
         (mustOwn || own ? "person" : provider === "self-hosted" ? "private" : "workload"),
-      harness: signIn ? harness : null,
+      codingTool: signIn ? codingTool : null,
       wires: [...wires],
       baseUrl: baseUrl.trim() || null,
       ...(secret.trim() && { secret: secret.trim() }),
@@ -280,17 +277,15 @@ export function EditConnection({
         ? name
         : freeName(
             base,
-            others.filter((c) => c.id !== made?.id).map((c) => c.name),
+            others.map((c) => c.name),
           ),
       models: models.map(entryOf),
     };
-    const id = connection?.id ?? made?.id;
     const saved = await read(
-      id
-        ? api["model-connections"][":id"].$put({ param: { id }, json })
+      connection
+        ? api["model-connections"][":id"].$put({ param: { id: connection.id }, json })
         : api["model-connections"].$post({ json }),
     );
-    if (!connection) setMade(saved);
     await refreshSettings();
     if (saved.problem) throw new Failure("invalid", saved.problem);
     onClose();
@@ -298,7 +293,7 @@ export function EditConnection({
   return (
     <FormDialog
       title={connection ? `Edit ${connection.name}` : "Connect a model"}
-      action={connection ? "Save" : made ? "Try again" : "Connect"}
+      action={connection ? "Save" : "Connect"}
       width={connection ? "max-w-xl" : "max-w-md"}
       onClose={onClose}
       run={run}
@@ -307,26 +302,14 @@ export function EditConnection({
       {!connection && (
         <Field label="Provider">
           {({ id }) => (
-            <Select
-              id={id}
-              value={provider}
-              disabled={made !== null}
-              onChange={setProvider}
-              options={providers}
-            />
+            <Select id={id} value={provider} onChange={setProvider} options={providers} />
           )}
         </Field>
       )}
       {signIn && !connection && (
         <Field label="Agent">
           {({ id }) => (
-            <Select
-              id={id}
-              value={harness}
-              disabled={made !== null}
-              onChange={setHarness}
-              options={signIns}
-            />
+            <Select id={id} value={codingTool} onChange={setCodingTool} options={signIns} />
           )}
         </Field>
       )}
@@ -343,7 +326,7 @@ export function EditConnection({
           )}
         </Field>
       )}
-      {provider !== "harness-login" && (connection || facts.baseUrl === null) && (
+      {provider !== "coding-tool-login" && (connection || facts.baseUrl === null) && (
         <Field
           label="Address"
           optional={facts.baseUrl !== null}
@@ -376,14 +359,19 @@ export function EditConnection({
         />
       )}
       <Field
-        label={signIn ? `${harnesses[harness].label} token` : facts.secretHint}
+        label={signIn ? `${codingTools[codingTool].label} token` : facts.secretHint}
         optional={facts.secret === "optional"}
         hint={
-          signIn ? (
+          !signIn ? undefined : signIn.get ? (
+            <>
+              Run <code className="font-mono select-all">{signIn.get}</code> on your computer and
+              paste what it prints.
+            </>
+          ) : (
             <>
               The agent reads it as <code className="font-mono">{signIn.variable}</code>
             </>
-          ) : undefined
+          )
         }
       >
         {secretField}
@@ -397,9 +385,17 @@ export function EditConnection({
               : "Colleagues, schedules and issues cannot use it."
           }
           checked={mustOwn || own}
-          disabled={mustOwn || made !== null}
+          disabled={mustOwn}
           onChange={setOwn}
         />
+      )}
+      {signIn?.terms && (
+        <p className="text-xs leading-4 text-muted-foreground">
+          Its plan is for one person's ordinary use, not for unattended work.{" "}
+          <a href={signIn.terms} target="_blank" rel="noreferrer" className="link">
+            Terms
+          </a>
+        </p>
       )}
       {signIn && (connection ? readable(connection) : !mustOwn && !own) && (
         <p className="flex gap-2 text-xs leading-4 text-warning">

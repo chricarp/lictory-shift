@@ -39,14 +39,14 @@ export type Principal = Person | Service;
 const scopeOrganization: Record<TokenScope, readonly OrganizationCapability[]> = {
   "jobs:read": [],
   "jobs:write": [],
-  "fleet:read": ["readFleet"],
+  "machines:read": ["readFleet"],
   "audit:read": ["readAudit"],
 };
 // Merging and a job's shell need a signed-in person, never a token.
 const scopeProject: Record<TokenScope, readonly ProjectCapability[]> = {
   "jobs:read": ["readProject"],
   "jobs:write": ["readProject", "startJob", "steerJob", "answerRequest"],
-  "fleet:read": [],
+  "machines:read": [],
   "audit:read": [],
 };
 // A service account is not a person, so it never answers for one.

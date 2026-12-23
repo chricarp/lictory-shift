@@ -1,5 +1,5 @@
 import {
-  harnesses,
+  codingTools,
   liveAttemptStates,
   nodeMachine,
   ONLINE_SECONDS,
@@ -7,7 +7,7 @@ import {
 } from "@lictory/shift-contracts";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
-import { attempt, modelConnection, node, pool, profile, project } from "../db/schema.ts";
+import { attempt, modelConnection, node, pool, agent, project } from "../db/schema.ts";
 import type { ProjectRow } from "../domain/access.ts";
 import type { Hub } from "../domain/core.ts";
 import { availability, type Eligibility } from "../domain/eligibility.ts";
@@ -60,14 +60,14 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
         ),
       ),
     tx
-      .select({ profile, connection: modelConnection })
-      .from(profile)
+      .select({ agent, connection: modelConnection })
+      .from(agent)
       .leftJoin(
         modelConnection,
-        and(eq(profile.connectionId, modelConnection.id), eq(modelConnection.organizationId, org)),
+        and(eq(agent.connectionId, modelConnection.id), eq(modelConnection.organizationId, org)),
       )
-      .where(and(eq(profile.organizationId, org), isNull(profile.archivedAt)))
-      .orderBy(asc(sql`lower(${profile.name})`), asc(profile.id)),
+      .where(and(eq(agent.organizationId, org), isNull(agent.archivedAt)))
+      .orderBy(asc(sql`lower(${agent.name})`), asc(agent.id)),
     tx
       .select({ node, pool })
       .from(node)
@@ -86,7 +86,7 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
   ]);
   // Someone's own subscription is theirs, and never does work Lictory hands out.
   const shared = chosen
-    .filter((c) => !credentialProblem(c.profile, c.connection, by, null))
+    .filter((c) => !credentialProblem(c.agent, c.connection, by, null))
     .slice(0, 100);
   const check = await availability(
     tx,
@@ -135,7 +135,7 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
           ? ("container" as const)
           : ("host" as const),
         maxSessions: Math.max(1, Math.min(64, held + freeSlots)),
-        // Lictory picks one of the agents below, never a harness.
+        // Lictory picks one of the agents below, never a coding tool.
         harnesses: [],
       };
     },
@@ -148,7 +148,7 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
         const found = place(link, key);
         const waits = free.flatMap((c) => {
           const wait = "project" in found ? why(found.project, c) : found;
-          return wait && room-- > 0 ? [[c.profile.id, wait] as const] : [];
+          return wait && room-- > 0 ? [[c.agent.id, wait] as const] : [];
         });
         return { url, waits: Object.fromEntries(waits) };
       };
@@ -169,11 +169,11 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
           protectedPaths: floor.protectedPaths.length > 0,
         },
         agents: agents.map(({ c, wait }) => ({
-          id: c.profile.id,
-          name: c.profile.name.slice(0, 80),
-          harness: harnesses[c.profile.harness].label,
-          model: c.profile.model,
-          minutes: c.profile.maxMinutes,
+          id: c.agent.id,
+          name: c.agent.name.slice(0, 80),
+          harness: codingTools[c.agent.codingTool].label,
+          model: c.agent.model,
+          minutes: c.agent.maxMinutes,
           wait,
         })),
         repositories: [at(null, null), ...[...named, ...others].map((key) => at(key, key))].slice(
@@ -184,10 +184,10 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
     },
     /** The agent Lictory asks for, never another, and why it cannot start in this project now. */
     choose(p: ProjectRow | null, id: string) {
-      const c = shared.find((one) => one.profile.id === id);
+      const c = shared.find((one) => one.agent.id === id);
       return c
-        ? { profile: c.profile, wait: why(p, c) }
-        : { profile: null, wait: later("Shift no longer offers this agent. Choose another.") };
+        ? { agent: c.agent, wait: why(p, c) }
+        : { agent: null, wait: later("Shift no longer offers this agent. Choose another.") };
     },
   };
 }

@@ -146,7 +146,7 @@ export function mergeReadiness(
           ? p.policy.requiredChecks.includes(e.name)
           : !e.tolerated
         : e.kind === "agent_review"
-          ? p.policy.reviewProfileId === e.name
+          ? p.policy.reviewAgentId === e.name
           : p.policy.mergeBy !== "shift";
     return { ...e, required, discounted };
   });
@@ -190,7 +190,7 @@ export function mergeReadiness(
     else if (result.review !== "approved")
       result.warnings.push("Ask someone who did not start or steer this job to approve.");
     if (!result.blockers.length) decisions.push("merge");
-    if (p.policy.reviewProfileId && !p.pausedAt && !p.archivedAt) {
+    if (p.policy.reviewAgentId && !p.pausedAt && !p.archivedAt) {
       decisions.push("rerun-review");
       if (independent(principal.userId)) decisions.push("override-review");
     }

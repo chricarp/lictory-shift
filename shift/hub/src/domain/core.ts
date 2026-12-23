@@ -15,7 +15,7 @@ import {
   node,
   outbox,
   pool,
-  profile,
+  agent,
   project,
   schedule,
 } from "../db/schema.ts";
@@ -54,7 +54,7 @@ export const sameHash = (a: string, b: string) =>
   a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 export type Actor = {
-  kind: "person" | "service" | "system" | "node";
+  kind: "person" | "service" | "system" | "machine";
   id: string;
   name: string;
   tokenId?: string;
@@ -77,8 +77,8 @@ async function subjectName(tx: Transaction, organizationId: string, { kind, id }
   }
   const from = {
     project: [project, project.name],
-    profile: [profile, profile.name],
-    node: [node, node.name],
+    agent: [agent, agent.name],
+    machine: [node, node.name],
     pool: [pool, pool.name],
     schedule: [schedule, schedule.title],
     request: [jobRequest, jobRequest.title],

@@ -1,7 +1,7 @@
 import type {
   ModelConnectionInput,
   ModelConnectionView,
-  ProfileView,
+  AgentView,
   TokenScope,
 } from "@lictory/shift-contracts";
 import { and, eq } from "drizzle-orm";
@@ -13,7 +13,7 @@ import {
   job,
   modelConnection,
   node,
-  profile,
+  agent,
   project,
   schedule,
   secret,
@@ -35,7 +35,7 @@ import { hash, newId } from "./core.ts";
 import { cancelJob, followUpJob, messageJob, retryJob, startJob } from "./jobs.ts";
 import { claim, released } from "./leases.ts";
 import { createBudget } from "./budgets.ts";
-import { createProfile, removeConnection } from "./models.ts";
+import { createAgent, removeConnection } from "./models.ts";
 import { readJob } from "./views.ts";
 
 const { hub } = await openWorld();
@@ -69,10 +69,7 @@ beforeEach(async () => {
       removedAt: new Date(),
     })
     .returning();
-  await hub.db
-    .update(profile)
-    .set({ connectionId: gone!.id })
-    .where(eq(profile.id, shop.profileId));
+  await hub.db.update(agent).set({ connectionId: gone!.id }).where(eq(agent.id, shop.agentId));
   provider.seen.length = 0;
   provider.answer = works;
 });
@@ -102,14 +99,14 @@ const mine: ModelConnectionInput = {
   ...company,
   name: "Mika's own",
   credentialKind: "person",
-  provider: "harness-login",
+  provider: "coding-tool-login",
   baseUrl: null,
-  harness: "claude",
+  codingTool: "claude",
   models: [],
 };
 const use = (connectionId: string | null, over: object = {}) => ({
   name: "Agent",
-  harness: "claude",
+  codingTool: "claude",
   connectionId,
   model: "big",
   ...over,
@@ -122,7 +119,7 @@ describe("connections", () => {
     const made = await api("POST", "/model-connections", company);
     expect(made).toMatchObject({
       status: 201,
-      body: { settings: { hasSecret: true, wires: ["anthropic-messages"] }, profiles: 0 },
+      body: { settings: { hasSecret: true, wires: ["anthropic-messages"] }, agents: 0 },
     });
     const path = `/model-connections/${made.body.id}`;
     const { secret: _, ...rest } = company;
@@ -203,7 +200,10 @@ describe("connections", () => {
     ["a protocol the provider lacks", { wires: ["openai-chat"] }],
     ["no address where one is needed", { provider: "azure", baseUrl: null }],
     ["a Google token sent elsewhere", { provider: "vertex", baseUrl: "https://example.test" }],
-    ["a personal sign-in shared", { provider: "harness-login", baseUrl: null, harness: "claude" }],
+    [
+      "a personal sign-in shared",
+      { provider: "coding-tool-login", baseUrl: null, codingTool: "claude" },
+    ],
     ["a model twice", { models: [{ id: "a" }, { id: "a" }] }],
   ])("refuses %s", async (_, over) => {
     expect(
@@ -231,39 +231,39 @@ describe("connections", () => {
     expect((await apiOf(hub, member)("POST", "/model-connections", named)).status).toBe(400);
     expect(provider.seen).toEqual([]);
   });
-  test("removal waits for the profiles, then forgets the key and frees the name", async () => {
+  test("removal waits for the agents, then forgets the key and frees the name", async () => {
     const api = apiOf(hub, admin);
     const made = await api("POST", "/model-connections", company);
     const path = `/model-connections/${made.body.id}`;
-    const agent = await api("POST", "/profiles", use(made.body.id));
+    const agent = await api("POST", "/agents", use(made.body.id));
     expect((await api("DELETE", path)).status).toBe(409);
-    await api("POST", `/profiles/${agent.body.id}/steps`, { step: "archive" });
+    await api("POST", `/agents/${agent.body.id}/steps`, { step: "archive" });
     expect((await api("DELETE", path)).status).toBe(200);
     expect(
       await hub.db.select().from(secret).where(eq(secret.organizationId, shop.organizationId)),
     ).toEqual([]);
     expect((await api("GET", path)).status).toBe(404);
-    expect(
-      (await api("POST", `/profiles/${agent.body.id}/steps`, { step: "restore" })).status,
-    ).toBe(400);
+    expect((await api("POST", `/agents/${agent.body.id}/steps`, { step: "restore" })).status).toBe(
+      400,
+    );
     expect((await api("POST", "/model-connections", company)).status).toBe(201);
     expect((await api("POST", "/model-connections", company)).status).toBe(409);
   });
-  test("a profile and the removal of its connection never both succeed", async () => {
+  test("an agent and the removal of its connection never both succeed", async () => {
     for (let i = 0; i < 5; i++) {
       const { body } = await apiOf(hub, admin)("POST", "/model-connections", {
         ...company,
         name: `C${i}`,
       });
       await Promise.allSettled([
-        createProfile(hub, admin, { ...use(body.id), harness: "claude", name: `P${i}` }),
+        createAgent(hub, admin, { ...use(body.id), codingTool: "claude", name: `P${i}` }),
         removeConnection(hub, admin, body.id),
       ]);
       const [row] = await hub.db
         .select()
         .from(modelConnection)
         .where(eq(modelConnection.id, body.id));
-      const using = await hub.db.select().from(profile).where(eq(profile.connectionId, body.id));
+      const using = await hub.db.select().from(agent).where(eq(agent.connectionId, body.id));
       expect(using.length).toBe(row!.removedAt ? 0 : 1);
     }
   });
@@ -274,15 +274,15 @@ describe("a person's own connection", () => {
     const api = apiOf(hub, member);
     const connection = await api("POST", "/model-connections", mine);
     expect(connection.status).toBe(201);
-    const agent = await api("POST", "/profiles", use(connection.body.id, own));
+    const agent = await api("POST", "/agents", use(connection.body.id, own));
     expect(agent.status).toBe(201);
-    return { connectionId: connection.body.id as string, profileId: agent.body.id as string };
+    return { connectionId: connection.body.id as string, agentId: agent.body.id as string };
   };
-  const startAs = (person: Person, profileId: string) =>
-    startJob(hub, person, { projectId: shop.project.id, title: "Fix", task: "Fix it", profileId });
+  const startAs = (person: Person, agentId: string) =>
+    startJob(hub, person, { projectId: shop.project.id, title: "Fix", task: "Fix it", agentId });
 
   test("is a name to administrators, who can only remove it, and nothing to colleagues", async () => {
-    const { connectionId, profileId } = await addOwn();
+    const { connectionId, agentId } = await addOwn();
     const seen = (await apiOf(hub, admin)("GET", "/model-connections")).body
       .connections as ModelConnectionView[];
     expect(seen).toMatchObject([
@@ -292,18 +292,18 @@ describe("a person's own connection", () => {
     const as = apiOf(hub, admin);
     expect((await as("PUT", path, mine)).status).toBe(403);
     expect((await as("POST", `${path}/steps`, { step: "disable" })).status).toBe(403);
-    expect((await as("PUT", `/profiles/${profileId}`, use(null, own))).status).toBe(404);
+    expect((await as("PUT", `/agents/${agentId}`, use(null, own))).status).toBe(404);
     expect(
-      (await as("POST", "/profiles", use(connectionId, { ...own, name: "Borrowed" }))).status,
+      (await as("POST", "/agents", use(connectionId, { ...own, name: "Borrowed" }))).status,
     ).toBe(404);
     const colleague = apiOf(hub, await addMember(hub, shop.organizationId, "member", "Noor"));
     expect((await colleague("GET", "/model-connections")).body).toEqual({ connections: [] });
-    const visible = (await colleague("GET", "/profiles")).body.profiles as ProfileView[];
-    expect(visible.map((p) => p.id)).not.toContain(profileId);
+    const visible = (await colleague("GET", "/agents")).body.agents as AgentView[];
+    expect(visible.map((p) => p.id)).not.toContain(agentId);
     expect((await as("DELETE", path)).status).toBe(200);
-    expect(
-      (await apiOf(hub, member)("GET", "/profiles?archived=true")).body.profiles,
-    ).toContainEqual(expect.objectContaining({ id: profileId, archived: true }));
+    expect((await apiOf(hub, member)("GET", "/agents?archived=true")).body.agents).toContainEqual(
+      expect.objectContaining({ id: agentId, archived: true }),
+    );
   });
   test("needs its owner signed in, not a token or an administrator for them", async () => {
     expect((await apiOf(hub, await token(member))("POST", "/model-connections", mine)).status).toBe(
@@ -315,15 +315,15 @@ describe("a person's own connection", () => {
     expect((await api("DELETE", `/model-connections/${connectionId}`)).status).toBe(404);
   });
   test("runs what its owner starts, and nobody else's work", async () => {
-    const { profileId } = await addOwn();
-    const { assignment } = await runJob(hub, shop, profileId, member);
+    const { agentId } = await addOwn();
+    const { assignment } = await runJob(hub, shop, agentId, member);
     expect(assignment!.profile.environment).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: SECRET });
     for (const person of [admin, await token(member)])
-      await expect(startAs(person, profileId)).rejects.toMatchObject({ kind: "invalid" });
+      await expect(startAs(person, agentId)).rejects.toMatchObject({ kind: "invalid" });
   });
   test("a colleague cannot steer, retry or continue work that runs on it", async () => {
-    const { profileId } = await addOwn();
-    const { job: started, assignment } = await runJob(hub, shop, profileId, member);
+    const { agentId } = await addOwn();
+    const { job: started, assignment } = await runJob(hub, shop, agentId, member);
     for (const by of [admin, await token(member)])
       await expect(messageJob(hub, by, started.id, "Do mine too")).rejects.toMatchObject({
         kind: "conflict",
@@ -348,8 +348,8 @@ describe("a person's own connection", () => {
     expect((await claim(hub, shop.node))?.job.id).toBe(started.id);
   });
   test("ends with its owner's membership", async () => {
-    const { profileId } = await addOwn();
-    await startAs(member, profileId);
+    const { agentId } = await addOwn();
+    await startAs(member, agentId);
     await hub.db
       .delete(memberRow)
       .where(
@@ -359,7 +359,7 @@ describe("a person's own connection", () => {
   });
 });
 
-describe("profiles", () => {
+describe("agents", () => {
   let connectionId: string;
   beforeEach(async () => {
     ({
@@ -367,64 +367,62 @@ describe("profiles", () => {
     } = await apiOf(hub, admin)("POST", "/model-connections", company));
   });
   test.each<[string, object]>([
-    ["a harness that speaks another protocol", { harness: "codex" }],
+    ["a coding tool that speaks another protocol", { codingTool: "codex" }],
     ["a model the connection lacks", { model: "huge" }],
     ["no model", { model: null }],
     ["an unknown option", { options: { turbo: true } }],
     ["an option of the wrong kind", { options: { effort: true } }],
   ])("refuses %s", async (_, over) => {
-    expect((await apiOf(hub, admin)("POST", "/profiles", use(connectionId, over))).status).toBe(
-      400,
-    );
+    expect((await apiOf(hub, admin)("POST", "/agents", use(connectionId, over))).status).toBe(400);
   });
   test("take the only connection there is, and are not made without one", async () => {
-    const add = async (harness: string, name: string) =>
-      apiOf(hub, admin)("POST", "/profiles", { name, harness });
+    const add = async (codingTool: string, name: string) =>
+      apiOf(hub, admin)("POST", "/agents", { name, codingTool });
     const { body } = await add("claude", "First");
     expect(body).toMatchObject({ connectionId, model: "big", problem: null });
     expect((await add("codex", "Second")).status).toBe(400);
     await apiOf(hub, admin)("POST", "/model-connections", { ...company, name: "Spare" });
     expect((await add("claude", "Third")).body.error.message).toContain("Spare");
     const nowhere = { ...use(null), name: "First" };
-    expect((await apiOf(hub, admin)("PUT", `/profiles/${body.id}`, nowhere)).status).toBe(400);
+    expect((await apiOf(hub, admin)("PUT", `/agents/${body.id}`, nowhere)).status).toBe(400);
   });
   test("parts of another organization do not exist", async () => {
     const other = await addShop(hub);
     const foreign = await addModel(hub, other, provider.url);
     const api = apiOf(hub, admin);
-    expect((await api("POST", "/profiles", use(foreign.connectionId))).status).toBe(404);
-    const path = `/profiles/${foreign.profileId}`;
+    expect((await api("POST", "/agents", use(foreign.connectionId))).status).toBe(404);
+    const path = `/agents/${foreign.agentId}`;
     expect((await api("GET", path)).status).toBe(404);
     expect((await api("PUT", path, use(connectionId))).status).toBe(404);
     expect((await api("POST", `${path}/steps`, { step: "archive" })).status).toBe(404);
   });
   test("are listed for whoever can start work, and changed by those who may", async () => {
-    await apiOf(hub, admin)("POST", "/profiles", use(connectionId));
-    const listed = (await apiOf(hub, member)("GET", "/profiles")).body.profiles as ProfileView[];
+    await apiOf(hub, admin)("POST", "/agents", use(connectionId));
+    const listed = (await apiOf(hub, member)("GET", "/agents")).body.agents as AgentView[];
     expect(listed.find((p) => p.name === "Agent")).toMatchObject({
       connection: { name: company.name },
       problem: null,
       steps: [],
     });
-    expect((await apiOf(hub, member)("POST", "/profiles", use(connectionId))).status).toBe(404);
+    expect((await apiOf(hub, member)("POST", "/agents", use(connectionId))).status).toBe(404);
     expect(
-      (await apiOf(hub, member)("POST", "/profiles", use(null, { ...own, name: "Bare" }))).status,
+      (await apiOf(hub, member)("POST", "/agents", use(null, { ...own, name: "Bare" }))).status,
     ).toBe(403);
     const viewer = await addMember(hub, shop.organizationId, "viewer");
-    expect((await apiOf(hub, viewer)("GET", "/profiles")).status).toBe(403);
+    expect((await apiOf(hub, viewer)("GET", "/agents")).status).toBe(403);
   });
   test("stay while something starts work with them", async () => {
     const api = apiOf(hub, admin);
-    const { body } = await api("POST", "/profiles", use(connectionId));
-    const step = (name: string) => api("POST", `/profiles/${body.id}/steps`, { step: name });
+    const { body } = await api("POST", "/agents", use(connectionId));
+    const step = (name: string) => api("POST", `/agents/${body.id}/steps`, { step: name });
     await hub.db
       .update(project)
-      .set({ defaultProfileId: body.id })
+      .set({ defaultAgentId: body.id })
       .where(eq(project.id, shop.project.id));
     expect((await step("archive")).status).toBe(409);
     await hub.db
       .update(project)
-      .set({ defaultProfileId: null, policy: { ...shop.project.policy, reviewProfileId: body.id } })
+      .set({ defaultAgentId: null, policy: { ...shop.project.policy, reviewAgentId: body.id } })
       .where(eq(project.id, shop.project.id));
     expect((await step("archive")).status).toBe(409);
     await hub.db
@@ -437,7 +435,7 @@ describe("profiles", () => {
       projectId: shop.project.id,
       title: "Nightly",
       task: "Update",
-      profileId: body.id,
+      agentId: body.id,
       cron: "0 3 * * *",
       timeZone: "UTC",
       enabled: true,
@@ -451,9 +449,9 @@ describe("profiles", () => {
   });
   test("say what keeps them from running", async () => {
     const api = apiOf(hub, admin);
-    const { body } = await api("POST", "/profiles", use(connectionId));
+    const { body } = await api("POST", "/agents", use(connectionId));
     const problem = async () =>
-      ((await api("GET", `/profiles/${body.id}`)).body as ProfileView).problem;
+      ((await api("GET", `/agents/${body.id}`)).body as AgentView).problem;
     expect(await problem()).toBeNull();
     await api("POST", `/model-connections/${connectionId}/steps`, { step: "disable" });
     expect(await problem()).toContain(company.name);
@@ -464,21 +462,19 @@ describe("profiles", () => {
       .set({ machine: { ...machine!.machine, harnesses: [] } })
       .where(eq(node.id, shop.node.id));
     expect(await problem()).toBeNull();
-    expect(((await api("GET", `/profiles/${body.id}`)).body as ProfileView).wait?.on).toBe(
-      "machine",
-    );
+    expect(((await api("GET", `/agents/${body.id}`)).body as AgentView).wait?.on).toBe("machine");
   });
-  test("a connection cannot lose a model its profiles use, nor its price under a cost budget", async () => {
+  test("a connection cannot lose a model its agents use, nor its price under a cost budget", async () => {
     const api = apiOf(hub, admin);
-    const { body } = await api("POST", "/profiles", use(connectionId));
+    const { body } = await api("POST", "/agents", use(connectionId));
     const path = `/model-connections/${connectionId}`;
     expect((await api("PUT", path, { ...company, models: [{ id: "small" }] })).status).toBe(409);
-    // The profile every organization of these tests has uses the agent's own sign-in.
-    await api("POST", `/profiles/${shop.profileId}/steps`, { step: "archive" });
-    await hub.db.update(project).set({ defaultProfileId: body.id });
-    expect(
-      (await api("POST", `/profiles/${shop.profileId}/steps`, { step: "archive" })).status,
-    ).toBe(200);
+    // The agent every organization of these tests has uses the agent's own sign-in.
+    await api("POST", `/agents/${shop.agentId}/steps`, { step: "archive" });
+    await hub.db.update(project).set({ defaultAgentId: body.id });
+    expect((await api("POST", `/agents/${shop.agentId}/steps`, { step: "archive" })).status).toBe(
+      200,
+    );
     await createBudget(hub, admin, {
       projectId: null,
       period: "month",
@@ -488,9 +484,9 @@ describe("profiles", () => {
     expect((await api("PUT", path, { ...company, models: [{ id: "big" }] })).status).toBe(400);
     expect((await api("PUT", path, company)).status).toBe(200);
   });
-  test("a job keeps to the models its profile had when it was claimed", async () => {
+  test("a job keeps to the models its agent had when it was claimed", async () => {
     const at = await openAttempt(hub, shop, provider.url);
-    const [row] = await hub.db.select().from(profile).where(eq(profile.id, at.profileId));
+    const [row] = await hub.db.select().from(agent).where(eq(agent.id, at.agentId));
     expect(row).toMatchObject({ model: "big" });
     expect(at.assignment.profile.gateway).toMatchObject({
       baseUrl: "http://shift.test/gateway",

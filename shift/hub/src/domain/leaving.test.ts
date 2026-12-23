@@ -16,7 +16,7 @@ const all = { limit: 10 };
 
 /** An administrator who made one of everything that works without them. */
 async function setup() {
-  const { organizationId, owner, project, profileId, poolId } = await addOrganization(hub);
+  const { organizationId, owner, project, agentId, poolId } = await addOrganization(hub);
   const admin = await addMember(hub, organizationId, "admin", "Ada");
   const service = await createToken(hub, admin, {
     name: "Deploys",
@@ -29,7 +29,7 @@ async function setup() {
     id: triggerId,
     organizationId,
     projectId: project.id,
-    profileId,
+    agentId,
     name: "ci",
     template: "Fix it",
     secretHash: hash("known to Ada"),
@@ -38,9 +38,9 @@ async function setup() {
   });
   const own = await apiOf(hub, admin)("POST", "/model-connections", {
     name: "Ada's own",
-    provider: "harness-login",
+    provider: "coding-tool-login",
     baseUrl: null,
-    harness: "claude",
+    codingTool: "claude",
     credentialKind: "person",
     secret: "synthetic",
     models: [],

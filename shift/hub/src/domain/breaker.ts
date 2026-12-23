@@ -2,7 +2,7 @@ import type { Cause, Wait } from "@lictory/shift-contracts";
 import { and, eq, sql } from "drizzle-orm";
 import type { Config } from "../config.ts";
 import type { Executor } from "../db/client.ts";
-import { attempt, breaker, job, profile, project } from "../db/schema.ts";
+import { attempt, breaker, job, agent, project } from "../db/schema.ts";
 import { logLine, write, type Hub, type Write } from "./core.ts";
 
 // A model connection or code host that keeps failing is left alone. Jobs that need it wait in the
@@ -122,10 +122,10 @@ export async function openBreakers(tx: Executor, organizationId: string) {
     null;
 }
 
-/** For a query over jobs with their project and profile: what they need is up, or it is their turn to try it. */
+/** For a query over jobs with their project and agent: what they need is up, or it is their turn to try it. */
 export const servicesUp = sql`not exists (select 1 from ${breaker}
   where ${breaker.organizationId} = ${job.organizationId} and ${breaker.until} is not null
-  and ((${breaker.kind} = 'model' and ${job.nextReason} <> 'publish' and ${breaker.key} = ${profile.connectionId})
+  and ((${breaker.kind} = 'model' and ${job.nextReason} <> 'publish' and ${breaker.key} = ${agent.connectionId})
     or (${breaker.kind} = 'host' and ${breaker.key} = coalesce(${project.connectionId}, ${project.id})))
   and (${breaker.until} > now() or (${breaker.probeUntil} > now() and ${breaker.probeJobId} <> ${job.id})))`;
 

@@ -9,7 +9,8 @@ import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { member, user } from "../db/auth-schema.ts";
 import { validateRepository } from "../hosts/credentials.ts";
-import { connection, job, profile, project, projectMember } from "../db/schema.ts";
+import { seen } from "../hosts/remote.ts";
+import { connection, job, agent, project, projectMember } from "../db/schema.ts";
 import {
   actor,
   projectCapabilitiesOf,
@@ -20,6 +21,7 @@ import {
   type Principal,
   type ProjectRow,
 } from "./access.ts";
+import { closeBreaker, hostKey } from "./breaker.ts";
 import { newId, notFound, ShiftError, write, type Hub, type Write, own } from "./core.ts";
 import { organizationRules, policyOf, requireShared, sharedConnections } from "./settings.ts";
 
@@ -47,21 +49,17 @@ async function checkReferences(
 ): Promise<void> {
   const { modelConnections } = input.policy;
   await requireShared(w.tx, w.organizationId, modelConnections, before?.policy.modelConnections);
-  const profiles = [
-    input.defaultProfileId,
-    input.policy.reviewProfileId,
+  const agents = [
+    input.defaultAgentId,
+    input.policy.reviewAgentId,
     ...Object.values(input.policy.intake.agents ?? {}),
   ].filter((id) => id !== null);
-  for (const id of profiles) {
+  for (const id of agents) {
     const [row] = await w.tx
-      .select({ id: profile.id })
-      .from(profile)
+      .select({ id: agent.id })
+      .from(agent)
       .where(
-        and(
-          eq(profile.id, id),
-          eq(profile.organizationId, w.organizationId),
-          isNull(profile.archivedAt),
-        ),
+        and(eq(agent.id, id), eq(agent.organizationId, w.organizationId), isNull(agent.archivedAt)),
       );
     if (!row) throw notFound("agent");
   }
@@ -79,12 +77,16 @@ async function checkReferences(
     validateRepository(row, input.repository.fullName, input.repository.cloneUrl);
   }
 }
-const columns = ({ repository, ...rest }: z.output<typeof projectInput>) => ({
+const columns = (
+  { repository, ...rest }: z.output<typeof projectInput>,
+  before: Pick<ProjectRow, "visibility" | "defaultBranch">,
+) => ({
   ...rest,
+  visibility: rest.visibility ?? before.visibility,
   connectionId: repository.connectionId,
   repository: repository.fullName,
   cloneUrl: repository.cloneUrl,
-  defaultBranch: repository.defaultBranch,
+  defaultBranch: repository.defaultBranch ?? before.defaultBranch,
 });
 const unique = (error: unknown): never => {
   const cause = (error as { cause?: { code?: string } }).cause;
@@ -92,6 +94,21 @@ const unique = (error: unknown): never => {
   throw error;
 };
 
+/** What a person or a script adds: a project whose repository answered. */
+export async function addProject(
+  hub: Hub,
+  principal: Principal,
+  raw: z.input<typeof projectInput>,
+): Promise<ProjectRow> {
+  const input = projectInput.parse(raw);
+  checkRepository(hub, input.repository.cloneUrl);
+  requireCan(principal, "createProject");
+  if (input.repository.connectionId) requireCan(principal, "manageConnections");
+  return createProject(hub, principal, {
+    ...input,
+    repository: await seen(hub, principal, input.repository),
+  });
+}
 export function createProject(
   hub: Hub,
   principal: Principal,
@@ -112,8 +129,10 @@ export function createProject(
       .values({
         id,
         organizationId: w.organizationId,
-        ...columns(input),
-        ...(!raw.visibility && rules.privateProjects && { visibility: "private" }),
+        ...columns(input, {
+          visibility: rules.privateProjects ? "private" : "organization",
+          defaultBranch: "main",
+        }),
         policyChangedBy: by.id,
       })
       .returning();
@@ -151,7 +170,7 @@ export const manageProject = <T>(
     return result;
   });
 
-export function updateProject(
+export async function updateProject(
   hub: Hub,
   principal: Principal,
   id: string,
@@ -159,6 +178,16 @@ export function updateProject(
 ): Promise<void> {
   const input = projectInput.parse(raw);
   checkRepository(hub, input.repository.cloneUrl);
+  const before = await requireProject(hub.db, principal, id, "manageProject");
+  const { connectionId, cloneUrl, defaultBranch } = input.repository;
+  const moved = before.cloneUrl !== cloneUrl || before.connectionId !== connectionId;
+  const renamed = defaultBranch !== undefined && defaultBranch !== before.defaultBranch;
+  if (moved || renamed) {
+    if (connectionId) requireCan(principal, "manageConnections");
+    // Another repository has a default of its own, unless somebody named one just now.
+    const asked = { ...input.repository, defaultBranch: renamed ? defaultBranch : undefined };
+    input.repository = await seen(hub, principal, asked);
+  }
   return manageProject(hub, principal, id, async (w, row, by) => {
     if (
       row.connectionId !== input.repository.connectionId ||
@@ -170,7 +199,13 @@ export function updateProject(
         const [used] = await w.tx
           .select({ id: job.id })
           .from(job)
-          .where(and(eq(job.organizationId, w.organizationId), eq(job.projectId, id)))
+          .where(
+            and(
+              eq(job.organizationId, w.organizationId),
+              eq(job.projectId, id),
+              isNotNull(job.baseSha),
+            ),
+          )
           .limit(1);
         if (
           used &&
@@ -198,7 +233,7 @@ export function updateProject(
     await w.tx
       .update(project)
       .set({
-        ...columns(input),
+        ...columns(input, row),
         ...(policyChanged && { policyVersion: row.policyVersion + 1, policyChangedBy: by.id }),
       })
       .where(own(project, w.organizationId, id));
@@ -210,6 +245,19 @@ export function updateProject(
         ? { policy: { from: row.policy, to: input.policy, version: row.policyVersion + 1 } }
         : {},
     );
+    // Jobs that never got to the repository begin at what is right now.
+    await w.tx
+      .update(job)
+      .set({ baseBranch: input.repository.defaultBranch ?? row.defaultBranch })
+      .where(
+        and(
+          eq(job.organizationId, w.organizationId),
+          eq(job.projectId, id),
+          eq(job.baseBranch, row.defaultBranch),
+          isNull(job.baseSha),
+        ),
+      );
+    if (moved || renamed) await closeBreaker(w, "host", hostKey(row));
     await w.notify("work", id);
   }).catch(unique);
 }
@@ -313,7 +361,7 @@ export function projectView(p: ProjectRow, capabilities: ProjectCapability[]) {
       cloneUrl: p.cloneUrl,
       defaultBranch: p.defaultBranch,
     },
-    defaultProfileId: p.defaultProfileId,
+    defaultAgentId: p.defaultAgentId,
     instructions: p.instructions,
     setupCommand: p.setupCommand,
     policy: p.policy,

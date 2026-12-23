@@ -8,7 +8,7 @@ import {
   job,
   modelConnection,
   node,
-  profile,
+  agent,
   project,
   workerPass,
 } from "../db/schema.ts";
@@ -198,9 +198,9 @@ describe("a connection that is down", () => {
       models: [{ id: "m", label: "m" }],
     });
     await hub.db
-      .update(profile)
+      .update(agent)
       .set({ connectionId: id, model: "m" })
-      .where(eq(profile.id, org.profileId));
+      .where(eq(agent.id, org.agentId));
     return { id, name: "Model server" };
   };
   const call = (given: Given, connection: { id: string; name: string }) => ({

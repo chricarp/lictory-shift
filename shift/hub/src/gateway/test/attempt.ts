@@ -4,7 +4,7 @@ import {
   projectPolicy,
   type ModelConnectionInput,
   type ModelWire,
-  type profileInput,
+  type agentInput,
 } from "@lictory/shift-contracts";
 import { desc, eq } from "drizzle-orm";
 import type { z } from "zod";
@@ -13,7 +13,7 @@ import type { Person, Principal } from "../../domain/access.ts";
 import type { Hub } from "../../domain/core.ts";
 import { startJob } from "../../domain/jobs.ts";
 import { claim, started } from "../../domain/leases.ts";
-import { createConnection, createProfile } from "../../domain/models.ts";
+import { createConnection, createAgent } from "../../domain/models.ts";
 import { failed, router } from "../../routes/kit.ts";
 import { models } from "../../routes/models.ts";
 import { usage } from "../../routes/usage.ts";
@@ -33,7 +33,7 @@ export async function listen(app: { fetch: (request: Request) => Response | Prom
   };
 }
 
-export const wireHarness = {
+export const wireCodingTool = {
   "anthropic-messages": "claude",
   "openai-responses": "codex",
   "openai-chat": "opencode",
@@ -47,7 +47,7 @@ const providers = {
 export const price = { input: 3_000_000, cachedInput: 300_000, output: 15_000_000 };
 export const SECRET = "sk-the-company-key-0123456789";
 
-/** An organization whose one node can run any harness, many at a time. */
+/** An organization whose one node can run any coding tool, many at a time. */
 export async function addShop(hub: Hub) {
   const org = await addOrganization(hub, {
     policy: projectPolicy.parse({ maxConcurrentJobs: 100, personalConnections: true }),
@@ -69,7 +69,7 @@ export async function addModel(
     wire = "anthropic-messages" as ModelWire,
     by = shop.owner,
     connection = {} as Partial<ModelConnectionInput>,
-    profile = {} as Partial<z.input<typeof profileInput>>,
+    agent = {} as Partial<z.input<typeof agentInput>>,
   } = {},
 ) {
   const connectionId = await createConnection(hub, by, {
@@ -82,20 +82,20 @@ export async function addModel(
     models: [{ id: "big", price }, { id: "small", price }, { id: "other" }],
     ...connection,
   });
-  const profileId = await createProfile(hub, by, {
-    name: `Profile ${++names}`,
-    harness: wireHarness[wire],
+  const agentId = await createAgent(hub, by, {
+    name: `Agent ${++names}`,
+    codingTool: wireCodingTool[wire],
     connectionId,
     model: "big",
-    ...profile,
+    ...agent,
   });
-  return { connectionId, profileId };
+  return { connectionId, agentId };
 }
 /** Starts a job and has the node claim it. */
 export async function runJob(
   hub: Hub,
   shop: Shop,
-  profileId: string,
+  agentId: string,
   by: Person = shop.owner,
   projectId = shop.project.id,
 ) {
@@ -103,7 +103,7 @@ export async function runJob(
     projectId,
     title: "Fix the rounding",
     task: "Totals are off by a cent.",
-    profileId,
+    agentId,
   });
   const assignment = await claim(hub, shop.node);
   return { job, assignment };
@@ -115,7 +115,7 @@ export async function openAttempt(
   options: Parameters<typeof addModel>[3] = {},
 ) {
   const model = await addModel(hub, shop, url, options);
-  const { job, assignment } = await runJob(hub, shop, model.profileId);
+  const { job, assignment } = await runJob(hub, shop, model.agentId);
   await started(hub, shop.node, assignment!.attemptId, {
     leaseToken: assignment!.leaseToken,
     baseSha: "a".repeat(40),

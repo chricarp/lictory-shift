@@ -37,7 +37,7 @@ import {
   modelConnection,
   node,
   pool,
-  profile,
+  agent,
   project,
   usageRecord,
 } from "../db/schema.ts";
@@ -230,9 +230,9 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
     const priority = sql<number>`case ${job.priority} when 'urgent' then 0 when 'normal' then 1 else 2 end`;
     // A blocked agent must not hide another agent's work in the same project.
     const first = tx
-      .selectDistinctOn([job.projectId, job.profileId], {
+      .selectDistinctOn([job.projectId, job.agentId], {
         projectId: job.projectId,
-        profileId: job.profileId,
+        agentId: job.agentId,
         priority: priority.as("rank"),
         running: running.as("busy"),
         createdAt: job.createdAt,
@@ -240,7 +240,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
       .from(job)
       .leftJoin(counts, eq(counts.projectId, job.projectId))
       .innerJoin(project, own(project, job.organizationId, job.projectId))
-      .innerJoin(profile, own(profile, job.organizationId, job.profileId))
+      .innerJoin(agent, own(agent, job.organizationId, job.agentId))
       .where(
         and(
           eq(job.organizationId, by.organizationId),
@@ -252,7 +252,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
           isNull(project.pausedAt),
           isNull(project.archivedAt),
           inArray(
-            profile.harness,
+            agent.codingTool,
             self.node.machine.harnesses.map((h) => h.id),
           ),
           self.pool.projectIds
@@ -261,7 +261,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
           sql`${running} < (${project.policy}->>'maxConcurrentJobs')::int`,
         ),
       )
-      .orderBy(job.projectId, job.profileId, priority, begun, job.createdAt)
+      .orderBy(job.projectId, job.agentId, priority, begun, job.createdAt)
       .as("first");
     const candidates = await tx
       .select()
@@ -306,7 +306,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
           and(
             eq(job.projectId, candidate.projectId),
             eq(job.organizationId, by.organizationId),
-            eq(job.profileId, candidate.profileId),
+            eq(job.agentId, candidate.agentId),
             eq(job.state, "queued"),
             settled,
             or(isNull(job.notBefore), lt(job.notBefore, sql`now()`)),
@@ -318,13 +318,10 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
         .for("update", { skipLocked: true });
       if (!row) continue;
       const [chosen] = await tx
-        .select({ profile, connection: modelConnection })
-        .from(profile)
-        .leftJoin(
-          modelConnection,
-          own(modelConnection, profile.organizationId, profile.connectionId),
-        )
-        .where(own(profile, w.organizationId, row.profileId));
+        .select({ agent, connection: modelConnection })
+        .from(agent)
+        .leftJoin(modelConnection, own(modelConnection, agent.organizationId, agent.connectionId))
+        .where(own(agent, w.organizationId, row.agentId));
       const problem = await requesterProblem(tx, row, target.visibility);
       if (problem) {
         await moveJob(w, row, "hold", "held", { reason: problem }, system);
@@ -355,8 +352,8 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
       }
       if (check.wait) continue;
       const services = [
-        ...(chosen!.profile.connectionId && row.nextReason !== "publish"
-          ? [{ kind: "model" as const, key: chosen!.profile.connectionId }]
+        ...(chosen!.agent.connectionId && row.nextReason !== "publish"
+          ? [{ kind: "model" as const, key: chosen!.agent.connectionId }]
           : []),
         { kind: "host" as const, key: hostKey(target) },
       ].map((service) => ({ ...service, organizationId: by.organizationId }));
@@ -370,7 +367,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
         chosen!,
         (helper) =>
           credentialProblem(
-            helper.profile,
+            helper.agent,
             helper.connection,
             row,
             applyFloor(target.policy, floor),
@@ -390,7 +387,7 @@ async function assign(
   target: typeof project.$inferSelect,
   row: JobRow,
   chosen: {
-    profile: typeof profile.$inferSelect;
+    agent: typeof agent.$inferSelect;
     connection: typeof modelConnection.$inferSelect | null;
   },
   helperProblem: Parameters<typeof grantHelpers>[2]["problem"],
@@ -398,7 +395,7 @@ async function assign(
   const leaseToken = newSecret("lease");
   const attemptId = newId("att");
   const generation = row.generation + 1;
-  const minutes = chosen.profile.maxMinutes;
+  const minutes = chosen.agent.maxMinutes;
   const deadline = new Date(Date.now() + minutes * 60_000);
   const messages = generation > 1 || row.lastInputSeq > 0 ? await messagesAfter(w.tx, row, 0) : [];
   // firstPrompt bounds message history at 30,000 characters. Deliver the rest whole by polling.
@@ -456,7 +453,7 @@ async function assign(
   const { helpers, missing } = await grantHelpers(hub, w, {
     ...to,
     // A reviewer judges by itself.
-    ids: row.sourceKind === "review" || publishOnly ? [] : chosen.profile.helpers,
+    ids: row.sourceKind === "review" || publishOnly ? [] : chosen.agent.helpers,
     installed: by.machine.harnesses.map((h) => h.id),
     problem: helperProblem,
   });
@@ -465,14 +462,14 @@ async function assign(
       type: "assigned",
       data: {
         nodeId: by.id,
-        node: by.name,
+        machine: by.name,
         attemptId,
         reason: row.nextReason,
         ...(missing.length && { missingHelpers: missing }),
       },
     },
   ]);
-  const { harness, model, options, runtimeMode } = chosen.profile;
+  const { codingTool, model, options, runtimeMode } = chosen.agent;
   const guidance = row.authority === "lictory" ? await guidanceFor(hub, w, row.id) : null;
   return {
     attemptId,
@@ -501,7 +498,7 @@ async function assign(
             })
           : null,
       ...(publishOnly && { publishOnly }),
-      trailers: await trailers(w, row, target.key, chosen.profile),
+      trailers: await trailers(w, row, target.key, chosen.agent),
       interactive: row.interactive,
       url: `${hub.config.SHIFT_URL}/jobs/${row.id}`,
     },
@@ -518,7 +515,7 @@ async function assign(
       ...(await savedWork(w, row)),
       setupCommand: target.setupCommand,
     },
-    profile: { harness, model, options, runtimeMode, helpers, ...access },
+    profile: { harness: codingTool, model, options, runtimeMode, helpers, ...access },
     environment: withLictory(
       hub,
       row,
@@ -618,7 +615,7 @@ export function withLease<T>(
     if (!clock.held)
       throw new ProtocolError(
         "unavailable",
-        "The hub has not heard from this node for too long. Send a heartbeat first.",
+        "The hub has not heard from this machine for too long. Send a heartbeat first.",
       );
     return run(w, row, held!);
   });
@@ -688,7 +685,7 @@ export const appendEvents = (
         .set({ acceptedSeq: acked })
         .where(own(attempt, w.organizationId, held.id));
     }
-    if (input.usage) await recordHarnessUsage(w, row, held, input.usage);
+    if (input.usage) await recordCodingToolUsage(w, row, held, input.usage);
     await followEvents(hub, w, row, held, fresh);
     if (fresh.length) await w.notify("log", row.id, row.projectId);
     return { acked };
@@ -929,8 +926,8 @@ async function answerAgain(w: Write, row: JobRow, held: AttemptRow, id: string):
 export const checkpointPrefix = (jobId: string, generation: number) =>
   `refs/lictory-shift/${jobId}/${generation}/`;
 
-/** What the harness says it used, as a running total. Counted only when the gateway does not meter the calls. */
-async function recordHarnessUsage(
+/** What the coding tool says it used, as a running total. Counted only when the gateway does not meter the calls. */
+async function recordCodingToolUsage(
   w: Write,
   row: JobRow,
   held: AttemptRow,
@@ -957,11 +954,11 @@ async function recordHarnessUsage(
         eq(usageRecord.organizationId, row.organizationId),
         eq(usageRecord.jobId, row.id),
         eq(usageRecord.attemptId, held.id),
-        eq(usageRecord.source, "harness"),
+        eq(usageRecord.source, "codingTool"),
       ),
     );
   const before = prior.find((r) => r.today)?.usage;
-  const id = before?.id ?? newId("harness");
+  const id = before?.id ?? newId("codingTool");
   const subtotal = (key: keyof typeof total) =>
     Math.max(
       before?.[key] ?? 0,
@@ -989,7 +986,7 @@ async function recordHarnessUsage(
       projectId: row.projectId,
       jobId: row.id,
       attemptId: held.id,
-      source: "harness",
+      source: "codingTool",
       ...values,
     })
     .onConflictDoUpdate({ target: usageRecord.id, set: values });
@@ -1062,7 +1059,7 @@ export const finished = (
       const reads = row.readOnly || row.sourceKind === "review";
       if (input.pushed && (reads || input.pushed.branch !== row.branch))
         throw new ProtocolError("invalid", "The pushed branch is not this job's branch.");
-      if (input.usage) await recordHarnessUsage(w, row, held, input.usage);
+      if (input.usage) await recordCodingToolUsage(w, row, held, input.usage);
       if (held.stopping) return stopped(w, row);
       const cause = input.outcome === "failed" ? (input.cause ?? "agent") : null;
       if (cause && passes(cause))

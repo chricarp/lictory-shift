@@ -35,6 +35,11 @@ const host = createServer(async (req, res) => {
       .endsWith(token)
   )
     return res.writeHead(401).end();
+  const sha = "a".repeat(40);
+  if (req.method === "GET" && req.url!.includes("/info/refs"))
+    return res.end(
+      `001e# service=git-upload-pack\n0000${sha} HEAD\0symref=HEAD:refs/heads/main\n${sha} refs/heads/main\n0000`,
+    );
   if (req.url!.startsWith("/files/"))
     return res.writeHead(302, { location: at(storage) + req.url!.slice("/files".length) }).end();
   if (req.url === "/verify") return res.end("{}");
@@ -81,7 +86,7 @@ async function attempt() {
   await updateProject(hub, org.owner, org.project.id, {
     name: org.project.name,
     key: org.project.key,
-    defaultProfileId: org.profileId,
+    defaultAgentId: org.agentId,
     repository: {
       connectionId: connection.id,
       fullName: "acme/demo",

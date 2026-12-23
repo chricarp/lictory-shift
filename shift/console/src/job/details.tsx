@@ -39,15 +39,15 @@ export function Details({ job }: { job: JobDetail }) {
         )}
         <Fact name="Agent">
           <span className="truncate">
-            {job.profile?.name ?? "Removed"}
-            {job.profile?.model && (
-              <span className="text-muted-foreground"> · {job.profile.model}</span>
+            {job.agent?.name ?? "Removed"}
+            {job.agent?.model && (
+              <span className="text-muted-foreground"> · {job.agent.model}</span>
             )}
           </span>
         </Fact>
-        {job.node && (
+        {job.machine && (
           <Fact name="Machine">
-            <span className="truncate">{job.node.name}</span>
+            <span className="truncate">{job.machine.name}</span>
           </Fact>
         )}
         <Fact name="Started by">
@@ -100,7 +100,7 @@ export function Details({ job }: { job: JobDetail }) {
                   <p className="flex gap-2">
                     <span className="min-w-0 flex-1 truncate">
                       {attemptReasonLabel[a.reason as AttemptReason] ?? a.reason}
-                      <span className="text-muted-foreground"> · {a.node}</span>
+                      <span className="text-muted-foreground"> · {a.machine}</span>
                     </span>
                     {a.startedAt && a.endedAt && (
                       <span className="text-xs text-muted-foreground tabular-nums">

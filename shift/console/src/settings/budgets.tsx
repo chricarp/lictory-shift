@@ -20,8 +20,8 @@ import { microUsd } from "./model-form.ts";
 const refresh = () =>
   Promise.all([
     client.invalidateQueries({ queryKey: ["usage"] }),
-    // What a profile may start depends on the budgets.
-    client.invalidateQueries({ queryKey: ["settings", "profiles"] }),
+    // What an agent may start depends on the budgets.
+    client.invalidateQueries({ queryKey: ["settings", "agents"] }),
   ]);
 const nameOf = (b: BudgetView) =>
   b.projectId ? (b.project?.name ?? "A project you cannot see") : "Organization";
@@ -100,10 +100,10 @@ export default function Budgets() {
             ) : (
               <span />
             )}
-            {b.unpricedProfiles.length > 0 && (
+            {b.unpricedAgents.length > 0 && (
               <p className="order-last col-span-full flex gap-1.5 text-xs text-warning">
                 <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-                Cannot start without a known price: {b.unpricedProfiles.join(" · ")}
+                Cannot start without a known price: {b.unpricedAgents.join(" · ")}
               </p>
             )}
           </li>

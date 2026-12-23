@@ -13,8 +13,8 @@ import { MODEL_SECRET } from "../domain/model-access.ts";
 import { readSecret } from "../domain/secrets.ts";
 import { readSmall, send, type Target, UpstreamError } from "./upstream.ts";
 
-// Where each provider answers each protocol, and how it takes its key. Requests go out as the harness
-// wrote them, so only endpoints that speak a harness's own protocol are here. Left out for that reason:
+// Where each provider answers each protocol, and how it takes its key. Requests go out as the coding tool
+// wrote them, so only endpoints that speak a coding tool's own protocol are here. Left out for that reason:
 // Bedrock's InvokeModel and Converse, Claude on Vertex (rawPredict wants another body) and Gemini's
 // own API. Credentials that need a cloud SDK, such as AWS roles, are left out too.
 
@@ -280,7 +280,7 @@ export async function listModels(
   });
 }
 
-/** Asks for one word, as a harness would. */
+/** Asks for one word, as a coding tool would. */
 export async function askOnce(
   endpoint: Endpoint,
   wire: ModelWire,

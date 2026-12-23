@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { profile } from "@lictory/shift-hub/db/schema";
+import { agent } from "@lictory/shift-hub/db/schema";
 import { createEnrollment } from "@lictory/shift-hub/domain/fleet";
 import { startJob } from "@lictory/shift-hub/domain/jobs";
 import { readJob, readJobEvents } from "@lictory/shift-hub/domain/views";
@@ -163,7 +163,7 @@ export async function openFactory(
       cloneUrl: `file://${repository}`,
     },
   });
-  await hub.db.update(profile).set({ harness: "copilot" }).where(eq(profile.id, org.profileId));
+  await hub.db.update(agent).set({ codingTool: "copilot" }).where(eq(agent.id, org.agentId));
 
   return {
     hub,

@@ -33,8 +33,8 @@ export async function dispatch(
   const runs = await fleet(hub, w.tx, org);
   const found = runs.place(list, key);
   if (!("project" in found)) return found;
-  const { profile, wait } = runs.choose(found.project, a.agent.fleetAgentId ?? "");
-  if (!profile || wait) return wait;
+  const { agent, wait } = runs.choose(found.project, a.agent.fleetAgentId ?? "");
+  if (!agent || wait) return wait;
   // Shift's own access is for repositories an administrator named, not for all a rule lets in.
   const access =
     repo && !repo.auth ? (found.project?.connectionId ?? (await hostFor(w, repo))) : null;
@@ -92,13 +92,13 @@ export async function dispatch(
       },
       interactive: false,
       priority: "normal",
-      profileId: profile.id,
+      agentId: agent.id,
       requestedBy: null,
       requester: a.requestedBy ?? null,
     },
     by,
   );
-  if (!created) await runAgain(w, await lockJob(w.tx, org, row.id), { branch, task, profile, by });
+  if (!created) await runAgain(w, await lockJob(w.tx, org, row.id), { branch, task, agent, by });
   await w.tx
     .update(session)
     .set({
@@ -120,12 +120,7 @@ export async function dispatch(
 async function runAgain(
   w: Write,
   row: JobRow,
-  {
-    branch,
-    task,
-    profile,
-    by,
-  }: { branch: string; task: string; profile: { id: string }; by: Actor },
+  { branch, task, agent, by }: { branch: string; task: string; agent: { id: string }; by: Actor },
 ) {
   if (row.branch !== branch)
     throw new ShiftError("conflict", `This session worked on ${row.branch} before, not ${branch}.`);
@@ -148,7 +143,7 @@ async function runAgain(
             : "recovery",
       handoff: row.error,
       task,
-      profileId: profile.id,
+      agentId: agent.id,
       recoveries: 0,
       notBefore: null,
       error: null,

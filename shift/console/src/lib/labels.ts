@@ -1,7 +1,7 @@
 import type {
   AttemptState,
   MergePolicy,
-  Harness,
+  CodingTool,
   JobState,
   ModelWire,
   NodeState,
@@ -95,7 +95,7 @@ export const organizationRoleLabel: Record<OrganizationRole, string> = {
 export const tokenScopeLabel: Record<TokenScope, string> = {
   "jobs:read": "Read jobs and projects",
   "jobs:write": "Start and steer jobs",
-  "fleet:read": "Read machines",
+  "machines:read": "Read machines",
   "audit:read": "Read the audit log",
 };
 export const priorityLabel = { urgent: "Urgent", normal: "Normal", low: "Low" } as const;
@@ -107,7 +107,7 @@ export const sourceLabel = {
   lictory: "Lictory",
   review: "Review",
 } as const;
-export const harnessLabel: Record<Harness, string> = {
+export const codingToolLabel: Record<CodingTool, string> = {
   claude: "Claude Code",
   codex: "Codex",
   copilot: "GitHub Copilot",

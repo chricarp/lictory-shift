@@ -472,7 +472,7 @@ function About({ job }: { job: JobDetail }) {
       </section>
       <section aria-label="Summary">
         <h2 className="mb-1 text-xs font-semibold text-muted-foreground">
-          {job.profile ? `${job.profile.name} says` : "The agent says"}
+          {job.agent ? `${job.agent.name} says` : "The agent says"}
         </h2>
         {job.summary ? (
           <Markdown text={job.summary} />

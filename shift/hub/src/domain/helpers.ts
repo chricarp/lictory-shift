@@ -1,15 +1,15 @@
-import type { AssignedAgent, Harness } from "@lictory/shift-contracts";
+import type { AssignedAgent, CodingTool } from "@lictory/shift-contracts";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
-import { modelConnection, profile, type AttemptReason } from "../db/schema.ts";
+import { modelConnection, agent, type AttemptReason } from "../db/schema.ts";
 import { notFound, ShiftError, type Hub, type Write } from "./core.ts";
 import { grantModelAccess } from "./model-access.ts";
 
-// Profiles an agent may hand parts of its job to. Each reaches its own model through its own key, and
+// Agents an agent may hand parts of its job to. Each reaches its own model through its own key, and
 // all of them spend from the job's project.
 
 export type Chosen = {
-  profile: typeof profile.$inferSelect;
+  agent: typeof agent.$inferSelect;
   connection: typeof modelConnection.$inferSelect | null;
 };
 export type Helper = AssignedAgent & { id: string; name: string };
@@ -17,14 +17,14 @@ export type Helper = AssignedAgent & { id: string; name: string };
 async function named(tx: Executor, organizationId: string, ids: readonly string[]) {
   if (!ids.length) return [];
   const rows = await tx
-    .select({ profile, connection: modelConnection })
-    .from(profile)
-    .leftJoin(modelConnection, eq(modelConnection.id, profile.connectionId))
-    .where(and(eq(profile.organizationId, organizationId), inArray(profile.id, [...ids])));
-  return ids.flatMap((id) => rows.filter((r) => r.profile.id === id));
+    .select({ agent, connection: modelConnection })
+    .from(agent)
+    .leftJoin(modelConnection, eq(modelConnection.id, agent.connectionId))
+    .where(and(eq(agent.organizationId, organizationId), inArray(agent.id, [...ids])));
+  return ids.flatMap((id) => rows.filter((r) => r.agent.id === id));
 }
 
-/** Refuses helpers that could never work for this profile. `lead` is the connection it uses itself. */
+/** Refuses helpers that could never work for this agent. `lead` is the connection it uses itself. */
 export async function checkHelpers(
   w: Write,
   ids: readonly string[],
@@ -32,8 +32,8 @@ export async function checkHelpers(
 ): Promise<void> {
   const found = await named(w.tx, w.organizationId, ids);
   if (found.length !== ids.length) throw notFound("agent");
-  for (const { profile: p, connection: c } of found) {
-    // One person's subscription serves only their own work, and anyone may start a shared profile.
+  for (const { agent: p, connection: c } of found) {
+    // One person's subscription serves only their own work, and anyone may start a shared agent.
     if (c?.credentialKind === "person" && c.ownerUserId !== lead?.ownerUserId)
       throw c.ownerUserId && lead?.credentialKind === "person"
         ? notFound("agent")
@@ -57,23 +57,23 @@ export async function grantHelpers(
     hostsLimited: boolean;
     ids: readonly string[];
     /** The agents the machine has. */
-    installed: readonly Harness[];
+    installed: readonly CodingTool[];
     problem: (helper: Chosen) => string | null;
   },
 ): Promise<{ helpers: Helper[]; missing: { name: string; why: string }[] }> {
   const helpers: Helper[] = [];
   const missing: { name: string; why: string }[] = [];
   for (const chosen of await named(w.tx, w.organizationId, input.ids)) {
-    const { id, name, harness, model, options } = chosen.profile;
+    const { id, name, codingTool, model, options } = chosen.agent;
     const why =
       input.problem(chosen) ??
-      (input.installed.includes(harness) ? null : "This machine does not have its agent.");
+      (input.installed.includes(codingTool) ? null : "This machine does not have its agent.");
     if (why) missing.push({ name, why });
     else
       helpers.push({
         id,
         name,
-        harness,
+        harness: codingTool,
         model,
         options,
         ...(await grantModelAccess(hub, w, { ...input, ...chosen })),

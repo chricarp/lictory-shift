@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { budgetInput } from "./projects.ts";
 
-export const usageGroups = ["day", "project", "profile", "person", "model"] as const;
+export const usageGroups = ["day", "project", "agent", "person", "model"] as const;
 export type UsageGroup = (typeof usageGroups)[number];
 
 /** Whole UTC days, both included. Without them the last 30. */
@@ -45,6 +45,6 @@ export type BudgetView = z.output<typeof budgetInput> & {
   /** Nothing starts and no model answers until `resetsAt`, or until the limit is raised. */
   spent: boolean;
   resetsAt: string;
-  /** Profiles that cannot run under this cost limit because a price is unknown. */
-  unpricedProfiles: string[];
+  /** Agents that cannot run under this cost limit because a price is unknown. */
+  unpricedAgents: string[];
 };

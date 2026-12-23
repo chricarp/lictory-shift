@@ -5,7 +5,7 @@ import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import type { Transaction } from "../db/client.ts";
 import { user } from "../db/auth-schema.ts";
-import { change, job, profile, project, usageTotal } from "../db/schema.ts";
+import { change, job, agent, project, usageTotal } from "../db/schema.ts";
 import { can, readableProjects, type Principal } from "./access.ts";
 import { writer, ShiftError, type Hub } from "./core.ts";
 
@@ -71,14 +71,14 @@ export async function readUsage(
   const keys: Record<UsageGroup, SQL<string | null>> = {
     day: sql`${usageTotal.day}::text`,
     project: sql`${usageTotal.projectId}`,
-    profile: sql`${usageTotal.profileId}`,
+    agent: sql`${usageTotal.agentId}`,
     person: sql`${usageTotal.requestedBy}`,
     model: sql`${usageTotal.model}`,
   };
   const labels: Record<UsageGroup, SQL<string | null>> = {
     day: sql`null::text`,
     project: sql`null::text`,
-    profile: sql`max(${profile.name})`,
+    agent: sql`max(${agent.name})`,
     person: sql`coalesce(max(${user.name}), (select l.requester->>'name' from job l
       where l.organization_id=${principal.organizationId} and 'lictory:'||(l.requester->>'id')=${usageTotal.requestedBy}
       order by l.created_at desc limit 1))`,
@@ -102,11 +102,8 @@ export async function readUsage(
     })
     .from(usageTotal)
     .leftJoin(
-      profile,
-      and(
-        eq(profile.id, usageTotal.profileId),
-        eq(profile.organizationId, principal.organizationId),
-      ),
+      agent,
+      and(eq(agent.id, usageTotal.agentId), eq(agent.organizationId, principal.organizationId)),
     )
     .leftJoin(user, eq(user.id, usageTotal.requestedBy))
     .where(

@@ -9,7 +9,7 @@ import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
 import { user } from "../db/auth-schema.ts";
-import { attempt, job, jobChange, jobWork, project, type profile } from "../db/schema.ts";
+import { attempt, job, jobChange, jobWork, project, type agent } from "../db/schema.ts";
 import { readableProjects, type Principal } from "./access.ts";
 import { updateChange } from "./changes.ts";
 import { notFound, own, ShiftError, type Hub, type Write } from "./core.ts";
@@ -160,7 +160,7 @@ export async function trailers(
   w: Write,
   row: JobRow,
   key: string,
-  agent: Pick<typeof profile.$inferSelect, "name" | "model">,
+  chosen: Pick<typeof agent.$inferSelect, "name" | "model">,
 ): Promise<string[]> {
   const [person] = row.requestedBy
     ? await w.tx.select({ name: user.name }).from(user).where(eq(user.id, row.requestedBy))
@@ -168,8 +168,8 @@ export async function trailers(
   return Object.entries({
     "Shift-Job": jobName(key, row.number),
     "Shift-Requested-By": person?.name,
-    "Shift-Agent": agent.name,
-    "Shift-Model": agent.model,
+    "Shift-Agent": chosen.name,
+    "Shift-Model": chosen.model,
   }).flatMap(([name, value]) => (value ? [`${name}: ${value.replace(/\s+/g, " ").trim()}`] : []));
 }
 

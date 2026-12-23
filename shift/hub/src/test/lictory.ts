@@ -14,7 +14,7 @@ const machine = z.strictObject({
   arch: str(40),
   version: str(40),
   hostname: str(200).optional(),
-  harnesses: z
+  harnesss: z
     .array(
       z.strictObject({
         id: harness,

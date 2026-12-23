@@ -1,6 +1,6 @@
 import { arch, cpus, freemem, hostname, platform, totalmem } from "node:os";
 import { NODE_PROTOCOL, type MachineReport } from "@lictory/shift-contracts/node-protocol";
-import type { Harness } from "@lictory/shift-contracts/profiles";
+import type { CodingTool as Harness } from "@lictory/shift-contracts/profiles";
 import type { Config } from "./config.ts";
 import { programs } from "./engine/harness.ts";
 import { release } from "./release.ts";

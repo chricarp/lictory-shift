@@ -25,7 +25,7 @@ export async function prepareTrial(hub: Hub, owner: Person): Promise<void> {
         createdBy: owner.userId,
         expiresAt: new Date(Date.now() + 86_400_000),
       });
-      await w.audit({ kind: "person", id: owner.userId, name: owner.name }, "node.invite", {
+      await w.audit({ kind: "person", id: owner.userId, name: owner.name }, "machine.invite", {
         kind: "pool",
         id: first!.id,
         name: first!.name,

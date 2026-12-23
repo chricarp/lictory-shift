@@ -21,7 +21,7 @@ import { inputOf } from "./form.ts";
 import { Hosts } from "./hosts-field.tsx";
 import { hostProblem } from "./hosts.ts";
 import { useProject } from "./project.tsx";
-import { ProfileField } from "./repository-fields.tsx";
+import { AgentField } from "./repository-fields.tsx";
 
 type Draft = Omit<Policy, "requiredChecks" | "protectedPaths" | "intake" | "allowedHosts"> & {
   checks: string;
@@ -29,18 +29,18 @@ type Draft = Omit<Policy, "requiredChecks" | "protectedPaths" | "intake" | "allo
   /** Which label starts a job, and for which agent. Null: the project's own. */
   labels: { name: string; agent: string | null }[];
   instructions: string;
-  defaultProfileId: string | null;
+  defaultAgentId: string | null;
   /** Null: no list of its own. */
   hosts: string | null;
 };
 const draftOf = ({
   policy: { requiredChecks, protectedPaths, intake, allowedHosts, ...rest },
   instructions,
-  defaultProfileId,
-}: Pick<ProjectInput, "policy" | "instructions" | "defaultProfileId">): Draft => ({
+  defaultAgentId,
+}: Pick<ProjectInput, "policy" | "instructions" | "defaultAgentId">): Draft => ({
   ...rest,
   instructions,
-  defaultProfileId,
+  defaultAgentId,
   checks: requiredChecks.join("\n"),
   paths: protectedPaths.join("\n"),
   labels: intake.labels.map((name) => ({ name, agent: intake.agents?.[name] ?? null })),
@@ -52,11 +52,11 @@ const inputFrom = ({
   labels,
   hosts,
   instructions,
-  defaultProfileId,
+  defaultAgentId,
   ...rest
-}: Draft): Pick<ProjectInput, "policy" | "instructions" | "defaultProfileId"> => ({
+}: Draft): Pick<ProjectInput, "policy" | "instructions" | "defaultAgentId"> => ({
   instructions,
-  defaultProfileId,
+  defaultAgentId,
   policy: policyOf({ checks, paths, labels, hosts, ...rest }),
 });
 const policyOf = ({
@@ -65,7 +65,7 @@ const policyOf = ({
   labels,
   hosts,
   ...rest
-}: Omit<Draft, "instructions" | "defaultProfileId">): Policy => ({
+}: Omit<Draft, "instructions" | "defaultAgentId">): Policy => ({
   ...rest,
   requiredChecks: lines(checks),
   protectedPaths: lines(paths),
@@ -114,12 +114,12 @@ export function ProjectRules() {
             <Panel title="Agent">
               <div className="space-y-4 p-4">
                 {!lictory && (
-                  <ProfileField
+                  <AgentField
                     projectId={project.id}
                     label="Agent for jobs here"
                     none="Asked for each job"
-                    value={draft.defaultProfileId}
-                    onChange={(defaultProfileId) => change({ defaultProfileId })}
+                    value={draft.defaultAgentId}
+                    onChange={(defaultAgentId) => change({ defaultAgentId })}
                   />
                 )}
                 <Field label="Instructions" optional hint="Every job starts with these.">
@@ -220,13 +220,13 @@ export function ProjectRules() {
                       !extra(fixed.requiredChecks, draft.checks).length && (
                         <Problem>Require at least one check for Shift to merge.</Problem>
                       )}
-                    <ProfileField
+                    <AgentField
                       projectId={project.id}
                       scheduled
                       label="Reviewing agent"
                       none="None"
-                      value={draft.reviewProfileId}
-                      onChange={(reviewProfileId) => change({ reviewProfileId })}
+                      value={draft.reviewAgentId}
+                      onChange={(reviewAgentId) => change({ reviewAgentId })}
                     />
                     <Field
                       label="Protected paths"
@@ -371,7 +371,7 @@ function Labels({
             />
           </div>
           <div className="min-w-0 flex-1">
-            <ProfileField
+            <AgentField
               projectId={projectId}
               scheduled
               bare

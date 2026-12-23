@@ -2,31 +2,33 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { answerRequest, followUpJob } from "@lictory/shift-hub/domain/jobs";
-import { createProfile } from "@lictory/shift-hub/domain/models";
+import { newId } from "@lictory/shift-hub/domain/core";
 import { seal } from "@lictory/shift-hub/domain/secrets";
 import { listRequests } from "@lictory/shift-hub/domain/views";
-import { jobSession, profile } from "@lictory/shift-hub/db/schema";
+import { jobSession, agent } from "@lictory/shift-hub/db/schema";
 import { eq } from "drizzle-orm";
 import { beforeAll, expect, test } from "vitest";
 import { openFactory, script, until } from "./world.ts";
 
-/** The helper's profile, which can do a job alone, too. */
+/** The helper's agent, which can do a job alone, too. */
 let alone = "";
 const factory = await openFactory(30);
 const { hub, org, dir } = factory;
 beforeAll(async () => {
   await factory.node("node-1");
-  const helper = await createProfile(hub, org.owner, {
+  const helper = newId("prof");
+  await hub.db.insert(agent).values({
+    id: helper,
+    organizationId: org.organizationId,
     name: "Reviewer",
-    harness: "copilot",
-    connectionId: null,
-    model: null,
+    codingTool: "copilot",
+    runtimeMode: "full-access",
   });
   alone = helper;
   await hub.db
-    .update(profile)
+    .update(agent)
     .set({ helpers: [helper], runtimeMode: "auto-accept-edits" })
-    .where(eq(profile.id, org.profileId));
+    .where(eq(agent.id, org.agentId));
 }, 60_000);
 const ended = (id: string) =>
   until("the job to end", async () => {
@@ -99,7 +101,7 @@ test("the agent sees only the tools that work here", async () => {
 test("a job that is taken up again goes on in the agent's own conversation", async () => {
   const { id } = await factory.start(
     [{ write: "one.txt", text: "one" }, { recall: true }, { say: "First part done." }],
-    { profileId: alone },
+    { agentId: alone },
   );
   const messages = async () =>
     (await factory.events(id)).filter((e) => e.type === "message").map((e) => e.data.text);

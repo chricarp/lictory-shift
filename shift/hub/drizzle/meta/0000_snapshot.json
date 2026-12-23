@@ -1,5 +1,5 @@
 {
-  "id": "7d1d3c9d-1029-40e0-9004-e80984b5017b",
+  "id": "40d40185-4527-4086-a2b7-11bac06450d9",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -720,6 +720,137 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.agent": {
+      "name": "agent",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "coding_tool": {
+          "name": "coding_tool",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "connection_id": {
+          "name": "connection_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "model": {
+          "name": "model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "helpers": {
+          "name": "helpers",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "options": {
+          "name": "options",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "runtime_mode": {
+          "name": "runtime_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "max_minutes": {
+          "name": "max_minutes",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 120
+        },
+        "archived_at": {
+          "name": "archived_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "agent_name": {
+          "name": "agent_name",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "name",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"agent\".\"archived_at\" is null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "agent_organization_id_organization_id_fk": {
+          "name": "agent_organization_id_organization_id_fk",
+          "tableFrom": "agent",
+          "tableTo": "organization",
+          "columnsFrom": ["organization_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "agent_connection_id_model_connection_id_fk": {
+          "name": "agent_connection_id_model_connection_id_fk",
+          "tableFrom": "agent",
+          "tableTo": "model_connection",
+          "columnsFrom": ["connection_id"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.api_token": {
       "name": "api_token",
       "schema": "",
@@ -868,8 +999,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "node_id": {
-          "name": "node_id",
+        "machine_id": {
+          "name": "machine_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -1080,11 +1211,11 @@
           "method": "btree",
           "with": {}
         },
-        "attempt_node_live": {
-          "name": "attempt_node_live",
+        "attempt_machine_live": {
+          "name": "attempt_machine_live",
           "columns": [
             {
-              "expression": "node_id",
+              "expression": "machine_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -1116,11 +1247,11 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "attempt_node_id_node_id_fk": {
-          "name": "attempt_node_id_node_id_fk",
+        "attempt_machine_id_machine_id_fk": {
+          "name": "attempt_machine_id_machine_id_fk",
           "tableFrom": "attempt",
-          "tableTo": "node",
-          "columnsFrom": ["node_id"],
+          "tableTo": "machine",
+          "columnsFrom": ["machine_id"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -2677,8 +2808,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "profile_id": {
-          "name": "profile_id",
+        "agent_id": {
+          "name": "agent_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -3125,11 +3256,11 @@
           "onDelete": "set null",
           "onUpdate": "no action"
         },
-        "job_profile_id_profile_id_fk": {
-          "name": "job_profile_id_profile_id_fk",
+        "job_agent_id_agent_id_fk": {
+          "name": "job_agent_id_agent_id_fk",
           "tableFrom": "job",
-          "tableTo": "profile",
-          "columnsFrom": ["profile_id"],
+          "tableTo": "agent",
+          "columnsFrom": ["agent_id"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -3699,8 +3830,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "profile_id": {
-          "name": "profile_id",
+        "agent_id": {
+          "name": "agent_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -4194,8 +4325,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "harness": {
-          "name": "harness",
+        "coding_tool": {
+          "name": "coding_tool",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -4298,8 +4429,8 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.node": {
-      "name": "node",
+    "public.machine": {
+      "name": "machine",
       "schema": "",
       "columns": {
         "id": {
@@ -4379,8 +4510,8 @@
         }
       },
       "indexes": {
-        "node_org": {
-          "name": "node_org",
+        "machine_org": {
+          "name": "machine_org",
           "columns": [
             {
               "expression": "organization_id",
@@ -4396,18 +4527,18 @@
         }
       },
       "foreignKeys": {
-        "node_organization_id_organization_id_fk": {
-          "name": "node_organization_id_organization_id_fk",
-          "tableFrom": "node",
+        "machine_organization_id_organization_id_fk": {
+          "name": "machine_organization_id_organization_id_fk",
+          "tableFrom": "machine",
           "tableTo": "organization",
           "columnsFrom": ["organization_id"],
           "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "node_pool_id_pool_id_fk": {
-          "name": "node_pool_id_pool_id_fk",
-          "tableFrom": "node",
+        "machine_pool_id_pool_id_fk": {
+          "name": "machine_pool_id_pool_id_fk",
+          "tableFrom": "machine",
           "tableTo": "pool",
           "columnsFrom": ["pool_id"],
           "columnsTo": ["id"],
@@ -4417,8 +4548,8 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
-        "node_credential_hash_unique": {
-          "name": "node_credential_hash_unique",
+        "machine_credential_hash_unique": {
+          "name": "machine_credential_hash_unique",
           "nullsNotDistinct": false,
           "columns": ["credential_hash"]
         }
@@ -4858,137 +4989,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.profile": {
-      "name": "profile",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "organization_id": {
-          "name": "organization_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "harness": {
-          "name": "harness",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "connection_id": {
-          "name": "connection_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "model": {
-          "name": "model",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "helpers": {
-          "name": "helpers",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'[]'::jsonb"
-        },
-        "options": {
-          "name": "options",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'{}'::jsonb"
-        },
-        "runtime_mode": {
-          "name": "runtime_mode",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "max_minutes": {
-          "name": "max_minutes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 120
-        },
-        "archived_at": {
-          "name": "archived_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "profile_name": {
-          "name": "profile_name",
-          "columns": [
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "name",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"profile\".\"archived_at\" is null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {
-        "profile_organization_id_organization_id_fk": {
-          "name": "profile_organization_id_organization_id_fk",
-          "tableFrom": "profile",
-          "tableTo": "organization",
-          "columnsFrom": ["organization_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "profile_connection_id_model_connection_id_fk": {
-          "name": "profile_connection_id_model_connection_id_fk",
-          "tableFrom": "profile",
-          "tableTo": "model_connection",
-          "columnsFrom": ["connection_id"],
-          "columnsTo": ["id"],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.project": {
       "name": "project",
       "schema": "",
@@ -5047,8 +5047,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "default_profile_id": {
-          "name": "default_profile_id",
+        "default_agent_id": {
+          "name": "default_agent_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -5180,11 +5180,11 @@
           "onDelete": "no action",
           "onUpdate": "no action"
         },
-        "project_default_profile_id_profile_id_fk": {
-          "name": "project_default_profile_id_profile_id_fk",
+        "project_default_agent_id_agent_id_fk": {
+          "name": "project_default_agent_id_agent_id_fk",
           "tableFrom": "project",
-          "tableTo": "profile",
-          "columnsFrom": ["default_profile_id"],
+          "tableTo": "agent",
+          "columnsFrom": ["default_agent_id"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -5393,8 +5393,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "profile_id": {
-          "name": "profile_id",
+        "agent_id": {
+          "name": "agent_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -5500,11 +5500,11 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "schedule_profile_id_profile_id_fk": {
-          "name": "schedule_profile_id_profile_id_fk",
+        "schedule_agent_id_agent_id_fk": {
+          "name": "schedule_agent_id_agent_id_fk",
           "tableFrom": "schedule",
-          "tableTo": "profile",
-          "columnsFrom": ["profile_id"],
+          "tableTo": "agent",
+          "columnsFrom": ["agent_id"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -5714,8 +5714,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "profile_id": {
-          "name": "profile_id",
+        "agent_id": {
+          "name": "agent_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true
@@ -5781,11 +5781,11 @@
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "trigger_profile_id_profile_id_fk": {
-          "name": "trigger_profile_id_profile_id_fk",
+        "trigger_agent_id_agent_id_fk": {
+          "name": "trigger_agent_id_agent_id_fk",
           "tableFrom": "trigger",
-          "tableTo": "profile",
-          "columnsFrom": ["profile_id"],
+          "tableTo": "agent",
+          "columnsFrom": ["agent_id"],
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
@@ -5982,8 +5982,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "profile_id": {
-          "name": "profile_id",
+        "agent_id": {
+          "name": "agent_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true

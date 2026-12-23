@@ -236,7 +236,7 @@ export function reference(routes: Route[]) {
           name: "Shift CLI",
           service: false,
           projectIds: null,
-          scopes: ["jobs:write", ...(can(p, "readFleet") ? ["fleet:read" as const] : [])],
+          scopes: ["jobs:write", ...(can(p, "readFleet") ? ["machines:read" as const] : [])],
         },
         code,
       );

@@ -57,7 +57,7 @@ export function entryOf({ input, cached, output, entry }: ModelDraft): ModelEntr
   };
 }
 
-/** Harness options written one per line as id=value. True and false are on and off. */
+/** Coding tool options written one per line as id=value. True and false are on and off. */
 export const optionsText = (options: Readonly<Record<string, string | boolean>>) =>
   Object.entries(options)
     .map(([id, value]) => `${id}=${value}`)

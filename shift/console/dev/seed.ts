@@ -37,7 +37,7 @@ import {
   startJob,
 } from "../../hub/src/domain/jobs.ts";
 import { appendEvents, claim, finished, heartbeat, started } from "../../hub/src/domain/leases.ts";
-import { createConnection, createProfile } from "../../hub/src/domain/models.ts";
+import { createConnection, createAgent } from "../../hub/src/domain/models.ts";
 import {
   createOrganization,
   invite,
@@ -137,50 +137,50 @@ const gpu = await createConnection(hub, olivia, {
 });
 const mine = await createConnection(hub, olivia, {
   name: "My Claude subscription",
-  provider: "harness-login",
-  harness: "claude",
+  provider: "coding-tool-login",
+  codingTool: "claude",
   credentialKind: "person",
   secret: "synthetic",
 });
 // One sign-in of the company: every job that uses it can read it.
 await createConnection(hub, olivia, {
   name: "Company Codex seat",
-  provider: "harness-login",
-  harness: "codex",
+  provider: "coding-tool-login",
+  codingTool: "codex",
   credentialKind: "workload",
   secret: "synthetic",
 });
-const makeProfile = async (over: Parameters<typeof createProfile>[2]) => ({
+const makeAgent = async (over: Parameters<typeof createAgent>[2]) => ({
   ...over,
   model: over.model ?? "synthetic",
-  id: await createProfile(hub, olivia, over),
+  id: await createAgent(hub, olivia, over),
 });
-const careful = await makeProfile({
+const careful = await makeAgent({
   name: "Claude, careful",
-  harness: "claude",
+  codingTool: "claude",
   connectionId: anthropic,
   model: "large-synthetic",
   options: { effort: "high" },
   runtimeMode: "auto-accept-edits",
 });
-const codex = await makeProfile({
+const codex = await makeAgent({
   name: "Codex",
-  harness: "codex",
+  codingTool: "codex",
   connectionId: openai,
   model: "code-synthetic",
   options: { reasoningEffort: "medium" },
 });
-const small = await makeProfile({
+const small = await makeAgent({
   name: "OpenCode, small jobs",
-  harness: "opencode",
+  codingTool: "opencode",
   connectionId: gpu,
   model: "small-synthetic",
   maxMinutes: 30,
 });
-await makeProfile({ name: "Mine", harness: "claude", connectionId: mine, model: null });
-await makeProfile({
+await makeAgent({ name: "Mine", codingTool: "claude", connectionId: mine, model: null });
+await makeAgent({
   name: "Pi, trial",
-  harness: "pi",
+  codingTool: "pi",
   connectionId: gpu,
   model: "small-synthetic",
 });
@@ -214,7 +214,7 @@ const make = (
       fullName: `northwind/${repository}`,
       cloneUrl: `https://git.example.test/northwind/${repository}.git`,
     },
-    defaultProfileId: careful.id,
+    defaultAgentId: careful.id,
     policy: projectPolicy.parse({
       maxConcurrentJobs: 20,
       requiredChecks: ["test", "lint"],
@@ -266,9 +266,9 @@ const machine: MachineReport = {
 const [main] = await hub.db.select().from(pool);
 await createPool(hub, olivia, { name: "Production access", projectIds: [infra.id] });
 const secure = (await hub.db.select().from(pool)).find((p) => p.id !== main!.id)!;
-const guarded = await makeProfile({
+const guarded = await makeAgent({
   name: "Claude, production",
-  harness: "claude",
+  codingTool: "claude",
   connectionId: anthropic,
   model: "large-synthetic",
   runtimeMode: "auto-accept-edits",
@@ -350,7 +350,7 @@ async function begin(
   title: string,
   task: string,
   over: {
-    profileId?: string;
+    agentId?: string;
     interactive?: boolean;
     on?: typeof builder;
     priority?: "urgent" | "normal" | "low";
@@ -552,7 +552,12 @@ const refundWork: Line[] = [
   run("pnpm test", testOutput),
   [
     "subagent",
-    { itemId: id(), title: "Check the API documentation", harness: "claude", status: "completed" },
+    {
+      itemId: id(),
+      title: "Check the API documentation",
+      codingTool: "claude",
+      status: "completed",
+    },
   ],
   edit(["docs/api/refunds.md", 22, 3]),
   ["checkpoint", { ref: "", sha: sha("checkpoint") }],
@@ -605,7 +610,7 @@ for (const [i, title] of [
     i % 3 === 2 ? storefront : payments,
     title,
     `${title}.`,
-    { profileId: [careful, codex, small][i % 3]!.id },
+    { agentId: [careful, codex, small][i % 3]!.id },
   );
   await emit(
     r,
@@ -688,7 +693,7 @@ for (const [i, [title, where, m, hours, long, error, cause]] of day.entries()) {
   const project = where === "pay" ? payments : storefront;
   const by = [careful, codex, small][i % 3]!;
   const r = await begin([olivia, mateo, priya][i % 3]!, project, title, `${title}.`, {
-    profileId: by.id,
+    agentId: by.id,
     on: [builder, second, third][m]!,
   });
   const from = hours * 60;
@@ -759,7 +764,7 @@ const flaky = await begin(
   storefront,
   "Keep the cart when the session renews",
   "The cart empties when the session cookie rotates. Keep it.",
-  { profileId: codex.id },
+  { agentId: codex.id },
 );
 await emit(
   flaky,
@@ -798,7 +803,7 @@ const pending = await begin(
   payments,
   "Reject expired cards before the charge",
   "Check the expiry date before we call the processor.",
-  { profileId: codex.id },
+  { agentId: codex.id },
 );
 await emit(
   pending,
@@ -822,7 +827,7 @@ const broken = await begin(
   infra,
   "Upgrade the ingress controller",
   "Move to the current major version.",
-  { on: vault, profileId: guarded.id },
+  { on: vault, agentId: guarded.id },
 );
 await emit(
   broken,
@@ -842,14 +847,14 @@ const nothing = await begin(
   payments,
   "Look for unused feature flags",
   "List flags nobody reads, and change nothing.",
-  { profileId: small.id },
+  { agentId: small.id },
 );
 await emit(nothing, [...preparing, run("rg -n 'flag\\(' src | wc -l", "148")], 420, 410);
 await end(nothing, "Three flags are never read: `old_checkout`, `beta_tax`, `fast_path`.", null);
 await age(nothing, 421, 409);
 
 const wrong = await begin(priya, storefront, "Rewrite the search page", "Rewrite it.", {
-  profileId: codex.id,
+  agentId: codex.id,
 });
 await emit(wrong, [...preparing, say("Starting with the query parser.")], 500, 498);
 await cancelJob(hub, priya, wrong.jobId);
@@ -862,7 +867,7 @@ const long = await begin(
   payments,
   "Move 312 handlers to the new router",
   "Move every handler of src/http to the new router, one at a time, with its tests.",
-  { profileId: codex.id },
+  { agentId: codex.id },
 );
 const marathon: Line[] = [...preparing];
 for (let n = 1; marathon.length < 10_000; n++) {
@@ -930,7 +935,7 @@ const question = await begin(
   infra,
   "Set up log retention",
   "Keep logs as long as we must, and no longer.",
-  { on: vault, profileId: guarded.id },
+  { on: vault, agentId: guarded.id },
 );
 await emit(
   question,
@@ -961,7 +966,7 @@ const pair = await begin(
   storefront,
   "Pair on the new checkout",
   "Let's build the new checkout together.",
-  { profileId: careful.id, interactive: true, on: second },
+  { agentId: careful.id, interactive: true, on: second },
 );
 await emit(
   pair,
@@ -1022,7 +1027,7 @@ const busy = await begin(
   storefront,
   "Load product images lazily",
   "Images below the fold load too early.",
-  { on: second, profileId: codex.id },
+  { on: second, agentId: codex.id },
 );
 await emit(
   busy,
@@ -1048,7 +1053,7 @@ for (const [i, title] of [
     title,
     `${title}.`,
     {
-      profileId: codex.id,
+      agentId: codex.id,
       on: third,
     },
   );
@@ -1081,7 +1086,7 @@ await queued(priya, storefront, "Write the empty state of the wishlist", "low");
 const held = await queued(olivia, payments, "Drop the unused audit columns", "normal");
 await holdJob(hub, olivia, held);
 await setNode(hub, olivia, vault.row.id, "drain");
-await sql`update node set last_seen_at = ${minutes(60 * 26).toISOString()},
+await sql`update machine set last_seen_at = ${minutes(60 * 26).toISOString()},
   last_error = jsonb_build_object('message', 'Docker is not running.', 'at', ${minutes(60 * 26).toISOString()}::text) where id = ${old.row.id}`;
 await sql`update change set updated_at = ${minutes(60).toISOString()} where job_id = ${refund.jobId}`;
 
@@ -1125,7 +1130,7 @@ for (const [title, cron, enabled] of [
     projectId: payments.id,
     title,
     task: `${title}. Open one pull request, or none when there is nothing to do.`,
-    profileId: null,
+    agentId: null,
     cron,
     timeZone: "Europe/Berlin",
     enabled,

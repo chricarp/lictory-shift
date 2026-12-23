@@ -19,7 +19,7 @@ const ranges = [
 ] as const;
 const groupings = [
   { value: "project", label: "Project" },
-  { value: "profile", label: "Agent" },
+  { value: "agent", label: "Agent" },
   { value: "person", label: "Person" },
   { value: "model", label: "Model" },
   { value: "day", label: "Day" },
@@ -206,7 +206,7 @@ const nameOf = (group: UsageGroup, { key, label }: Group): string => {
       return key ?? "Unknown model";
     case "person":
       return key ? "Former member" : "Schedules and systems";
-    case "profile":
+    case "agent":
       return "Removed agent";
     case "project":
       return "A project you cannot see";
@@ -215,7 +215,7 @@ const nameOf = (group: UsageGroup, { key, label }: Group): string => {
 const heading: Record<UsageGroup, string> = {
   day: "Day",
   project: "Project",
-  profile: "Agent",
+  agent: "Agent",
   person: "Person",
   model: "Model",
 };

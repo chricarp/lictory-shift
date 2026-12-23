@@ -16,7 +16,7 @@ import { Dialog, DialogActions } from "../ui/dialog.tsx";
 import { Field, TextInput } from "../ui/form.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
 import { keyFrom, nameFrom } from "./form.ts";
-import { ProfileField, RepositoryFields } from "./repository-fields.tsx";
+import { AgentField, RepositoryFields } from "./repository-fields.tsx";
 
 export function ProjectsPage() {
   const { can } = useMe();
@@ -100,7 +100,7 @@ const fresh = (): Omit<ProjectInput, "visibility"> => ({
   name: "",
   key: "",
   repository: { connectionId: null, fullName: "", cloneUrl: "" },
-  defaultProfileId: null,
+  defaultAgentId: null,
   instructions: "",
   setupCommand: null,
   policy: projectPolicy.parse({}),
@@ -113,13 +113,13 @@ export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: 
   const [ownName, setOwnName] = useState<string | null>(null);
   const [ownKey, setOwnKey] = useState<string | null>(null);
   const [ownAgent, setOwnAgent] = useState<string | null | undefined>(undefined);
-  const { data: agents = [] } = useQuery(queries.profiles(false));
+  const { data: agents = [] } = useQuery(queries.agents(false));
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const name = ownName ?? nameFrom(draft.repository.fullName);
   const key = ownKey ?? keyFrom(name);
   const shared = agents.filter((a) => !a.owner);
-  const defaultProfileId =
+  const defaultAgentId =
     ownAgent === undefined ? ((shared.find((a) => !a.problem) ?? shared[0])?.id ?? null) : ownAgent;
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -128,7 +128,7 @@ export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: 
     setProblem(null);
     try {
       const project = await read(
-        api.projects.$post({ json: { ...draft, name, key, defaultProfileId } }),
+        api.projects.$post({ json: { ...draft, name, key, defaultAgentId } }),
       );
       await client.invalidateQueries({ queryKey: ["projects"] });
       onClose();
@@ -173,7 +173,7 @@ export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: 
             )}
           </Field>
         </div>
-        <ProfileField label="Agent" none="None" value={defaultProfileId} onChange={setOwnAgent} />
+        <AgentField label="Agent" none="None" value={defaultAgentId} onChange={setOwnAgent} />
         <DialogActions problem={problem}>
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" busy={busy}>

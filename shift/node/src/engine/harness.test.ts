@@ -1,5 +1,8 @@
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
-import { harnesses, type Harness } from "@lictory/shift-contracts/profiles";
+import {
+  codingTools as harnesses,
+  type CodingTool as Harness,
+} from "@lictory/shift-contracts/profiles";
 import { assignedEnvironment } from "@lictory/shift-contracts/environment";
 import { expect, test } from "vitest";
 import { agentSetup, harnessSetup } from "./harness.ts";

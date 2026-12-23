@@ -16,7 +16,7 @@ import {
   jobRequest,
   node,
   modelConnection,
-  profile,
+  agent,
   project,
   projectMember,
 } from "../db/schema.ts";
@@ -61,7 +61,7 @@ export async function load(
       job,
       project,
       change,
-      profile,
+      agent,
       openRequests,
       requesterName: user.name,
       node: { id: node.id, name: node.name },
@@ -72,11 +72,11 @@ export async function load(
     .innerJoin(job, and(eq(job.id, page.id), eq(job.organizationId, principal.organizationId)))
     .innerJoin(project, own(project, job.organizationId, job.projectId))
     .innerJoin(change, and(eq(change.organizationId, job.organizationId), eq(change.jobId, job.id)))
-    .innerJoin(profile, own(profile, job.organizationId, job.profileId))
+    .innerJoin(agent, own(agent, job.organizationId, job.agentId))
     .leftJoin(
       modelConnection,
       and(
-        eq(modelConnection.id, profile.connectionId),
+        eq(modelConnection.id, agent.connectionId),
         eq(modelConnection.organizationId, principal.organizationId),
       ),
     )
@@ -131,13 +131,13 @@ export async function load(
       requestedBy: j.requestedBy
         ? { id: j.requestedBy, name: row.requesterName ?? "Former member" }
         : j.requester && { ...j.requester, id: `lictory:${j.requester.id}` },
-      profile: {
-        id: row.profile.id,
-        name: row.profile.name,
-        harness: row.profile.harness,
-        model: row.profile.model,
+      agent: {
+        id: row.agent.id,
+        name: row.agent.name,
+        codingTool: row.agent.codingTool,
+        model: row.agent.model,
       },
-      node: row.node?.id ? row.node : null,
+      machine: row.node?.id ? row.node : null,
       generation: j.generation,
       openRequests: row.openRequests,
       change: {
@@ -327,7 +327,7 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
       generation: a.generation,
       state: a.state,
       reason: a.reason,
-      node: name,
+      machine: name,
       startedAt: iso(a.startedAt),
       endedAt: iso(a.endedAt),
       cause: a.cause,

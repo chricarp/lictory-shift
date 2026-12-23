@@ -16,8 +16,8 @@ let shop: Shop;
 beforeEach(async () => {
   shop = await addShop(hub);
 });
-const start = (profileId?: string) =>
-  startJob(hub, shop.owner, { projectId: shop.project.id, title: "A", task: "B", profileId });
+const start = (agentId?: string) =>
+  startJob(hub, shop.owner, { projectId: shop.project.id, title: "A", task: "B", agentId });
 const floor = {
   mergeBy: "shift" as const,
   requiredChecks: [],
@@ -73,7 +73,7 @@ test("a new project is private where the organization says so, unless whoever cr
 
 test("work starts and runs only on connections the project and the organization allow", async () => {
   const [good, bad] = [await model(), await model()];
-  const { job } = await start(bad.profileId);
+  const { job } = await start(bad.agentId);
   const allow = (modelConnections: string[] | null) =>
     updateSettings(hub, shop.owner, {
       floor: {
@@ -84,11 +84,11 @@ test("work starts and runs only on connections the project and the organization 
       },
     });
   await allow([good.connectionId]);
-  await expect(start(bad.profileId)).rejects.toMatchObject({ kind: "invalid" });
+  await expect(start(bad.agentId)).rejects.toMatchObject({ kind: "invalid" });
   // What was queued before the rule does not slip through.
   expect(await claim(hub, shop.node)).toBeNull();
   expect((await readJob(hub, shop.owner, job.id)).state).toBe("held");
-  await start(good.profileId);
+  await start(good.agentId);
   const given = await claim(hub, shop.node);
   // The machine gets the hosts of the rule although the project has none of its own.
   expect(given).toMatchObject({ allowedHosts: ["*.example.test"] });
@@ -102,20 +102,20 @@ test("work starts and runs only on connections the project and the organization 
 
 test("somebody's own connection needs the project's consent and the organization's", async () => {
   const own = { connection: { credentialKind: "person" as const } };
-  const { profileId } = await model(own);
+  const { agentId } = await model(own);
   const consent = (personalConnections: boolean) =>
     hub.db
       .update(project)
       .set({ policy: projectPolicy.parse({ personalConnections }) })
       .where(eq(project.id, shop.project.id));
   await consent(false);
-  await expect(start(profileId)).rejects.toMatchObject({ kind: "invalid" });
+  await expect(start(agentId)).rejects.toMatchObject({ kind: "invalid" });
   await consent(true);
-  await start(profileId);
+  await start(agentId);
   await updateSettings(hub, shop.owner, {
     floor: { ...floor, allowedHosts: null, modelConnections: null, personalConnections: false },
   });
-  await expect(start(profileId)).rejects.toMatchObject({ kind: "invalid" });
+  await expect(start(agentId)).rejects.toMatchObject({ kind: "invalid" });
   await expect(model(own)).rejects.toMatchObject({ kind: "forbidden" });
 });
 
@@ -145,7 +145,7 @@ test("a machine gets only code that whoever let it in may read", async () => {
     task: "B",
   });
   const waits = async () => (await readJob(hub, org.owner, job.id)).wait?.on;
-  const reach = async () => (await readFleet(hub, org.owner)).nodes[0]!.reach;
+  const reach = async () => (await readFleet(hub, org.owner)).machines[0]!.reach;
   expect(await reach()).toBe("organization");
   expect(await claim(hub, machine)).toBeNull();
   expect(await waits()).toBe("machine");

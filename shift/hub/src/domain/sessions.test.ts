@@ -78,10 +78,7 @@ test("a conversation is for the job's own agent only, and only as long as it is 
     .where(eq(jobSession.jobId, other.row.id));
   await expect(theirs.read()).rejects.toThrow(/key/);
 
-  await hub.db
-    .update(jobSession)
-    .set({ profileId: "prf_other" })
-    .where(eq(jobSession.jobId, row.id));
+  await hub.db.update(jobSession).set({ agentId: "prf_other" }).where(eq(jobSession.jobId, row.id));
   await expect(first.read()).rejects.toThrow();
   await first.keep(0);
   await first.keep(0, Buffer.alloc(0));

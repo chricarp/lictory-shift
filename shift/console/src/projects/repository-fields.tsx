@@ -18,7 +18,7 @@ export function RepositoryFields({
 }: {
   value: Repository;
   onChange: (value: Repository) => void;
-  /** A new project starts with the first connected host, and takes the branch the host names. */
+  /** A new project starts with the first connected host, and takes the branch the repository names. */
   isNew?: boolean;
 }) {
   const { can } = useMe();
@@ -108,7 +108,7 @@ export function RepositoryFields({
                     fullName,
                     ...(known
                       ? { cloneUrl: known.cloneUrl, defaultBranch: known.defaultBranch }
-                      : isNew && { cloneUrl: "" }),
+                      : isNew && { cloneUrl: "", defaultBranch: undefined }),
                   });
                 }}
               />
@@ -141,6 +141,7 @@ export function RepositoryFields({
                 onChange({
                   ...value,
                   cloneUrl: e.target.value.trim(),
+                  ...(isNew && { defaultBranch: undefined }),
                   fullName: fullNameFrom(e.target.value.trim()) || value.fullName,
                 })
               }
@@ -148,7 +149,7 @@ export function RepositoryFields({
           )}
         </Field>
       )}
-      {!(isNew && value.connectionId) && (
+      {!isNew && (
         <Field label="Default branch">
           {(wiring) => (
             <TextInput
@@ -156,7 +157,7 @@ export function RepositoryFields({
               required
               spellCheck={false}
               autoCapitalize="off"
-              value={value.defaultBranch}
+              value={value.defaultBranch ?? ""}
               onChange={(e) => onChange({ ...value, defaultBranch: e.target.value.trim() })}
             />
           )}
@@ -165,7 +166,7 @@ export function RepositoryFields({
     </>
   );
 }
-export function ProfileField({
+export function AgentField({
   projectId,
   scheduled = false,
   label,
@@ -187,7 +188,7 @@ export function ProfileField({
   projectId?: string;
   scheduled?: boolean;
 }) {
-  const { data: profiles = [] } = useQuery(queries.profiles(false, projectId, scheduled));
+  const { data: agents = [] } = useQuery(queries.agents(false, projectId, scheduled));
   const select = (names: { id: string; describedBy?: string } | { label: string }) => (
     <Select
       {...names}
@@ -195,7 +196,7 @@ export function ProfileField({
       onChange={(next) => onChange(next === "none" ? null : next)}
       options={[
         ...(none ? [{ value: "none", label: none }] : []),
-        ...profiles.map((p) => ({
+        ...agents.map((p) => ({
           value: p.id,
           label: p.name,
           disabled: !!projectId && !!p.problem,

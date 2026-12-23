@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { member } from "../db/auth-schema.ts";
-import { attempt, connection, job, lictorySession, node, outbox, profile } from "../db/schema.ts";
+import { attempt, connection, job, lictorySession, node, outbox, agent } from "../db/schema.ts";
 import { newId, write } from "../domain/core.ts";
 import { answerRequest, cancelJob, messageJob, startJob } from "../domain/jobs.ts";
 import { emergencyStop } from "../domain/fleet.ts";
@@ -119,7 +119,7 @@ beforeEach(async () => {
   remote = await server();
   org = await addOrganization(hub);
   machine = await addNode(hub, org.owner, org.poolId);
-  remote.task.agent.fleetAgentId = org.profileId;
+  remote.task.agent.fleetAgentId = org.agentId;
   ({ id } = await link());
   await handOver(hub, org.owner, id, { projectId: org.project.id });
 });
@@ -532,7 +532,7 @@ test("the console API exposes runner grants and scoped health without credential
     health: "online",
     organizationId: remote.task.organizationId,
     organizationName: "Northwind",
-    agents: [{ id: org.profileId, name: "Default", model: null, wait: null }],
+    agents: [{ id: org.agentId, name: "Default", model: null, wait: null }],
     repositories: [{ listed: true, project: { id: org.project.id, managed: true } }],
   });
   expect((await api.request(path + "/" + id + "/disconnect", { method: "POST" })).status).toBe(200);
@@ -581,6 +581,7 @@ test("a registration Shift could not keep is ended in Lictory, and so is a disco
 test("a Shift code host connection stays behind the git proxy and expires with the Lictory lease", async () => {
   const token = randomUUID();
   const git = createServer((req, res) => {
+    const sha = "a".repeat(40);
     const push = req.url === "/acme/payments.git/git-receive-pack";
     if (
       (!push && req.url !== "/acme/payments.git/info/refs?service=git-upload-pack") ||
@@ -591,7 +592,13 @@ test("a Shift code host connection stays behind the git proxy and expires with t
       return;
     }
     const type = push ? "git-receive-pack-result" : "git-upload-pack-advertisement";
-    res.writeHead(200, { "content-type": "application/x-" + type }).end("0000");
+    res
+      .writeHead(200, { "content-type": "application/x-" + type })
+      .end(
+        push
+          ? "0000"
+          : `001e# service=git-upload-pack\n0000${sha} HEAD\0symref=HEAD:refs/heads/main\n${sha} refs/heads/main\n0000`,
+      );
   });
   git.listen(0, "127.0.0.1");
   await once(git, "listening");
@@ -611,7 +618,7 @@ test("a Shift code host connection stays behind the git proxy and expires with t
     await updateProject(hub, org.owner, org.project.id, {
       name: org.project.name,
       key: org.project.key,
-      defaultProfileId: org.profileId,
+      defaultAgentId: org.agentId,
       repository: {
         cloneUrl,
         fullName: "acme/payments",
@@ -935,15 +942,15 @@ test("the agent Lictory names runs, or none", async () => {
   remote.task.agent.fleetAgentId = "prf_gone";
   await tick();
   expect(await jobs()).toHaveLength(0);
-  const [mine] = await hub.db.select().from(profile).where(eq(profile.id, org.profileId));
-  // The same harness and model, and first by name.
+  const [mine] = await hub.db.select().from(agent).where(eq(agent.id, org.agentId));
+  // The same coding tool and model, and first by name.
   const other = { ...mine!, id: newId("prof"), name: "A twin" };
-  await hub.db.insert(profile).values(other);
+  await hub.db.insert(agent).values(other);
   await again();
   expect(await jobs()).toHaveLength(0);
   remote.task.agent.fleetAgentId = other.id;
   await again();
-  expect(await jobs()).toMatchObject([{ profileId: other.id }]);
+  expect(await jobs()).toMatchObject([{ agentId: other.id }]);
 });
 
 test("after an emergency stop each project works again once it is resumed", async () => {
@@ -954,7 +961,7 @@ test("after an emergency stop each project works again once it is resumed", asyn
     Object.fromEntries(
       remote.beats
         .at(-1)!
-        .fleet.repositories.map((r) => [r.url, r.waits[org.profileId]?.text ?? null]),
+        .fleet.repositories.map((r) => [r.url, r.waits[org.agentId]?.text ?? null]),
     );
   expect(waits()["git.example.test/acme/payments"]).toContain("is stopped");
   await setProjectPaused(hub, org.owner, org.project.id, false);

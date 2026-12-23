@@ -29,7 +29,7 @@ async function token(scopes: TokenScope[]) {
   });
   return value;
 }
-const full = await token(["jobs:read", "jobs:write", "fleet:read"]);
+const full = await token(["jobs:read", "jobs:write", "machines:read"]);
 
 function cli(args: string[], env: Record<string, string> = {}, input?: string) {
   const child = spawn(

@@ -89,7 +89,7 @@ async function openProjects() {
       fullName: `acme/${key}`,
       cloneUrl: `https://git.example.test/acme/${key}.git`,
     };
-    return (await createProject(hub, owner, { name, key, repository, defaultProfileId: null })).id;
+    return (await createProject(hub, owner, { name, key, repository, defaultAgentId: null })).id;
   };
   return { id: await add("Payments", "PAY"), other: await add("Website", "WEB") };
 }
