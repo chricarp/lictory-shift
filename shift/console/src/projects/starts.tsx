@@ -18,12 +18,10 @@ type Draft = Pick<Policy, "repairDefaultBranch" | "maxFollowUps"> & {
 export function Starts() {
   const { project, managed, save } = useProject();
   const { policy } = project;
-  if (!project.repository.connectionId)
+  if (project.hostProblem)
     return (
       <Panel title="From the code host">
-        <p className="p-4 text-muted-foreground">
-          Connect a code host to start jobs from issue labels and failed checks.
-        </p>
+        <p className="p-4 text-muted-foreground">{project.hostProblem}</p>
       </Panel>
     );
   return (

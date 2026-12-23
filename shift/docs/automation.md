@@ -48,7 +48,7 @@ done
 
 ## Start jobs automatically
 
-For a project with a code host, enable issue starts in its rules and select the issue label. The project’s agent runs unless another label maps to a different shared agent. A failed required check or a reviewer's feedback on a Shift pull request goes back to the same job.
+Without a code host, issue starts, repairs and agent reviews stay inactive. Check `hostProblem` and `effectivePolicy` after saving. Select issue labels in Automation. Labels can override the default agent.
 
 In **Rules → Automatic starts**, turn on default branch repairs to watch GitHub Actions or GitLab pipelines. Each failing workflow starts one job with the commit, run link and available failed checks. More failures join the same incident until a newer passing run stops the job. A finished change stays available for review. The switch is off by default. Choose a shared project agent first.
 

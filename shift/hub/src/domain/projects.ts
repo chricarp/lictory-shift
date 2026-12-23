@@ -365,6 +365,9 @@ export function projectView(p: ProjectRow, capabilities: ProjectCapability[]) {
     instructions: p.instructions,
     setupCommand: p.setupCommand,
     policy: p.policy,
+    hostProblem: p.connectionId
+      ? null
+      : "Connect a code host to enable issue starts, repairs and agent reviews.",
     policyVersion: p.policyVersion,
     managedBy: p.lictoryConnectionId ? ("lictory" as const) : ("shift" as const),
     paused: p.pausedAt !== null,
@@ -390,10 +393,18 @@ export async function readProject(hub: Hub, principal: Principal, id: string) {
     .innerJoin(user, eq(user.id, projectMember.userId))
     .where(eq(projectMember.projectId, id))
     .orderBy(asc(user.name));
+  const effectivePolicy = await policyOf(hub.db, row);
   return {
     ...projectView(row, capabilities),
-    /** The policy with what the organization requires of every project. */
-    effectivePolicy: await policyOf(hub.db, row),
+    effectivePolicy: row.connectionId
+      ? effectivePolicy
+      : {
+          ...effectivePolicy,
+          intake: { ...effectivePolicy.intake, enabled: false },
+          repairDefaultBranch: false,
+          maxFollowUps: 0,
+          reviewAgentId: null,
+        },
     /** What a maintainer can choose from. */
     modelConnections: capabilities.includes("manageProject")
       ? await sharedConnections(hub.db, principal.organizationId)

@@ -192,6 +192,7 @@ export function ProjectRules() {
                       projectId={project.id}
                       scheduled
                       label="Reviewing agent"
+                      {...(project.hostProblem && { hint: project.hostProblem })}
                       none="None"
                       value={draft.reviewAgentId}
                       onChange={(reviewAgentId) => change({ reviewAgentId })}

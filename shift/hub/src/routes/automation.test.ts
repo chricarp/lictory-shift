@@ -172,6 +172,36 @@ async function signIn(owner: Awaited<ReturnType<typeof setup>>["owner"]) {
   const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
   return { ...headers, cookie };
 }
+test("host automation stays saved but inactive on project write and read without a code host", async () => {
+  const { projectId, owner, agentId, request } = await setup();
+  const path = "/projects/" + projectId;
+  const { key, name, repository } = (await (await request(path)).json()) as {
+    key: string;
+    name: string;
+    repository: object;
+  };
+  const policy = {
+    repairDefaultBranch: true,
+    intake: { enabled: true, labels: ["ready"] },
+    reviewAgentId: agentId,
+  };
+  const put = await app.request("/api/v1" + path, {
+    method: "PUT",
+    headers: await signIn(owner),
+    body: JSON.stringify({ name, key, repository, policy, defaultAgentId: agentId }),
+  });
+  expect(put.status).toBe(200);
+  for (const res of [put, await request(path)])
+    expect(await res.json()).toMatchObject({
+      policy,
+      effectivePolicy: {
+        intake: { enabled: false },
+        reviewAgentId: null,
+        repairDefaultBranch: false,
+      },
+      hostProblem: expect.any(String),
+    });
+});
 test("a lost schedule response can be replayed without duplicating future runs", async () => {
   const { projectId, owner } = await setup();
   const headers = await signIn(owner);

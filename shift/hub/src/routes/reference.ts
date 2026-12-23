@@ -31,6 +31,7 @@ const project = projectInput.extend({
   visibility: z.enum(["organization", "private"]),
   repository: projectInput.shape.repository.required(),
   policyVersion: z.int(),
+  hostProblem: z.string().nullable(),
   managedBy: z.enum(["shift", "lictory"]),
   paused: z.boolean(),
   archived: z.boolean(),
@@ -88,7 +89,11 @@ const supported: Record<string, [z.ZodType, string, string]> = {
     "Signed-in project creator",
     "Create a project and verify its repository.",
   ],
-  "PUT /projects/{id}": [details, manage, "Replace project settings."],
+  "PUT /projects/{id}": [
+    details,
+    manage,
+    "Replace project settings. Check hostProblem and effectivePolicy for inactive automation.",
+  ],
   "GET /agents": [
     z.object({ agents: z.array(agent) }),
     write,
