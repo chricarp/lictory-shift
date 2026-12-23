@@ -16,6 +16,8 @@ export const leashCommand = (node: string) => [
 
 /** A runtime that hangs would otherwise hold its slot for ever. */
 const READY_MS = 180_000;
+/** Long: whoever goes on before the answer has what they start next ended too, such as saving the work. */
+const STOP_MS = 60_000;
 export class SandboxTimeout extends Error {}
 
 export type Exit = { code: number | null; signal: string | null; error?: string };
@@ -104,7 +106,7 @@ export class Leash {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(
         () => reject(new Error("The sandbox does not end what runs in it.")),
-        10_000,
+        STOP_MS,
       );
       this.#stopped = (ended) => {
         clearTimeout(timer);

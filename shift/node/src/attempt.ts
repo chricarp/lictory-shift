@@ -1173,11 +1173,16 @@ export class Attempt {
         // Without the hub nothing is saved, and everything is once it is back.
         if (!this.lease.held || this.#away?.frozen || this.#killed) return false;
         this.#problem = "The machine could not save the latest work.";
-        warn("Checkpoint failed", { attempt: this.id, error: reason(error) });
+        const why = reason((error instanceof Error && error.cause) || error).slice(-600);
+        warn("Checkpoint failed", {
+          attempt: this.id,
+          error: reason(error),
+          why: this.#redact.text(why),
+        });
         if (!this.#unsaved)
           this.#outbox.add("error", {
             message: this.#problem,
-            detail: reason((error instanceof Error && error.cause) || error).slice(-600),
+            detail: why,
             retryable: true,
           });
         this.#unsaved = true;
