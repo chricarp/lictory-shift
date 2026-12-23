@@ -31,6 +31,7 @@ type Draft = Omit<PolicyFloor, "requiredChecks" | "protectedPaths" | "allowedHos
 export default function Rules() {
   const { data, error, refetch } = useQuery(queries.organizationSettings());
   const { data: connections = [] } = useQuery(queries.models());
+  const { data: lictory = [] } = useQuery(queries.lictory());
   if (!data) return error ? <Failed error={error} retry={refetch} /> : <RowsLoading rows={4} />;
   const { requiredChecks, protectedPaths, allowedHosts, ...rest } = data.settings.floor;
   const value: Draft = {
@@ -79,6 +80,12 @@ export default function Rules() {
           <>
             <Panel title="Before a merge">
               <div className="space-y-4 p-4">
+                {lictory.length > 0 && (
+                  <p className="text-muted-foreground">
+                    Lictory merges its own jobs, by its rules. A person there can merge without
+                    these checks and paths.
+                  </p>
+                )}
                 <Field
                   label="Who merges?"
                   hint="Minimum for every project. Choosing Shift lets projects opt into automatic merging."

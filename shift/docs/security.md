@@ -88,6 +88,9 @@ Owners and administrators set them under **Settings, Rules**: approval, approval
 checks, protected paths, hosts, model connections. A project can only be stricter. A change counts for the next merge
 and the next attempt; an agent that runs already keeps the hosts it started with.
 
+Lictory merges its own jobs, by its rules and not through these. It keeps to the approval required here. Its Autopilot
+also keeps to the checks and the protected paths; [a person who merges there does not have to](lictory.md).
+
 ## Audit log
 
 It records who did what to what, with the name at that time: sign-ins and failed ones, second factors, refusals, reading
