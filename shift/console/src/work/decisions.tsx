@@ -311,6 +311,7 @@ const reviewLabel: Partial<Record<AttentionItem["action"], string>> = {
   send_back: "Send back",
   message: "Reply",
   review: "Review",
+  take: "Review",
 };
 function Job({
   item,
