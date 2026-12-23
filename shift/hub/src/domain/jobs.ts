@@ -10,7 +10,7 @@ import {
 import { answerInput, retryInput, startJobInput } from "@lictory/shift-contracts/api";
 import { fileLink } from "@lictory/shift-contracts/files";
 import { FOR_JOB, sessionRule } from "@lictory/shift-contracts/requests";
-import { and, asc, count, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, not, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor, Transaction } from "../db/client.ts";
 import {
@@ -532,7 +532,7 @@ export async function deliverHeld(w: Write, row: JobRow): Promise<boolean> {
 }
 export const isHeld = sql`${jobInput.data} ? 'held'`;
 
-const openRequests = (w: Write, row: JobRow) =>
+export const openRequests = (w: Write, row: JobRow) =>
   w.tx
     .select()
     .from(jobRequest)
@@ -612,10 +612,10 @@ export const messageJob = (
 export const interruptJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by) => {
     requireStep(jobMachine, row.state, "interrupt");
+    if (!row.parkedAt) await addInput(w, row, "interrupt", {}, by);
     const said = await expireRequests(w, row);
     if (row.parkedAt && said) await wakeParked(w, row, "answer", by);
     else if (row.parkedAt) await saveJob(w, row, idle);
-    else await addInput(w, row, "interrupt", {}, by);
     await log(w, row, [{ type: "interrupted", data: { by: { id: by.id, name: by.name } } }]);
   });
 export const idle = {
@@ -800,13 +800,13 @@ export async function stopAttempt(
   by: Actor,
   keepRequests = false,
 ): Promise<void> {
-  if (!keepRequests) await expireRequests(w, row);
   const [stopping] = await w.tx
     .update(attempt)
     .set({ stopping: true, deadline: sql`clock_timestamp()`, clockStoppedAt: null })
     .where(liveOf(w, row))
     .returning({ id: attempt.id });
   if (stopping) await addInput(w, row, "stop", {}, by);
+  if (!keepRequests) await expireRequests(w, row);
 }
 
 export async function cancelLocked(
@@ -875,7 +875,7 @@ export const retryJob = (
 ) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
     const input = retryInput.parse(raw);
-    if (input.message && (await repeated(w, row, by, input.message, key))) return;
+    if (await repeated(w, row, by, input.message ?? JSON.stringify(input), key)) return;
     requireOurs(row);
     requireStartable(target);
     requireStep(jobMachine, row.state, "retry");
@@ -1054,18 +1054,9 @@ export async function answerLocked(
     { jobId: row.id, decision: input.decision, ...(rule && { rule, generation: row.generation }) },
   );
   await w.notify("request", requestId, row.projectId);
-  const [open] = await w.tx
-    .select({ n: count() })
-    .from(jobRequest)
-    .where(
-      and(
-        eq(jobRequest.organizationId, w.organizationId),
-        eq(jobRequest.jobId, row.id),
-        eq(jobRequest.state, "open"),
-      ),
-    );
-  if (!open!.n) await deliverHeld(w, row);
-  if (open!.n || !jobMachine.allows(row.state, "proceed")) {
+  const open = (await openRequests(w, row).limit(1)).length;
+  if (!open) await deliverHeld(w, row);
+  if (open || !jobMachine.allows(row.state, "proceed")) {
     await w.notify("job", row.id, row.projectId);
     return row;
   }
@@ -1096,6 +1087,7 @@ export async function messagesAfter(
         eq(jobInput.organizationId, row.organizationId),
         eq(jobInput.jobId, row.id),
         eq(jobInput.kind, "message"),
+        not(isHeld),
         gt(jobInput.seq, after),
       ),
     )

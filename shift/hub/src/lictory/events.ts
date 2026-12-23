@@ -12,6 +12,7 @@ import {
   lockJob,
   log,
   moveJob,
+  openRequests,
   saveJob,
   wakeParked,
   type JobRow,
@@ -186,21 +187,9 @@ async function requestOf(tx: Executor, row: JobRow, e: Entry): Promise<Request |
   return request;
 }
 
-const pending = (w: Write, row: JobRow) =>
-  w.tx
-    .select()
-    .from(jobRequest)
-    .where(
-      and(
-        eq(jobRequest.organizationId, w.organizationId),
-        eq(jobRequest.jobId, row.id),
-        eq(jobRequest.state, "open"),
-      ),
-    );
-
 /** Refuses what Lictory could show only shortened: no one can allow an action they do not see. */
 export async function refuseUnreadable(w: Write, row: JobRow): Promise<void> {
-  for (const request of await pending(w, row))
+  for (const request of await openRequests(w, row))
     if (!approval(request))
       row = await answerLocked(
         w,
@@ -258,7 +247,7 @@ function answered(d: Input["data"]) {
 }
 
 async function hear(w: Write, row: JobRow, text: string, by: Actor): Promise<JobRow> {
-  const held = (await pending(w, row).limit(1)).length > 0;
+  const held = (await openRequests(w, row).limit(1)).length > 0;
   await addMessage(w, row, text, by, held);
   if (held) return row;
   if (row.parkedAt) return wakeParked(w, row, "answer", by);

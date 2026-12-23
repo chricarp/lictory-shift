@@ -277,7 +277,13 @@ function useDismissal(
   return {
     retry: () =>
       each(
-        (i) => read(api.jobs[":id"].retry.$post({ ...forJob(i), json: {} })),
+        (i) =>
+          read(
+            api.jobs[":id"].retry.$post(
+              { ...forJob(i), json: {} },
+              { headers: { "idempotency-key": `retry:${i.job.generation}` } },
+            ),
+          ),
         `${names} queued again`,
       ),
     dismiss: async () => {

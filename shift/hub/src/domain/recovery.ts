@@ -20,6 +20,7 @@ import {
   log,
   moveJob,
   isHeld,
+  openRequests,
   saveJob,
   wakeParked,
   type JobRow,
@@ -152,6 +153,7 @@ export async function stopped(w: Write, row: JobRow): Promise<void> {
 /** Leaves a job that waits for a person without a node, or lets it go on when they spoke meanwhile. */
 export async function park(w: Write, row: JobRow, held: AttemptRow): Promise<void> {
   const parked = await saveJob(w, row, { parkedAt: new Date() });
+  if ((await openRequests(w, row).limit(1)).length) return;
   const [said] = await w.tx
     .select({ kind: jobInput.kind })
     .from(jobInput)
