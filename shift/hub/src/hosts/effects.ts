@@ -88,7 +88,6 @@ export async function syncChange(
       const title = j.title.replace(/[\r\n]+/g, " ");
       const summary = (j.summary || "No verification reported.").replace(/^/gm, "> ");
       const body = [
-        "## " + title,
         "### Summary and verification",
         summary,
         "[View job and commands](" + hub.config.SHIFT_URL + "/jobs/" + id + ")",

@@ -11,6 +11,8 @@ export function titled(said: string): { title: string | null; rest: string } {
     .replace(/^[\s*_"'`“]+|[\s*_"'`”.]+$/g, "")
     // Told as one line everywhere, whatever the agent hid in it.
     .replace(/[\p{Cc}\p{Cf}]/gu, "")
+    // Code hosts call whoever a title or a commit names. A package keeps its scope.
+    .replace(/(?<![\w/])@(?=[\w-]+(?![\w/-]))/g, "")
     .slice(0, 120)
     .trim();
   if (!line || !title) return { title: null, rest: said };
