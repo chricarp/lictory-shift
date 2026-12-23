@@ -286,7 +286,6 @@ const second = await join("builder-2", main!.id, {
   freeDiskMb: 41_000,
   slots: 4,
   version: "0.2.9",
-  updating: "0.3.0",
 });
 const third = await join("builder-3", main!.id, { freeMemoryMb: 52_000, slots: 4 });
 const vault = await join("vault-1", secure.id, {
@@ -1193,6 +1192,10 @@ await hub.db.insert(link).values({
   secretId: lictorySecret,
   problem: null,
 });
+
+// A machine that updates takes no job, so it starts only now.
+second.report.updating = "0.3.0";
+await sql`update machine set machine = ${JSON.stringify(second.report)}::text::jsonb where id = ${second.row.id}`;
 
 console.log(
   `Seeded Northwind. Sign in as olivia@example.test with ${process.env.SEED_PASSWORD ? "SEED_PASSWORD" : password}.`,
