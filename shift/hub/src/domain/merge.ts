@@ -9,7 +9,7 @@ import {
   jobMachine,
   type OrganizationRole,
 } from "@lictory/shift-contracts";
-import type { ChangeDecision } from "@lictory/shift-contracts/api";
+import type { ChangeDecision, JobView } from "@lictory/shift-contracts/api";
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { member } from "../db/auth-schema.ts";
 import type { Executor } from "../db/client.ts";
@@ -152,7 +152,7 @@ export function mergeReadiness(
   });
   const merging = changeMachine.allows(c.state, "mergeRefused");
   const result = gates({
-    state: merging ? "open" : c.state,
+    state: merging || c.state === "merged" ? "open" : c.state,
     headSha: c.headSha,
     files: c.files,
     policy: p.policy,
@@ -177,8 +177,11 @@ export function mergeReadiness(
   if (blocker) reasons.push(blocker);
   result.blockers.unshift(...reasons);
   result.automaticBlockers.unshift(...reasons);
-  if (evidence.some((e) => e.feedbackId && !c.repairs.includes(e.feedbackId)))
-    result.automaticBlockers.push("Review feedback still needs a response.");
+  if (evidence.some((e) => e.feedbackId && !c.repairs.includes(e.feedbackId))) {
+    const feedback = "Review feedback still needs a response.";
+    result.automaticBlockers.push(feedback);
+    result.warnings.push(feedback);
+  }
   if (jobMachine.allows(j.state, "retry"))
     result.automaticBlockers.push("The job's last run did not finish. Retry it or merge by hand.");
   if (c.publishedHeadSha !== c.headSha && result.review !== "approved")
@@ -224,4 +227,38 @@ export function mergeReadiness(
       }),
     ),
   };
+}
+
+/** A script waits for the project's evidence, independent of who is reading it. */
+export function reviewState(
+  { p, j, c }: Context,
+  gate: ReturnType<typeof mergeReadiness>,
+  wait: JobView["wait"],
+  openRequests: number,
+): JobView["change"]["readiness"] {
+  const person = (reason: string) => ({ state: "needs_person" as const, reason });
+  const waiting = (reason: string) => ({ state: "waiting" as const, reason });
+  if (!p.connectionId || j.authority !== "shift" || j.sourceKind === "review")
+    return {
+      state: "unsupported",
+      reason: !p.connectionId
+        ? "No code host is connected."
+        : "This job has no Shift pull request.",
+    };
+  if (openRequests) return person("Answer the open request.");
+  if (wait && ["person", "held", "paused", "setup"].includes(wait.on)) return person(wait.text);
+  if (jobMachine.allows(j.state, "retry")) return person(j.error ?? j.reason ?? "Retry the job.");
+  if (jobMachine.allows(j.state, "cancel"))
+    return j.followUps
+      ? { state: "repairing", reason: wait?.text ?? "Repair in progress." }
+      : waiting(wait?.text ?? "Job in progress.");
+  if (c.problem && !c.queuedHeadSha) return person(c.problem);
+  if (c.state === "none" || c.state === "closed")
+    return person("There is no open change to review.");
+  if (c.state === "pushed" || !c.observedAt) return waiting("Waiting for the code host.");
+  if (c.state === "merged" && gate.blockers.length)
+    return person("Already merged without all required evidence for this commit.");
+  if (gate.waiting && !p.pausedAt && !p.archivedAt) return waiting("Waiting for checks or review.");
+  const blockers = gate.mergeBy === "shift" ? gate.automaticBlockers : gate.blockers;
+  return blockers.length ? person(blockers.join(" ")) : { state: "ready", reason: null };
 }

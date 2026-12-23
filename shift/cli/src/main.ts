@@ -19,7 +19,7 @@ const help = `Lictory Shift
   attention | report --since <date>
   show | diff | checkout <job>
   handoff <job> [message]         Push local commits and continue the job
-  watch <job>                     --timeout seconds  --exit-on-request
+  watch <job>                     --until ready  --timeout seconds  --exit-on-request
   say <job> <message> [--once key]
   answer <job> [request-id yes|no|text]
   cancel | hold | resume | retry | interrupt | finish | publish <job>
@@ -41,6 +41,7 @@ const options = {
   search: str,
   json: flag,
   timeout: str,
+  until: str,
   "exit-on-request": flag,
   limit: str,
   cursor: str,
@@ -134,7 +135,7 @@ async function main() {
       "once",
       ...(f.watch ? watching : []),
     ],
-    watch: watching,
+    watch: [...watching, "until"],
     say: ["once"],
     handoff: ["once"],
   };
@@ -154,6 +155,7 @@ async function main() {
     show({ ok: true }, "Signed out.");
     return 0;
   }
+  if (f.until !== undefined && f.until !== "ready") throw new UserError("Use --until ready.", 64);
   timeout(f);
   const client = connect(),
     { api } = client;

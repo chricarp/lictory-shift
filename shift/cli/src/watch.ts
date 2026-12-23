@@ -22,6 +22,7 @@ export function question(r: RequestView) {
 export const exits: Record<string, number> = { completed: 0, failed: 1, canceled: 2 };
 export type WatchOptions = {
   json?: boolean | undefined;
+  until?: string | undefined;
   timeout?: string | undefined;
   "exit-on-request"?: boolean | undefined;
 };
@@ -98,7 +99,20 @@ export function watch({ api }: Client, id: string, flags: WatchOptions) {
         return 3;
       }
     }
-    const exit = exits[job.state];
+    let exit = exits[job.state];
+    if (flags.until === "ready") {
+      const { state, reason } = job.change.readiness;
+      exit =
+        state === "unsupported"
+          ? 6
+          : state === "ready"
+            ? 0
+            : state === "needs_person"
+              ? exit || 3
+              : undefined;
+      if (exit !== undefined && !flags.json)
+        console.log(plain([job.name, job.change.headSha, state, reason].filter(Boolean).join(" ")));
+    }
     if (exit !== undefined) {
       if (flags.json) console.log(JSON.stringify({ type: "result", jobId: id, ...job }));
       else if (job.error) console.error(plain(job.error));

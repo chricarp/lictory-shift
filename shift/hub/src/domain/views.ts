@@ -23,7 +23,7 @@ import {
 } from "../db/schema.ts";
 import { projectCapabilitiesOf, readableProjects, type Principal } from "./access.ts";
 import { notFound, type Hub, own } from "./core.ts";
-import { mergeFacts, mergeReadiness } from "./merge.ts";
+import { mergeFacts, mergeReadiness, reviewState } from "./merge.ts";
 import { availability } from "./eligibility.ts";
 import { jobName } from "./jobs.ts";
 import { mayPublish } from "./work.ts";
@@ -147,6 +147,7 @@ export async function load(
         headSha: c.headSha,
         number: c.number,
         url: c.url,
+        readiness: reviewState({ p, j, c }, gate, wait, row.openRequests),
         checks: gate.checks,
         review: gate.review,
         blockers: c.state === "open" ? gate.blockers : [],

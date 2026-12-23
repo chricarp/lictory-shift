@@ -22,6 +22,7 @@ export type GateInput = {
 export type Gates = {
   checks: "none" | "pending" | "passed" | "failed";
   review: "none" | "approved" | "changes_requested";
+  waiting: boolean;
   failedChecks: string[];
   missingChecks: string[];
   warnings: string[];
@@ -143,6 +144,12 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
           : "passed",
     review:
       objections.length || waiting.length ? "changes_requested" : approved ? "approved" : "none",
+    waiting:
+      !failedChecks.length &&
+      !unproven.length &&
+      !objections.length &&
+      !waiting.length &&
+      (pending || (!!policy.reviewAgentId && (!agent || agent.conclusion === "pending"))),
     failedChecks,
     missingChecks: missing,
     warnings,

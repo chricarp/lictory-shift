@@ -69,6 +69,10 @@ export const changeView = z.object({
   /** Why Shift or a person cannot merge now. Empty: every gate passes. */
   blockers: z.array(z.string()),
   automaticBlockers: z.array(z.string()).optional(),
+  readiness: z.object({
+    state: z.enum(["waiting", "repairing", "ready", "needs_person", "unsupported"]),
+    reason: z.string().nullable(),
+  }),
   local: localView.optional(),
   warnings: z.array(z.string()).optional(),
   decisions: z.array(changeDecision).optional(),

@@ -64,6 +64,7 @@ test("refuses misplaced flags before starting or contacting the hub", async () =
     ["cancel", "x", "--once", "k"],
     ["start", "x", "--timeout", "2"],
     ["projects", "--all"],
+    ["watch", "PAY-1", "--until", "unknown"],
   ])
     expect((await cli(args, { SHIFT_URL: "http://127.0.0.1:1" })).code).toBe(64);
 });
@@ -166,6 +167,11 @@ test("a shell loop does not feed the next task to this one, and failed input is 
   expect((await cli(["cancel", job.name])).code).toBe(0);
   const final = await cli(["watch", job.name, "--json"]);
   expect(final.code).toBe(2);
+  const review = await cli(["watch", job.name, "--until", "ready", "--json"]);
+  expect(review.code).toBe(6);
+  expect(JSON.parse(review.out.trim().split("\n").at(-1)!).change.readiness.state).toBe(
+    "unsupported",
+  );
   const lines = final.out
     .trim()
     .split("\n")

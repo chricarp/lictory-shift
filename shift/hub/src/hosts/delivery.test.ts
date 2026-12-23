@@ -1668,3 +1668,25 @@ test("a writer's ordinary review comment sends the job back once by default", as
   await t.sync();
   expect((await jobRow(t)).followUps).toBe(1);
 });
+
+test("watch follows publication, an automatic repair and approval on the new head", async () => {
+  const t = await setup();
+  const status = async () => (await readJob(hub, t.owner, t.id)).change.readiness.state;
+  await t.push();
+  expect(await status()).toBe("waiting");
+  t.state.check = "failure";
+  await t.sync();
+  expect(await status()).toBe("repairing");
+  const a = await t.start();
+  t.state.head = B;
+  await t.finish(a, "Fixed", true, "updated");
+  expect(await status()).toBe("waiting");
+  t.state.check = "success";
+  await t.sync();
+  expect(await status()).toBe("needs_person");
+  await decideChange(hub, t.owner, t.id, B, "approve");
+  expect(await status()).toBe("ready");
+  t.state.head = A;
+  await t.sync();
+  expect(await status()).toBe("needs_person");
+});

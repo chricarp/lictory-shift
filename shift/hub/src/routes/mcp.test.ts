@@ -52,6 +52,7 @@ test("an agent starts a job once, reads it and stops it", async () => {
   await use("cancel_job", { jobId: first.id });
   expect(JSON.parse((await use("read_job", { jobId: first.id })).content[0].text)).toMatchObject({
     state: "canceled",
+    change: { readiness: { state: "unsupported" } },
   });
 });
 test("a refusal is an answer the agent can read", async () => {

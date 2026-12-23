@@ -32,6 +32,8 @@ With `--json`, start prints a `receipt` with the job’s `name` and `jobId` befo
 
 Use `--timeout` and `--exit-on-request` with `watch` or `start --watch`. An unsupported flag stops the command before any write. Exit codes are 0 for success, 1 for failed work, 2 for cancellation, 3 with `--exit-on-request`, 4 for timeout in seconds, 5 for unavailable, 6 for refusal and 64 for usage. A timeout leaves the job running.
 
+Use `lictory-shift watch PAY-1 --until ready --timeout 3600` to wait through publication, checks and repairs. Read `change.readiness` alongside `change.headSha` in the HTTP response, JSON result or MCP `read_job`. Watch continues for `waiting` and `repairing`. It exits 0 for `ready`, 3 for `needs_person` with a reason, or 6 for `unsupported` (for example, no host). Failed and canceled work still exits 1 and 2. Readiness follows project policy. It never approves or merges.
+
 Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Keep the same input on retry. Changed input returns 409. Repeating a failed CLI start retries the job. For pages, pass the returned `next` to `--cursor`.
 
 ## Queue several jobs
