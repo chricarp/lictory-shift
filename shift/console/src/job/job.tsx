@@ -48,6 +48,7 @@ import { copy } from "../ui/toast.tsx";
 import { StatusChip } from "./change-chip.tsx";
 import { Composer, modeOf } from "./composer.tsx";
 import { Details } from "./details.tsx";
+import { NextOne } from "./next.tsx";
 import { doingNow } from "./now.ts";
 import { Pinned } from "./pinned.tsx";
 import { Progress } from "./progress.tsx";
@@ -217,7 +218,10 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   return (
     <div data-job-page className="flex h-full min-h-0 flex-col short:overflow-y-auto">
       <Header job={job} offered={actions} />
-      <Tabs tabs={tabs} value={tab} onChange={show} />
+      <div className="flex shrink-0 justify-between border-b px-4 md:px-5">
+        <Tabs tabs={tabs} value={tab} onChange={show} />
+        <NextOne jobId={id} />
+      </div>
       {/* Below the tabs, and there as long as the job is on: nothing moves when its state changes. */}
       {(standing.text || job.endedAt === null) && !weighed && (
         <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b bg-tray px-4 py-2 md:px-5">
@@ -405,12 +409,7 @@ function Tabs({
     (event.currentTarget.children[next] as HTMLElement).focus();
   };
   return (
-    <div
-      role="tablist"
-      aria-label="Job"
-      onKeyDown={move}
-      className="flex shrink-0 gap-5 border-b px-4 md:px-5"
-    >
+    <div role="tablist" aria-label="Job" onKeyDown={move} className="flex gap-5">
       {tabs.map(([tab, label]) => (
         <button
           key={tab}

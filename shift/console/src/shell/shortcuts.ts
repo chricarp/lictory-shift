@@ -15,6 +15,7 @@ export const shortcutList: readonly [string, string][] = [
   ["K", "Previous job, or file"],
   ["N P", "Next and previous change in a review"],
   ["V", "Mark a file as viewed"],
+  ["G", "Next job that needs you, after deciding on one"],
   ["?", "These shortcuts"],
   ["1 2 3", "Press a button of the chosen row in Needs you"],
 ];
