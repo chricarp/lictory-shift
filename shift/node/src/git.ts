@@ -356,10 +356,8 @@ export class Mirror {
   async told(from: string, to: string): Promise<string> {
     const between = `${from}..${to}`;
     const commits = await this.#git(["log", "-n", "30", "--format=%h %an: %s", between]);
-    const files = await this.#git([
-      ...["diff", "--no-ext-diff", "--no-textconv"],
-      ...["--stat=100", "--stat-count=60", between],
-    ]);
+    const plain = ["--no-ext-diff", "--no-textconv"];
+    const files = await this.#git(["diff", ...plain, "--stat=100", "--stat-count=60", between]);
     return `${commits}\n${files}`.trim();
   }
   async contains(descendant: string, ancestor: string): Promise<boolean> {
