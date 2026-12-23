@@ -1302,3 +1302,26 @@ test("a warm checkout takes the tags at fetch, even if another attempt starts me
   await first.workspace.prepare(signal);
   expect(first.git("tag")).toBe("old");
 });
+
+test("an empty submodule on retry does not validate a locally committed gitlink", async () => {
+  const { a, repo } = await withSubmodule();
+  a.write("vendor/feature.ts", "new");
+  a.git("-C", "vendor", "add", "--all");
+  a.git("-C", "vendor", "commit", "-qm", "Only here");
+  a.write("consumer.ts", "uses it");
+  await expect(a.publish()).rejects.toThrow(JobError);
+  const saved = (await a.workspace.checkpoint())!;
+  const next = await attempt(repo, { resumeRef: saved.ref, resumeSha: saved.sha, generation: 2 });
+  await next.workspace.prepare(signal);
+  await expect(next.publish()).rejects.toThrow(JobError);
+  expect(repo.has(`refs/heads/${BRANCH}`)).toBe("");
+});
+
+test("setup output does not hide a new file beside it in a submodule", async () => {
+  const { a } = await withSubmodule();
+  await a.workspace.setup(async () => a.write("vendor/build/a", "built"));
+  a.write("vendor/build/b", "new");
+  await a.publish();
+  expect(a.said.join(" ")).toContain("vendor/build/b");
+  expect(execFileSync("tar", ["-xOzf", a.archive, "vendor/build/b"]).toString()).toBe("new");
+});

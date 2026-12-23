@@ -123,7 +123,7 @@ edits() {
       then git update-ref "refs/shift/seen/$head" "$head"; else echo "$head" >> "$mine.edits"; fi
     fi
     [ ! -s "$mine.edits" ] || echo "submodule: $(git hash-object --stdin < "$mine.edits") $at"
-    git ls-files --others --exclude-standard --directory --no-empty-directory | head -n 1000 |
+    git ls-files --others --exclude-standard |
       while IFS= read -r file; do printf 'added: - %s/%s\\n' "$at" "$file"; done)
 }
 # Adds every file as it is. Git makes a repository inside a folder a link to commits nobody else has,
@@ -916,10 +916,18 @@ export class Workspace {
       };
     }
     await this.#sendLargeFiles(headSha);
-    for (const path of await mirror.movedSubmodules(fork, headSha))
-      this.#say(
-        `This change moves the submodule ${path} to another commit. Shift does not push submodules: make sure its host has that commit.`,
-      );
+    // A checkpoint can carry a gitlink whose commit stayed in the previous sandbox.
+    if (this.#sandbox)
+      for (const path of await mirror.movedSubmodules(branch ?? fork, headSha)) {
+        const checked = await this.#inside(
+          'if [ -e "$1/.git" ] && [ "$(git -C "$1" rev-parse HEAD)" = "$(git rev-parse "HEAD:$1")" ]; then echo yes; fi',
+          [path],
+        );
+        if (!checked)
+          throw new JobError(
+            `Cannot check the new commit of submodule ${path}. Check it out from its host and retry.`,
+          );
+      }
     await this.#push(headSha);
     return {
       publication: headSha === branch ? "unchanged" : "updated",
