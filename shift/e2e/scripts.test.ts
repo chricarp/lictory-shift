@@ -342,7 +342,10 @@ test("an update that is cut off goes back, or is simply done again", () => {
   expect(asked()).not.toContain("stop hub");
   rmSync(join(bin, "cp"));
   // In the middle of the new files, and while the new version starts.
-  program("mv", `case "$*" in "compose.yaml.next compose.yaml") exit 1 ;; esac; exec /bin/mv "$@"`);
+  program(
+    "mv",
+    `case "$*" in *"compose.yaml.next compose.yaml") exit 1 ;; esac; exec /bin/mv "$@"`,
+  );
   expect(sh("update.sh", file).status).toBe(1);
   rmSync(join(bin, "mv"));
   expect([version(), env()]).toEqual(["1.0.0", before]);
@@ -405,4 +408,48 @@ test("an update that cannot be downloaded changes nothing", () => {
   expect(sh("update.sh", "9.9.9").status).toBe(1);
   expect(env()).toEqual(before);
   expect(asked()).not.toContain("stop hub");
+});
+
+test("rollback uses the original scripts and survives an interrupted start followed by a failed one", () => {
+  const { before } = backup();
+  const file = next("1.1.0");
+  const script = join(home, "setup.sh");
+  const original = readFileSync(script, "utf8") + "\n# previous release\n";
+  writeFileSync(script, original);
+  writeFileSync(join(home, "notes.next"), "operator");
+  writeFileSync(join(root, "signal"), "KILL");
+  sh("update.sh", file);
+  writeFileSync(join(root, "broken"), "1.1.0");
+  expect(sh("update.sh", file).status).toBe(1);
+  expect(env()).toEqual(before);
+  expect(readFileSync(script, "utf8")).toBe(original);
+  expect(readFileSync(join(home, "notes.next"), "utf8")).toBe("operator");
+  rmSync(join(root, "broken"));
+  expect(sh("update.sh", file).status).toBe(0);
+  expect(env().SHIFT_IMAGE).toMatch(/:1\.1\.0$/);
+});
+
+test("every installation rename can be interrupted and resumed from the same backup", () => {
+  backup();
+  const file = next("1.1.0");
+  const mv = join(bin, "mv");
+  writeFileSync(
+    mv,
+    `#!/bin/sh
+/bin/mv "$@" || exit 1
+case "$1" in
+  .shift-update/*.next) kill -KILL "$PPID" ;;
+esac
+`,
+  );
+  chmodSync(mv, 0o755);
+  for (let n = 0; n < 20; n++) {
+    const { status } = sh("update.sh", file);
+    if (status === 0) break;
+    expect(status).toBeNull();
+  }
+  expect(readFileSync(join(home, "VERSION"), "utf8").trim()).toBe("1.1.0");
+  expect(env().SHIFT_IMAGE).toMatch(/:1\.1\.0$/);
+  expect(asked().match(/pg_dump/g)).toHaveLength(2);
+  expect(sh("update.sh", file).status).toBe(0);
 });

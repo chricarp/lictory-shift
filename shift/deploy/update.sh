@@ -36,29 +36,58 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
 {
   work=$(mktemp -d)
   at=
-  # Whatever ends this too early, the version before runs again. Nothing interrupts that.
+  stage=.shift-update
+  # The old scripts must work even when their replacements do not.
+  rollback() {
+    touch "$stage/rollback" || return 1
+    for part in "$stage"/before/*; do
+      cp -p "$part" "$stage/back" && mv "$stage/back" "${part##*/}" || return 1
+    done
+    sh restore.sh "$backup" --yes && rm -rf "$stage"
+  }
   ended() {
     status=$?
     trap '' INT TERM HUP PIPE
     set +e
     rm -rf "$work"
-    [ -z "$at" ] || rm -f ./*.next
     case "$at" in
-      saving) docker compose start hub; say "Nothing changed." ;;
+      saving) docker compose start hub && rm -rf "$stage" ;;
       changing)
-        say "Version $to did not start. Going back to $from."
-        # The database starts with the file it ran with before, whatever is wrong with the new one.
-        tar -xf "$backup" ./compose.yaml
-        sh restore.sh "$backup" --yes && say "Version $from runs again. Nothing was lost." ||
-          say "That failed too. Your data is in $(pwd)/$backup."
-        status=1 ;;
+        if [ -e "$stage/VERSION.next" ]; then
+          say "Version $to did not start. Going back to $from."
+          rollback && say "Version $from runs again." ||
+            say "That failed too. Your data is in $(pwd)/$backup."
+          status=1
+        fi ;;
     esac
     exit $status
+  }
+  # The remaining renames and setup can be repeated after a power cut, using the original backup.
+  install() {
+    at=changing
+    for part in "$stage"/*.next; do
+      name=${part##*/}
+      case "$name" in VERSION.next|update.sh.next) continue ;; esac
+      mv "$part" "${name%.next}"
+    done
+    sh setup.sh
+    [ ! -e "$stage/update.sh.next" ] || mv "$stage/update.sh.next" update.sh
+    mv "$stage/VERSION.next" VERSION
+    at=
+    rm -rf "$stage"
+    say "Updated from $from to $to. Machines follow by themselves."
   }
   trap ended EXIT
   trap 'exit 130' INT TERM
   # Nobody listens any more, and that must not stop the way back.
   trap 'exec >/dev/null 2>&1; exit 129' HUP PIPE
+  if [ -e "$stage/backup" ] && [ -e "$stage/VERSION.next" ]; then
+    backup=$(cat "$stage/backup") from=$(cat VERSION) to=$(cat "$stage/VERSION.next")
+    if [ -e "$stage/rollback" ]; then rollback; else install; fi
+  elif [ -d "$stage" ]; then
+    [ ! -e "$stage/saving" ] || docker compose start hub
+    rm -rf "$stage"
+  fi
   case "${1:-}" in
     -*) echo "Usage: sh update.sh [version | file of the release]" >&2; exit 64 ;;
     *.tar.gz)
@@ -86,23 +115,21 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
   case "$(image)" in
     ghcr.io/chricarp/lictory-shift:*) docker pull --quiet "$(cat "$new/IMAGE")" >/dev/null || fail "Cannot get version $to. Nothing changed." ;;
   esac
-  # Beside the old files, so a full disk shows now. Later they only change names.
+  mkdir -m 700 "$stage"
+  mkdir "$stage/before"
   for part in "$new"/*; do
-    name=$(basename "$part")
-    # What you own stays.
-    [ "$name" = ca.pem ] || cp "$part" "$name.next" || fail "Cannot write $(pwd)/$name.next. Nothing changed."
+    name=${part##*/}
+    [ "$name" != ca.pem ] || continue
+    [ ! -f "$name" ] || cp -p "$name" "$stage/before/"
+    cp "$part" "$stage/$name.next" || fail "Cannot write $(pwd)/$stage/$name.next. Nothing changed."
   done
   say "Saving version $from. Running jobs go on without the hub."
-  backup=backups/before-$to-$(date +%Y-%m-%d-%H%M%S).tar
+  backup=backups/before-$to-$(date +%Y-%m-%d-%H%M%S)-$$.tar
+  echo "$backup" > "$stage/saving"
   at=saving
   docker compose stop hub
   sh backup.sh "$backup" || fail "No backup, so no update."
-  at=changing
-  for part in *.next; do [ "$part" = VERSION.next ] || mv "$part" "${part%.next}"; done
-  sh setup.sh
-  # Last: until here the same command does all of it again.
-  mv VERSION.next VERSION
-  at=
-  say "Updated from $from to $to. Machines follow by themselves."
+  mv "$stage/saving" "$stage/backup"
+  install
   exit
 }
