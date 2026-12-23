@@ -1403,7 +1403,7 @@ test.each(["cancelled", "stale"])(
     expect((await jobRow(t)).followUps).toBe(0);
     expect((await readJob(hub, t.owner, t.id)).change).toMatchObject({
       checks: "pending",
-      warnings: [expect.any(String)],
+      warnings: [expect.stringContaining("lint"), expect.any(String)],
     });
     await decideChange(hub, t.owner, t.id, A, "approve");
     t.state.check = "success";

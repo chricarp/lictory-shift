@@ -43,6 +43,8 @@ const outcome = {
   failed: icons.failure,
   running: icons.pending,
   unclear: icons.neutral,
+  denied: icons.neutral,
+  not_run: icons.neutral,
 };
 
 /** Failures first: they decide. */
@@ -161,6 +163,8 @@ export function ProofCard({
 }) {
   const project = useProjects().byId(job.projectId);
   const { change } = job;
+  local = change.local ?? local;
+  const older = !!local?.headSha && local.headSha !== change.headSha;
   const all = (change.evidence ?? []).toSorted(
     (a, b) =>
       weight[a.conclusion] - weight[b.conclusion] || Number(b.required) - Number(a.required),
@@ -189,11 +193,13 @@ export function ProofCard({
       title={<span className="font-mono text-xs">{visibleText(r.command.split("\n")[0]!)}</span>}
       note={
         stale
-          ? "Before the last edit"
+          ? "Before the last known edit"
           : {
               passed: r.what,
               failed: `${r.what} failed`,
               running: "Running",
+              denied: "Permission denied",
+              not_run: "No recorded run",
               unclear: r.output ? "Read its output" : "Result unclear",
             }[r.result]
       }
@@ -263,7 +269,7 @@ export function ProofCard({
         </ul>
         {fold && <Folded label={`${passed.length} passed`}>{passed.map(checkItem)}</Folded>}
       </Part>
-      <Part title="Run by the agent">
+      <Part title={older ? "Earlier work · " + short(local!.headSha) : "Run by the agent"}>
         {!local ? (
           <p className="py-1.5 text-muted-foreground">Reading the log…</p>
         ) : (

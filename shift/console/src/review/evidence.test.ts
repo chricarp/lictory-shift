@@ -78,3 +78,60 @@ test("open plan steps are those of the attempt that ended last", () => {
   expect(localEvidence([plan, edit()]).openSteps).toEqual(["Two", "Three"]);
   expect(localEvidence([plan, event("assigned", {}, 2)]).openSteps).toEqual([]);
 });
+
+// Excerpts from the real engines with scripted models. Only command output is shortened.
+test("Claude Code reports success without an exit code, and a denied proposal as failed", () => {
+  const attempt = { generation: 1, endedAt: "now", headSha: "abc" };
+  const command = "npm test";
+  const itemId = "S-oHMW2Cz2b7l8hpfT1xpT";
+  const proposal = event("command", { itemId, command, status: "running" });
+  const changed = edit();
+  const allow = event("request_answered", { decision: "approve", title: command });
+  const done = event("command", {
+    itemId,
+    command,
+    status: "completed",
+    output: "ℹ pass 2\nℹ fail 0",
+  });
+  expect(localEvidence([proposal, changed, allow, done], attempt, "claude").after[0]?.result).toBe(
+    "passed",
+  );
+  const denied = "66UYJjL9Aeu34jdY-x9rpB";
+  expect(
+    localEvidence(
+      [
+        event("command", { itemId: denied, command, status: "running" }),
+        edit(),
+        event("request_answered", { decision: "deny", title: command }),
+        event("command", {
+          itemId: denied,
+          command,
+          status: "failed",
+          output: "Error: User declined tool execution.",
+        }),
+      ],
+      attempt,
+      "claude",
+    ).after[0]?.result,
+  ).toBe("denied");
+  expect(localEvidence([proposal], attempt, "claude").after[0]?.result).toBe("not_run");
+});
+
+test("Codex keeps exit codes and a later handoff cannot inherit a passing run", () => {
+  const a = { itemId: "Bt0Ij4ZWrE4iMXjjdiYO0d", command: "/bin/sh -lc 'node --test'" };
+  const b = { itemId: "fVyh2TmfNZ_bEhxnCl2LVi", command: "/bin/sh -lc 'npm test'" };
+  const log = [
+    event("command", { ...a, status: "running" }),
+    event("command", { ...a, status: "completed", output: "ℹ tests 0", exitCode: 0 }),
+    event("command", { ...b, status: "running" }),
+    event("command", { ...b, status: "failed", output: "npm error code ENOENT", exitCode: 254 }),
+  ];
+  const attempt = { generation: 1, endedAt: "now", headSha: "abc" };
+  const local = localEvidence(log, attempt, "codex");
+  expect(local.after.map((r) => r.result)).toEqual(["passed", "failed"]);
+  expect(localEvidence(log, { ...attempt, generation: 2 }).after).toEqual([]);
+  expect(localEvidence([...log, event("tool", { by: {}, name: "terminal.open" })]).after).toEqual(
+    [],
+  );
+  expect(localEvidence([...log, ran("sed -i s/a/b/ src/a", 0)]).after).toEqual([]);
+});

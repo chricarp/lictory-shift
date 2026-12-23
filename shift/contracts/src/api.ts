@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { changeStates, jobStates, requestStates } from "./machines.ts";
+import { localView } from "./evidence.ts";
 import { usage } from "./events.ts";
 import { causes, waitView } from "./causes.ts";
 import { mergePolicy } from "./projects.ts";
@@ -60,6 +61,7 @@ export const changeView = z.object({
   /** Why Shift or a person cannot merge now. Empty: every gate passes. */
   blockers: z.array(z.string()),
   automaticBlockers: z.array(z.string()).optional(),
+  local: localView.optional(),
   warnings: z.array(z.string()).optional(),
   decisions: z.array(changeDecision).optional(),
   publishedHeadSha: z.string().nullable().optional(),

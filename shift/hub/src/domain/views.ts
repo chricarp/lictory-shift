@@ -6,6 +6,7 @@ import {
   type JobState,
 } from "@lictory/shift-contracts";
 import type { JobDetail, JobEventView, JobView, RequestView } from "@lictory/shift-contracts/api";
+import { localEvidence, localWarnings } from "@lictory/shift-contracts/evidence";
 import { and, asc, desc, eq, gt, inArray, lt, sql, type SQL } from "drizzle-orm";
 import { user } from "../db/auth-schema.ts";
 import {
@@ -298,6 +299,41 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     );
   // An approval is stored under who gave it. People read a name.
   const { evidence } = found.view.change;
+  const last = attempts.at(-1)?.attempt;
+  if (last?.endedAt && last.generation === j.generation && !j.detailsRemovedAt) {
+    const rows = await hub.db
+      .select({
+        seq: jobEvent.seq,
+        generation: jobEvent.generation,
+        type: jobEvent.type,
+        at: jobEvent.at,
+        data: sql<Record<string, unknown>>`case
+          when ${jobEvent.type} = 'file_change' then '{}'::jsonb
+          when ${jobEvent.type} = 'command' then (${jobEvent.data} - 'output') ||
+            jsonb_build_object('output',right(${jobEvent.data}->>'output',1500))
+          else ${jobEvent.data} end`,
+      })
+      .from(jobEvent)
+      .where(
+        and(
+          eq(jobEvent.organizationId, principal.organizationId),
+          eq(jobEvent.jobId, id),
+          eq(jobEvent.generation, last.generation),
+          sql`(${jobEvent.type} in ('command','file_change','plan','request_answered')
+            or (${jobEvent.type}='tool' and ${jobEvent.data} ? 'by'))`,
+        ),
+      )
+      .orderBy(asc(jobEvent.seq));
+    const local = localEvidence(
+      rows.map((e) => ({ ...e, at: e.at.toISOString() })),
+      last,
+      found.view.agent?.codingTool,
+    );
+    const change = found.view.change;
+    change.local = local;
+    if (change.state === "open")
+      change.warnings = [...(change.warnings ?? []), ...localWarnings(local, change.headSha)];
+  }
   const approvers = evidence?.flatMap((e) => (e.kind === "approval" && e.userId) || []) ?? [];
   const names = new Map(
     approvers.length

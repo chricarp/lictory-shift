@@ -136,7 +136,7 @@ export function mergeReadiness(
       if (e.userId && !voters.has(e.userId))
         discounted = "The approver no longer has merge access.";
       else if (!e.userId && (second || e.kind === "approval"))
-        discounted = "An independent approval needs a linked account. Approve in Shift.";
+        discounted = "This approval has no linked account.";
       else if (e.userId && !independent(e.userId))
         discounted = "The approver started or steered this job.";
     }
@@ -197,8 +197,7 @@ export function mergeReadiness(
     );
     if (mine) decisions.push("withdraw-approval");
     else if (independent(principal.userId)) decisions.push("approve");
-    else
-      result.warnings.push("Ask someone who did not start or steer this job to approve and merge.");
+    else if (result.review === "approved") result.warnings.push("A second person must merge.");
     if (!result.blockers.length && independent(principal.userId)) decisions.push("merge");
     if (p.policy.reviewAgentId && !p.pausedAt && !p.archivedAt) {
       decisions.push("rerun-review");

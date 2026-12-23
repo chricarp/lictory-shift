@@ -109,7 +109,12 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
     blockers.push(
       `Changes requested on an earlier commit by ${waiting.map((r) => r.name).join(", ")}. Ask for another look.`,
     );
-  if (policy.mergeBy !== "shift" && !approved) blockers.push("Needs a person's approval.");
+  if (policy.mergeBy !== "shift" && !approved)
+    blockers.push(
+      policy.mergeBy === "second"
+        ? "Needs approval from someone who did not start or steer this job."
+        : "Needs a person's approval.",
+    );
   if (policy.reviewAgentId && agent?.conclusion !== "success")
     blockers.push(
       agent?.conclusion === "failure"

@@ -139,7 +139,13 @@ export function standingOf(
       failed: "Optional checks failed",
     }[change.checks];
     const reviewed = change.review === "approved" ? "approved" : "not reviewed";
-    return say(`${still}${checked}, ${reviewed}. Nothing blocks ${short(change.headSha)}`, "merge");
+    return say(
+      [
+        `${still}${checked}, ${reviewed} on ${short(change.headSha)}.`,
+        ...(change.warnings ?? []),
+      ].join(" "),
+      "merge",
+    );
   }
   const text = still + change.blockers.join(" ");
   if (may("approve") && change.review === "none") return say(text, "approve");

@@ -112,3 +112,12 @@ test("a run that changed nothing never looks like a new version", () => {
   expect(text).toContain("aaaaaaa");
   expect(text.match(/aaaaaaa/g)).toHaveLength(2);
 });
+
+test("the merge summary includes the same open items as confirmation", () => {
+  const warnings = ["Unchecked step A", "Earlier tests"];
+  const { text } = standingOf(job({ change: { warnings, decisions: ["merge"] } }), {
+    hosted: true,
+    mayMerge: true,
+  });
+  for (const warning of warnings) expect(text).toContain(warning);
+});
