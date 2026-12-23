@@ -53,12 +53,15 @@ sh update.sh
 
 It gets the latest release, or the one you name, checks it, saves everything, and starts the new version. It needs
 `cosign` or `gh` to confirm that our release workflow built the file, and changes nothing otherwise.
-`sh update.sh --unverified` goes on without that. `updates.log` keeps each update, the file's checksum and what confirmed it. If it does not come
+`sh update.sh --unverified` goes on without that. `updates.log` keeps each update, the file's checksum and what confirmed it, and
+each return to the version before. If it does not come
 up, or you stop it halfway, it puts the old one back with its data. After a power cut, run it again. Running jobs go on meanwhile. In each pool one idle machine goes first. Once it is back, the other idle ones follow together, then busy ones one at a time. Offline machines catch up when they return.
 
 An older version does not start on the database of a newer one. To go back, restore the backup the update made.
 
 Without access to GitHub: `sh update.sh ./lictory-shift.tar.gz`, with `SHA256SUMS` and `attestation.json` next to it.
+`cosign` and `gh` ask Sigstore for its keys. If this server cannot reach it either, check the file where you downloaded it,
+[as for a first installation](install.md#on-a-server), and add `--unverified` here.
 
 ## Look inside
 

@@ -348,6 +348,7 @@ test("a version that does not start goes back to the one before, data included",
   expect(readFileSync(join(home, "VERSION"), "utf8").trim()).toBe("1.0.0");
   expect(env()).toEqual(before);
   expect(readFileSync(join(root, "restored"), "utf8")).toBe("dump of 1.0.0\n");
+  expect(updates()).toMatch(/ 1\.0\.0 -> 1\.1\.0 .*\n.* 1\.1\.0 -> 1\.0\.0 went back\n$/);
 });
 test("an update that is cut off goes back, or is simply done again", () => {
   const { before } = backup();

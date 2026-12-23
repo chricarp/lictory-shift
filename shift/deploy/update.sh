@@ -41,13 +41,14 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
   work=$(mktemp -d)
   at=
   stage=.shift-update
+  record() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> updates.log; }
   # The old scripts must work even when their replacements do not.
   rollback() {
     touch "$stage/rollback" || return 1
     for part in "$stage"/before/*; do
       cp -p "$part" "$stage/back" && mv "$stage/back" "${part##*/}" || return 1
     done
-    sh restore.sh "$backup" --yes && rm -rf "$stage"
+    sh restore.sh "$backup" --yes && rm -rf "$stage" && record "$to -> $from went back"
   }
   ended() {
     status=$?
@@ -131,7 +132,6 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
     [ ! -f "$name" ] || cp -p "$name" "$stage/before/"
     cp "$part" "$stage/$name.next" || fail "Cannot write $(pwd)/$stage/$name.next. Nothing changed."
   done
-  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $from -> $to sha256:$want $by" >> updates.log
   say "Saving version $from. Running jobs go on without the hub."
   backup=backups/before-$to-$(date +%Y-%m-%d-%H%M%S)-$$.tar
   echo "$backup" > "$stage/saving"
@@ -139,6 +139,7 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
   docker compose stop hub
   sh backup.sh "$backup" || fail "No backup, so no update."
   mv "$stage/saving" "$stage/backup"
+  record "$from -> $to sha256:$want $by"
   install
   exit
 }
