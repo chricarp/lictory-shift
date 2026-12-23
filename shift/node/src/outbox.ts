@@ -47,19 +47,26 @@ export class Outbox {
     return this.#acked + this.#open.length;
   }
 
-  add(type: NodeEventType, data: Record<string, unknown>): void {
-    if (this.#failed) return;
-    if (this.#waiting > MAX_WAITING)
-      return this.#fail(new Error("The agent says more than the hub takes."));
-    const redacted = this.#redact.deep(data);
-    // The engine refused what is too large before it came here.
-    let clean = type === "request" ? (wholeRequest(redacted) ?? {}) : boundEvent(redacted);
-    let kind = type;
-    // One event the hub refuses would block every later one, so nothing it refuses is queued.
-    if (!nodeEventData[type].safeParse(clean).success) {
-      kind = "error";
-      clean = { message: `An event of type ${type} could not be recorded.`, retryable: false };
+  /** False: the hub would refuse it, so only that it was there is said. */
+  add(type: NodeEventType, data: Record<string, unknown>): boolean {
+    if (this.#failed) return false;
+    if (this.#waiting > MAX_WAITING) {
+      this.#fail(new Error("The agent says more than the hub takes."));
+      return false;
     }
+    const redacted = this.#redact.deep(data);
+    let clean = type === "request" ? (wholeRequest(redacted) ?? {}) : boundEvent(redacted);
+    // One event the hub refuses would block every later one, so nothing it refuses is queued.
+    const fits = nodeEventData[type].safeParse(clean).success;
+    if (!fits)
+      clean = {
+        message:
+          type === "request"
+            ? "The agent asked for something too long for a person to check. It was told to ask for less at a time."
+            : `An event of type ${type} could not be recorded.`,
+        retryable: false,
+      };
+    const kind = fits ? type : "error";
     const event = { seq: this.lastSeq + 1, type: kind, at: new Date().toISOString(), data: clean };
     this.#open.push(event);
     const size = Buffer.byteLength(JSON.stringify(event)) + 1;
@@ -67,6 +74,7 @@ export class Outbox {
     this.#waiting += size;
     if (this.#open.length >= eventLimits.batch) this.#wake?.();
     this.#start();
+    return fits;
   }
 
   /** The attempt's running total. Travels with the next events. */

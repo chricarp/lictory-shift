@@ -36,15 +36,14 @@ const ours = (text: string) =>
 /** Room for a diff beside the list of files in one event. A file whose diff does not fit has only its counts. */
 const MAX_DIFF = 10_000;
 const MAX_OPTIONS = 20;
-/** A person decides about a whole action or about none. Leaves room for the rest of the event. */
-const MAX_ACTION = eventLimits.requestBytes / 2;
 
 export type OpenRequest =
   | { kind: "permission"; engineId: string; options: Set<string> }
   | { kind: "question"; engineId: string; question: Question; all: Question[] };
 
 export type TranscriptPort = {
-  emit(type: NodeEventType, data: Record<string, unknown>): void;
+  /** False: the log cannot hold it as it is. */
+  emit(type: NodeEventType, data: Record<string, unknown>): boolean;
   /** Text that still grows: hides a secret that has only arrived in part. */
   partial(text: string): string;
   /** An item with everything the stream left out. Null: the engine no longer has it. */
@@ -52,7 +51,7 @@ export type TranscriptPort = {
   /** The name of the helper that runs on this instance, if it is one. */
   helper(instanceId: string | undefined): string | undefined;
   /** Answers no to a request nobody can decide about. */
-  refuse(engineId: string, why: string): void;
+  refuse(engineId: string, why: string, questions?: Question[]): void;
   /** Something changed that may start or end the agent's turn. */
   changed(): void;
   workspace: string;
@@ -124,11 +123,14 @@ export class Transcript {
   #runtimeRequest(request: RuntimeRequest) {
     this.#requests.set(request.id, request.status);
     if (request.status === "pending") return;
-    // A person in the workspace can answer without using the console inbox.
+    this.#close(request.id);
+  }
+  /** A person in the workspace can answer without using the console inbox. */
+  #close(engineId: string) {
     for (const [id, open] of this.#open) {
-      if (open.engineId !== request.id) continue;
+      if (open.engineId !== engineId) continue;
       this.#open.delete(id);
-      if (this.#answered.has(request.id)) continue;
+      if (this.#answered.has(engineId)) continue;
       this.#port.emit("request_withdrawn", { requestId: id });
       // A quiet agent stays one that waits for a message.
       if (this.activeRun) this.#port.emit("status", { phase: "working" });
@@ -183,6 +185,10 @@ export class Transcript {
   }
   #pending(engineId: string) {
     return (this.#requests.get(engineId) ?? "pending") === "pending";
+  }
+
+  #waits(engineId: string) {
+    return this.#pending(engineId) && !this.#answered.has(engineId);
   }
 
   #write(key: string, type: NodeEventType, data: Record<string, unknown>) {
@@ -370,32 +376,33 @@ export class Transcript {
       });
   }
 
+  /** Asks a person. What nobody could read whole goes back to the agent, or it would wait for good. */
+  #ask(id: string, open: OpenRequest, data: Record<string, unknown>): boolean {
+    if (this.#port.emit("request", { requestId: id, kind: open.kind, ...data })) {
+      this.#open.set(id, open);
+      return true;
+    }
+    this.#close(open.engineId);
+    this.#answered.add(open.engineId);
+    this.#port.refuse(
+      open.engineId,
+      "Nobody was asked: this is too long for a person to check. Ask for less at a time, or write it to a file and name that.",
+      open.kind === "question" ? open.all : undefined,
+    );
+    return false;
+  }
   #permission(id: string, item: Extract<TurnItem, { type: "approval_request" }>) {
-    if (ended.has(item.status) || this.#open.has(id) || !this.#pending(item.requestId)) return;
+    if (ended.has(item.status) || this.#open.has(id) || !this.#waits(item.requestId)) return;
     const what =
       item.prompt?.trim() || item.title?.trim() || item.requestKind.replaceAll(/[-_]/g, " ");
     const options = (item.options ?? []).slice(0, 20);
-    if (Buffer.byteLength(JSON.stringify(what)) > MAX_ACTION) {
-      if (this.#answered.has(item.requestId)) return;
-      this.#answered.add(item.requestId);
-      this.#write(id, "error", {
-        message: `The agent asked for something too long for a person to check (${what.length} characters). It was told to use smaller steps.`,
-        retryable: false,
-      });
-      return this.#port.refuse(
-        item.requestId,
-        "Refused without asking: this action is too long for a person to check. Take smaller steps, or write a script to a file and ask to run that.",
-      );
-    }
-    this.#open.set(id, {
+    const [first = what] = what.split("\n");
+    const open: OpenRequest = {
       kind: "permission",
       engineId: item.requestId,
       options: new Set(options.map((o) => o.decision)),
-    });
-    const [first = what] = what.split("\n");
-    this.#write(id, "request", {
-      requestId: id,
-      kind: "permission",
+    };
+    this.#ask(id, open, {
       title: first.slice(0, 400),
       ...(item.reason && { detail: item.reason }),
       action: { kind: item.requestKind, request: what },
@@ -405,39 +412,37 @@ export class Transcript {
 
   /** The engine asks several questions at once; a person answers them one by one. */
   #questions(id: string, item: Extract<TurnItem, { type: "user_input_request" }>) {
-    if (ended.has(item.status) || !this.#pending(item.requestId)) return;
-    item.questions.forEach((question, i) => {
+    if (ended.has(item.status) || !this.#waits(item.requestId)) return;
+    const { questions: all, requestId: engineId } = item;
+    for (const [i, question] of all.entries()) {
       const requestId = `${id}.${i + 1}`;
-      if (this.#open.has(requestId)) return;
-      this.#open.set(requestId, {
-        kind: "question",
-        engineId: item.requestId,
-        question,
-        all: item.questions,
-      });
+      if (this.#open.has(requestId)) continue;
       const more = question.options.length - MAX_OPTIONS;
       const notes = question.options
         .filter((o) => o.description && o.description !== o.label)
         .map((o) => `- ${o.label}: ${o.description}`)
         .join("\n");
-      this.#write(requestId, "request", {
+      const asked = this.#ask(
         requestId,
-        kind: "question",
-        title: question.question.slice(0, 400),
-        ...((notes || more > 0 || question.question.length > 400) && {
-          detail: [
-            question.question.length > 400 && question.question,
-            notes,
-            more > 0 &&
-              `${more} more options are not shown. Write your answer if it is one of them.`,
-          ]
-            .filter(Boolean)
-            .join("\n\n"),
-        }),
-        options: question.options
-          .slice(0, MAX_OPTIONS)
-          .map((o, n) => ({ id: String(n), label: o.label.slice(0, 400) })),
-      });
-    });
+        { kind: "question", engineId, question, all },
+        {
+          title: question.question.slice(0, 400),
+          ...((notes || more > 0 || question.question.length > 400) && {
+            detail: [
+              question.question.length > 400 && question.question,
+              notes,
+              more > 0 &&
+                `${more} more options are not shown. Write your answer if it is one of them.`,
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
+          }),
+          options: question.options
+            .slice(0, MAX_OPTIONS)
+            .map((o, n) => ({ id: String(n), label: o.label.slice(0, 400) })),
+        },
+      );
+      if (!asked) return;
+    }
   }
 }

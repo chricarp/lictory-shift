@@ -155,11 +155,13 @@ async function turn(sessionId, prompt) {
     if (step.hold) while (!existsSync(step.hold) && !canceled.has(sessionId)) await sleep(50);
     if (step.request) {
       const toolCallId = `call-${++calls}`;
+      // `long`: a comment of that many characters, more than a job's text may hold.
+      const command = step.request + (step.long ? ` # ${"x".repeat(step.long)}` : "");
       const toolCall = {
         toolCallId,
-        title: step.request,
+        title: command,
         kind: "execute",
-        rawInput: { command: step.request },
+        rawInput: { command },
       };
       update({ sessionUpdate: "tool_call", ...toolCall, status: "pending" });
       const { outcome } = await ask("session/request_permission", {

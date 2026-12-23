@@ -75,10 +75,13 @@ test("nothing is sent after the hub took the attempt away", async () => {
 test("an event the hub would refuse does not block the ones after it", async () => {
   const h = hub();
   const { outbox } = open(h);
-  outbox.add("command", { itemId: 5, status: "exploded" });
+  expect(outbox.add("command", { itemId: 5, status: "exploded" })).toBe(false);
+  const question = { requestId: "q", kind: "question", title: "Which?" };
+  expect(outbox.add("request", { ...question, detail: "x".repeat(100_000) })).toBe(false);
+  expect(outbox.add("request", question)).toBe(true);
   say(outbox, "It is a-secret-value.");
   await outbox.flush();
-  expect(h.kept.map((e) => e.type)).toEqual(["error", "message"]);
+  expect(h.kept.map((e) => e.type)).toEqual(["error", "error", "request", "message"]);
   expect(JSON.stringify(h.kept)).not.toContain("a-secret-value");
 });
 

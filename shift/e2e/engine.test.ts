@@ -84,6 +84,14 @@ test("a lead hands work to a helper of its own, and the job is over when both ar
   expect(events.find((e) => e.type === "subagent")!.data).toMatchObject({ name: "Reviewer" });
 });
 
+test("an agent whose request nobody could read hears a no and goes on", async () => {
+  const { id } = await factory.start([{ request: "true", long: 70_000 }, { say: "Went on." }]);
+  expect((await ended(id)).state).toBe("completed");
+  const said = JSON.stringify(await factory.events(id));
+  expect(said).toContain("too long for a person to check");
+  expect(said).toContain("Went on.");
+});
+
 test("the agent sees only the tools that work here", async () => {
   const { id } = await factory.start([
     { tools: true },

@@ -65,7 +65,7 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
       const engine = new Engine({
         sandbox,
         redact: redactor(KEY),
-        emit: (type, data) => events.push({ type, ...data }),
+        emit: (type, data) => !!events.push({ type, ...data }),
       });
       const over = Promise.withResolvers<Result>();
       engine.onIdle = over.resolve;

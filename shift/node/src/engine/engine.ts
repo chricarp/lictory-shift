@@ -66,7 +66,7 @@ export class Engine {
   readonly #sandbox: Sandbox;
   readonly #redact: Redactor;
   #threadId = "";
-  readonly #emit: (type: NodeEventType, data: Record<string, unknown>) => void;
+  readonly #emit: (type: NodeEventType, data: Record<string, unknown>) => boolean;
   /** Every conversation of the job. An engine serves one job, so all of its threads are the job's. */
   readonly #threads = new Map<string, Thread>();
   #helpers: Setup["helpers"] = new Map();
@@ -104,7 +104,7 @@ export class Engine {
 
   constructor(input: {
     sandbox: Sandbox;
-    emit: (type: NodeEventType, data: Record<string, unknown>) => void;
+    emit: (type: NodeEventType, data: Record<string, unknown>) => boolean;
     redact: Redactor;
   }) {
     this.#sandbox = input.sandbox;
@@ -122,7 +122,7 @@ export class Engine {
       emit: (type, data) => {
         // It is at work: going on where it is beats starting over.
         if (type !== "error") this.#afresh = null;
-        this.#emit(type, agent ? { ...data, agent } : data);
+        return this.#emit(type, agent ? { ...data, agent } : data);
       },
       partial: (text) => this.#redact.partial(text),
       item: async (itemId) =>
@@ -132,14 +132,27 @@ export class Engine {
           }
         ).item,
       helper: (instanceId) => this.#helpers.get(instanceId ?? "")?.name,
-      refuse: (requestId, feedback) =>
-        void this.#command(id, {
-          type: "runtime-request.respond",
-          commandId: randomUUID(),
-          requestId,
-          decision: "decline",
-          feedback,
-        }).catch(() => {}),
+      refuse: (requestId, why, questions) => {
+        const respond = (body: Record<string, unknown>) =>
+          this.#command(id, {
+            type: "runtime-request.respond",
+            commandId: randomUUID(),
+            requestId,
+            ...body,
+          });
+        // Not every agent hears a reason with a no, and to a question the reason is the answer.
+        void (
+          questions
+            ? respond({
+                answers: Object.fromEntries(
+                  questions.map((q) => [q.id, q.multiSelect ? [why] : why]),
+                ),
+              })
+            : respond({ decision: "decline", feedback: why }).catch(() =>
+                respond({ decision: "decline" }),
+              )
+        ).catch(() => {});
+      },
       changed: () => {
         this.#news = true;
         this.#look();

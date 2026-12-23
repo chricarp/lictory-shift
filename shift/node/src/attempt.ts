@@ -433,11 +433,12 @@ export class Attempt {
             detail: String(data.message).slice(-1000),
             retryable: true,
           });
-          return;
+          return true;
         }
-        this.#outbox.add(type, data);
-        if (type === "request") this.#ask(String(data.requestId), true);
+        const fits = this.#outbox.add(type, data);
+        if (type === "request" && fits) this.#ask(String(data.requestId), true);
         if (type === "request_withdrawn") this.#ask(String(data.requestId), false);
+        return fits;
       },
     });
     this.#engine = engine;

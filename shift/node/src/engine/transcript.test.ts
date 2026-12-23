@@ -1,4 +1,4 @@
-import { nodeEventData, type NodeEventType } from "@lictory/shift-contracts/events";
+import { nodeEventData, type NodeEventType, wholeRequest } from "@lictory/shift-contracts/events";
 import { expect, test } from "vitest";
 import type { Run, StreamItem, TurnItem } from "./protocol.ts";
 import { Transcript } from "./transcript.ts";
@@ -37,11 +37,13 @@ function open(
     item: whole,
     changed: () => {},
     helper: (id) => (id === "helper1" ? "Reviewer" : undefined),
-    refuse: (id) => void refused.push(id),
+    refuse: (id, _, questions = []) => void refused.push(id, ...questions.map((q) => q.id)),
     emit(type, data) {
+      if (type === "request" && !wholeRequest(data)) return false;
       // What the hub would refuse is a bug here.
       nodeEventData[type].parse(data);
       log.push({ type, data });
+      return true;
     },
   });
   return { transcript, log, refused };
@@ -256,7 +258,26 @@ test("a person sees all of what they decide about, or is not asked", () => {
   ask("b", "x".repeat(100_000));
   ask("b", "x".repeat(100_000));
   expect(refused).toEqual(["r-b"]);
-  expect(log.map((e) => e.type)).toEqual(["request", "error"]);
+  expect(log.map((e) => e.type)).toEqual(["request"]);
+});
+
+test("a question nobody could read goes back to the agent, with the ones beside it", () => {
+  const { transcript, log, refused } = open();
+  const questions = ["short", "long"].map((id) => ({
+    id,
+    question: "Which one?",
+    options: [{ label: "One", description: id === "long" ? "x".repeat(100_000) : "The first" }],
+  }));
+  const asked = update(
+    item("user_input_request", { id: "a", status: "waiting", requestId: "r", questions } as never),
+  );
+  transcript.read(asked);
+  transcript.read(asked);
+  expect(refused).toEqual(["r", "short", "long"]);
+  expect(log.map((e) => e.type)).toEqual(["request", "request_withdrawn"]);
+  const [first, second] = log.map((e) => String(e.data.requestId));
+  expect(second).toBe(first);
+  expect(transcript.request(first!)).toBeNull();
 });
 
 test("a refused sign-in is said in Shift's words", () => {
