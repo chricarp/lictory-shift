@@ -97,7 +97,7 @@ test("one status and one action for every place a job can stand in", () => {
     null,
   ]);
   const warned = {
-    warnings: ["No recorded test after the last edit."],
+    warnings: ["Optional check lint failed."],
     decisions: ["merge" as const],
   };
   expect(at({ change: warned })).toEqual(["1 open", "merge", null]);
