@@ -38,6 +38,7 @@ const fleet = z.strictObject({
     fourEyes: z.boolean(),
     checks: z.boolean(),
     protectedPaths: z.boolean(),
+    requiredChecks: z.array(str(200).min(1)).max(50).optional(),
   }),
   agents: z
     .array(

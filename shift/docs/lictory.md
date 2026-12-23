@@ -20,7 +20,7 @@ Remove a repository, and Lictory's work there stops, is saved and goes back to L
 
 If Shift already has a project of its own for a repository, Lictory's sessions wait until you press Hand over there. It must be idle. Schedules, triggers, issue labels and autopilot for new work stop; changes that are open are still reviewed and merged in Shift.
 
-**Rules.** Lictory merges what its sessions make. It applies the approval and four eyes that Shift's organization requires, or its own rule if that is stricter. Shift's required checks and protected paths do not apply there: set them on the code host.
+**Rules.** Lictory merges what its sessions make. It applies the approval that Shift's organization requires, or its own rule if that is stricter. With four eyes, nobody who started, messaged, answered or retried the agent can approve. Its Autopilot merges only when every check Shift requires passed on the commit, and not at all by itself when Shift protects a path: a person approves or merges. Shift's checks and paths do not stop that person. Set them on the code host too if they must.
 
 **Git access.** Lictory sends a credential with the session, for any host it is connected to. Shift keeps it encrypted on the hub and renews it while the job runs. If Lictory has none, Shift uses its own code host connection, but only for a repository the list names; one that only `*` lets in waits. The machine gets a ticket for one repository and one branch, never the credential.
 

@@ -167,6 +167,7 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
           fourEyes: floor.mergeBy === "second",
           checks: floor.requiredChecks.length > 0,
           protectedPaths: floor.protectedPaths.length > 0,
+          requiredChecks: floor.requiredChecks,
         },
         agents: agents.map(({ c, wait }) => ({
           id: c.agent.id,
