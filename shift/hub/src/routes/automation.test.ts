@@ -120,15 +120,13 @@ test("a trigger authenticates, deduplicates and never takes settings from the ev
     address: string;
   };
   expect(await (await manage("GET")).text()).not.toContain(secret);
-  const call = (value: string) =>
-    request(address.slice(7), { agentId: "bad", priority: "urgent" }, "1", "POST", value);
+  const call = (value: string) => request(address.slice(7), { agentId: "bad" }, "1", "POST", value);
   expect((await call("wrong")).status).toBe(404);
   const res = await call(secret);
   expect(res.status).toBe(202);
   expect(await (await call(secret)).json()).toMatchObject({ created: false });
   const [saved] = await hub.db.select().from(job).where(eq(job.organizationId, organizationId));
   expect(saved).toMatchObject({
-    priority: "normal",
     agentId,
     task: expect.stringContaining("bad"),
   });

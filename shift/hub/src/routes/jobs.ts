@@ -13,6 +13,7 @@ import {
   holdJob,
   interruptJob,
   keepJobOpen,
+  runNext,
   messageJob,
   resumeJob,
   retryJob,
@@ -184,6 +185,10 @@ export const jobs = router()
   )
   .post("/jobs/:id/retry", body(retryInput), async (c) => {
     await retryJob(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
+    return c.json(done);
+  })
+  .put("/jobs/:id/run-next", body(z.object({ next: z.boolean() })), async (c) => {
+    await runNext(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json").next);
     return c.json(done);
   })
   .put("/jobs/:id/keep-open", body(z.object({ open: z.boolean() })), async (c) => {

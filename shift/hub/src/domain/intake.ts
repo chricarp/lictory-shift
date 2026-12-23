@@ -119,7 +119,6 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
           title: ("Issue #" + key + " · " + issue.title.replace(/[\r\n\0]/g, " ")).slice(0, 200),
           task,
           interactive: false,
-          priority: "normal",
           agentId: Object.hasOwn(target.policy.intake.agents ?? {}, approval.label)
             ? target.policy.intake.agents![approval.label]!
             : null,

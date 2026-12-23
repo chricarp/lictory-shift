@@ -227,7 +227,7 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
       .groupBy(job.projectId)
       .as("counts");
     const running = sql<number>`coalesce(${counts.n},0)`;
-    const priority = sql<number>`case ${job.priority} when 'urgent' then 0 when 'normal' then 1 else 2 end`;
+    const priority = sql<boolean>`not ${job.runNext}`;
     // A blocked agent must not hide another agent's work in the same project.
     const first = tx
       .selectDistinctOn([job.projectId, job.agentId], {

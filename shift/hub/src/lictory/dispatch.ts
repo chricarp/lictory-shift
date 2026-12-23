@@ -91,7 +91,6 @@ export async function dispatch(
         label: a.workItem?.key ?? a.agent.name,
       },
       interactive: false,
-      priority: "normal",
       agentId: agent.id,
       requestedBy: null,
       requester: a.requestedBy ?? null,

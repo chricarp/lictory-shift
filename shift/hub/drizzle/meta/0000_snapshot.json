@@ -1,5 +1,5 @@
 {
-  "id": "40d40185-4527-4086-a2b7-11bac06450d9",
+  "id": "8f033901-0db9-413f-8636-eb397ed50940",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -2695,12 +2695,12 @@
           "notNull": true,
           "default": false
         },
-        "priority": {
-          "name": "priority",
-          "type": "text",
+        "run_next": {
+          "name": "run_next",
+          "type": "boolean",
           "primaryKey": false,
           "notNull": true,
-          "default": "'normal'"
+          "default": false
         },
         "state": {
           "name": "state",

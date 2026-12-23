@@ -98,7 +98,6 @@ export const tokenScopeLabel: Record<TokenScope, string> = {
   "machines:read": "Read machines",
   "audit:read": "Read the audit log",
 };
-export const priorityLabel = { urgent: "Urgent", normal: "Normal", low: "Low" } as const;
 export const sourceLabel = {
   person: "Started by hand",
   api: "API",

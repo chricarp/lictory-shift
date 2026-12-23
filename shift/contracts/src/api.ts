@@ -26,7 +26,6 @@ export const startJobInput = z.object({
   baseBranch: z.string().max(250).nullable().default(null),
   /** Kept open: it ends when a person finishes it, not when a turn does. Can change while the job lives. */
   interactive: z.boolean().default(false),
-  priority: z.enum(["urgent", "normal", "low"]).default("normal"),
 });
 export const messageInput = z.object({ text: z.string().trim().min(1).max(50_000) });
 /** What a person may change when they run a failed or canceled job again. */
@@ -99,7 +98,7 @@ export const jobView = z.object({
   reason: z.string().nullable(),
   projectId: z.string(),
   interactive: z.boolean(),
-  priority: z.enum(["urgent", "normal", "low"]),
+  runNext: z.boolean(),
   source: z.object({
     kind: z.enum(jobSourceKinds),
     url: z.string().nullable(),

@@ -5,7 +5,6 @@ import { count, cost, duration, visibleText, webLink } from "../lib/format.ts";
 import {
   attemptReasonLabel,
   attemptStateLabel,
-  priorityLabel,
   sourceLabel,
   type AttemptReason,
 } from "../lib/labels.ts";
@@ -76,7 +75,6 @@ export function Details({ job }: { job: JobDetail }) {
             )}
           </Fact>
         )}
-        {job.priority !== "normal" && <Fact name="Priority">{priorityLabel[job.priority]}</Fact>}
         <Fact name="Created">
           <Time at={job.createdAt} />
         </Fact>

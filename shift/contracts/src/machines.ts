@@ -53,6 +53,7 @@ export type JobState = (typeof jobStates)[number];
  * an agent that finished has claimed something, not proved it.
  */
 export const jobMachine = machine("job", jobStates, {
+  runNext: { from: ["queued"], to: ["queued"], refused: "Only a queued job can move ahead." },
   hold: { from: ["queued"], to: ["held"], refused: "Only a queued job can be held." },
   resume: { from: ["held"], to: ["queued"], refused: "This job is not held." },
   assign: {

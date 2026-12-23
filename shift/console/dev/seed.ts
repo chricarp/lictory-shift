@@ -353,7 +353,6 @@ async function begin(
     agentId?: string;
     interactive?: boolean;
     on?: typeof builder;
-    priority?: "urgent" | "normal" | "low";
   } = {},
 ): Promise<Run> {
   const { on = builder, ...input } = over;
@@ -1075,15 +1074,11 @@ await reportFailure(
   },
 );
 
-const queued = async (
-  who: Person,
-  where: { id: string },
-  title: string,
-  priority: "urgent" | "normal" | "low",
-) => (await startJob(hub, who, { projectId: where.id, title, task: `${title}.`, priority })).job.id;
-await queued(mateo, payments, "Export disputes as CSV", "urgent");
-await queued(priya, storefront, "Write the empty state of the wishlist", "low");
-const held = await queued(olivia, payments, "Drop the unused audit columns", "normal");
+const queued = async (who: Person, where: { id: string }, title: string) =>
+  (await startJob(hub, who, { projectId: where.id, title, task: `${title}.` })).job.id;
+await queued(mateo, payments, "Export disputes as CSV");
+await queued(priya, storefront, "Write the empty state of the wishlist");
+const held = await queued(olivia, payments, "Drop the unused audit columns");
 await holdJob(hub, olivia, held);
 await setNode(hub, olivia, vault.row.id, "drain");
 await sql`update machine set last_seen_at = ${minutes(60 * 26).toISOString()},

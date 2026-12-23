@@ -49,7 +49,7 @@ import { doingNow } from "./now.ts";
 import { Pinned } from "./pinned.tsx";
 import { Progress } from "./progress.tsx";
 import { Retry } from "./retry.tsx";
-import { keepOpen, sayAgain, takeStep } from "./steps.ts";
+import { runNext, keepOpen, sayAgain, takeStep } from "./steps.ts";
 import { Transcript } from "./transcript.tsx";
 import { openWorkspace } from "./workspace.ts";
 
@@ -455,6 +455,14 @@ function JobMenu({ job }: { job: JobDetail }) {
             onSelect={() => openWorkspace(job.id)}
           >
             Open workspace
+          </MenuItem>
+        )}
+        {has("runNext") && (
+          <MenuItem
+            icon={<CirclePlay aria-hidden />}
+            onSelect={() => runNext(job.id, !job.runNext)}
+          >
+            {job.runNext ? "Undo run next" : "Run next"}
           </MenuItem>
         )}
         {has("keepOpen") && (

@@ -1,7 +1,7 @@
 import type { Doing } from "@lictory/shift-contracts/band";
 import type { JobView } from "@lictory/shift-contracts/api";
 import { Link } from "@tanstack/react-router";
-import { ArrowDown, ArrowUp } from "lucide-react";
+import { ArrowUp } from "lucide-react";
 import { memo, type KeyboardEvent, type ReactNode } from "react";
 import { StateIcon } from "../job/state-icon.tsx";
 import { cn } from "../lib/cn.ts";
@@ -98,15 +98,7 @@ export const JobRow = memo(function JobRow({
         </span>
         <span className="flex min-w-0 gap-x-3 max-md:flex-col max-md:gap-y-0.5 md:items-baseline">
           <span className="flex min-w-0 items-center gap-1.5 md:shrink-[0.2]">
-            {!ended && job.priority === "urgent" && (
-              <ArrowUp className="size-3.5 shrink-0" aria-label="Urgent" />
-            )}
-            {!ended && job.priority === "low" && (
-              <ArrowDown
-                className="size-3.5 shrink-0 text-muted-foreground"
-                aria-label="Low priority"
-              />
-            )}
+            {job.runNext && <ArrowUp className="size-3.5 shrink-0" aria-label="Run next" />}
             <span
               className="min-w-0 font-medium max-md:line-clamp-2 md:truncate"
               title={visibleText(job.title)}

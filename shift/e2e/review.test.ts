@@ -29,7 +29,6 @@ test("a review sees the change and leaves nothing on the host, whatever its agen
           { write: "draft.txt", text: "more\n" },
           { say: "Looks right." },
         ]),
-        priority: "normal",
         interactive: false,
         agentId: null,
         requestedBy: org.owner.userId,

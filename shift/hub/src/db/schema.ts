@@ -531,7 +531,7 @@ export const job = pgTable(
     title: text("title").notNull(),
     task: text("task").notNull(),
     interactive: boolean("interactive").notNull().default(false),
-    priority: text("priority").$type<"urgent" | "normal" | "low">().notNull().default("normal"),
+    runNext: boolean("run_next").notNull().default(false),
     state: text("state").$type<JobState>().notNull().default("queued"),
     reason: text("reason"),
     /** Why it does not run, when it could tell. The queue works out the rest. */

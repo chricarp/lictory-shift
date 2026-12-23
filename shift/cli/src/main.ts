@@ -13,7 +13,7 @@ const help = `Lictory Shift
   projects | agents | machines
   start <title> [task|-]          Use - to read stdin (50,000 characters)
       -p, --project <key>  --agent <name>  --base <branch>
-      --priority <urgent|normal|low>  --interactive  --watch
+      --interactive  --watch
       --once <key>                Replay safely. Retry a failed job with the same input
   jobs [--all] [--search text]    Lists accept --mine -p KEY --limit N --cursor ID
   attention | report --since <date>
@@ -33,7 +33,6 @@ const options = {
   project: { ...str, short: "p" },
   agent: str,
   base: str,
-  priority: str,
   interactive: flag,
   watch: { ...flag, short: "w" },
   once: str,
@@ -284,7 +283,6 @@ async function main() {
               agentId,
               baseBranch: f.base ?? null,
               interactive: !!f.interactive,
-              priority: (f.priority ?? "normal") as "normal",
             },
           },
           once,

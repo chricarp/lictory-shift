@@ -10,7 +10,7 @@ import { attempt, job, project } from "../db/schema.ts";
 import { addShop, recordsOf, type Shop, addModel } from "../gateway/test/attempt.ts";
 import { addMember, openWorld } from "../test/world.ts";
 import { createBudget } from "./budgets.ts";
-import { answerRequest, followUpJob, messageJob, startJob } from "./jobs.ts";
+import { runNext, answerRequest, followUpJob, messageJob, startJob } from "./jobs.ts";
 import {
   appendEvents,
   claim,
@@ -36,6 +36,21 @@ const queue = async (agentId = shop.agentId) =>
       agentId,
     })
   ).job;
+test("Run next moves a queued job ahead until it starts, and can be undone", async () => {
+  const a = await queue(),
+    b = await queue(),
+    c = await queue();
+  await runNext(hub, shop.owner, b.id, true);
+  await runNext(hub, shop.owner, b.id, false);
+  await runNext(hub, shop.owner, c.id, true);
+  expect((await claim(hub, shop.node))!.job.id).toBe(c.id);
+  await expect(runNext(hub, shop.owner, c.id, true)).rejects.toThrow();
+  const rows = await hub.db
+    .select()
+    .from(job)
+    .where(eq(job.organizationId, shop.owner.organizationId));
+  expect(rows.filter((j) => [a.id, b.id, c.id].includes(j.id) && j.runNext)).toHaveLength(0);
+});
 const take = async () => {
   const given = (await claim(hub, shop.node))!;
   await started(hub, shop.node, given.attemptId, {

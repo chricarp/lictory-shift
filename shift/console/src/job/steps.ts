@@ -21,6 +21,12 @@ async function tell(id: string, run: () => Promise<unknown>, said: string) {
 }
 export const takeStep = (id: string, step: PlainStep) =>
   tell(id, () => read(api.jobs[":id"].steps.$post({ param: { id }, json: { step } })), done[step]);
+export const runNext = (id: string, next: boolean) =>
+  tell(
+    id,
+    () => read(api.jobs[":id"]["run-next"].$put({ param: { id }, json: { next } })),
+    next ? "Runs next when a machine is available" : "Back in queue order",
+  );
 /** Kept open, a job waits for more messages after its turn. Otherwise it ends by itself. */
 export const keepOpen = (id: string, open: boolean) =>
   tell(

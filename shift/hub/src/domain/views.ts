@@ -125,7 +125,7 @@ export async function load(
       reason: wait?.text ?? j.reason,
       projectId: j.projectId,
       interactive: j.interactive,
-      priority: j.priority,
+      runNext: j.runNext,
       authority: j.authority,
       source: { kind: j.sourceKind, url: j.sourceUrl, label: j.sourceLabel },
       requestedBy: j.requestedBy

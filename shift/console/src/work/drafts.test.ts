@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import { blank, draftFor, move, projectOf, write, type Drafts } from "./drafts.ts";
 
 const none: Drafts = { last: null, by: {} };
-const draft = { ...blank, task: "Refund rounding", branch: "release/2", also: ["codex"] };
+const draft = { ...blank, task: "Refund rounding", branch: "release/2" };
 
 test("a draft follows to a project without one, and leaves behind what fits only its own", () => {
   const all = move(write(none, "a", draft), "a", "b");
@@ -18,7 +18,7 @@ test("a draft that waits in the other project is shown, and nothing is lost", ()
 });
 
 test("an emptied draft is gone with its choices", () => {
-  const all = write(write(none, "a", draft), "a", { ...draft, task: "", priority: "urgent" });
+  const all = write(write(none, "a", draft), "a", { ...draft, task: "" });
   expect(all).toEqual(none);
 });
 

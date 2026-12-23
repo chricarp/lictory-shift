@@ -1,22 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import {
-  ArrowDown,
-  ArrowUp,
-  Bot,
-  Box,
-  ChevronRight,
-  CircleAlert,
-  Clock,
-  Equal,
-  Play,
-} from "lucide-react";
+import { Bot, Box, ChevronRight, CircleAlert, Clock, Play } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { JobView } from "@lictory/shift-contracts/api";
 import { api, messageOf, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { duration } from "../lib/format.ts";
-import { codingToolLabel, priorityLabel, runtimeModeLabel } from "../lib/labels.ts";
+import { codingToolLabel, runtimeModeLabel } from "../lib/labels.ts";
 import { client, queries, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { storage } from "../lib/store.ts";
@@ -132,7 +122,6 @@ export default function NewJob() {
       task: draft.task.trim(),
       agentId: agent.id,
       baseBranch: draft.branch.trim() || null,
-      priority: draft.priority,
       interactive: draft.interactive,
     };
     const body = JSON.stringify(json);
@@ -161,7 +150,6 @@ export default function NewJob() {
   const chosen = [
     draft.title.trim() && "own title",
     draft.branch.trim() && `from ${draft.branch.trim()}`,
-    draft.priority !== "normal" && priorityLabel[draft.priority].toLowerCase(),
     draft.interactive && "stays open",
   ].filter(Boolean);
   return (
@@ -284,17 +272,6 @@ export default function NewJob() {
                     />
                   )}
                 </Option>
-                <Option label="Priority">
-                  {(id) => (
-                    <Select
-                      id={id}
-                      disabled={busy}
-                      value={draft.priority}
-                      onChange={(priority) => update({ priority })}
-                      options={priorities}
-                    />
-                  )}
-                </Option>
                 <Toggle
                   label="Keep open"
                   hint="Waits for your messages after each turn, until you finish it"
@@ -322,16 +299,6 @@ export default function NewJob() {
     </Dialog>
   );
 }
-const priorities = [
-  {
-    value: "urgent",
-    label: priorityLabel.urgent,
-    icon: <ArrowUp className="text-destructive" aria-hidden />,
-  },
-  { value: "normal", label: priorityLabel.normal, icon: <Equal aria-hidden /> },
-  { value: "low", label: priorityLabel.low, icon: <ArrowDown aria-hidden /> },
-] as const;
-
 function Option({ label, children }: { label: string; children: (id: string) => ReactNode }) {
   const id = useId();
   return (

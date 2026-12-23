@@ -126,6 +126,7 @@ export async function moveJob(
     parkedAt: null,
     stopped: false,
     endedAt: ended,
+    runNext: false,
     ...set,
   });
   await log(w, saved, [
@@ -212,7 +213,6 @@ export type NewJob = {
   agentId: string | null;
   baseBranch: string | null;
   interactive: boolean;
-  priority: JobRow["priority"];
   authority?: JobRow["authority"];
   source: { kind: JobSourceKind; key: string | null; url?: string | null; label?: string | null };
   /** The accountable person. Null only for a service account's own work. */
@@ -294,7 +294,6 @@ export async function createJob(
       title: input.title,
       task: input.task,
       interactive: input.interactive,
-      priority: input.priority,
       authority,
       readOnly: input.readOnly ?? false,
       sourceKind: input.source.kind,
@@ -554,6 +553,13 @@ export const finishJob = (hub: Hub, principal: Principal, jobId: string) =>
     } else await addInput(w, row, "finish", {}, by);
   });
 
+export const runNext = (hub: Hub, principal: Principal, jobId: string, next: boolean) =>
+  steer(hub, principal, jobId, async (w, row, by) => {
+    requireStep(jobMachine, row.state, "runNext");
+    if (row.runNext === next) return;
+    await saveJob(w, row, { runNext: next });
+    await w.audit(by, "job.run_next", { kind: "job", id: row.id }, { next });
+  });
 export const holdJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by) => {
     await moveJob(w, row, "hold", "held", { reason: `Held by ${by.name}.` }, by);

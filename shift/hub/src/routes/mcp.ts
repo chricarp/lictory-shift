@@ -79,7 +79,6 @@ const tools: Record<string, Tool> = {
         task: true,
         agentId: true,
         baseBranch: true,
-        priority: true,
       })
       .extend({ idempotencyKey: once }),
     false,

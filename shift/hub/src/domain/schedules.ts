@@ -201,7 +201,6 @@ async function launch(w: Write, s: Row, at: Date, by: Actor): Promise<{ jobId: s
       title: s.title,
       task: s.task,
       agentId: s.agentId,
-      priority: "normal",
       interactive: false,
       baseBranch: null,
       requestedBy: s.ownerUserId,

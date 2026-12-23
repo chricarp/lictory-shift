@@ -316,7 +316,7 @@ CREATE TABLE "job" (
 	"title" text NOT NULL,
 	"task" text NOT NULL,
 	"interactive" boolean DEFAULT false NOT NULL,
-	"priority" text DEFAULT 'normal' NOT NULL,
+	"run_next" boolean DEFAULT false NOT NULL,
 	"state" text DEFAULT 'queued' NOT NULL,
 	"reason" text,
 	"wait" jsonb,
