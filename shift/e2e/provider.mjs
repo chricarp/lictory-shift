@@ -90,7 +90,7 @@ createServer(async (req, res) => {
   const path = req.url.split("?")[0];
   const body = text ? JSON.parse(text) : {};
   const key = req.headers.authorization?.replace("Bearer ", "") ?? req.headers["x-api-key"] ?? null;
-  console.log(JSON.stringify({ path, model: body.model ?? null, key }));
+  console.log(JSON.stringify({ path, model: body.model ?? null, key, body }));
   const route = routes[path];
   if (!route)
     return res

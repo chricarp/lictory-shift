@@ -10,6 +10,7 @@ import { readConfig } from "@lictory/shift-node/config";
 import { Egress } from "@lictory/shift-node/egress";
 import { Engine, type Result } from "@lictory/shift-node/engine/engine";
 import { redactor } from "@lictory/shift-node/redact";
+import { checkHosts } from "@lictory/shift-hub/gateway/hosts";
 import { containerHost } from "@lictory/shift-node/sandbox/container";
 import { afterAll, describe, expect, test } from "vitest";
 
@@ -51,7 +52,7 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
       );
       const lines = createInterface(provider.stdout);
       const [port] = (await once(lines, "line")) as [string];
-      const asked: { path: string; model: string | null; key: string }[] = [];
+      const asked: { path: string; model: string | null; key: string; body: object }[] = [];
       lines.on("line", (line) => asked.push(JSON.parse(line)));
       const hub = `http://127.0.0.1:${port}/gateway`;
       const refused: string[] = [];
@@ -77,7 +78,7 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
           options: {},
           runtimeMode: "full-access",
           command: null,
-          gateway: { baseUrl: hub, key: KEY, wires: [wire] },
+          gateway: { baseUrl: hub, key: KEY, wires: [wire], hostsLimited: true },
           environment: {},
           helpers: [],
         },
@@ -92,6 +93,9 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
         expect(asked.length).toBeGreaterThan(0);
         for (const { key } of asked) expect(key).toBe(KEY);
         for (const a of asked) if (a.model) expect(a.model).toBe(model);
+        // Where hosts are limited the gateway passes only shapes it knows, and these have to be among them.
+        for (const { body, model } of asked)
+          if (model) checkHosts(Buffer.from(JSON.stringify(body)), wire, true);
         // The gateway counts these calls. The node counting them, too, would charge them twice.
         expect(engine.usage).toBeNull();
       } catch (error) {
