@@ -65,7 +65,7 @@ It gets the latest release, or the one you name, checks it, saves everything, an
 `cosign` or `gh` to confirm that our release workflow built the file, and changes nothing otherwise.
 `sh update.sh --unverified` goes on without that. `updates.log` keeps each update, the file's checksum and what confirmed it, and
 each return to the version before. If it does not come
-up, or you stop it halfway, it puts the old one back with its data. After a power cut, run it again. Running jobs go on meanwhile. In each pool one idle machine goes first. Once it is back, the other idle ones follow together, then busy ones one at a time. Offline machines catch up when they return.
+up, or you stop it halfway, it puts the old one back with its data. After a power cut, or where going back failed too, run it again: it finishes what it began. Running jobs go on meanwhile. In each pool one idle machine goes first. Once it is back, the other idle ones follow together, then busy ones one at a time. Offline machines catch up when they return.
 
 An older version does not start on the database of a newer one. To go back, restore the backup the update made.
 
@@ -129,8 +129,8 @@ sudo sh restore.sh lictory-shift-2027-01-31-030000.tar
 ```
 
 Then point the name at it. In our trial the new hub answered 9 seconds after `restore.sh` began, with the image already
-there, and a running job went on with the same agent. Nobody signs in again. One hub at a time: if the old server comes back, run
-`docker compose down` there.
+there, and a running job went on with the same agent. Nobody signs in again. One hub at a time: while the old one still
+runs, the new one does not start. If the old server comes back later, run `docker compose down` there.
 
 ## Look inside
 
