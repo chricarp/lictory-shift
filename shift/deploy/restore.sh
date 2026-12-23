@@ -83,7 +83,7 @@ if [ -n "$(sql "select 1 from pg_database where datname = 'shift'")" ]; then asi
 sql "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'shift'" >/dev/null
 sql "$aside alter database shift_restored rename to shift; alter user shift password '$(sed -n 's/^POSTGRES_PASSWORD=//p' .env)'"
 echo "Restored $(basename "$file")."
-sh setup.sh || [ $? = 3 ] || {
+sh setup.sh || {
   [ -z "$aside" ] || echo "The database from before is still there, as $old.${saved:+ To go back to it: sh restore.sh $saved}" >&2
   exit 1
 }

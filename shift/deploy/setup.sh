@@ -146,13 +146,11 @@ UNIT
 }
 nightly || say "No nightly timer installed. Run setup with sudo on a systemd server or schedule sh $(pwd)/backup.sh nightly."
 
-# From here on Shift runs. update.sh and restore.sh must not take it back because of a name or a route.
-unreached() { echo "$url is not ready. $1, then rerun sh setup.sh." >&2; exit 3; }
+# From here on Shift runs. A server may not reach its own public address while everybody else does.
 if ! ready=$(curl -fsS --max-time 20 --retry 3 --retry-all-errors "$url/readyz") || [ "$ready" != '{"ok":true}' ]; then
-  if [ -n "$proxy" ]; then
-    unreached "Check DNS, ports 80 and 443 and docker compose logs proxy"
-  fi
-  unreached "Check the route to $(value SHIFT_BIND)"
+  if [ -n "$proxy" ]; then check="DNS, ports 80 and 443 and docker compose logs proxy"
+  else check="the route to $(value SHIFT_BIND)"; fi
+  say "Warning: this server does not reach $url. If other computers can open it, go on. If not, check $check." >&2
 fi
 
 instance() {

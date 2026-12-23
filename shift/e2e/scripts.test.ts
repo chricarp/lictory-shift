@@ -521,7 +521,10 @@ test("two backups in the same second do not break each other, and one in any fol
 test("a server that cannot reach its own address is updated and restored all the same", () => {
   const { saved } = backup();
   writeFileSync(join(root, "away"), "");
-  expect(sh("setup.sh").status).toBe(3);
+  const { status, said } = sh("setup.sh");
+  expect(status).toBe(0);
+  expect(said).toContain("If other computers can open it, go on.");
+  expect(said).toContain("https://shift.example.com/setup#token=t0k");
   expect(sh("update.sh", next("1.1.0")).status).toBe(0);
   expect(readFileSync(join(home, "VERSION"), "utf8").trim()).toBe("1.1.0");
   expect(sh("restore.sh", saved, "--yes").status).toBe(0);

@@ -152,7 +152,11 @@ YAML
   say ""
   say "Open $link"
   say "Then give it a model key and start the first job. A machine and a sample repository are there."
-  say "To take it away again: docker compose --project-directory $DIR down --volumes"
+  case "$0" in
+    *.sh) again="sh $0" ;;
+    *) again="curl -fsSL https://github.com/chricarp/lictory-shift/releases/latest/download/try.sh | sh -s --" ;;
+  esac
+  say "To take it away again: $again --remove"
   if [ -t 1 ]; then
     if [ "$(uname -s)" = Darwin ]; then open "$link" || true
     elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && command -v xdg-open >/dev/null; then xdg-open "$link" >/dev/null 2>&1 || true; fi
