@@ -329,20 +329,6 @@ export const modelCall = pgTable(
   (t) => [index("model_call_org").on(t.organizationId)],
 );
 
-/** Running totals per project and UTC day, so that asking a budget stays cheap. */
-export const usageDay = pgTable(
-  "usage_day",
-  {
-    organizationId: org(),
-    projectId: text("project_id").notNull(),
-    day: date("day", { mode: "string" }).notNull(),
-    tokens: bigint("tokens", { mode: "number" }).notNull().default(0),
-    /** A call of unknown cost counts with the most it could have cost, when that is known. */
-    microUsd: bigint("micro_usd", { mode: "number" }).notNull().default(0),
-  },
-  (t) => [primaryKey({ columns: [t.organizationId, t.day, t.projectId] })],
-);
-
 /** One row per model call that went through the gateway, or per usage report of a harness that signs in by itself. */
 export const usageRecord = pgTable(
   "usage_record",
@@ -361,6 +347,8 @@ export const usageRecord = pgTable(
     outputTokens: bigint("output_tokens", { mode: "number" }).notNull(),
     /** Null: the price is unknown. Never treated as zero. */
     costMicroUsd: bigint("cost_micro_usd", { mode: "number" }),
+    /** Only for an unpriced call. Budgets charge its upper bound, usage still reports it as unpriced. */
+    unpricedMicroUsd: bigint("unpriced_micro_usd", { mode: "number" }).notNull().default(0),
     /** The call broke off before the provider said what it used; the tokens are counted from its bytes. */
     estimated: boolean("estimated").notNull().default(false),
     at: created(),
@@ -1071,6 +1059,7 @@ export const usageTotal = pgTable("usage_total", {
   calls: integer("calls").notNull(),
   unpriced: integer("unpriced").notNull(),
   estimated: integer("estimated").notNull(),
+  unpricedMicroUsd: bigint("unpriced_micro_usd", { mode: "number" }).notNull().default(0),
 });
 
 export const notification = pgTable(

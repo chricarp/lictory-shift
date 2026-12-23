@@ -15,12 +15,10 @@ import { Failed, RowsLoading } from "../ui/states.tsx";
 import { act } from "../ui/toast.tsx";
 
 type Role = Exclude<OrganizationRole, "owner">;
-const roles = (["admin", "operator", "member", "viewer"] as const satisfies readonly Role[]).map(
-  (value) => ({
-    value,
-    label: organizationRoleLabel[value],
-  }),
-);
+const roles = (["admin", "member", "viewer"] as const satisfies readonly Role[]).map((value) => ({
+  value,
+  label: organizationRoleLabel[value],
+}));
 const projectRoles = (["maintainer", "developer", "viewer"] as const).map((value) => ({
   value,
   label: projectRoleLabel[value],

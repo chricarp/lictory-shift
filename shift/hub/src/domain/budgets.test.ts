@@ -1,7 +1,7 @@
 import { summary } from "./attention.ts";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
-import { budget, modelCall, project, usageDay } from "../db/schema.ts";
+import { budget, modelCall, project, usageTotal } from "../db/schema.ts";
 import {
   addModel,
   addShop,
@@ -46,12 +46,19 @@ const limit = (over: object = {}) => ({
   ...over,
 });
 const spend = (tokens: number, microUsd = 0, day = sql`(now() at time zone 'utc')::date`) =>
-  hub.db.insert(usageDay).values({
+  hub.db.insert(usageTotal).values({
     organizationId: shop.organizationId,
     projectId: shop.project.id,
-    day: day as unknown as string,
-    tokens,
-    microUsd,
+    day,
+    profileId: shop.profileId,
+    inputTokens: tokens,
+    cachedInputTokens: 0,
+    cacheWriteTokens: 0,
+    outputTokens: 0,
+    costMicroUsd: microUsd,
+    calls: 1,
+    unpriced: 0,
+    estimated: 0,
   });
 
 describe("a budget", () => {
@@ -190,7 +197,6 @@ describe("a cost budget", () => {
 
 test("budgets are managed by those who may, within their organization", async () => {
   const member = await addMember(hub, shop.organizationId, "member");
-  const operator = await addMember(hub, shop.organizationId, "operator");
   const api = apiOf(hub, shop.owner);
   const { status, body } = await api("POST", "/budgets", limit({ projectId: shop.project.id }));
   expect(status).toBe(201);
@@ -198,12 +204,9 @@ test("budgets are managed by those who may, within their organization", async ()
   expect((await api("GET", "/budgets")).body.budgets).toMatchObject([
     { id: body.id, spentTokens: 1200, spent: false, project: { name: "Payments" } },
   ]);
-  for (const person of [member, operator]) {
-    expect((await apiOf(hub, person)("POST", "/budgets", limit())).status).toBe(403);
-    expect((await apiOf(hub, person)("DELETE", `/budgets/${body.id}`)).status).toBe(403);
-  }
+  expect((await apiOf(hub, member)("POST", "/budgets", limit())).status).toBe(403);
+  expect((await apiOf(hub, member)("DELETE", `/budgets/${body.id}`)).status).toBe(403);
   expect((await apiOf(hub, member)("GET", "/budgets")).status).toBe(403);
-  expect((await apiOf(hub, operator)("GET", "/budgets")).status).toBe(200);
   const stranger = apiOf(hub, (await addShop(hub)).owner);
   expect((await stranger("GET", "/budgets")).body).toEqual({ budgets: [] });
   expect((await stranger("PUT", `/budgets/${body.id}`, limit())).status).toBe(404);
@@ -282,9 +285,9 @@ describe("usage", () => {
     ]);
     const [day] = await hub.db
       .select()
-      .from(usageDay)
-      .where(eq(usageDay.organizationId, shop.organizationId));
-    expect(Number(day!.tokens)).toBe(520);
+      .from(usageTotal)
+      .where(eq(usageTotal.organizationId, shop.organizationId));
+    expect(day!.inputTokens + day!.outputTokens).toBe(520);
   });
   test("a token limited to projects reads only theirs", async () => {
     const at = await openAttempt(hub, shop, provider.url);

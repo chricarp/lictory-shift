@@ -61,11 +61,8 @@ What was refused is in the job's log, with the rule.
 
 ## Who may let in a machine
 
-- An **operator** may add one. It gets no code before an administrator allows it.
-- An **administrator's** machine gets every project that is not private.
-- An **owner's** machine gets private projects too.
-
-The console shows what a machine is waiting for. To take a machine out at once, quarantine it.
+An **administrator's** machine gets every project that is not private. An **owner's** gets private projects too. To take
+a machine out at once, quarantine it.
 
 ## Rules for every project
 

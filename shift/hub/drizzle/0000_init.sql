@@ -664,15 +664,6 @@ CREATE TABLE "trigger" (
 	"enabled" boolean NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE "usage_day" (
-	"organization_id" text NOT NULL,
-	"project_id" text NOT NULL,
-	"day" date NOT NULL,
-	"tokens" bigint DEFAULT 0 NOT NULL,
-	"micro_usd" bigint DEFAULT 0 NOT NULL,
-	CONSTRAINT "usage_day_organization_id_day_project_id_pk" PRIMARY KEY("organization_id","day","project_id")
-);
---> statement-breakpoint
 CREATE TABLE "usage_record" (
 	"id" text PRIMARY KEY NOT NULL,
 	"organization_id" text NOT NULL,
@@ -686,6 +677,7 @@ CREATE TABLE "usage_record" (
 	"cache_write_tokens" bigint DEFAULT 0 NOT NULL,
 	"output_tokens" bigint NOT NULL,
 	"cost_micro_usd" bigint,
+	"unpriced_micro_usd" bigint DEFAULT 0 NOT NULL,
 	"estimated" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
@@ -704,7 +696,8 @@ CREATE TABLE "usage_total" (
 	"cost_micro_usd" bigint NOT NULL,
 	"calls" integer NOT NULL,
 	"unpriced" integer NOT NULL,
-	"estimated" integer NOT NULL
+	"estimated" integer NOT NULL,
+	"unpriced_micro_usd" bigint DEFAULT 0 NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE "webhook_delivery" (
@@ -820,7 +813,6 @@ ALTER TABLE "trigger" ADD CONSTRAINT "trigger_organization_id_organization_id_fk
 ALTER TABLE "trigger" ADD CONSTRAINT "trigger_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "trigger" ADD CONSTRAINT "trigger_profile_id_profile_id_fk" FOREIGN KEY ("profile_id") REFERENCES "public"."profile"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "trigger" ADD CONSTRAINT "trigger_secret_by_user_id_fk" FOREIGN KEY ("secret_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "usage_day" ADD CONSTRAINT "usage_day_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "usage_record" ADD CONSTRAINT "usage_record_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "usage_total" ADD CONSTRAINT "usage_total_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "webhook_delivery" ADD CONSTRAINT "webhook_delivery_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -973,13 +965,14 @@ BEGIN
     SELECT item.organization_id,item.project_id,(item.created_at AT TIME ZONE 'utc')::date,
       j.profile_id,coalesce(j.requested_by,'lictory:'||(j.requester->>'id')),item.model,sign*item.input_tokens,sign*item.cached_input_tokens,
       sign*item.cache_write_tokens,sign*item.output_tokens,sign*coalesce(item.cost_micro_usd,0),
-      sign,sign*(item.cost_micro_usd IS NULL)::int,sign*item.estimated::int
+      sign,sign*(item.cost_micro_usd IS NULL)::int,sign*item.estimated::int,sign*item.unpriced_micro_usd
     FROM job j WHERE j.organization_id=item.organization_id AND j.id=item.job_id
     ON CONFLICT (organization_id,day,project_id,profile_id,requested_by,model) DO UPDATE SET
       input_tokens=t.input_tokens+excluded.input_tokens,cached_input_tokens=t.cached_input_tokens+excluded.cached_input_tokens,
       cache_write_tokens=t.cache_write_tokens+excluded.cache_write_tokens,output_tokens=t.output_tokens+excluded.output_tokens,
       cost_micro_usd=t.cost_micro_usd+excluded.cost_micro_usd,calls=t.calls+excluded.calls,
-      unpriced=t.unpriced+excluded.unpriced,estimated=t.estimated+excluded.estimated;
+      unpriced=t.unpriced+excluded.unpriced,estimated=t.estimated+excluded.estimated,
+      unpriced_micro_usd=t.unpriced_micro_usd+excluded.unpriced_micro_usd;
   END LOOP;
   RETURN NEW;
 END $$;

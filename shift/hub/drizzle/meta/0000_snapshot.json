@@ -1,5 +1,5 @@
 {
-  "id": "b55e64df-7c5f-4136-aa2e-2aaddc10901e",
+  "id": "7d1d3c9d-1029-40e0-9004-e80984b5017b",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -5806,66 +5806,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.usage_day": {
-      "name": "usage_day",
-      "schema": "",
-      "columns": {
-        "organization_id": {
-          "name": "organization_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "project_id": {
-          "name": "project_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "day": {
-          "name": "day",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "tokens": {
-          "name": "tokens",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "micro_usd": {
-          "name": "micro_usd",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "usage_day_organization_id_organization_id_fk": {
-          "name": "usage_day_organization_id_organization_id_fk",
-          "tableFrom": "usage_day",
-          "tableTo": "organization",
-          "columnsFrom": ["organization_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "usage_day_organization_id_day_project_id_pk": {
-          "name": "usage_day_organization_id_day_project_id_pk",
-          "columns": ["organization_id", "day", "project_id"]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.usage_record": {
       "name": "usage_record",
       "schema": "",
@@ -5942,6 +5882,13 @@
           "type": "bigint",
           "primaryKey": false,
           "notNull": false
+        },
+        "unpriced_micro_usd": {
+          "name": "unpriced_micro_usd",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
         },
         "estimated": {
           "name": "estimated",
@@ -6100,6 +6047,13 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true
+        },
+        "unpriced_micro_usd": {
+          "name": "unpriced_micro_usd",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
         }
       },
       "indexes": {},

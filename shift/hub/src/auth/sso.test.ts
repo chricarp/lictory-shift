@@ -71,7 +71,7 @@ const settings = (over: object = {}) =>
     clientId: "shift",
     clientSecret: newSecret("oidc"),
     domains: ["company.test"],
-    mappings: [{ claim: "groups", value: "ops", role: "operator" }],
+    mappings: [{ claim: "groups", value: "ops", role: "viewer" }],
     ...over,
   });
 /** Saves settings for a provider that answers as told. */
@@ -162,7 +162,7 @@ test("a round trip binds the browser, the signature, the address and the account
   const cookie = cookieOf(success);
   const me = await (await call("me", cookie)).json();
   expect(me).toMatchObject({
-    organization: { role: "operator" },
+    organization: { role: "viewer" },
     person: { email: "someone@company.test" },
   });
   expect((await signIn({ token: someone({ groups: [] }) })).status).toBe(302);
@@ -238,7 +238,7 @@ test("Okta's token without groups or a verified address is completed from userin
     userinfo: { ...bare, email_verified: true, groups: ["ops"], name: "Oona Okta" },
   });
   expect(status).toBe(302);
-  expect(await roleOf("okta@company.test")).toBe("operator");
+  expect(await roleOf("okta@company.test")).toBe("viewer");
   // Userinfo about somebody else counts for nothing.
   const other = await signIn({
     token: { sub: "okta-2" },
@@ -275,11 +275,11 @@ test("whoever is in too many groups keeps their role, and owners see why", async
   await configure({ issuer: entra });
   const token = { sub: "entra-2", tid: tenant, email: "groups@company.test" };
   expect((await signIn({ token: { ...token, groups: ["ops"] } })).status).toBe(302);
-  expect(await roleOf(token.email)).toBe("operator");
+  expect(await roleOf(token.email)).toBe("viewer");
   await sql`update audit_entry set names = null where data ? 'reason'`;
   for (const overage of [{ _claim_names: { groups: "src1" } }, { hasgroups: true }])
     expect((await signIn({ token: { ...token, ...overage } })).status).toBe(302);
-  expect(await roleOf(token.email)).toBe("operator");
+  expect(await roleOf(token.email)).toBe("viewer");
   const { problems } = await readSso(hub, owner);
   expect(problems.filter((p) => p.who !== null)).toHaveLength(2);
   // Told that there are none is something else.
@@ -300,7 +300,7 @@ test("sign-on is required only after a real sign-in worked with these settings",
   expect(await tryIt({ token: tester })).toMatchObject({
     ok: true,
     email: "tester@company.test",
-    role: "operator",
+    role: "viewer",
   });
   // A test signs nobody in and adds nobody.
   expect(await roleOf("tester@company.test")).toBeNull();
@@ -395,7 +395,7 @@ test("a directory adds people, takes everything they hold when they leave, and b
   // The person the directory made is the one who signs in, with a role from the claims.
   const signed = await signIn({ token: someone({ sub: "ada-sub", email: "ada@company.test" }) });
   expect(signed.status).toBe(302);
-  expect(await roleOf("ada@company.test")).toBe("operator");
+  expect(await roleOf("ada@company.test")).toBe("viewer");
   const person = { ...(await loadPerson(hub.db, organizationId, id))!, federated: true };
   await createToken(hub, person, {
     name: "CLI",

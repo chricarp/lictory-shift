@@ -1,9 +1,4 @@
-import {
-  nodeReaches,
-  nodeReachOf,
-  type NodeState,
-  type OrganizationRole,
-} from "@lictory/shift-contracts";
+import { nodeReachOf, type NodeState, type OrganizationRole } from "@lictory/shift-contracts";
 import type { Bar } from "@lictory/shift-contracts/band";
 import { Link, useNavigate } from "@tanstack/react-router";
 import {
@@ -34,33 +29,24 @@ import { refreshFleet, type Node, type Pool } from "./fleet.tsx";
 import { restartCommand, troubles, type Trouble } from "./trouble.ts";
 import { repairCommand, versionState } from "./versions.ts";
 
-const mayAdmit = (node: Node, role: OrganizationRole | undefined) =>
-  nodeReaches.indexOf(role ? nodeReachOf(role) : "none") > nodeReaches.indexOf(node.reach);
 const useSteps = (node: Node) => {
   const { me, can } = useMe();
   const role = me?.organization.role as OrganizationRole | undefined;
-  const everything = role !== undefined && nodeReachOf(role) === "private";
   const manage = can("manageFleet");
   return {
     manage,
-    everything,
     has: (step: Node["steps"][number]) => manage && node.steps.includes(step),
     take: (step: "drain" | "resume", done: string) =>
       act(async () => {
         await read(api.nodes[":id"].steps.$post({ param: { id: node.id }, json: { step } }));
         await refreshFleet();
       }, done),
-    admits: manage && mayAdmit(node, role),
+    admits: node.reach === "organization" && role !== undefined && nodeReachOf(role) === "private",
     admit: () =>
-      act(
-        async () => {
-          await read(api.nodes[":id"].admit.$post({ param: { id: node.id } }));
-          await refreshFleet();
-        },
-        everything
-          ? `${node.name} may run every project`
-          : `${node.name} may run every project that is not private`,
-      ),
+      act(async () => {
+        await read(api.nodes[":id"].admit.$post({ param: { id: node.id } }));
+        await refreshFleet();
+      }, `${node.name} may run private projects too`),
     resume: () =>
       act(async () => {
         await read(
@@ -136,14 +122,13 @@ export function Troubles({
   release: string | null;
   className?: string;
 }) {
-  const { manage, admits, admit, update } = useSteps(node);
+  const { manage, update } = useSteps(node);
   const all = troubles(node, release);
   if (!all.length) return null;
   const button: Record<
     NonNullable<Trouble["fix"]>,
     { label: string; run: () => unknown } | null
   > = {
-    admit: admits ? { label: "Allow", run: admit } : null,
     restart: manage
       ? {
           label: "Copy restart command",
@@ -239,7 +224,7 @@ export function MachineMenu({
   const [asking, setAsking] = useState<"quarantine" | "remove" | null>(null);
   const [editing, setEditing] = useState(false);
   const navigate = useNavigate();
-  const { manage, everything, has, take, admits, admit, resume, update } = useSteps(node);
+  const { manage, has, take, admits, admit, resume, update } = useSteps(node);
   const behind = versionState(node, release);
   if (!manage) return null;
   return (
@@ -253,7 +238,7 @@ export function MachineMenu({
       >
         {admits && (
           <MenuItem icon={<ShieldCheck aria-hidden />} onSelect={admit}>
-            {everything ? "Allow every project" : "Allow projects"}
+            Allow private projects
           </MenuItem>
         )}
         {has("resume") && (

@@ -24,6 +24,5 @@ test("every cause is said once, with its own remedy", () => {
   const lastError = { message: "The disk is full.", at: healthy.lastSeenAt };
   expect(fixes({ online: false, lastError })).toEqual(["restart"]);
   expect(fixes({ refusing: true, lastError })).toEqual([null]);
-  expect(fixes({ reach: "none", state: "draining" })).toEqual(["admit"]);
   expect(fixes({ machine: { ...healthy.machine, updateFailed: "3" } }, "3")).toEqual(["update"]);
 });

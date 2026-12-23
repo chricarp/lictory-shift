@@ -9,7 +9,7 @@ export type Trouble = {
   text: string;
   /** What a person does about it, in the order of the buttons below. */
   todo: string;
-  fix: "admit" | "restart" | "update" | null;
+  fix: "restart" | "update" | null;
   tone: "danger" | "attention";
 };
 /** What keeps a machine from working though nobody asked for it, the first cause first, and how to end it. */
@@ -29,13 +29,6 @@ export function troubles(node: Node, release: string | null, now = Date.now()): 
       todo: said ? "It takes jobs again by itself once this is solved." : "Its log says why.",
       fix: null,
       tone: "danger",
-    });
-  if (node.reach === "none")
-    all.push({
-      text: "It gets no code before an administrator allows it.",
-      todo: "",
-      fix: "admit",
-      tone: "attention",
     });
   const version = versionState(node, release);
   if (version === "failed")
