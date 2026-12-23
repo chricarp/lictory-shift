@@ -26,21 +26,21 @@ const repositoryRule = z
         "Write a repository as github.com/owner/name, or github.com/owner/* for all of an owner's.",
       ),
   );
-/** Null: every repository Lictory sends work for. */
-const repositories = z.array(repositoryRule).max(200).nullable();
-
-export const connectLictory = enrollment.extend({
-  name: z.string().trim().min(1).max(80).default("Lictory Shift"),
-  url: z.url().max(500),
-  repositories: repositories.default(null),
-});
+const repositories = z.array(repositoryRule).max(200);
+/** What takes work from Lictory: nothing that is not on it. */
 export const lictoryRepositories = z.object({ repositories });
 
-export const lictoryProject = z.object({
-  projectId: z.string().min(1),
-  /** Hand the project over to Lictory, or take it back. */
-  managed: z.boolean(),
+/** Asks who a token is from, without using it. */
+export const checkLictory = enrollment.extend({ url: z.url().max(500) });
+export const connectLictory = checkLictory.extend({ repositories });
+export const checkedLictory = z.object({
+  organizationName: z.string(),
+  /** Those its projects are linked to, as rules. */
+  repositories,
 });
+
+/** Hands one of Shift's own projects over to Lictory. Taking its address off the list takes it back. */
+export const lictoryProject = z.object({ projectId: z.string().min(1) });
 
 export const lictoryConnection = z.object({
   id: z.string(),
@@ -49,21 +49,34 @@ export const lictoryConnection = z.object({
   runnerId: z.string(),
   runnerName: z.string(),
   organizationId: z.string(),
-  /** Null: that server does not say it. */
-  organizationName: z.string().nullable(),
+  organizationName: z.string(),
   health: z.enum(["connecting", "online", "offline", "disconnected"]),
   lastSeenAt: z.iso.datetime().nullable(),
   problem: z.string().nullable(),
-  repositories,
+  /** The list, and what a rule for all of an owner's let in. */
+  repositories: z.array(
+    z.object({
+      address: z.string(),
+      listed: z.boolean(),
+      project: z
+        .object({
+          id: z.string(),
+          name: z.string(),
+          /** False: Shift's own. It takes no work from Lictory until it is handed over. */
+          managed: z.boolean(),
+        })
+        .nullable(),
+    }),
+  ),
   /** What Lictory can choose from, and what keeps each from starting work now. */
   agents: z.array(
     z.object({
+      id: z.string(),
       name: z.string(),
       harness: z.string(),
-      model: z.string(),
+      model: z.string().nullable(),
       wait: z.object({ text: z.string(), until: z.string().nullable() }).nullable(),
     }),
   ),
-  projects: z.array(z.object({ id: z.string(), name: z.string(), repository: z.string() })),
 });
 export type LictoryConnection = z.output<typeof lictoryConnection>;

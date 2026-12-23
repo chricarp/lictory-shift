@@ -302,7 +302,6 @@ export function decideChange(
     await requireProject(w.tx, now, p.id, "mergeChange").catch((error) => {
       throw error instanceof ShiftError && error.kind === "not_found" ? notFound("job") : error;
     });
-    if (p.lictoryConnectionId) throw new ShiftError("conflict", "Review this change in Lictory.");
     requireStep(changeMachine, c.state, "requestMerge");
     if (c.headSha !== headSha || !c.observedAt)
       throw new ShiftError("conflict", "Refresh the change and review the current commit.");
@@ -504,7 +503,7 @@ export async function applyObservation(
     }
     return true;
   }
-  if (order || draft || p.pausedAt || p.archivedAt || p.lictoryConnectionId) return false;
+  if (order || draft || p.pausedAt || p.archivedAt) return false;
   const profile = p.policy.reviewProfileId;
   if (profile) {
     try {

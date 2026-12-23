@@ -1,119 +1,15 @@
-import { jobMachine, projectInput } from "@lictory/shift-contracts";
-import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
-import { connection, job, lictorySession as session, project } from "../db/schema.ts";
-import type { ProjectRow } from "../domain/access.ts";
-import { newId, own, ShiftError, type Actor, type Hub, type Write } from "../domain/core.ts";
+import { jobMachine } from "@lictory/shift-contracts";
+import { and, eq, inArray } from "drizzle-orm";
+import { job, lictorySession as session, project } from "../db/schema.ts";
+import { own, ShiftError, type Actor, type Hub, type Write } from "../domain/core.ts";
 import { addMessage, createJob, lockJob, moveJob, type JobRow } from "../domain/jobs.ts";
 import { mayPublish } from "../domain/work.ts";
-import { validateRepository } from "../hosts/credentials.ts";
-import { address, allows, configOf, type Link } from "./connections.ts";
-import { fleet } from "./fleet.ts";
-import { nowhere } from "./git.ts";
+import { configOf, listOf, type Link } from "./connections.ts";
+import { fleet, later } from "./fleet.ts";
+import { hostFor, makeProject } from "./projects.ts";
 import type { Assignment, Repository, WorkWait } from "./protocol.ts";
+import { address, names } from "./repositories.ts";
 import { lictoryActor, same, storeGit, type Session } from "./sessions.ts";
-
-const later = (text: string): WorkWait => ({ text: text.slice(0, 400), until: null });
-
-/** `payments-api` becomes PA, `ledger` LEDG, and a number is added to what is taken. */
-async function freeKey(w: Write, name: string) {
-  const words = name.toUpperCase().match(/[A-Z][A-Z0-9]*/g) ?? ["LICTORY"];
-  const letters = words.length > 1 ? words.map((s) => s[0]).join("") : words[0]!;
-  const base = letters.slice(0, 4).padEnd(2, "X");
-  const rows = await w.tx
-    .select({ key: project.key })
-    .from(project)
-    .where(eq(project.organizationId, w.organizationId));
-  const taken = new Set(rows.map((r) => r.key));
-  for (let n = 1; ; n++) {
-    const key = n === 1 ? base : `${base}${n}`;
-    if (!taken.has(key)) return key;
-  }
-}
-
-/** A connection of Shift's own that reaches a repository Lictory gives no credential for. */
-async function hostFor(w: Write, fullName: string, cloneUrl: string) {
-  const rows = await w.tx
-    .select()
-    .from(connection)
-    .where(
-      and(
-        eq(connection.organizationId, w.organizationId),
-        inArray(connection.kind, ["github", "gitlab"]),
-        isNotNull(connection.secretId),
-      ),
-    );
-  return rows.find((row) => {
-    try {
-      validateRepository(row, fullName, cloneUrl);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-}
-
-/** The project of a repository. The first session there makes it, where the connection allows it. */
-async function projectFor(
-  hub: Hub,
-  w: Write,
-  link: Link,
-  repo: Repository | null,
-): Promise<ProjectRow | WorkWait> {
-  const key = repo && address(repo.url);
-  if (repo && !key) return later("Shift cannot use this repository's address.");
-  const mine = await w.tx
-    .select()
-    .from(project)
-    .where(
-      and(
-        eq(project.organizationId, w.organizationId),
-        eq(project.lictoryConnectionId, link.id),
-        isNull(project.archivedAt),
-      ),
-    );
-  const found = mine.find((p) =>
-    repo ? address(p.cloneUrl) === key : p.cloneUrl === nowhere(hub),
-  );
-  if (found) return found;
-  if (key && !allows(configOf(link), key))
-    return later(`Shift does not take work in ${key}. Allow it in its Lictory settings.`);
-  const fullName = key ? key.slice(key.indexOf("/") + 1) : "none";
-  const cloneUrl = repo?.url ?? nowhere(hub);
-  const name = key ? fullName.split("/").at(-1)!.slice(0, 80) : "No repository";
-  const input = projectInput.parse({
-    name,
-    key: await freeKey(w, name),
-    repository: {
-      connectionId: (key && !repo.auth && (await hostFor(w, fullName, cloneUrl))?.id) || null,
-      fullName,
-      cloneUrl,
-      defaultBranch: repo?.baseBranch ?? "main",
-    },
-  });
-  const { repository, ...rest } = input;
-  const [row] = await w.tx
-    .insert(project)
-    .values({
-      id: newId("prj"),
-      organizationId: w.organizationId,
-      ...rest,
-      connectionId: repository.connectionId,
-      repository: repository.fullName,
-      cloneUrl: repository.cloneUrl,
-      defaultBranch: repository.defaultBranch,
-      lictoryConnectionId: link.id,
-    })
-    .returning();
-  await w.audit(
-    lictoryActor(link.id),
-    "project.create",
-    { kind: "project", id: row!.id, name },
-    { repository: fullName },
-  );
-  await w.notify("project", row!.id, row!.id);
-  await w.notify("settings", link.id);
-  return row!;
-}
 
 const taskOf = (a: Assignment) =>
   [a.prompt, a.workItem && `Work item: ${a.workItem.key} ${a.workItem.title}`]
@@ -130,9 +26,23 @@ export async function dispatch(
   repo: Repository | null,
 ): Promise<WorkWait | null> {
   const org = w.organizationId;
-  const by = lictoryActor(link.id);
-  const at = await projectFor(hub, w, link, repo);
-  if (!("id" in at)) return at;
+  const by = lictoryActor(link.id, a.requestedBy?.name);
+  const list = listOf(link);
+  const key = repo && address(repo.url);
+  if (repo && !key) return later("Shift cannot use this repository's address.");
+  const runs = await fleet(hub, w.tx, org);
+  const found = runs.place(list, key);
+  if (!("project" in found)) return found;
+  const { profile, wait } = runs.choose(found.project, a.agent.fleetAgentId ?? "");
+  if (!profile || wait) return wait;
+  // Shift's own access is for repositories an administrator named, not for all a rule lets in.
+  const access =
+    repo && !repo.auth ? (found.project?.connectionId ?? (await hostFor(w, repo))) : null;
+  if (access && !names(list, key!))
+    return later(
+      `Lictory gave no access to ${key}. Name it in Shift's settings to use Shift's own.`,
+    );
+  const at = found.project ?? (await makeProject(hub, w, list, repo, by));
   const [target] = await w.tx
     .select()
     .from(project)
@@ -140,12 +50,11 @@ export async function dispatch(
     .for("update");
   if (!target || target.lictoryConnectionId !== link.id)
     return later("The project has just changed.");
-  const { profile, wait } = (await fleet(hub, w.tx, org)).choose(
-    target,
-    a.agent.harness,
-    a.agent.model,
-  );
-  if (!profile || wait) return wait;
+  if (access && !target.connectionId)
+    await w.tx
+      .update(project)
+      .set({ connectionId: access })
+      .where(own(project, org, target.id));
   const branch = repo?.branch ?? `lictory/${a.sessionId}`;
   const others = await w.tx
     .select({ number: job.number, sourceKey: job.sourceKey })
@@ -160,7 +69,7 @@ export async function dispatch(
     );
   const other = others.find((o) => o.sourceKey !== a.sessionId);
   if (other) return later(`${target.key}-${other.number} still works on the branch ${branch}.`);
-  if (repo && !target.connectionId) await storeGit(hub, w, s, repo);
+  if (repo) await storeGit(hub, w, s, repo);
 
   const url = a.sessionUrl ? URL.parse(a.sessionUrl) : null;
   const task = taskOf(a);
@@ -185,6 +94,7 @@ export async function dispatch(
       priority: "normal",
       profileId: profile.id,
       requestedBy: null,
+      requester: a.requestedBy ?? null,
     },
     by,
   );

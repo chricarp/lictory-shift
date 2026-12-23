@@ -17,6 +17,7 @@ import {
 } from "../db/schema.ts";
 import {
   databaseNow,
+  logError,
   newId,
   ShiftError,
   write,
@@ -35,11 +36,14 @@ import {
 } from "../domain/jobs.ts";
 import { readSecret } from "../domain/secrets.ts";
 import { mayPublish } from "../domain/work.ts";
-import { address, configOf, disable, scope, type Link } from "./connections.ts";
+import { configOf, disable, listOf, scope, type Link } from "./connections.ts";
 import { dispatch } from "./dispatch.ts";
 import { applyInputs, batch, refuseUnreadable } from "./events.ts";
-import { fleet } from "./fleet.ts";
+import { fleet, later } from "./fleet.ts";
+import { nowhere } from "./git.ts";
+import { letGo } from "./projects.ts";
 import * as wire from "./protocol.ts";
+import { address, allows } from "./repositories.ts";
 import {
   active,
   closeSession,
@@ -86,8 +90,10 @@ type Bridge = ReturnType<typeof bridge>;
 
 /** Lictory writes down why each queued session waits here, so it is asked while it may be given more. */
 const MOST = 64;
+/** What a long poll was given, or null while it waits. Undefined: there is none, so the cycle asks. */
+type Claimed = wire.Assignment | null | undefined;
 
-async function cycle(b: Bridge) {
+async function cycle(b: Bridge, claimed: Claimed) {
   const { hub, link, save, send } = b;
   const { organizationId: org, id } = link;
   const now = await databaseNow(hub.db);
@@ -110,7 +116,7 @@ async function cycle(b: Bridge) {
     "/heartbeat",
     {
       ...runs.report(held.length - parked),
-      fleet: runs.offers(id, configOf(link)),
+      fleet: runs.offers(listOf(link)),
       sessions: held.map(({ a }) => ({ sessionId: a.sessionId, leaseToken: a.leaseToken })),
     },
     wire.beat,
@@ -132,30 +138,32 @@ async function cycle(b: Bridge) {
       await w.tx.update(session).set({ expiresAt }).where(same(s));
       remaining.push({ ...entry, status: reply!.status });
     }
-    const config = {
-      ...configOf(latest),
-      pollMs: Math.max(1500, remaining.length * 125),
-      lastSeenAt: now.toISOString(),
-    };
+    const config = { ...configOf(latest), lastSeenAt: now.toISOString() };
     await w.tx.update(connection).set({ config, problem: null }).where(scope(org, id));
     if (latest.problem || !configOf(latest).lastSeenAt) await w.notify("settings", id);
+    await letGo(hub, w, listOf(latest), lictoryActor(id));
     return remaining;
   });
   // Bound requests per cycle and isolate a bad session from other leases.
   const outcomes = await Promise.allSettled(
     live.map(({ s, a, status }) => sync(b, s, a, { status, check: runs.check })),
   );
+  await claim();
   const errors = outcomes.filter((x) => x.status === "rejected").map((x) => x.reason);
   if (errors.length)
     throw errors.find((e) => e instanceof wire.RunnerError && e.kind === "revoked") ?? errors[0];
-  if (held.length >= MOST || live.some(({ s }) => !s.jobId)) return;
-  const a = await send("/claim", { wait: 0 }, wire.assignment.nullable());
-  if (!a) return;
-  if (a.organizationId !== configOf(link).organizationId) throw new wire.RunnerError("revoked");
-  const expiresAt = until(a.leaseExpiresAt);
-  if (!expiresAt) return;
-  const s = await save((w) => remember(hub, w, id, a, expiresAt));
-  await sync(b, s, a, { status: "assigned", check: runs.check });
+
+  async function claim() {
+    if (claimed === null) return;
+    if (!claimed && (held.length >= MOST || live.some(({ s }) => !s.jobId))) return;
+    const a = claimed ?? (await send("/claim", { wait: 0 }, wire.assignment.nullable()));
+    if (!a) return;
+    if (a.organizationId !== configOf(link).organizationId) throw new wire.RunnerError("revoked");
+    const expiresAt = until(a.leaseExpiresAt);
+    if (!expiresAt) return;
+    const s = await save((w) => remember(hub, w, id, a, expiresAt));
+    await sync(b, s, a, { status: "assigned", check: runs.check });
+  }
 }
 
 /** What this claim used. Lictory adds up a session's claims. */
@@ -238,7 +246,7 @@ type InputKind = typeof jobInput.$inferSelect.kind;
 
 type Now = { status: string | null; check: Awaited<ReturnType<typeof fleet>>["check"] };
 async function sync(b: Bridge, s: Session, a: wire.Assignment, { status, check }: Now) {
-  const { hub, save, send } = b;
+  const { hub, link, save, send } = b;
   const org = s.organizationId;
   const by = lictoryActor(s.connectionId);
   const call = <T>(path: string, schema: z.ZodType<T>, data: Record<string, unknown> = {}) =>
@@ -287,10 +295,12 @@ async function sync(b: Bridge, s: Session, a: wire.Assignment, { status, check }
     if (!ended && s.gitExpiresAt && s.gitExpiresAt.getTime() < Date.now() + 60_000)
       await renewGit(b, s, found, () => call("workspace", wire.workspace));
 
-    // A stopped agent's work is saved first.
+    const key = target.cloneUrl === nowhere(hub) ? null : address(target.cloneUrl);
+    const barred =
+      key && !allows(configOf(link), key) ? later(`Shift takes no more work in ${key}.`) : null;
     const { back, stuckSince } =
-      s.returned || found.live
-        ? { back: s.returned, stuckSince: null }
+      s.returned || barred || found.live
+        ? { back: s.returned ?? barred, stuckSince: null }
         : givesBack(
             row,
             check(target, { profile: found.profile, connection: models }, row),
@@ -330,7 +340,8 @@ async function sync(b: Bridge, s: Session, a: wire.Assignment, { status, check }
       });
     }
     if (acked !== row.lastEventSeq - s.eventBase) return;
-    if (s.returned) return await giveBack(s.returned, used);
+    // A stopped agent's work is saved first.
+    if (s.returned) return found.live ? undefined : await giveBack(s.returned, used);
     if (jobMachine.allows(row.state, "cancel") || inbox.inputs.length === 100) return;
     // People cancel this job in Lictory alone, which ends the claim. Here it was given up.
     const { headSha: head, problem } = found.change;
@@ -416,7 +427,8 @@ async function renewGit(
   }
 }
 
-export async function runConnection(hub: Hub, org: string, id: string, scheduled = false) {
+/** One round with Lictory. Null: it did not get through, or another worker is at it. */
+export async function runConnection(hub: Hub, org: string, id: string, claimed?: Claimed) {
   const owner = newId("worker");
   const [link] = await write(hub, org, (w) =>
     w.tx
@@ -426,22 +438,18 @@ export async function runConnection(hub: Hub, org: string, id: string, scheduled
         and(
           scope(org, id),
           isNotNull(connection.secretId),
-          // v1 allows 20 requests/s. Even with many workers, leave room for
-          // claims and completions in addition to inputs and event batches.
-          scheduled
-            ? sql`coalesce((${connection.config}->>'lastSeenAt')::timestamptz + coalesce((${connection.config}->>'pollMs')::int,0) * interval '1 millisecond', '-infinity') <= clock_timestamp()`
-            : undefined,
           or(isNull(connection.runnerUntil), lte(connection.runnerUntil, sql`clock_timestamp()`)),
         ),
       )
       .returning(),
   );
-  if (!link) return;
+  if (!link) return null;
   try {
     const credential = await readSecret(hub.db, hub.config, org, "lictory:" + id, link.secretId!);
-    await cycle(bridge(hub, link, credential));
+    await cycle(bridge(hub, link, credential), claimed);
+    return { url: configOf(link).url, credential };
   } catch (e) {
-    if (e instanceof Superseded) return;
+    if (e instanceof Superseded) return null;
     await write(hub, org, async (w) => {
       const mine = and(scope(org, id), eq(connection.runnerOwner, owner));
       const [latest] = await w.tx.select().from(connection).where(mine).for("update");
@@ -451,6 +459,7 @@ export async function runConnection(hub: Hub, org: string, id: string, scheduled
       await w.tx.update(connection).set({ problem: unavailable }).where(mine);
       if (!latest.problem) await w.notify("settings", id);
     });
+    return null;
   } finally {
     await write(hub, org, async (w) => {
       await w.tx
@@ -461,11 +470,112 @@ export async function runConnection(hub: Hub, org: string, id: string, scheduled
   }
 }
 
-export async function runLictory(hub: Hub) {
-  const links = await hub.db
-    .select({ id: connection.id, org: organization.id })
-    .from(organization)
-    .innerJoin(connection, eq(connection.organizationId, organization.id))
-    .where(and(eq(connection.kind, "lictory"), isNotNull(connection.secretId)));
-  await Promise.all(links.map((l) => runConnection(hub, l.org, l.id, true)));
+const BEAT_MS = 15_000;
+const RETRY_MS = 2000;
+/** Lictory answers a poll at once when there is something, and otherwise after this. */
+const POLL_SECONDS = 20;
+
+/**
+ * Keeps a connection going. Rounds do all the work and fence every write. Between them long polls
+ * wait for work and for what people say, and only tell when to go round again, as this hub's own
+ * notices do.
+ */
+async function serve(hub: Hub, org: string, id: string, signal: AbortSignal) {
+  let claimed: wire.Assignment | null = null;
+  let jobs = new Set<string | null>();
+  let woken = false;
+  let wake = () => {};
+  const rouse = () => ((woken = true), wake());
+  signal.addEventListener("abort", rouse);
+  const unsubscribe = hub.bus.subscribe((n) => {
+    if (n.organizationId !== org || ["outbox", "sweep"].includes(n.topic)) return;
+    if (!["log", "input", "usage"].includes(n.topic) || jobs.has(n.id)) rouse();
+  });
+  const waiting = new Set<string>();
+  /** Asks again and again until something came, or the poll failed. */
+  const listen = async (key: string, ask: () => Promise<boolean>) => {
+    if (waiting.has(key)) return;
+    waiting.add(key);
+    try {
+      while (!signal.aborted && !(await ask()));
+    } catch {
+      // The next round finds out and says why.
+    }
+    waiting.delete(key);
+    rouse();
+  };
+  try {
+    while (!signal.aborted) {
+      woken = false;
+      const began = Date.now();
+      const at = await runConnection(hub, org, id, claimed).catch((error: unknown) => {
+        logError(error, { task: "lictory", connection: id });
+        return null;
+      });
+      let next = RETRY_MS;
+      if (at) {
+        next = BEAT_MS;
+        claimed = null;
+        const poll = <T>(path: string, data: object, schema: z.ZodType<T>) =>
+          wire.post(at.url, at.credential, path, { ...data, wait: POLL_SECONDS }, schema, {
+            ms: (POLL_SECONDS + 10) * 1000,
+            signal,
+          });
+        const held = await hub.db.select().from(session).where(active(org, id));
+        jobs = new Set(held.map((s) => s.jobId));
+        if (held.length < MOST)
+          void listen("", async () => {
+            claimed = await poll("/claim", {}, wire.assignment.nullable());
+            return claimed !== null;
+          });
+        for (const s of held)
+          void listen(s.sessionId, async () => {
+            const { leaseToken } = await readAssignment(hub, s);
+            const data = { leaseToken, after: s.inputCursor };
+            const { inputs } = await poll(`/sessions/${s.sessionId}/inputs`, data, wire.inbox);
+            return inputs.length > 0;
+          });
+      }
+      const rest = (ms: number) =>
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, ms);
+          wake = () => (clearTimeout(timer), resolve());
+          if (signal.aborted) wake();
+        });
+      // v1 allows 20 requests a second, and a round makes two for each session.
+      const soonest = began + Math.max(1000, jobs.size * 125) - Date.now();
+      if (!woken) await rest(next);
+      if (!signal.aborted && soonest > 0) await rest(soonest);
+    }
+  } finally {
+    unsubscribe();
+  }
+}
+
+/** Serves every connection there is, from when it is made until it is disconnected. */
+export function lictoryServers(hub: Hub) {
+  const running = new Map<string, { stop: AbortController; done: Promise<void> }>();
+  return {
+    async run() {
+      const links = await hub.db
+        .select({ id: connection.id, org: organization.id })
+        .from(organization)
+        .innerJoin(connection, eq(connection.organizationId, organization.id))
+        .where(and(eq(connection.kind, "lictory"), isNotNull(connection.secretId)));
+      for (const [id, { stop }] of running)
+        if (!links.some((l) => l.id === id)) {
+          stop.abort();
+          running.delete(id);
+        }
+      for (const { id, org } of links) {
+        if (running.has(id)) continue;
+        const stop = new AbortController();
+        running.set(id, { stop, done: serve(hub, org, id, stop.signal) });
+      }
+    },
+    async stop() {
+      for (const { stop } of running.values()) stop.abort();
+      await Promise.all([...running.values()].map((r) => r.done));
+    },
+  };
 }

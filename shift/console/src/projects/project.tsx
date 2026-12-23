@@ -62,10 +62,10 @@ const tabs = [
   { to: "/projects/$projectId/schedules", label: "Schedules", ours: true },
   { to: "/projects/$projectId/rules", label: "Rules" },
   { to: "/projects/$projectId/environment", label: "Environment" },
-  { to: "/projects/$projectId/access", label: "Access", ours: true },
+  { to: "/projects/$projectId/access", label: "Access" },
 ] as const;
 
-/** Lictory starts the work of its projects and decides who takes part in it. */
+/** Lictory starts the work of its projects. */
 const tabsOf = (project: { managedBy: "shift" | "lictory" }) =>
   tabs.filter((t) => project.managedBy === "shift" || !("ours" in t));
 

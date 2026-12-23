@@ -132,7 +132,7 @@ export async function load(
       source: { kind: j.sourceKind, url: j.sourceUrl, label: j.sourceLabel },
       requestedBy: j.requestedBy
         ? { id: j.requestedBy, name: row.requesterName ?? "Former member" }
-        : null,
+        : j.requester && { ...j.requester, id: `lictory:${j.requester.id}` },
       profile: {
         id: row.profile.id,
         name: row.profile.name,

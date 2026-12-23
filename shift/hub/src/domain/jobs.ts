@@ -219,6 +219,7 @@ export type NewJob = {
   /** The accountable person. Null only for a service account's own work. */
   requestedBy: string | null;
   requestedByToken?: string | null;
+  requester?: JobRow["requester"];
   /** An existing branch to work on, for work another system names itself. */
   branch?: string;
   readOnly?: boolean;
@@ -263,7 +264,8 @@ export async function createJob(
   if (target.archivedAt)
     throw new ShiftError("conflict", "This project is archived. Restore it to start work.");
   const authority = input.authority ?? "shift";
-  if (target.lictoryConnectionId && authority !== "lictory")
+  // A review is of a change that was open here before the project was handed over.
+  if (target.lictoryConnectionId && authority !== "lictory" && input.source.kind !== "review")
     throw new ShiftError("conflict", "Lictory decides about this project's work. Start it there.");
 
   const profileId = input.profileId ?? target.defaultProfileId;
@@ -312,6 +314,7 @@ export async function createJob(
       requestedBy: input.requestedBy,
       runBy: input.requestedBy,
       requestedByToken: input.requestedByToken ?? null,
+      requester: input.requester ?? null,
       profileId,
       baseBranch,
       branch,
@@ -328,7 +331,13 @@ export async function createJob(
     by,
     "job.start",
     { kind: "job", id, name: jobName(target.key, number) },
-    { projectId: target.id, source: input.source.kind, profileId, authority },
+    {
+      projectId: target.id,
+      source: input.source.kind,
+      profileId,
+      authority,
+      ...(input.requester && { requester: input.requester.id }),
+    },
   );
   await w.notify("job", id, target.id, ["queued"]);
   await w.notify("work", id, target.id);

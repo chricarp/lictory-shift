@@ -2,7 +2,7 @@ import { notify } from "../domain/notify.ts";
 import { logError, type Hub } from "../domain/core.ts";
 import { keepPresence, recoverLost } from "../domain/recovery.ts";
 import { hostEffects } from "../hosts/effects.ts";
-import { runLictory } from "../lictory/effects.ts";
+import { lictoryServers } from "../lictory/effects.ts";
 import { drainOutbox, type Effects } from "./outbox.ts";
 import { passed } from "./health.ts";
 import { periodic } from "./periodic.ts";
@@ -40,7 +40,8 @@ export async function startPresence(hub: Hub) {
 
 /** Several workers may run at once: rows are leased and every task is safe to repeat. */
 export function startWorker(hub: Hub) {
-  const bridge = repeat("lictory", 2000, () => runLictory(hub));
+  const lictory = lictoryServers(hub);
+  const links = repeat("lictory", 5000, lictory.run);
   const recovery = repeat("recover", 5000, async () => {
     await recoverLost(hub);
     await passed(hub);
@@ -48,15 +49,18 @@ export function startWorker(hub: Hub) {
   const deliveries = deliveryPool(hub, effects);
   const others = periodic.map(({ name, everyMs, run }) => repeat(name, everyMs, () => run(hub)));
   const stopListening = hub.bus.subscribe((n) =>
-    n.topic === "sweep"
-      ? recovery.wake()
-      : n.topic === "outbox"
-        ? deliveries.forEach((t) => t.wake())
-        : undefined,
+    n.topic === "settings"
+      ? links.wake()
+      : n.topic === "sweep"
+        ? recovery.wake()
+        : n.topic === "outbox"
+          ? deliveries.forEach((t) => t.wake())
+          : undefined,
   );
   return async () => {
     stopListening();
-    await Promise.all([bridge, recovery, ...deliveries, ...others].map((t) => t.stop()));
+    await Promise.all([links, recovery, ...deliveries, ...others].map((t) => t.stop()));
+    await lictory.stop();
   };
 }
 

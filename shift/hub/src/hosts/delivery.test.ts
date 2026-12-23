@@ -8,6 +8,7 @@ import { account, member } from "../db/auth-schema.ts";
 import {
   breaker,
   change,
+  connection,
   evidence,
   job,
   outbox,
@@ -535,6 +536,29 @@ test("outbox workers publish and merge once, even without webhooks", async () =>
   expect(t.state.creates).toBe(1);
   expect(t.state.merges).toHaveLength(1);
   expect((await t.current()).state).toBe("merged");
+});
+test("a change that is open when its project is handed over is reviewed and merged here", async () => {
+  const t = await setup();
+  await t.configure({ reviewProfileId: t.profileId });
+  await t.push();
+  await t.sync();
+  const link = { id: randomUUID(), organizationId: t.org, name: "Lictory", config: {} };
+  await hub.db.insert(connection).values({ ...link, kind: "lictory" });
+  await hub.db.update(project).set({ lictoryConnectionId: link.id }).where(eq(project.id, t.p.id));
+  await decideChange(hub, t.owner, t.id, A, "rerun-review");
+  await t.finish(
+    await t.start(),
+    JSON.stringify({ headSha: A, verdict: "approve", summary: "Ok" }),
+  );
+  await t.effect("job.finished");
+  await decideChange(hub, t.owner, t.id, A, "approve");
+  await decideChange(hub, t.owner, t.id, A, "merge");
+  await t.effect("change.merge");
+  await t.sync();
+  expect((await t.current()).state).toBe("merged");
+  await expect(
+    startJob(hub, t.owner, { projectId: t.p.id, title: "More", task: "More" }),
+  ).rejects.toMatchObject({ kind: "conflict" });
 });
 test("a lost response, overlapping workers and reordered signed deliveries all converge on one pull", async () => {
   const t = await setup();

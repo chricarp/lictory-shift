@@ -23,11 +23,16 @@ const dispatcher = new Agent({
 export const registered = z.object({
   runnerId: z.string().min(1),
   organizationId: z.string().min(1),
-  organizationName: z.string().max(200).optional(),
+  organizationName: z.string().max(200),
   name: z.string(),
-  personal: z.boolean(),
   credential: z.string().regex(/^lcr_\S+$/),
-  fleets: z.boolean().optional(),
+});
+/** Whose token it is, and what is linked there, before the token is spent. */
+export const registration = z.object({
+  organizationId: z.string().min(1),
+  organizationName: z.string().max(200),
+  personal: z.boolean(),
+  repositories: z.array(z.object({ url: z.string(), baseBranch: z.string().nullable() })),
 });
 export const beat = z.object({
   serverTime: z.iso.datetime(),
@@ -58,7 +63,10 @@ export const assignment = z.object({
   guidance: z.string(),
   readOnly: z.boolean().default(false),
   inputCursor: z.int().nonnegative(),
-  agent: z.object({ name: z.string(), harness: z.string(), model: z.string().nullable() }),
+  /** The agent here that Lictory's points at, by its id. */
+  agent: z.object({ name: z.string(), fleetAgentId: z.string().nullish() }),
+  /** Who asked in Lictory: to be read, never to allow anything. */
+  requestedBy: z.object({ id: z.string().max(160), name: z.string().max(200) }).nullish(),
   /** For Lictory's MCP tools. It stays on the hub. */
   lictory: z.object({ token: z.string().min(1) }),
   repository: repository.nullable(),
@@ -111,6 +119,7 @@ export async function post<T>(
   path: string,
   data: unknown,
   schema: z.ZodType<T>,
+  { ms = 5000, signal }: { ms?: number; signal?: AbortSignal } = {},
 ): Promise<T> {
   try {
     const response = await reach(url + api + path, {
@@ -120,7 +129,7 @@ export async function post<T>(
         ...(credential && { authorization: "Bearer " + credential }),
       },
       body: JSON.stringify(data),
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.any([AbortSignal.timeout(ms), ...(signal ? [signal] : [])]),
     });
     if (response.status === 401) throw new RunnerError("revoked");
     if (response.status === 204 && path === "/claim") return schema.parse(null);

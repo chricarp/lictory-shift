@@ -57,7 +57,6 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
       // Several agents did this task, and nobody has kept this one's result.
       (j.groupId && j.groupChoice !== "kept") ||
       !p.connectionId ||
-      p.lictoryConnectionId ||
       !c.headSha ||
       !changeMachine.allows(c.state, "merged") ||
       // Taken back before there was a pull request: it would be an empty one.
@@ -117,8 +116,7 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
           current.c.hostLease !== lease ||
           current.c.headSha !== c.headSha ||
           current.j.generation !== j.generation ||
-          current.p.connectionId !== p.connectionId ||
-          current.p.lictoryConnectionId
+          current.p.connectionId !== p.connectionId
         ) {
           // Nobody else carries this order, so it must not end as if it had been obeyed.
           if (merge && current.c.mergeIntent === merge.intent)
@@ -245,7 +243,6 @@ export async function pollHosts(
         .where(
           and(
             eq(project.organizationId, org),
-            isNull(project.lictoryConnectionId),
             typeof hint?.repo === "string" ? eq(project.repository, hint.repo) : undefined,
             isNull(project.archivedAt),
             scope ? eq(project.connectionId, scope.connectionId) : isNotNull(project.connectionId),
@@ -288,6 +285,7 @@ export async function pollHosts(
           !hint?.head &&
           !hint?.branch &&
           !waiting.has(p.id) &&
+          !p.lictoryConnectionId &&
           (p.policy.intake.labels.length ||
             (
               await w.tx

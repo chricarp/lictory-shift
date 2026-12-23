@@ -1,4 +1,5 @@
 import {
+  checkLictory,
   connectLictory,
   enrollment,
   lictoryProject,
@@ -6,10 +7,12 @@ import {
 } from "@lictory/shift-contracts/lictory";
 import {
   allowRepositories,
+  check,
+  connect,
   disconnect,
-  enroll,
+  handOver,
   listConnections,
-  setManaged,
+  reconnect,
 } from "../lictory/connections.ts";
 import { serveRepository } from "../lictory/git.ts";
 import { serveTools } from "../lictory/mcp.ts";
@@ -18,12 +21,15 @@ import { body, done, router } from "./kit.ts";
 export const lictory = router()
   .basePath("/lictory/connections")
   .get("/", async (c) => c.json({ connections: await listConnections(c.var.hub, c.var.principal) }))
+  .post("/check", body(checkLictory), async (c) =>
+    c.json(await check(c.var.hub, c.var.principal, c.req.valid("json"))),
+  )
   .post("/", body(connectLictory), async (c) =>
-    c.json(await enroll(c.var.hub, c.var.principal, c.req.valid("json")), 201),
+    c.json(await connect(c.var.hub, c.var.principal, c.req.valid("json")), 201),
   )
   .post("/:id/reconnect", body(enrollment), async (c) =>
     c.json(
-      await enroll(c.var.hub, c.var.principal, { id: c.req.param("id"), ...c.req.valid("json") }),
+      await reconnect(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json").token),
     ),
   )
   .post("/:id/disconnect", async (c) => {
@@ -34,8 +40,8 @@ export const lictory = router()
     await allowRepositories(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
     return c.json(done);
   })
-  .put("/:id/projects", body(lictoryProject), async (c) => {
-    await setManaged(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
+  .post("/:id/projects", body(lictoryProject), async (c) => {
+    await handOver(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
     return c.json(done);
   });
 

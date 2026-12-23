@@ -1,12 +1,13 @@
 import { jobMachine } from "@lictory/shift-contracts";
-import {
+import type {
+  checkLictory,
   connectLictory,
-  type lictoryProject,
-  type lictoryRepositories,
-  type LictoryConnection,
+  LictoryConnection,
+  lictoryProject,
+  lictoryRepositories,
 } from "@lictory/shift-contracts/lictory";
-import { and, eq, inArray, isNull } from "drizzle-orm";
-import type { z } from "zod";
+import { and, eq, inArray } from "drizzle-orm";
+import { z } from "zod";
 import type { Executor } from "../db/client.ts";
 import { connection, job, project } from "../db/schema.ts";
 import { actor, refresh, requireCan, requireProject, type Principal } from "../domain/access.ts";
@@ -20,10 +21,12 @@ import {
   type Hub,
   type Write,
 } from "../domain/core.ts";
-import { deleteSecret, storeSecret } from "../domain/secrets.ts";
-import { fleet, shiftId } from "./fleet.ts";
+import { deleteSecret, readSecret, storeSecret } from "../domain/secrets.ts";
+import { fleet } from "./fleet.ts";
 import { nowhere } from "./git.ts";
-import { post, registered } from "./protocol.ts";
+import { letGo, makeListed } from "./projects.ts";
+import { post, registered, registration, RunnerError } from "./protocol.ts";
+import { address, allows, names } from "./repositories.ts";
 import { closeSessions } from "./sessions.ts";
 
 export type Config = {
@@ -31,40 +34,18 @@ export type Config = {
   runnerId: string;
   runnerName: string;
   organizationId: string;
-  organizationName?: string;
-  /** What Lictory may send work for: `host/owner/name` or `host/owner/*`. Null: anything. */
-  repositories: string[] | null;
+  organizationName: string;
+  /** What Lictory may send work for: `host/owner/name` or `host/owner/*`. */
+  repositories: string[];
+  /** Who connected it. */
+  connectedBy: string | null;
   lastSeenAt: string | null;
-  pollMs?: number;
 };
 export type Link = typeof connection.$inferSelect;
 export const configOf = (link: Link) => link.config as Config;
+export const listOf = (link: Link) => ({ ...configOf(link), id: link.id });
 export const scope = (org: string, id: string) =>
   and(eq(connection.organizationId, org), eq(connection.kind, "lictory"), eq(connection.id, id));
-
-/** Whether an allow-list lets Lictory send work for a repository, by its `address`. */
-export const allows = ({ repositories }: Pick<Config, "repositories">, key: string) =>
-  repositories === null ||
-  repositories.some((r) =>
-    r.endsWith("/*") ? key.toLowerCase().startsWith(r.slice(0, -1)) : key.toLowerCase() === r,
-  );
-
-/** One name for a repository however its address is written, or null for what is none. */
-export function address(raw: string) {
-  const u = URL.parse(raw.replace(/^[\w.-]+@([\w.-]+):([\w./~-]+)$/, "ssh://$1/$2"));
-  if (
-    !u ||
-    !["https:", "ssh:", "http:"].includes(u.protocol) ||
-    u.password ||
-    u.search ||
-    u.hash ||
-    (u.username && u.protocol !== "ssh:")
-  )
-    return null;
-  const path = u.pathname.replace(/\/$/, "").replace(/\.git$/, "");
-  if (!/^\/[\w.~-]+(?:\/[\w.~-]+)+$/.test(path)) return null;
-  return u.host + (u.hostname === "github.com" ? path.toLowerCase() : path);
-}
 
 async function admin(w: Write, p: Principal) {
   const now = await refresh(w.tx, p);
@@ -88,31 +69,45 @@ export async function listConnections(hub: Hub, p: Principal): Promise<LictoryCo
   if (!links.length) return [];
   const runs = await fleet(hub, hub.db, p.organizationId);
   return links.map((row) => {
-    const c = configOf(row);
+    const link = listOf(row);
+    const placed = runs.projects.flatMap((t) => {
+      const key = address(t.cloneUrl);
+      const managed = t.lictoryConnectionId === row.id;
+      return key && allows(link, key) && t.cloneUrl !== nowhere(hub)
+        ? [{ key, project: { id: t.id, name: t.name, managed } }]
+        : [];
+    });
+    const at = (key: string) =>
+      placed
+        .filter((t) => t.key.toLowerCase() === key)
+        .toSorted((a, b) => +b.project.managed - +a.project.managed)[0]?.project ?? null;
     return {
       id: row.id,
       name: row.name,
-      url: c.url,
-      runnerId: c.runnerId,
-      runnerName: c.runnerName,
-      organizationId: c.organizationId,
-      organizationName: c.organizationName ?? null,
+      url: link.url,
+      runnerId: link.runnerId,
+      runnerName: link.runnerName,
+      organizationId: link.organizationId,
+      organizationName: link.organizationName,
       health: !row.secretId
         ? "disconnected"
         : row.problem
           ? "offline"
-          : !c.lastSeenAt
+          : !link.lastSeenAt
             ? "connecting"
-            : Date.now() - Date.parse(c.lastSeenAt) > 60_000
+            : Date.now() - Date.parse(link.lastSeenAt) > 60_000
               ? "offline"
               : "online",
-      lastSeenAt: c.lastSeenAt,
+      lastSeenAt: link.lastSeenAt,
       problem: row.problem,
-      repositories: c.repositories,
-      agents: runs.offers(row.id, c).agents.map((a) => ({ ...a, harness: shiftId(a.harness) })),
-      projects: runs.projects
-        .filter((t) => t.lictoryConnectionId === row.id && t.cloneUrl !== nowhere(hub))
-        .map((t) => ({ id: t.id, name: t.name, repository: address(t.cloneUrl) ?? t.repository })),
+      repositories: [
+        ...link.repositories.map((key) => ({ address: key, listed: true, project: at(key) })),
+        ...placed
+          .filter((t) => t.project.managed && !names(link, t.key))
+          .toSorted((a, b) => a.key.localeCompare(b.key))
+          .map((t) => ({ address: t.key, listed: false, project: t.project })),
+      ],
+      agents: runs.offers(link).agents,
     };
   });
 }
@@ -132,99 +127,194 @@ function origin(raw: string) {
   return u.origin;
 }
 
-export async function enroll(
-  hub: Hub,
-  p: Principal,
-  raw: z.input<typeof connectLictory> | { id: string; token: string },
-) {
-  const org = p.organizationId;
-  const previous = await write(hub, org, async (w) => {
-    await admin(w, p);
-    if ("id" in raw) {
-      const row = await linkById(w.tx, org, raw.id);
-      if (row.secretId) throw new ShiftError("conflict", "Disconnect the current runner first.");
-      return row;
-    }
-    const input = connectLictory.parse(raw);
-    const [existing] = await w.tx
-      .select({ id: connection.id })
-      .from(connection)
-      .where(and(eq(connection.organizationId, org), eq(connection.name, input.name)));
-    if (existing) throw new ShiftError("conflict", "Choose a different connection name.");
-    return null;
-  });
-  const old = previous && configOf(previous);
-  const { name, token, url, repositories } =
-    previous && old ? { ...old, name: previous.name, token: raw.token } : connectLictory.parse(raw);
+const refused = {
+  revoked: "Lictory did not accept the token. Create a new one there: each works once.",
+  invalid: "This is no Lictory server, or one too old for Shift. Update it, or check the address.",
+  unavailable: "Cannot reach Lictory. Check the address.",
+};
+/** What a token is for. Nothing is registered yet, so that a refusal leaves no runner behind. */
+async function lookUp(hub: Hub, { url, token }: z.output<typeof checkLictory>, back?: Link) {
   const base = origin(url);
   if (base.startsWith("http://") && !hub.config.SHIFT_LOCAL_REPOSITORIES)
     throw new ShiftError("invalid", "Use HTTPS for the Lictory server.");
-  const report = (await fleet(hub, hub.db, org)).report(0);
-  const grant = await post(base, null, "/register", { ...report, token, name }, registered).catch(
-    () => {
+  const found = await post(base, null, "/registration", { token }, registration).catch(
+    (e: unknown) => {
+      const kind = e instanceof RunnerError ? e.kind : "unavailable";
       throw new ShiftError(
-        "unavailable",
-        "Lictory did not accept the token. Check the address, and create a new token there: each works once.",
+        kind === "unavailable" ? "unavailable" : "invalid",
+        refused[kind as keyof typeof refused] ?? refused.invalid,
       );
     },
   );
-  if (!grant.fleets)
+  if (found.personal)
     throw new ShiftError(
       "invalid",
-      "This Lictory server is too old for a fleet. Update it, revoke this runner there and connect again.",
+      "This token is for one person's own runner. Create one under the organization's runners.",
     );
-  if (grant.personal || (old && old.organizationId !== grant.organizationId))
+  if (back && configOf(back).organizationId !== found.organizationId)
     throw new ShiftError(
       "invalid",
-      "Revoke this runner in Lictory and use an organization token for the correct organization.",
+      `This token is from ${found.organizationName}. Create one in ${configOf(back).organizationName}.`,
     );
-  const id = previous?.id ?? newId("lic");
-  return write(hub, org, async (w) => {
-    const now = await admin(w, p);
+  return { ...found, url: base };
+}
+
+const linksOf = (tx: Executor, org: string) =>
+  tx
+    .select()
+    .from(connection)
+    .where(and(eq(connection.organizationId, org), eq(connection.kind, "lictory")));
+type Found = Awaited<ReturnType<typeof lookUp>>;
+async function requireNew(tx: Executor, org: string, { url, organizationId }: Found) {
+  const same = (await linksOf(tx, org)).find(
+    (l) => configOf(l).url === url && configOf(l).organizationId === organizationId,
+  );
+  if (same)
+    throw new ShiftError(
+      "conflict",
+      same.secretId
+        ? `${same.name} is connected already.`
+        : `${same.name} was connected before. Reconnect it with this token.`,
+    );
+}
+
+export async function check(hub: Hub, p: Principal, input: z.output<typeof checkLictory>) {
+  await write(hub, p.organizationId, (w) => admin(w, p));
+  const found = await lookUp(hub, input);
+  await requireNew(hub.db, p.organizationId, found);
+  const linked = found.repositories.flatMap((r) => address(r.url)?.toLowerCase() ?? []);
+  return {
+    organizationName: found.organizationName,
+    repositories: [...new Set(linked)].slice(0, 200),
+  };
+}
+
+const register = async (hub: Hub, org: string, url: string, token: string) =>
+  post(
+    url,
+    null,
+    "/register",
+    { ...(await fleet(hub, hub.db, org)).report(0), token, name: "Lictory Shift" },
+    registered,
+  ).catch(() => {
+    throw new ShiftError("unavailable", refused.revoked);
+  });
+/** Ends a runner in Lictory too. A server that cannot be reached shows it as offline. */
+const revoke = (url: string, credential: string) =>
+  post(url, credential, "/revoke", {}, z.unknown()).catch(() => {});
+
+export async function connect(hub: Hub, p: Principal, input: z.output<typeof connectLictory>) {
+  const org = p.organizationId;
+  await write(hub, org, (w) => admin(w, p));
+  const found = await lookUp(hub, input);
+  await requireNew(hub.db, org, found);
+  const grant = await register(hub, org, found.url, input.token);
+  return save(hub, p, found.url, grant, async (w, now, secret) => {
+    await requireNew(w.tx, org, found);
+    const id = newId("lic");
     const config: Config = {
-      url: base,
+      url: found.url,
       runnerId: grant.runnerId,
       runnerName: grant.name,
       organizationId: grant.organizationId,
-      ...(grant.organizationName && { organizationName: grant.organizationName }),
-      repositories,
+      organizationName: grant.organizationName,
+      repositories: input.repositories,
+      connectedBy: now.kind === "person" ? now.userId : null,
       lastSeenAt: null,
     };
-    const secretId = await storeSecret(w.tx, hub.config, org, "lictory:" + id, grant.credential);
-    const values = { config, secretId, problem: null, runnerOwner: null, runnerUntil: null };
-    const inserted = previous
-      ? await w.tx
-          .update(connection)
-          .set(values)
-          .where(and(scope(org, id), isNull(connection.secretId)))
-          .returning({ id: connection.id })
-      : await w.tx
-          .insert(connection)
-          .values({ id, organizationId: org, kind: "lictory", name, ...values })
-          .onConflictDoNothing()
-          .returning({ id: connection.id });
-    if (!inserted.length)
-      throw new ShiftError(
-        "conflict",
-        "The connection changed. Revoke the extra runner in Lictory.",
-      );
-    await w.audit(
-      actor(now),
-      previous ? "lictory.reconnect" : "lictory.connect",
-      { id, kind: "connection", name },
-      { runnerId: grant.runnerId, repositories },
-    );
-    await w.notify("settings", id);
-    return { id };
+    const secretId = await secret(id);
+    const plain = grant.organizationName.slice(0, 80) || "Lictory";
+    const taken = await w.tx
+      .select({ name: connection.name })
+      .from(connection)
+      .where(eq(connection.organizationId, org));
+    const name = [plain, `${plain} (${new URL(found.url).host})`, `${plain} (${id})`].find(
+      (one) => !taken.some((t) => t.name === one),
+    )!;
+    await w.tx
+      .insert(connection)
+      .values({ id, organizationId: org, kind: "lictory", name, config, secretId });
+    await makeListed(hub, w, { ...config, id }, actor(now), found.repositories);
+    return { id, name, action: "lictory.connect" };
   });
 }
 
+export async function reconnect(hub: Hub, p: Principal, id: string, token: string) {
+  const org = p.organizationId;
+  const row = await write(hub, org, async (w) => {
+    await admin(w, p);
+    return linkById(w.tx, org, id);
+  });
+  if (row.secretId) throw new ShiftError("conflict", "Disconnect it first.");
+  const { url } = await lookUp(hub, { url: configOf(row).url, token }, row);
+  const grant = await register(hub, org, url, token);
+  return save(hub, p, url, grant, async (w, _, secret) => {
+    const latest = await linkById(w.tx, org, id, true);
+    if (latest.secretId) throw new ShiftError("conflict", "Someone has just reconnected it.");
+    await w.tx
+      .update(connection)
+      .set({
+        config: { ...configOf(latest), runnerId: grant.runnerId, runnerName: grant.name },
+        secretId: await secret(id),
+        problem: null,
+        runnerOwner: null,
+        runnerUntil: null,
+      })
+      .where(scope(org, id));
+    return { id, name: latest.name, action: "lictory.reconnect" };
+  });
+}
+
+/** Keeps what a registration gave. If that fails, no one could ever use the runner, so it ends. */
+async function save(
+  hub: Hub,
+  p: Principal,
+  url: string,
+  grant: z.output<typeof registered>,
+  run: (
+    w: Write,
+    now: Principal,
+    secret: (id: string) => Promise<string>,
+  ) => Promise<{ id: string; name: string; action: string }>,
+) {
+  const org = p.organizationId;
+  try {
+    return await write(hub, org, async (w) => {
+      const now = await admin(w, p);
+      const { id, name, action } = await run(w, now, (id) =>
+        storeSecret(w.tx, hub.config, org, "lictory:" + id, grant.credential),
+      );
+      await w.audit(
+        actor(now),
+        action,
+        { id, kind: "connection", name },
+        { runnerId: grant.runnerId },
+      );
+      await w.notify("settings", id);
+      return { id };
+    });
+  } catch (error) {
+    await revoke(url, grant.credential);
+    throw error;
+  }
+}
+
 export async function disconnect(hub: Hub, p: Principal, id: string) {
-  return write(hub, p.organizationId, async (w) => {
+  const ended = await write(hub, p.organizationId, async (w) => {
     const now = await admin(w, p);
     const row = await linkById(w.tx, w.organizationId, id, true);
+    if (!row.secretId) return null;
+    const credential = await readSecret(
+      w.tx,
+      hub.config,
+      w.organizationId,
+      "lictory:" + id,
+      row.secretId,
+    );
     await disable(w, row, actor(now), "Disconnected. Connect again with a new token.");
+    return { url: configOf(row).url, credential };
   });
+  if (ended) await revoke(ended.url, ended.credential);
 }
 
 export async function disable(w: Write, row: Link, by: Actor, problem: string) {
@@ -239,6 +329,21 @@ export async function disable(w: Write, row: Link, by: Actor, problem: string) {
   await w.audit(by, "lictory.disconnect", { kind: "connection", id: row.id });
 }
 
+async function setList(w: Write, link: Link, repositories: string[], by: Actor) {
+  await w.tx
+    .update(connection)
+    .set({ config: { ...configOf(link), repositories } })
+    .where(scope(w.organizationId, link.id));
+  await w.audit(
+    by,
+    "lictory.repositories",
+    { id: link.id, kind: "connection", name: link.name },
+    { repositories },
+  );
+  await w.notify("settings", link.id);
+  return { ...listOf(link), repositories };
+}
+
 export const allowRepositories = (
   hub: Hub,
   p: Principal,
@@ -248,60 +353,48 @@ export const allowRepositories = (
   write(hub, p.organizationId, async (w) => {
     const now = await admin(w, p);
     const link = await linkById(w.tx, w.organizationId, id, true);
-    await w.tx
-      .update(connection)
-      .set({ config: { ...configOf(link), repositories } })
-      .where(scope(w.organizationId, id));
-    await w.audit(
-      actor(now),
-      "lictory.repositories",
-      { id, kind: "connection", name: link.name },
-      { repositories },
-    );
-    await w.notify("settings", id);
+    const list = await setList(w, link, [...new Set(repositories)], actor(now));
+    await makeListed(hub, w, list, actor(now));
+    await letGo(hub, w, list, actor(now));
   });
 
-/** Hands a project of Shift's own over to Lictory, with its environment and limits, or takes it back. */
-export const setManaged = (
+/** Hands a project of Shift's own over to Lictory, with its environment and limits. */
+export const handOver = (
   hub: Hub,
   p: Principal,
   id: string,
-  { projectId, managed }: z.output<typeof lictoryProject>,
+  { projectId }: z.output<typeof lictoryProject>,
 ) =>
   write(hub, p.organizationId, async (w) => {
     const now = await admin(w, p);
-    await linkById(w.tx, w.organizationId, id, true);
+    const org = w.organizationId;
+    const link = await linkById(w.tx, org, id, true);
     await w.tx
       .select({ id: project.id })
       .from(project)
-      .where(own(project, w.organizationId, projectId))
+      .where(own(project, org, projectId))
       .for("update");
     const target = await requireProject(w.tx, now, projectId, "manageProject");
-    if (target.lictoryConnectionId && target.lictoryConnectionId !== id)
-      throw new ShiftError("conflict", "Another Lictory connection runs this project.");
-    if (managed === (target.lictoryConnectionId !== null)) return;
-    if (managed) {
-      const key = address(target.cloneUrl);
-      if (!key) throw new ShiftError("invalid", "Lictory needs a repository with a web address.");
-      const others = await w.tx
-        .select({ name: project.name, cloneUrl: project.cloneUrl })
-        .from(project)
-        .where(
-          and(eq(project.organizationId, w.organizationId), eq(project.lictoryConnectionId, id)),
-        );
-      const taken = others.find((t) => address(t.cloneUrl) === key);
-      if (taken)
-        throw new ShiftError(
-          "conflict",
-          `Lictory already works on this repository in ${taken.name}.`,
-        );
-    }
+    if (target.lictoryConnectionId)
+      throw new ShiftError("conflict", "Lictory runs this project already.");
+    const key = address(target.cloneUrl)?.toLowerCase();
+    if (!key) throw new ShiftError("invalid", "Lictory needs a repository with a web address.");
+    const others = await w.tx
+      .select({ name: project.name, cloneUrl: project.cloneUrl })
+      .from(project)
+      .where(and(eq(project.organizationId, org), eq(project.lictoryConnectionId, id)));
+    const taken = others.find((t) => address(t.cloneUrl)?.toLowerCase() === key);
+    if (taken)
+      throw new ShiftError(
+        "conflict",
+        `Lictory already works on this repository in ${taken.name}.`,
+      );
     const [busy] = await w.tx
       .select({ id: job.id })
       .from(job)
       .where(
         and(
-          eq(job.organizationId, w.organizationId),
+          eq(job.organizationId, org),
           eq(job.projectId, target.id),
           inArray(job.state, [...jobMachine.steps.cancel.from]),
         ),
@@ -309,13 +402,15 @@ export const setManaged = (
       .limit(1);
     if (busy)
       throw new ShiftError("conflict", "Wait for the project's active jobs, or cancel them first.");
+    const { repositories } = configOf(link);
+    if (!repositories.includes(key)) await setList(w, link, [...repositories, key], actor(now));
     await w.tx
       .update(project)
-      .set({ lictoryConnectionId: managed ? id : null })
-      .where(own(project, w.organizationId, target.id));
+      .set({ lictoryConnectionId: id })
+      .where(own(project, org, target.id));
     await w.audit(
       actor(now),
-      managed ? "lictory.map" : "lictory.unmap",
+      "lictory.map",
       { kind: "project", id: target.id },
       { connectionId: id },
     );

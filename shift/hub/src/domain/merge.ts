@@ -161,8 +161,7 @@ export function mergeReadiness(
   for (const e of evidence) if (e.discounted) result.warnings.push(e.discounted);
   const reasons: string[] = [];
   if (!c.observedAt || !c.number) reasons.push("Refresh the pull request first.");
-  if (p.lictoryConnectionId || j.authority !== "shift")
-    reasons.push("Review this change in Lictory.");
+  if (j.authority !== "shift") reasons.push("Review this change in Lictory.");
   if (p.pausedAt || p.archivedAt) reasons.push("Resume the project first.");
   if (jobMachine.allows(j.state, "cancel")) reasons.push("Wait for the job to finish.");
   if (c.mergeIssue) reasons.push(c.mergeIssue);
@@ -185,7 +184,6 @@ export function mergeReadiness(
     voters.has(principal.userId) &&
     changeMachine.allows(c.state, "requestMerge") &&
     c.observedAt &&
-    !p.lictoryConnectionId &&
     j.authority === "shift"
   ) {
     const mine = evidence.some(

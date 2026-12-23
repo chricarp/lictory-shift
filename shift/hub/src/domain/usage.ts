@@ -101,7 +101,9 @@ export async function readUsage(
     day: sql`null::text`,
     project: sql`null::text`,
     profile: sql`max(${profile.name})`,
-    person: sql`max(${user.name})`,
+    person: sql`coalesce(max(${user.name}), (select l.requester->>'name' from job l
+      where l.organization_id=${principal.organizationId} and 'lictory:'||(l.requester->>'id')=${usageTotal.requestedBy}
+      order by l.created_at desc limit 1))`,
     model: sql`null::text`,
   };
   const sum = (column: AnyPgColumn) => sql<number>`coalesce(sum(${column}), 0)`.mapWith(Number);
@@ -143,7 +145,7 @@ export async function readUsage(
           : undefined,
       ),
     )
-    .groupBy(sql`1`)
+    .groupBy(query.group === "person" ? usageTotal.requestedBy : sql`1`)
     .orderBy(query.group === "day" ? sql`1` : sql`7 desc nulls last, 6 desc`);
   return report(
     from,
@@ -213,6 +215,9 @@ export async function outcomes(hub: Hub, p: Principal, query: z.input<typeof usa
     readableProjects(p),
     query.projectId ? eq(project.id, query.projectId) : undefined,
   );
+  const asked = sql<
+    string | null
+  >`coalesce(${job.requestedBy}, 'lictory:'||(${job.requester}->>'id'))`;
   const [rows, people] = await Promise.all([
     hub.db
       .select({ projectId: project.id, name: project.name, jobs, merged })
@@ -222,12 +227,12 @@ export async function outcomes(hub: Hub, p: Principal, query: z.input<typeof usa
       .where(where)
       .groupBy(project.id),
     hub.db
-      .select({ userId: job.requestedBy, jobs, merged })
+      .select({ userId: asked, jobs, merged })
       .from(project)
       .innerJoin(job, its)
       .leftJoin(change, theirs)
       .where(where)
-      .groupBy(job.requestedBy),
+      .groupBy(sql`1`),
   ]);
   return {
     from,

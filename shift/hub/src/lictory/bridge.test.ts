@@ -3,11 +3,13 @@ import { once } from "node:events";
 import { saveConnection } from "../domain/connections.ts";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { afterEach, beforeEach, expect, test } from "vitest";
-import { attempt, connection, job, lictorySession, node, outbox } from "../db/schema.ts";
-import { write } from "../domain/core.ts";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { member } from "../db/auth-schema.ts";
+import { attempt, connection, job, lictorySession, node, outbox, profile } from "../db/schema.ts";
+import { newId, write } from "../domain/core.ts";
 import { answerRequest, cancelJob, messageJob, startJob } from "../domain/jobs.ts";
 import { emergencyStop } from "../domain/fleet.ts";
+import { readUsage } from "../domain/usage.ts";
 import { listRequests, readJob } from "../domain/views.ts";
 import {
   appendEvents,
@@ -27,13 +29,14 @@ import { listProjects, setProjectPaused, updateProject } from "../domain/project
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
 import {
   allowRepositories,
+  connect,
   disconnect,
-  enroll,
+  handOver,
   listConnections,
-  setManaged,
+  reconnect,
 } from "./connections.ts";
-import { runConnection } from "./effects.ts";
-import { server } from "./fake.ts";
+import { lictoryServers, runConnection } from "./effects.ts";
+import { server } from "../test/lictory.ts";
 
 const { hub, app } = await openWorld({ SHIFT_URL: "https://shift.example.test" });
 let remote: Awaited<ReturnType<typeof server>>;
@@ -42,6 +45,11 @@ let machine: Awaited<ReturnType<typeof addNode>>;
 let id: string;
 const sha = "a".repeat(40);
 const tick = () => runConnection(hub, org.organizationId, id);
+const link = (by = org.owner, repositories: string[] = [], over = {}) =>
+  connect(hub, by, { url: remote.url, token: remote.token, repositories, ...over });
+const allow = (...repositories: string[]) =>
+  allowRepositories(hub, org.owner, id, lictoryRepositories.parse({ repositories }));
+const shown = async () => (await listConnections(hub, org.owner))[0]!;
 const jobs = () => hub.db.select().from(job).where(eq(job.organizationId, org.organizationId));
 /** What a node reports of one attempt, with its own event numbers. */
 function speaker(a: Awaited<ReturnType<typeof start>>, node = machine.node) {
@@ -111,8 +119,9 @@ beforeEach(async () => {
   remote = await server();
   org = await addOrganization(hub);
   machine = await addNode(hub, org.owner, org.poolId);
-  ({ id } = await enroll(hub, org.owner, { url: remote.url, token: remote.token }));
-  await setManaged(hub, org.owner, id, { projectId: org.project.id, managed: true });
+  remote.task.agent.fleetAgentId = org.profileId;
+  ({ id } = await link());
+  await handOver(hub, org.owner, id, { projectId: org.project.id });
 });
 afterEach(() => {
   remote.close();
@@ -129,7 +138,7 @@ test("one claim under contention, one job after a lost start, one completion aft
   expect((await jobs())[0]!.task).not.toContain(remote.task.guidance);
   expect(a.job.prompt).not.toContain("Shift pushes");
   expect(JSON.stringify(a)).not.toContain(remote.task.lictory.token);
-  expect(remote.beats[0]).toMatchObject({ maxSessions: 4, harnesses: [{ id: "claude-code" }] });
+  expect(remote.beats[0]).toMatchObject({ maxSessions: 4, harnesses: [] });
   const { attemptId, leaseToken } = a;
   await appendEvents(hub, machine.node, attemptId, {
     leaseToken,
@@ -273,12 +282,14 @@ test("revoked runner stops its jobs and can only reconnect to its organization",
   expect((await listConnections(hub, org.owner))[0]?.health).toBe("disconnected");
   const orgId = remote.task.organizationId;
   remote.task.organizationId = randomUUID();
-  await expect(enroll(hub, org.owner, { id, token: remote.token })).rejects.toMatchObject({
-    kind: "invalid",
-  });
+  const { token } = remote;
+  await expect(reconnect(hub, org.owner, id, token)).rejects.toMatchObject({ kind: "invalid" });
+  // The refused token is still good: nothing was registered with it.
   remote.task.organizationId = orgId;
-  await enroll(hub, org.owner, { id, token: remote.token });
-  expect((await listConnections(hub, org.owner))[0]?.projects).toHaveLength(1);
+  remote.revoked = false;
+  await reconnect(hub, org.owner, id, token);
+  await tick();
+  expect(await shown()).toMatchObject({ health: "online", repositories: [{ listed: true }] });
 });
 
 test("a lost node can be replaced only within the Lictory lease", async () => {
@@ -343,15 +354,15 @@ test("another tenant and a member cannot manage this connection or map a foreign
   const other = await addOrganization(hub);
   const member = await addMember(hub, org.organizationId, "member");
   await expect(disconnect(hub, other.owner, id)).rejects.toMatchObject({ kind: "not_found" });
-  await expect(
-    setManaged(hub, org.owner, id, { projectId: other.project.id, managed: true }),
-  ).rejects.toMatchObject({ kind: "not_found" });
-  await expect(
-    allowRepositories(hub, other.owner, id, { repositories: null }),
-  ).rejects.toMatchObject({ kind: "not_found" });
-  await expect(
-    setManaged(hub, member, id, { projectId: org.project.id, managed: false }),
-  ).rejects.toMatchObject({ kind: "forbidden" });
+  await expect(handOver(hub, org.owner, id, { projectId: other.project.id })).rejects.toMatchObject(
+    { kind: "not_found" },
+  );
+  await expect(allowRepositories(hub, other.owner, id, { repositories: [] })).rejects.toMatchObject(
+    { kind: "not_found" },
+  );
+  await expect(allowRepositories(hub, member, id, { repositories: [] })).rejects.toMatchObject({
+    kind: "forbidden",
+  });
   await expect(listConnections(hub, member)).rejects.toMatchObject({ kind: "forbidden" });
   expect(await listConnections(hub, other.owner)).toEqual([]);
   expect(JSON.stringify(await listConnections(hub, org.owner))).not.toContain(remote.token);
@@ -476,14 +487,6 @@ test("the console hears when Lictory is reached, lost and reached again", async 
   stop();
 });
 
-test("a connection says which organization it serves, when that server tells", async () => {
-  expect((await listConnections(hub, org.owner))[0]?.organizationName).toBeNull();
-  const other = await addOrganization(hub);
-  remote.organizationName = "Northwind";
-  await enroll(hub, other.owner, { url: remote.url, token: remote.token });
-  expect((await listConnections(hub, other.owner))[0]?.organizationName).toBe("Northwind");
-});
-
 test("ordered batches keep event and byte limits across worker cycles", async () => {
   const a = await start();
   const events = Array.from({ length: 200 }, (_, i) => ({
@@ -519,7 +522,7 @@ test("the console API exposes runner grants and scoped health without credential
     })
     .route("/", lictory);
   api.onError(failed);
-  await runConnection(hub, org.organizationId, id, true);
+  await tick();
   const path = "/api/v1/lictory/connections";
   const response = await api.request(path);
   expect(response.status).toBe(200);
@@ -528,31 +531,51 @@ test("the console API exposes runner grants and scoped health without credential
   expect(link).toMatchObject({
     health: "online",
     organizationId: remote.task.organizationId,
-    agents: [{ name: "Default", harness: "claude", model: "default", wait: null }],
+    organizationName: "Northwind",
+    agents: [{ id: org.profileId, name: "Default", model: null, wait: null }],
+    repositories: [{ listed: true, project: { id: org.project.id, managed: true } }],
   });
-  expect(link.projects).toMatchObject([{ id: org.project.id }]);
   expect((await api.request(path + "/" + id + "/disconnect", { method: "POST" })).status).toBe(200);
   expect((await jobs())[0]?.state).toBe("canceled");
 });
 
-test("registration rejects personal runners, older servers, reused tokens and insecure addresses", async () => {
+test("a refused connection leaves nothing behind, in Shift or in Lictory", async () => {
   const other = await addOrganization(hub);
-  const token = remote.token;
+  const refused = (over: object, kind: string, by = other.owner) =>
+    expect(link(by, [], over)).rejects.toMatchObject({ kind });
+  remote.registered = false;
   remote.personal = true;
-  await expect(enroll(hub, other.owner, { url: remote.url, token })).rejects.toMatchObject({
-    kind: "invalid",
-  });
-  await expect(enroll(hub, other.owner, { url: remote.url, token })).rejects.toMatchObject({
-    kind: "unavailable",
-  });
-  Object.assign(remote, { personal: false, fleets: false });
-  await expect(
-    enroll(hub, other.owner, { url: remote.url, token: remote.token }),
-  ).rejects.toMatchObject({ kind: "invalid" });
-  await expect(
-    enroll(hub, other.owner, { url: "http://example.test", token }),
-  ).rejects.toMatchObject({ kind: "invalid" });
+  await refused({}, "invalid");
+  Object.assign(remote, { personal: false, old: true });
+  await refused({}, "invalid");
+  remote.old = false;
+  await refused({ url: "http://example.test" }, "invalid");
+  await refused({ token: "used" }, "invalid");
+  // One connection for each organization there, or its sessions would have two homes.
+  await refused({}, "conflict", org.owner);
+  expect(remote.registered).toBe(false);
   expect(await listConnections(hub, other.owner)).toEqual([]);
+});
+
+test("a registration Shift could not keep is ended in Lictory, and so is a disconnected runner", async () => {
+  await disconnect(hub, org.owner, id);
+  expect(remote.revocations).toBe(1);
+  const { token } = remote;
+  const both = await Promise.allSettled([
+    reconnect(hub, org.owner, id, token),
+    reconnect(hub, org.owner, id, token),
+  ]);
+  expect(both.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  const other = await addOrganization(hub);
+  await expect(link(await addMember(hub, other.organizationId, "member"))).rejects.toMatchObject({
+    kind: "forbidden",
+  });
+  // Dropped from the organization while Lictory answered.
+  const demoted = await addMember(hub, other.organizationId, "admin");
+  const revoked = remote.revocations;
+  remote.onRegister = () => hub.db.delete(member).where(eq(member.userId, demoted.userId));
+  await expect(link(demoted)).rejects.toMatchObject({ kind: "forbidden" });
+  expect(remote.revocations).toBe(revoked + 1);
 });
 
 test("a Shift code host connection stays behind the git proxy and expires with the Lictory lease", async () => {
@@ -584,7 +607,7 @@ test("a Shift code host connection stays behind the git proxy and expires with t
     });
     const cloneUrl = baseUrl + "/acme/payments.git";
     remote.task.repository!.url = cloneUrl;
-    await setManaged(hub, org.owner, id, { projectId: org.project.id, managed: false });
+    await allow();
     await updateProject(hub, org.owner, org.project.id, {
       name: org.project.name,
       key: org.project.key,
@@ -595,7 +618,7 @@ test("a Shift code host connection stays behind the git proxy and expires with t
         connectionId: host.id,
       },
     });
-    await setManaged(hub, org.owner, id, { projectId: org.project.id, managed: true });
+    await handOver(hub, org.owner, id, { projectId: org.project.id });
     const a = await start();
     const credential = async (purpose: "read" | "publish") => {
       const response = await app.request("/node/v1/attempts/" + a.attemptId + "/git-credential", {
@@ -816,7 +839,7 @@ test("the emergency stop hands Lictory's work back once it is saved", async () =
   await tick();
   expect(remote.returned).toHaveLength(1);
   await again();
-  expect(remote.beats.at(-1)?.fleet.agents.every((agent) => agent.wait)).toBe(true);
+  expect(remote.returned.at(-1)?.text).toContain("is stopped");
   expect(remote.claims).toBeGreaterThan(1);
   expect(remote.held).toBe(false);
 });
@@ -832,23 +855,22 @@ test("work a machine never took goes back to Lictory", async () => {
   expect(a.job.prompt).not.toContain("attempt");
 });
 
-test("the first session in an allowed repository makes its project, and others are refused with a reason", async () => {
-  const connect = () => listConnections(hub, org.owner).then((all) => all[0]!);
-  await allowRepositories(
-    hub,
-    org.owner,
-    id,
-    lictoryRepositories.parse({ repositories: ["https://git.example.test/acme/*"] }),
-  );
+test("the list decides: a named repository has its project at once, a rule makes it later, and nothing else runs", async () => {
+  await allow("https://git.example.test/acme/*", "git.example.test/acme/ledger");
+  const project = async (name: string) =>
+    (await listProjects(hub, org.owner)).find((p) => p.name === name);
+  expect(await project("ledger")).toMatchObject({ managedBy: "lictory", visibility: "private" });
   remote.task.repository!.url = "https://git.example.test/other/ledger";
   await tick();
   expect(remote.returned[0]?.text).toContain("git.example.test/other/ledger");
   expect(await jobs()).toHaveLength(0);
-  expect((await connect()).projects).toHaveLength(1);
-  expect(remote.beats.at(-1)?.fleet).toMatchObject({
-    anyRepository: false,
-    repositories: [{ url: org.project.cloneUrl }, { url: "git.example.test/acme/*" }],
-  });
+  const waiting = remote.beats.at(-1)!.fleet.repositories;
+  expect(waiting.map((r) => r.url)).toEqual([
+    null,
+    "git.example.test/acme/*",
+    "git.example.test/acme/ledger",
+    expect.stringContaining("/acme/"),
+  ]);
   remote.task.repository!.url = "git@git.example.test:acme/pay-api.git";
   remote.auth = { username: "git", password: randomUUID(), expiresAt: null };
   remote.unreadable = true;
@@ -858,14 +880,13 @@ test("the first session in an allowed repository makes its project, and others a
   remote.task.repository!.url = "https://git.example.test/acme/pay-api";
   remote.queued = true;
   await start();
-  const { projects } = await connect();
-  expect(projects.find((p) => p.name === "pay-api")).toMatchObject({
-    repository: "git.example.test/acme/pay-api",
-  });
-  expect((await listProjects(hub, org.owner)).find((p) => p.name === "pay-api")).toMatchObject({
-    key: "PA",
-    managedBy: "lictory",
-  });
+  expect(await project("pay-api")).toMatchObject({ key: "PA", managedBy: "lictory" });
+  expect((await shown()).repositories).toMatchObject([
+    { address: "git.example.test/acme/*", listed: true, project: null },
+    { listed: true, project: { name: "ledger" } },
+    { address: "git.example.test/acme/pay-api", listed: false, project: { name: "pay-api" } },
+    { listed: false, project: { name: "Payments" } },
+  ]);
   // A credential that never expires is asked for again within the hour.
   const [bound] = await hub.db
     .select()
@@ -873,6 +894,119 @@ test("the first session in an allowed repository makes its project, and others a
     .where(eq(lictorySession.connectionId, id));
   expect(bound!.gitExpiresAt!.getTime()).toBeLessThanOrEqual(Date.now() + 3600_000);
 });
+
+test("a repository taken off the list stops at once, is saved and is Shift's own again", async () => {
+  const a = await start();
+  await allow();
+  await tick();
+  expect((await jobs())[0]?.state).toBe("canceled");
+  expect(remote.returned).toEqual([]);
+  await speaker(a).release({});
+  await tick();
+  expect(remote.returned).toMatchObject([{ text: expect.stringContaining("no more work") }]);
+  await tick();
+  expect((await listProjects(hub, org.owner))[0]?.managedBy).toBe("shift");
+  // Naming it again does not take over what is Shift's own.
+  await allow("git.example.test/acme/payments");
+  expect((await shown()).repositories).toMatchObject([{ project: { managed: false } }]);
+  await again();
+  expect(remote.returned[1]?.text).toContain("Hand it over");
+  expect(await listProjects(hub, org.owner)).toHaveLength(1);
+});
+
+test("Shift's own access is for a repository an administrator named, never for all a rule lets in", async () => {
+  await saveConnection(hub, org.owner, {
+    kind: "github",
+    name: "Code",
+    config: { baseUrl: "https://git.example.test" },
+    secret: randomUUID(),
+  });
+  await allow("git.example.test/acme/*");
+  remote.task.repository!.url = "https://git.example.test/acme/secret";
+  await tick();
+  expect(remote.returned[0]?.text).toContain("Name it");
+  expect(await jobs()).toHaveLength(0);
+  await allow("git.example.test/acme/*", "git.example.test/acme/secret");
+  await again();
+  expect(await jobs()).toHaveLength(1);
+});
+
+test("the agent Lictory names runs, or none", async () => {
+  remote.task.agent.fleetAgentId = "prf_gone";
+  await tick();
+  expect(await jobs()).toHaveLength(0);
+  const [mine] = await hub.db.select().from(profile).where(eq(profile.id, org.profileId));
+  // The same harness and model, and first by name.
+  const other = { ...mine!, id: newId("prof"), name: "A twin" };
+  await hub.db.insert(profile).values(other);
+  await again();
+  expect(await jobs()).toHaveLength(0);
+  remote.task.agent.fleetAgentId = other.id;
+  await again();
+  expect(await jobs()).toMatchObject([{ profileId: other.id }]);
+});
+
+test("after an emergency stop each project works again once it is resumed", async () => {
+  await allow("git.example.test/acme/payments", "git.example.test/acme/ledger");
+  await emergencyStop(hub, org.owner);
+  await tick();
+  const waits = () =>
+    Object.fromEntries(
+      remote.beats
+        .at(-1)!
+        .fleet.repositories.map((r) => [r.url, r.waits[org.profileId]?.text ?? null]),
+    );
+  expect(waits()["git.example.test/acme/payments"]).toContain("is stopped");
+  await setProjectPaused(hub, org.owner, org.project.id, false);
+  await tick();
+  expect(waits()).toMatchObject({
+    "git.example.test/acme/payments": null,
+    "git.example.test/acme/ledger": expect.stringContaining("ledger is stopped"),
+  });
+  await again();
+  expect((await jobs())[0]?.state).toBe("queued");
+});
+
+test("Shift says who asked in Lictory, and lets that name allow nothing", async () => {
+  const a = await start();
+  const seen = await readJob(hub, org.owner, a.job.id);
+  const key = `lictory:${remote.task.requestedBy.id}`;
+  expect(seen.requestedBy).toEqual({ id: key, name: "Alex" });
+  await speaker(a).end({
+    usage: { inputTokens: 40, outputTokens: 20, cachedInputTokens: 10 },
+  });
+  const used = await readUsage(hub, org.owner, { group: "person" });
+  expect(used.groups).toMatchObject([{ key, label: "Alex", inputTokens: 40 }]);
+  expect((await jobs())[0]).toMatchObject({ requestedBy: null, runBy: null });
+});
+
+test("long polls bring work and words at once, with no rounds while nothing happens", async () => {
+  remote.queued = false;
+  const links = lictoryServers(hub);
+  await links.run();
+  try {
+    await vi.waitFor(() => expect(remote.claims).toBe(1), { timeout: 5000 });
+    remote.queued = true;
+    await vi.waitFor(async () => expect(await jobs()).toHaveLength(1), { timeout: 5000 });
+    const work = await claim(hub, machine.node);
+    await started(hub, machine.node, work!.attemptId, {
+      leaseToken: work!.leaseToken,
+      baseSha: sha,
+    });
+    // It settles: what it wrote itself does not keep it busy.
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const before = remote.beats.length;
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    expect(remote.beats.length).toBe(before);
+    remote.inputs = [{ seq: 1, kind: "message", data: { authorName: "Ada", text: "And taxes" } }];
+    await vi.waitFor(
+      async () => expect(await speaker(work!).inputs()).toMatchObject([{ text: "And taxes" }]),
+      { timeout: 3000 },
+    );
+  } finally {
+    await links.stop();
+  }
+}, 30_000);
 
 const credentialOf = async (attemptId: string, leaseToken: string, purpose: "read" | "publish") => {
   const response = await app.request("/node/v1/attempts/" + attemptId + "/git-credential", {
@@ -904,8 +1038,8 @@ test("a session without a repository works in an empty one, and pushes nothing",
   await tick();
   expect(remote.completions[0]).toMatchObject({ outcome: "completed" });
   expect(remote.completions[0]).not.toHaveProperty("branch");
-  // It is no project of theirs, so nobody is shown one.
-  expect((await listConnections(hub, org.owner))[0]?.projects).toHaveLength(1);
+  // It is no repository, so nobody is shown one.
+  expect((await shown()).repositories).toHaveLength(1);
 });
 
 test("a review session reads: it gets the branch and never publishes", async () => {

@@ -1,5 +1,5 @@
-import { enroll } from "@lictory/shift-hub/lictory/connections";
-import { server } from "@lictory/shift-hub/lictory/fake";
+import { connect } from "@lictory/shift-hub/lictory/connections";
+import { server } from "@lictory/shift-hub/test/lictory";
 import { job as jobs, profile } from "@lictory/shift-hub/db/schema";
 import { eq } from "drizzle-orm";
 import { afterAll, expect, test } from "vitest";
@@ -20,7 +20,7 @@ test("an agent works with Lictory's tools, asks a person there and ends when Lic
     })
     .where(eq(profile.id, org.profileId));
   Object.assign(lictory.task, {
-    agent: { ...lictory.task.agent, harness: "acp" },
+    agent: { ...lictory.task.agent, fleetAgentId: org.profileId },
     // Without a repository there is still a place to work.
     repository: null,
     prompt: script([
@@ -31,7 +31,7 @@ test("an agent works with Lictory's tools, asks a person there and ends when Lic
     ]),
   });
   lictory.waitingOnAnswer = true;
-  await enroll(hub, org.owner, { url: lictory.url, token: lictory.token });
+  await connect(hub, org.owner, { url: lictory.url, token: lictory.token, repositories: [] });
 
   const id = await until("the session to become a job", async () => {
     const [row] = await hub.db

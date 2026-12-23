@@ -1,10 +1,11 @@
 import {
+  harnesses,
   liveAttemptStates,
   nodeMachine,
   ONLINE_SECONDS,
-  type Harness,
+  projectPolicy,
 } from "@lictory/shift-contracts";
-import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
 import { attempt, modelConnection, node, pool, profile, project } from "../db/schema.ts";
 import type { ProjectRow } from "../domain/access.ts";
@@ -12,12 +13,11 @@ import type { Hub } from "../domain/core.ts";
 import { availability, type Eligibility } from "../domain/eligibility.ts";
 import { credentialProblem } from "../domain/model-access.ts";
 import { bundleIn } from "../domain/releases.ts";
-import type { Config } from "./connections.ts";
-import type { WorkWait } from "./protocol.ts";
+import { organizationRules } from "../domain/settings.ts";
 import { nowhere } from "./git.ts";
+import type { WorkWait } from "./protocol.ts";
+import { address, allows } from "./repositories.ts";
 
-const wireId = (id: Harness) => (id === "claude" ? "claude-code" : id);
-export const shiftId = (id: string) => (id === "claude-code" ? "claude" : id);
 /** The prefix keeps Lictory from comparing it with the versions of its own runners. */
 export const version = (config: Hub["config"]) =>
   `shift/${bundleIn(config.SHIFT_NODE_BUNDLE)?.version ?? "0.0.0"}`.slice(0, 40);
@@ -29,20 +29,36 @@ const by = {
   runBy: null,
   requestedByToken: null,
 };
-/** An agent without a model takes its harness's own. */
-const DEFAULT_MODEL = "default";
-export const waitOf = ({ problem, wait }: Eligibility): WorkWait | null => {
-  const text = problem ?? wait?.text;
-  return text ? { text: text.slice(0, 400), until: (!problem && wait?.until) || null } : null;
-};
+/** What the rules see of a project that is still to be made. */
+const unborn = {
+  id: "",
+  visibility: "private",
+  policy: projectPolicy.parse({}),
+  pausedAt: null,
+  archivedAt: null,
+} as ProjectRow;
+
+export const later = (text: string, until: string | null = null): WorkWait => ({
+  text: text.slice(0, 400),
+  until,
+});
+const waitOf = ({ problem, wait }: Eligibility): WorkWait | null =>
+  problem ? later(problem) : wait && later(wait.text, wait.until ?? null);
+
+type Of = { id: string; repositories: readonly string[] };
 
 /** What this fleet runs for Lictory, by the rules the queue itself goes by. */
 export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: string) {
-  const [projects, chosen, machines, busy] = await Promise.all([
+  const [projects, chosen, machines, busy, { floor }] = await Promise.all([
     tx
       .select()
       .from(project)
-      .where(and(eq(project.organizationId, org), isNull(project.archivedAt))),
+      .where(
+        and(
+          eq(project.organizationId, org),
+          or(isNull(project.archivedAt), isNotNull(project.lictoryConnectionId)),
+        ),
+      ),
     tx
       .select({ profile, connection: modelConnection })
       .from(profile)
@@ -66,9 +82,12 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
       .select({ nodeId: attempt.nodeId })
       .from(attempt)
       .where(and(eq(attempt.organizationId, org), inArray(attempt.state, [...liveAttemptStates]))),
+    organizationRules(tx, org),
   ]);
   // Someone's own subscription is theirs, and never does work Lictory hands out.
-  const shared = chosen.filter((c) => !credentialProblem(c.profile, c.connection, by, null));
+  const shared = chosen
+    .filter((c) => !credentialProblem(c.profile, c.connection, by, null))
+    .slice(0, 100);
   const check = await availability(
     tx,
     org,
@@ -82,20 +101,31 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
     0,
     slots - busy.filter((a) => accepting.some((n) => n.id === a.nodeId)).length,
   );
-  const stopped = projects.some((p) => p.stopped)
-    ? { text: "Everything is stopped in Shift.", until: null }
-    : null;
-  const why = (p: ProjectRow | null, c: (typeof shared)[number]) => waitOf(check(p, c, by));
-  /** One agent that can start here is enough. Without any, the first says why. */
-  const anyone = (p: ProjectRow) => {
-    const waits = shared.map((c) => why(p, c));
-    return waits.length && waits.every((w) => w) ? waits[0]! : null;
-  };
-  const harnesses = [...new Set(shared.map((c) => c.profile.harness))];
+  type Choice = (typeof shared)[number];
+  /** What keeps an agent from starting in a project, or in one its first session will make. */
+  const why = (p: ProjectRow | null, c: Choice) => waitOf(check(p ?? unborn, c, by));
+
+  /** The project that does the work in a repository, null for one still to be made, or why it does not start. */
+  function place(link: Of, key: string | null): { project: ProjectRow | null } | WorkWait {
+    if (key && !allows(link, key))
+      return later(`Shift takes no work in ${key}. Add it in Shift's Lictory settings.`);
+    const there = projects.filter((p) =>
+      key
+        ? address(p.cloneUrl)?.toLowerCase() === key.toLowerCase()
+        : p.cloneUrl === nowhere({ config }),
+    );
+    const mine = there.find((p) => p.lictoryConnectionId === link.id);
+    if (mine) return { project: mine };
+    if (key && there.some((p) => !p.lictoryConnectionId))
+      return later(`Shift has its own project for ${key}. Hand it over in Shift's settings.`);
+    if (projects.some((p) => p.stopped))
+      return later("New work waits until every project stopped in Shift is resumed there.");
+    return { project: null };
+  }
   return {
-    freeSlots: Math.min(64, freeSlots),
     projects,
     check,
+    place,
     report(held: number) {
       return {
         os: process.platform,
@@ -105,60 +135,59 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
           ? ("container" as const)
           : ("host" as const),
         maxSessions: Math.max(1, Math.min(64, held + freeSlots)),
-        harnesses: harnesses.map((id) => {
-          const found = new Set(
-            accepting
-              .flatMap((n) => n.machine.harnesses.filter((h) => h.id === id))
-              .map((h) => h.version),
-          );
-          return { id: wireId(id), version: found.size === 1 ? [...found][0]! : null };
-        }),
+        // Lictory picks one of the agents below, never a harness.
+        harnesses: [],
       };
     },
-    /** What it takes, and what keeps each from starting now. */
-    offers(connectionId: string, { repositories }: Pick<Config, "repositories">) {
-      const own = projects.filter(
-        (p) => p.lictoryConnectionId === connectionId && p.cloneUrl !== nowhere({ config }),
-      );
+    /** What it takes, and what keeps each agent from starting now: anywhere, or in one repository. */
+    offers(link: Of) {
+      const agents = shared.map((c) => ({ c, wait: waitOf(check(null, c, by)) }));
+      const free = agents.filter((a) => !a.wait).map((a) => a.c);
+      let room = 2000;
+      const at = (url: string | null, key: string | null) => {
+        const found = place(link, key);
+        const waits = free.flatMap((c) => {
+          const wait = "project" in found ? why(found.project, c) : found;
+          return wait && room-- > 0 ? [[c.profile.id, wait] as const] : [];
+        });
+        return { url, waits: Object.fromEntries(waits) };
+      };
+      const named = new Set(link.repositories);
+      // Those a rule for all of an owner's let in have a project, and with it reasons of their own.
+      const others = projects.flatMap((p) => {
+        const key = p.lictoryConnectionId === link.id && address(p.cloneUrl)?.toLowerCase();
+        return key && !named.has(key) && allows(link, key) && p.cloneUrl !== nowhere({ config })
+          ? [key]
+          : [];
+      });
       return {
         url: config.SHIFT_URL,
-        agents: shared.slice(0, 100).map((c) => ({
+        rules: {
+          approval: floor.requireHumanReview,
+          fourEyes: floor.fourEyes,
+          checks: floor.requiredChecks.length > 0,
+          protectedPaths: floor.protectedPaths.length > 0,
+        },
+        agents: agents.map(({ c, wait }) => ({
+          id: c.profile.id,
           name: c.profile.name.slice(0, 80),
-          harness: wireId(c.profile.harness),
-          model: c.profile.model ?? DEFAULT_MODEL,
-          wait: stopped ?? why(null, c),
+          harness: harnesses[c.profile.harness].label,
+          model: c.profile.model,
+          minutes: c.profile.maxMinutes,
+          wait,
         })),
-        repositories: [
-          ...own.map((p) => ({ url: p.cloneUrl, wait: anyone(p) })),
-          ...(repositories ?? []).map((url) => ({ url, wait: null })),
-        ].slice(0, 500),
-        anyRepository: repositories === null,
+        repositories: [at(null, null), ...[...named, ...others].map((key) => at(key, key))].slice(
+          0,
+          500,
+        ),
       };
     },
-    /** The agent for a session, or why none can start it. */
-    choose(p: ProjectRow, harness: string, model: string | null) {
-      const fits = shared
-        .filter(
-          (c) =>
-            wireId(c.profile.harness) === harness &&
-            (!model || model === (c.profile.model ?? DEFAULT_MODEL)),
-        )
-        .toSorted(
-          (a, b) =>
-            Number(b.profile.id === p.defaultProfileId) -
-            Number(a.profile.id === p.defaultProfileId),
-        )
-        .map((c) => ({ profile: c.profile, wait: why(p, c) }));
-      return (
-        fits.find((f) => !f.wait) ??
-        fits[0] ?? {
-          profile: null,
-          wait: {
-            text: `Shift has no shared agent for ${harness}${model ? ` with ${model}` : ""}. Add one in its settings.`,
-            until: null,
-          },
-        }
-      );
+    /** The agent Lictory asks for, never another, and why it cannot start in this project now. */
+    choose(p: ProjectRow | null, id: string) {
+      const c = shared.find((one) => one.profile.id === id);
+      return c
+        ? { profile: c.profile, wait: why(p, c) }
+        : { profile: null, wait: later("Shift no longer offers this agent. Choose another.") };
     },
   };
 }

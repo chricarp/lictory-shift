@@ -108,7 +108,11 @@ export function eligibility(
       : cannot(limit.text + " Ask an administrator to set the price.");
   const outage = down?.(free ? null : f.connectionId, p);
   if (outage) return { problem: null, wait: outage };
-  if (p?.pausedAt) return waits("paused", "A maintainer needs to resume this project.");
+  if (p?.pausedAt)
+    return waits(
+      "paused",
+      `${p.name} is ${p.stopped ? "stopped" : "paused"}. A maintainer needs to resume it.`,
+    );
   if (p && running >= p.policy.maxConcurrentJobs)
     return waits(
       "project_limit",

@@ -1,22 +1,19 @@
 import type { LictoryConnection } from "@lictory/shift-contracts/lictory";
-import type { Harness } from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { Plug, Plus, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, read } from "../lib/api.ts";
-import { since } from "../lib/format.ts";
-import { harnessLabel } from "../lib/labels.ts";
+import { plural, since } from "../lib/format.ts";
 import type { Tone } from "../lib/labels.ts";
-import { client, queries, refreshSettings, useProjects } from "../lib/queries.ts";
+import { client, queries, refreshSettings } from "../lib/queries.ts";
 import { Chip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
-import { Field, lines, Panel, TextArea, TextInput, Toggle } from "../ui/form.tsx";
+import { Field, lines, Panel, TextArea, TextInput } from "../ui/form.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
-import { Fact, Row } from "../ui/rows.tsx";
-import { Select } from "../ui/select.tsx";
+import { Row } from "../ui/rows.tsx";
 import { Empty, Failed, Problem, RowsLoading } from "../ui/states.tsx";
-import { act } from "../ui/toast.tsx";
 
 const health: Record<LictoryConnection["health"], { label: string; tone: Tone }> = {
   connecting: { label: "Connecting", tone: "info" },
@@ -59,28 +56,26 @@ export default function Lictory() {
   );
 }
 
-function Connection({ connection: c }: { connection: LictoryConnection }) {
-  const projects = useProjects();
-  const [asking, setAsking] = useState<"disconnect" | "reconnect" | null>(null);
-  const [allowing, setAllowing] = useState(false);
-  const off = c.health === "disconnected";
-  const name = c.organizationName ?? c.name;
-  const manage = (projectId: string, managed: boolean, done: string) =>
-    act(async () => {
-      await read(
-        api.lictory.connections[":id"].projects.$put({
-          param: { id: c.id },
-          json: { projectId, managed },
-        }),
-      );
-      await Promise.all([refreshSettings(), client.invalidateQueries({ queryKey: ["projects"] })]);
-    }, done);
-  const free = projects.list.filter(
-    (p) => p.managedBy === "shift" && !p.archived && p.capabilities.includes("manageProject"),
+type Repository = LictoryConnection["repositories"][number];
+const saveList = async (id: string, repositories: string[]) => {
+  await read(
+    api.lictory.connections[":id"].repositories.$put({ param: { id }, json: { repositories } }),
   );
+  await refresh();
+};
+const refresh = () =>
+  Promise.all([refreshSettings(), client.invalidateQueries({ queryKey: ["projects"] })]);
+
+function Connection({ connection: c }: { connection: LictoryConnection }) {
+  const [asking, setAsking] = useState<"disconnect" | "reconnect" | "add" | null>(null);
+  const [handing, setHanding] = useState<{ id: string; name: string } | null>(null);
+  const [removing, setRemoving] = useState<Repository | null>(null);
+  const off = c.health === "disconnected";
+  const listed = c.repositories.filter((r) => r.listed).map((r) => r.address);
+  const without = (address: string) => listed.filter((one) => one !== address);
   return (
     <Panel
-      title={name}
+      title={c.name}
       action={
         <>
           <Chip tone={health[c.health].tone}>{health[c.health].label}</Chip>
@@ -102,42 +97,68 @@ function Connection({ connection: c }: { connection: LictoryConnection }) {
       }
     >
       {c.problem && <Problem className="border-b px-4 py-2.5">{c.problem}</Problem>}
-      <dl className="grid grid-cols-2 gap-x-6 gap-y-3 border-b p-4 sm:grid-cols-3">
-        <Fact label="Server">{c.url.replace(/^https?:\/\//, "")}</Fact>
-        <Fact label="Runner">{c.runnerName}</Fact>
-        <Fact label="Last seen">
-          {c.lastSeenAt ? since(c.lastSeenAt).replace(/^j/, "J") : "Never"}
-        </Fact>
-      </dl>
-      <div className="flex items-start gap-3 border-b px-4 py-3">
-        <div className="min-w-0 flex-1">
-          <h3 className="text-xs font-semibold text-muted-foreground">Repositories</h3>
-          {c.repositories ? (
-            <ul className="mt-1 font-mono text-xs leading-5 wrap-anywhere">
-              {c.repositories.map((r) => (
-                <li key={r}>{r}</li>
-              ))}
-              {!c.repositories.length && <li className="font-sans">None. No work comes in.</li>}
-            </ul>
-          ) : (
-            <p className="mt-1">Every one Lictory sends work for</p>
-          )}
-        </div>
-        <Button size="sm" onClick={() => setAllowing(true)}>
-          Edit
+      <p className="border-b px-4 py-3 text-muted-foreground">
+        {c.url.replace(/^https?:\/\//, "")}
+        {c.lastSeenAt && ` · seen ${since(c.lastSeenAt)}`}
+      </p>
+      <div className="flex items-center justify-between gap-3 px-4 pt-3 pb-1">
+        <h3 className={heading}>Repositories</h3>
+        <Button size="sm" onClick={() => setAsking("add")}>
+          <Plus aria-hidden />
+          Add
         </Button>
       </div>
-      <h3 className={heading}>Agents Lictory can choose</h3>
       <ul className="border-b">
+        {c.repositories.map((r) => (
+          <Row
+            key={r.address}
+            title={
+              r.project ? (
+                <Link to="/projects/$projectId" params={{ projectId: r.project.id }}>
+                  {r.project.name}
+                </Link>
+              ) : (
+                "Every repository here"
+              )
+            }
+            meta={
+              <>
+                <span className="font-mono text-xs wrap-anywhere">{r.address}</span>
+                {r.project?.managed === false && (
+                  <span className="block text-warning">
+                    Shift&rsquo;s own project. Lictory waits.
+                  </span>
+                )}
+              </>
+            }
+          >
+            {r.project?.managed === false && (
+              <Button size="sm" onClick={() => setHanding(r.project)}>
+                Hand over
+              </Button>
+            )}
+            {r.listed && (
+              <IconButton label={`Remove ${r.address}`} onClick={() => setRemoving(r)}>
+                <X aria-hidden />
+              </IconButton>
+            )}
+          </Row>
+        ))}
+        {!c.repositories.length && (
+          <li className="px-4 pt-1 pb-4 text-muted-foreground">
+            None. Only sessions without a repository run here.
+          </li>
+        )}
+      </ul>
+      <h3 className={`${heading} px-4 pt-3 pb-1`}>Agents</h3>
+      <ul>
         {c.agents.map((a) => (
           <Row
-            key={a.name}
+            key={a.id}
             title={a.name}
             meta={
               <>
-                {[harnessLabel[a.harness as Harness] ?? a.harness, a.model]
-                  .filter(Boolean)
-                  .join(" · ")}
+                {[a.harness, a.model].filter(Boolean).join(" · ")}
                 {a.wait && <span className="block text-warning">{a.wait.text}</span>}
               </>
             }
@@ -145,120 +166,124 @@ function Connection({ connection: c }: { connection: LictoryConnection }) {
         ))}
         {!c.agents.length && <li className="px-4 pt-1 pb-4 text-muted-foreground">None.</li>}
       </ul>
-      <h3 className={heading}>Projects Lictory runs</h3>
-      <ul>
-        {c.projects.map((p) => (
-          <Row key={p.id} title={p.name} meta={p.repository}>
-            <IconButton
-              label={`Give ${p.name} back to Shift`}
-              onClick={() => manage(p.id, false, `${p.name} is run by Shift again`)}
-            >
-              <X aria-hidden />
-            </IconButton>
-          </Row>
-        ))}
-        {!c.projects.length && (
-          <li className="px-4 pt-1 pb-4 text-muted-foreground">
-            None yet. A project appears with its first work.
-          </li>
-        )}
-      </ul>
-      {!off && free.length > 0 && (
-        <div className="border-t px-4 py-3">
-          <Select
-            look="pill"
-            icon={<Plus aria-hidden />}
-            label="Hand over a project"
-            placeholder="Hand over a project"
-            value={null}
-            onChange={(id: string) =>
-              void manage(id, true, `Lictory runs ${projects.byId(id)?.name ?? "the project"} now`)
-            }
-            options={free.map((p) => ({ value: p.id, label: p.name }))}
-          />
-        </div>
-      )}
       <Confirm
         open={asking === "disconnect"}
         onClose={() => setAsking(null)}
-        title={`Disconnect ${name}?`}
+        title={`Disconnect ${c.name}?`}
         action="Disconnect"
         run={async () => {
           await read(api.lictory.connections[":id"].disconnect.$post({ param: { id: c.id } }));
           await refreshSettings();
         }}
       >
-        Its running work stops now. Projects stay with Lictory until you reconnect or give them
-        back. Revoke the runner in Lictory too.
+        Its running work stops now. Its projects wait until you reconnect.
       </Confirm>
-      {allowing && <Repositories connection={c} onClose={() => setAllowing(false)} />}
+      <Confirm
+        open={removing !== null}
+        onClose={() => setRemoving(null)}
+        title={`Remove ${removing?.address}?`}
+        action="Remove"
+        run={() => saveList(c.id, without(removing!.address))}
+      >
+        Lictory&rsquo;s work there stops, is saved and goes back to its queue. Its projects are
+        Shift&rsquo;s own again.
+      </Confirm>
+      {handing && <HandOver id={c.id} project={handing} onClose={() => setHanding(null)} />}
+      {asking === "add" && <Add id={c.id} listed={listed} onClose={() => setAsking(null)} />}
       {asking === "reconnect" && (
-        <Reconnect id={c.id} name={name} onClose={() => setAsking(null)} />
+        <Reconnect id={c.id} name={c.name} onClose={() => setAsking(null)} />
       )}
     </Panel>
   );
 }
 
-const heading = "px-4 pt-3 pb-1 text-xs font-semibold text-muted-foreground";
+const heading = "text-xs font-semibold text-muted-foreground";
 
-/** Which repositories Lictory may send work for: all, or a list. */
-function Allowed({
+/** Says what of the project's own stops, so that nobody finds out from a schedule that did not run. */
+function HandOver({
+  id,
+  project,
+  onClose,
+}: {
+  id: string;
+  project: { id: string; name: string };
+  onClose: () => void;
+}) {
+  const { data: detail } = useQuery(queries.project(project.id));
+  const { data: schedules } = useQuery(queries.schedules(project.id));
+  const { data: triggers } = useQuery(queries.triggers(project.id));
+  const { data: open } = useQuery(
+    queries.jobs({ projectId: project.id, changes: ["open", "merging"], limit: 100 }),
+  );
+  const { autonomy, intake } = detail?.policy ?? {};
+  const stops = [
+    schedules?.length && plural(schedules.length, "schedule"),
+    triggers?.length && plural(triggers.length, "trigger"),
+    intake?.labels.length && `jobs from issues labeled ${intake.labels.join(", ")}`,
+    autonomy === "autopilot" && "autopilot for new work",
+  ].filter((one) => !!one);
+  return (
+    <Confirm
+      open
+      danger={false}
+      onClose={onClose}
+      title={`Hand ${project.name} over to Lictory?`}
+      action="Hand over"
+      run={async () => {
+        await read(
+          api.lictory.connections[":id"].projects.$post({
+            param: { id },
+            json: { projectId: project.id },
+          }),
+        );
+        await refresh();
+      }}
+    >
+      New work comes from Lictory alone.
+      {stops.length > 0 && ` This stops: ${stops.join(", ")}.`}
+      {!!open?.jobs.length &&
+        ` ${plural(open.jobs.length, "open change")} can still be reviewed and merged here.`}
+    </Confirm>
+  );
+}
+
+function RepositoryField({
   value,
   onChange,
 }: {
-  value: string | null;
-  onChange: (value: string | null) => void;
+  value: string;
+  onChange: (value: string) => void;
 }) {
   return (
-    <>
-      <Toggle
-        label="Only chosen repositories"
-        checked={value !== null}
-        onChange={(on) => onChange(on ? "" : null)}
-      />
-      {value !== null && (
-        <Field label="Repositories" hint="One per line. github.com/acme/* allows all of acme.">
-          {(wiring) => (
-            <TextArea
-              wiring={wiring}
-              rows={4}
-              spellCheck={false}
-              className="font-mono text-xs!"
-              placeholder="github.com/acme/web"
-              value={value}
-              onChange={(e) => onChange(e.target.value)}
-            />
-          )}
-        </Field>
+    <Field label="Repositories" hint="One per line. github.com/acme/* is all of acme's.">
+      {(wiring) => (
+        <TextArea
+          wiring={wiring}
+          rows={4}
+          spellCheck={false}
+          className="font-mono text-xs!"
+          placeholder="github.com/acme/web"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
       )}
-    </>
+    </Field>
   );
 }
-function Repositories({
-  connection: c,
-  onClose,
-}: {
-  connection: LictoryConnection;
-  onClose: () => void;
-}) {
-  const [allowed, setAllowed] = useState(c.repositories?.join("\n") ?? null);
+function Add({ id, listed, onClose }: { id: string; listed: string[]; onClose: () => void }) {
+  const [added, setAdded] = useState("");
   return (
     <FormDialog
-      title="Repositories"
-      action="Save"
+      title="Add repositories"
+      action="Add"
+      ready={added.trim() !== ""}
       onClose={onClose}
       run={async () => {
-        await read(
-          api.lictory.connections[":id"].repositories.$put({
-            param: { id: c.id },
-            json: { repositories: allowed === null ? null : lines(allowed) },
-          }),
-        );
-        await refreshSettings();
+        await saveList(id, [...listed, ...lines(added)]);
         onClose();
       }}
     >
-      <Allowed value={allowed} onChange={setAllowed} />
+      <RepositoryField value={added} onChange={setAdded} />
     </FormDialog>
   );
 }
@@ -316,27 +341,37 @@ function Connect({
   filled: { url: string; token: string } | null;
   onClose: () => void;
 }) {
-  const [url, setUrl] = useState(filled?.url ?? "");
-  const [name, setName] = useState("Lictory Shift");
-  const [token, setToken] = useState(filled?.token ?? "");
-  const [allowed, setAllowed] = useState<string | null>(null);
+  const [at, setAt] = useState(filled ?? { url: "", token: "" });
+  const [found, setFound] = useState<{ organizationName: string } | null>(null);
+  const [allowed, setAllowed] = useState("");
+  const change = (patch: Partial<typeof at>) => {
+    setAt({ ...at, ...patch });
+    setFound(null);
+  };
+  /** Shows whom the token is from, and what is linked there, before anything is connected. */
+  const check = async ({ url, token }: typeof at) => {
+    const json = { url: url.trim(), token };
+    const answer = await read(api.lictory.connections.check.$post({ json }));
+    setAllowed(answer.repositories.join("\n"));
+    setFound(answer);
+  };
+  // What Lictory's link filled in is checked at once. A refusal shows when the person goes on.
+  useEffect(() => {
+    if (filled) void check(filled).catch(() => {});
+  }, [filled]);
   return (
     <FormDialog
-      title="Connect Lictory"
-      action="Connect"
+      title={found ? `Connect ${found.organizationName}` : "Connect Lictory"}
+      action={found ? "Connect" : "Continue"}
       onClose={onClose}
       run={async () => {
+        if (!found) return check(at);
         await read(
           api.lictory.connections.$post({
-            json: {
-              url: url.trim(),
-              name,
-              token,
-              repositories: allowed === null ? null : lines(allowed),
-            },
+            json: { url: at.url.trim(), token: at.token, repositories: lines(allowed) },
           }),
         );
-        await refreshSettings();
+        await refresh();
         onClose();
       }}
     >
@@ -349,24 +384,13 @@ function Connect({
             type="url"
             spellCheck={false}
             placeholder="https://lictory.example.com"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
+            value={at.url}
+            onChange={(e) => change({ url: e.target.value })}
           />
         )}
       </Field>
-      <TokenField value={token} onChange={setToken} />
-      <Field label="Name in Lictory">
-        {(wiring) => (
-          <TextInput
-            wiring={wiring}
-            required
-            maxLength={80}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        )}
-      </Field>
-      <Allowed value={allowed} onChange={setAllowed} />
+      <TokenField value={at.token} onChange={(token) => change({ token })} />
+      {found && <RepositoryField value={allowed} onChange={setAllowed} />}
     </FormDialog>
   );
 }

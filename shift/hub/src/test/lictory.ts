@@ -8,19 +8,7 @@ import { z } from "zod";
 const str = (n: number) => z.string().max(n);
 const short = str(400);
 const count = z.int().nonnegative();
-const harness = z.enum([
-  "claude-code",
-  "codex",
-  "opencode",
-  "gemini",
-  "lictory",
-  "copilot",
-  "antigravity",
-  "grok",
-  "kiro",
-  "pi",
-  "acp",
-]);
+const harness = z.enum(["claude-code", "codex", "opencode", "gemini", "lictory"]);
 const machine = z.strictObject({
   os: str(40),
   arch: str(40),
@@ -45,18 +33,27 @@ const workWait = z.strictObject({
 });
 const fleet = z.strictObject({
   url: z.url({ protocol: /^https?$/ }).max(500),
+  rules: z.strictObject({
+    approval: z.boolean(),
+    fourEyes: z.boolean(),
+    checks: z.boolean(),
+    protectedPaths: z.boolean(),
+  }),
   agents: z
     .array(
       z.strictObject({
+        id: str(160).min(1),
         name: str(80).min(1),
-        harness,
-        model: str(200).min(1),
+        harness: str(80).min(1),
+        model: str(200).min(1).nullable(),
+        minutes: z.int().positive(),
         wait: workWait.nullable(),
       }),
     )
     .max(100),
-  repositories: z.array(z.strictObject({ url: str(500), wait: workWait.nullable() })).max(500),
-  anyRepository: z.boolean(),
+  repositories: z
+    .array(z.strictObject({ url: str(500).nullable(), waits: z.record(str(160), workWait) }))
+    .max(500),
 });
 const leased = z.strictObject({ leaseToken: str(200).min(1) });
 const usage = z
@@ -140,6 +137,11 @@ const completion = leased.extend({
   summary: str(12000).optional(),
   error: str(4000).optional(),
 });
+/** Waits as a long poll does. */
+async function comes(it: () => unknown, seconds: number) {
+  for (const end = Date.now() + seconds * 1000; !it() && Date.now() < end;)
+    await new Promise((resolve) => setTimeout(resolve, 10));
+}
 export async function server() {
   const token = randomUUID();
   const credential = "lcr_" + randomUUID();
@@ -160,8 +162,9 @@ export async function server() {
       id: randomUUID(),
       name: "Doc",
       handle: "doc",
-      model: null as string | null,
-      harness: "claude-code",
+      model: null,
+      harness: null,
+      fleetAgentId: "",
       instructions: "Keep the tests.",
       access: "write",
     },
@@ -184,7 +187,7 @@ export async function server() {
   const state = {
     token,
     task,
-    fleets: true,
+    old: false,
     status: "running",
     waitingOnAnswer: false,
     returned: [] as { text: string; until: string | null }[],
@@ -194,7 +197,11 @@ export async function server() {
     replays: 0,
     registered: false,
     personal: false,
-    organizationName: undefined as string | undefined,
+    organizationName: "Northwind",
+    linked: [] as { url: string; baseBranch: string | null }[],
+    revocations: 0,
+    /** What happens elsewhere while it registers a runner. */
+    onRegister: async (): Promise<unknown> => undefined,
     held: true,
     queued: true,
     offline: false,
@@ -244,6 +251,17 @@ export async function server() {
       for await (const buf of req) parts.push(buf);
       const body: unknown = JSON.parse(Buffer.concat(parts).toString());
       if (state.offline) return send({}, 503);
+      if (state.old && ["registration", "revoke"].includes(path)) return send({}, 404);
+      if (path === "registration") {
+        const { token } = z.strictObject({ token: str(200).min(1) }).parse(body);
+        if (token !== state.token) return send({ error: { kind: "revoked" } }, 401);
+        return send({
+          organizationId: task.organizationId,
+          organizationName: state.organizationName,
+          personal: state.personal,
+          repositories: state.linked,
+        });
+      }
       if (path === "register") {
         const register = machine
           .extend({ token: str(200).min(1), name: str(80).min(1) })
@@ -251,18 +269,22 @@ export async function server() {
         if (register.token !== state.token) return send({ error: { kind: "used" } }, 400);
         state.token = randomUUID();
         state.registered = true;
+        await state.onRegister();
         return send({
           credential,
-          personal: state.personal,
           organizationId: task.organizationId,
           organizationName: state.organizationName,
           name: "Shift",
           runnerId: randomUUID(),
-          ...(state.fleets && { fleets: true }),
         });
       }
       if (!state.registered || req.headers.authorization !== "Bearer " + credential) throw Error();
       if (state.revoked) return send({ error: { kind: "revoked" } }, 401);
+      if (path === "revoke") {
+        state.revocations++;
+        state.registered = false;
+        return send({});
+      }
       if (path === "heartbeat") {
         const { sessions, ...beat } = machine
           .extend({
@@ -287,12 +309,14 @@ export async function server() {
         });
       }
       if (path === "claim") {
-        z.strictObject({ wait }).parse(body);
+        const { wait: seconds } = z.strictObject({ wait }).parse(body);
         state.claims++;
-        const offer = state.beats
-          .at(-1)
-          ?.fleet.agents.find((a) => a.harness === task.agent.harness && !a.wait);
-        if (!state.queued || !offer) return send(null, 204);
+        // What each repository waits for is the server's to heed. Here Shift is asked again.
+        const offered = () =>
+          state.queued &&
+          state.beats.at(-1)?.fleet.agents.some((a) => a.id === task.agent.fleetAgentId && !a.wait);
+        await comes(offered, seconds);
+        if (!offered()) return send(null, 204);
         state.queued = false;
         // Every claim begins its log anew, under a new lease.
         state.events = [];
@@ -326,7 +350,9 @@ export async function server() {
           state.status = "running";
           return send({ status: "running" });
         case "inputs": {
-          const { after } = leased.extend({ after: count, wait }).parse(body);
+          const sent = leased.extend({ after: count, wait }).parse(body);
+          const { after } = sent;
+          await comes(() => state.inputs.some((i) => i.seq > after), sent.wait);
           return send({
             status: state.status,
             waitingOnAnswer: state.waitingOnAnswer,
@@ -394,5 +420,8 @@ export async function server() {
   await once(http, "listening");
   const addr = http.address();
   if (!addr || typeof addr === "string") throw Error();
-  return Object.assign(state, { url: "http://127.0.0.1:" + addr.port, close: () => http.close() });
+  return Object.assign(state, {
+    url: "http://127.0.0.1:" + addr.port,
+    close: () => (http.closeAllConnections(), http.close()),
+  });
 }

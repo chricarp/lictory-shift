@@ -105,7 +105,11 @@ export function ProjectRules() {
     <Column>
       {lictory && (
         <p className="rounded-xl bg-muted px-4 py-3">
-          Lictory runs this project: autonomy, reviews and merges are decided there.
+          Lictory decides about autonomy and merges here.
+          {(fixed.requireHumanReview || fixed.fourEyes) &&
+            " It keeps the organization's rules for approval and four eyes."}
+          {(fixed.requiredChecks.length > 0 || fixed.protectedPaths.length > 0) &&
+            " Required checks and protected paths do not apply there: set them on the code host."}
         </p>
       )}
       <SettingsForm
@@ -121,12 +125,14 @@ export function ProjectRules() {
           <>
             <Panel title="Agent">
               <div className="space-y-4 p-4">
-                <ProfileField
-                  label="Agent for jobs here"
-                  none="Asked for each job"
-                  value={draft.defaultProfileId}
-                  onChange={(defaultProfileId) => change({ defaultProfileId })}
-                />
+                {!lictory && (
+                  <ProfileField
+                    label="Agent for jobs here"
+                    none="Asked for each job"
+                    value={draft.defaultProfileId}
+                    onChange={(defaultProfileId) => change({ defaultProfileId })}
+                  />
+                )}
                 <Field label="Instructions" optional hint="Every job starts with these.">
                   {(wiring) => (
                     <TextArea
