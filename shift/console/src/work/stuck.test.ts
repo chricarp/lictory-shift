@@ -18,3 +18,11 @@ test("one cause that holds many jobs is one group, and what waits only for room 
   expect(queued.map((j) => j.id)).toEqual(["1", "6", "7"]);
   expect(stuck.map((g) => g.jobs.map((j) => j.id))).toEqual([["3", "5"], ["2"], ["4"]]);
 });
+
+test("repositories without a connection retry independently", () => {
+  const wait = { on: "host", text: "Away" } as const;
+  const { stuck } = byCause(
+    ["a", "a", "b"].map((projectId, i) => ({ ...job(String(i), wait), projectId })),
+  );
+  expect(stuck.map((g) => g.jobs.length)).toEqual([2, 1]);
+});

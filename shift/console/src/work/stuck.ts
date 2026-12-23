@@ -17,7 +17,10 @@ export function byCause(jobs: readonly JobView[]): { queued: JobView[]; stuck: H
       queued.push(job);
       continue;
     }
-    const where = wait.on === "paused" ? job.projectId : (wait.connectionId ?? "");
+    const where =
+      wait.on === "paused" || (wait.on === "host" && !wait.connectionId)
+        ? job.projectId
+        : (wait.connectionId ?? "");
     const key = `${wait.on} ${where} ${wait.on === "person" ? "" : wait.text}`;
     const group = stuck.get(key);
     if (group) group.jobs.push(job);

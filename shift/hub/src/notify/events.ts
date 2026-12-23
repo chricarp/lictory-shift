@@ -1,4 +1,4 @@
-import { and, eq, isNotNull, isNull, or, sql, ne } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, or, sql, ne } from "drizzle-orm";
 import { codingTools, ONLINE_SECONDS } from "@lictory/shift-contracts";
 import { events, type EventKind } from "@lictory/shift-contracts/notifications";
 import {
@@ -204,7 +204,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
         status("delivery", "notifications", "Notification delivery failing", "/settings/channels");
     }
   }
-  if (wants("connection") && !c.projectId) {
+  if (wants("connection")) {
     const down = await hub.db
       .select({ key: breaker.key })
       .from(breaker)
@@ -215,6 +215,27 @@ export async function current(hub: Hub, p: Person, c: Channel) {
       else if (c.seen.includes("connection:" + r.id))
         status("connection", "back:" + r.id, r.name + " · Back online", path);
     };
+    const affected = [
+      ...ids,
+      ...c.seen
+        .filter((k) => k.startsWith("connection:"))
+        .map((k) => k.slice("connection:".length)),
+    ];
+    if (affected.length)
+      for (const r of await hub.db
+        .select({ id: project.id, name: project.name })
+        .from(project)
+        .where(
+          and(
+            readableProjects(p),
+            isNull(project.connectionId),
+            isNull(project.archivedAt),
+            c.projectId ? eq(project.id, c.projectId) : undefined,
+            inArray(project.id, affected),
+          ),
+        ))
+        check({ ...r, problem: false }, "/projects/" + r.id);
+    if (c.projectId) return { alerts, count };
     const shared = can(p, "manageConnections");
     if (shared) {
       for (const r of await hub.db

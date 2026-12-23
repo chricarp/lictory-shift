@@ -5,6 +5,7 @@ import {
   listCandidates,
   listProjects,
   readProject,
+  retryRepository,
   setProjectArchived,
   setProjectMember,
   setProjectPaused,
@@ -36,9 +37,13 @@ export const projects = router()
   })
   .post(
     "/projects/:id/steps",
-    body(z.object({ step: z.enum(["pause", "resume", "archive", "restore"]) })),
+    body(z.object({ step: z.enum(["pause", "resume", "archive", "restore", "retry"]) })),
     async (c) => {
       const { step } = c.req.valid("json");
+      if (step === "retry") {
+        await retryRepository(c.var.hub, c.var.principal, c.req.param("id"));
+        return c.json(done);
+      }
       const change = step === "pause" || step === "resume" ? setProjectPaused : setProjectArchived;
       await change(
         c.var.hub,

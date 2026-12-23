@@ -403,3 +403,18 @@ test("the first-run hint counts other people's alerts without exposing their des
   expect((await listChannels(hub, other)).noAlerts).toBeUndefined();
   expect((await listChannels(hub, (await addOrganization(hub)).owner)).noAlerts).toBe(true);
 });
+
+test("a repository alert goes to its project and never includes git output", async () => {
+  const { owner, organizationId, project } = await addOrganization(hub);
+  const { id } = await addChannel(hub, owner, webhook, { ...prefs, kinds: ["connection"] });
+  await sql`insert into breaker(organization_id,kind,key,cause,text,since,failures,until) values(${organizationId},'host',${project.id},'host','fatal: private',now(),1,now()+interval '3 minutes')`;
+  const start = received.length;
+  await scan();
+  await drain();
+  expect(received).toHaveLength(start + 1);
+  expect(JSON.parse(received[start]!.body.toString()).items[0].link).toBe(
+    "http://shift.test/projects/" + project.id,
+  );
+  expect(received[start]!.body.toString()).not.toContain("fatal:");
+  await changeChannel(hub, owner, id, "remove");
+});

@@ -89,8 +89,7 @@ export async function reportFailure(
   }
 }
 
-/** It works. Whoever waited for it goes on. */
-export async function closeBreaker(w: Write, kind: Service["kind"], key: string): Promise<void> {
+async function freeJobs(w: Write, kind: Service["kind"], key: string) {
   // Also the jobs that ran into it and remember when to come back.
   const freed = await w.tx
     .update(job)
@@ -107,6 +106,28 @@ export async function closeBreaker(w: Write, kind: Service["kind"], key: string)
     )
     .returning({ id: job.id });
   if (freed.length) await w.notify("work", key);
+}
+
+// Let one queued job try now. Only reading the repository proves it is back.
+export async function retryHost(w: Write, key: string) {
+  const [changed] = await w.tx
+    .update(breaker)
+    .set({ until: sql`now()` })
+    .where(
+      and(
+        where({ organizationId: w.organizationId, kind: "host", key }),
+        gt(breaker.until, sql`now()`),
+      ),
+    )
+    .returning({ key: breaker.key });
+  if (!changed) return;
+  await freeJobs(w, "host", key);
+  await w.notify("work", key);
+}
+
+/** It works. Whoever waited for it goes on. */
+export async function closeBreaker(w: Write, kind: Service["kind"], key: string): Promise<void> {
+  await freeJobs(w, kind, key);
   const [closed] = await w.tx
     .delete(breaker)
     .where(where({ organizationId: w.organizationId, kind, key }))

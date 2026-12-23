@@ -21,7 +21,7 @@ import {
   type Principal,
   type ProjectRow,
 } from "./access.ts";
-import { closeBreaker, hostKey } from "./breaker.ts";
+import { closeBreaker, hostKey, retryHost } from "./breaker.ts";
 import { newId, notFound, ShiftError, write, type Hub, type Write, own } from "./core.ts";
 import { organizationRules, policyOf, requireShared, sharedConnections } from "./settings.ts";
 
@@ -261,6 +261,12 @@ export async function updateProject(
     await w.notify("work", id);
   }).catch(unique);
 }
+export const retryRepository = (hub: Hub, principal: Principal, id: string) =>
+  manageProject(hub, principal, id, async (w, row) => {
+    if (row.connectionId) throw new ShiftError("conflict", "Check the connection in Code hosts.");
+    await retryHost(w, id);
+  });
+
 export const setProjectPaused = (hub: Hub, principal: Principal, id: string, paused: boolean) =>
   manageProject(hub, principal, id, async (w, row, by) => {
     if ((row.pausedAt !== null) === paused) return;

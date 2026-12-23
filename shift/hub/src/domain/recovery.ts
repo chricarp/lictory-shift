@@ -78,13 +78,17 @@ export async function giveBack(
         .select({ id: project.id, connectionId: project.connectionId })
         .from(project)
         .where(and(eq(project.id, row.projectId), eq(project.organizationId, w.organizationId)));
+      how = {
+        ...how,
+        text: "Cannot reach the repository.",
+        ...(p!.connectionId && { connectionId: p!.connectionId }),
+      };
       await reportFailure(
         w.tx,
         hub.config,
         { organizationId: w.organizationId, kind: "host", key: hostKey(p!) },
         { cause: "host", text: how.text },
       );
-      how = { ...how, ...(p!.connectionId && { connectionId: p!.connectionId }) };
     }
     const [before] = await w.tx
       .select({ n: sql<number>`count(*)::int`, since: sql<Date | null>`min(${attempt.endedAt})` })

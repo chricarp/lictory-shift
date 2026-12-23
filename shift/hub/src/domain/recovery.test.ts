@@ -835,3 +835,20 @@ describe("stopping", () => {
     expect(await claim(hub, first)).not.toBeNull();
   });
 });
+
+test("a project maintainer can retry a bare repository without announcing recovery before a successful probe", async () => {
+  const row = await start();
+  await (await run()).release({ cause: "host", reason: "fatal: private git output" });
+  await start();
+  expect(await claim(hub, first)).toBeNull();
+  expect((await status(row.id)).wait?.text).not.toContain("fatal:");
+  const { retryRepository } = await import("./projects.ts");
+  const viewer = await addMember(hub, org.organizationId, "viewer");
+  await expect(retryRepository(hub, viewer, org.project.id)).rejects.toMatchObject({
+    kind: "forbidden",
+  });
+  await retryRepository(hub, org.owner, org.project.id);
+  expect((await attention(hub, org.owner)).outages).toMatchObject([{ kind: "repository" }]);
+  expect(await claim(hub, first)).not.toBeNull();
+  expect(await claim(hub, second)).toBeNull();
+});

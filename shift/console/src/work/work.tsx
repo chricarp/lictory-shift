@@ -222,7 +222,21 @@ function Overview({
     );
   // Everything appears together, so that nothing moves when one of them arrives.
   const here = all.every((r) => r.data) && !(wide && band.isPending);
-  const outages = <Outages all={(here && needs.data?.pages[0]?.outages) || []} />;
+  const outages = (
+    <Outages
+      all={
+        here
+          ? (needs.data?.pages[0]?.outages?.filter(
+              (line) =>
+                line.kind !== "repository" ||
+                !waiting.data?.pages.some((page) =>
+                  page.jobs.some((j) => j.projectId === line.id && j.wait?.on === "host"),
+                ),
+            ) ?? [])
+          : []
+      }
+    />
+  );
   const frame = (counts: ReactNode, rest: ReactNode) => (
     <div className="pb-8">
       {since !== null && <Away since={since} close={close} {...filter} />}
@@ -408,6 +422,8 @@ function Stuck({ group: { on: cause, wait, jobs } }: { group: Held }) {
   const { can } = useMe();
   const { byId, may } = useProjects();
   const fix = remedy[cause];
+  const projectId = jobs[0]!.projectId;
+  const repository = cause === "host" && !wait.connectionId;
   const shown = open ? jobs : jobs.slice(0, FEW);
   const resume = (job: JobView) =>
     cause === "held" &&
@@ -429,8 +445,8 @@ function Stuck({ group: { on: cause, wait, jobs } }: { group: Held }) {
       </Button>
     );
   const link =
-    cause === "paused"
-      ? { to: `/projects/${jobs[0]!.projectId}`, label: "Project" }
+    cause === "paused" || repository
+      ? { to: `/projects/${projectId}`, label: "Project" }
       : fix && can(fix.needs)
         ? fix
         : null;
@@ -439,18 +455,40 @@ function Stuck({ group: { on: cause, wait, jobs } }: { group: Held }) {
     <div className="border-b last:border-b-0">
       <div className="flex items-center gap-3 px-4 pt-2.5 pb-1 md:px-5">
         <p className="min-w-0 flex-1 wrap-anywhere">
-          {cause === "paused" && `${byId(jobs[0]!.projectId)?.name}: `}
+          {(cause === "paused" || repository) && `${byId(projectId)?.name}: `}
           {said ?? wait.text}
           {/* What a budget says names its time already. */}
           {wait.until && cause !== "budget" && (
             <span className="text-muted-foreground"> Tries again at {clock(wait.until)}.</span>
           )}
         </p>
-        {link && (
-          <Link to={link.to} className={buttonClass("ghost", "sm", "-mr-2")}>
-            {link.label}
-            <ArrowRight aria-hidden />
-          </Link>
+        {repository &&
+        wait.until &&
+        Date.parse(wait.until) > Date.now() &&
+        may(projectId, "manageProject") ? (
+          <Button
+            size="sm"
+            onClick={() =>
+              act(async () => {
+                await read(
+                  api.projects[":id"].steps.$post({
+                    param: { id: projectId },
+                    json: { step: "retry" },
+                  }),
+                );
+                await refreshJob(jobs[0]!.id);
+              })
+            }
+          >
+            Try now
+          </Button>
+        ) : (
+          link && (
+            <Link to={link.to} className={buttonClass("ghost", "sm", "-mr-2")}>
+              {link.label}
+              <ArrowRight aria-hidden />
+            </Link>
+          )
         )}
       </div>
       <List jobs={shown} quiet={!said} action={cause === "held" ? resume : undefined} />
