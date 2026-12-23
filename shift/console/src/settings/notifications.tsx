@@ -241,7 +241,9 @@ function Destination({
     ? projects.byId(c.projectId)?.name
     : p.mine
       ? "My jobs"
-      : "All projects";
+      : method === "push" || method === "email"
+        ? "All projects"
+        : "All non-private projects";
   const meta = [
     scope,
     plural(p.kinds.length, "alert"),
@@ -462,7 +464,7 @@ function NewChannel({
             value={project}
             onChange={setProject}
             options={[
-              { value: "all", label: "All projects" },
+              { value: "all", label: "All non-private projects" },
               ...projects.list
                 .filter((t) => t.capabilities.includes("manageProject"))
                 .map((t) => ({ value: t.id, label: t.name })),
