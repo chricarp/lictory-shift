@@ -76,13 +76,17 @@ git config lfs.transfer.maxRetries 1
 mkdir -p .git/lfs/objects
 tar -xf - -C .git/lfs/objects
 `;
-const CHECKOUT = `
-branch=$1 start=$2 earlier=$3 undo=$4
-git checkout --quiet -B "$branch" "$start" --
+const REST = `
 if [ -n "$undo" ]; then git reset --quiet --mixed HEAD~1; fi
 if [ -n "$earlier" ]; then git branch --force shift-earlier-work "$earlier"; fi
 git for-each-ref --format="delete %(refname)" refs/shift/in | git update-ref --stdin
 `;
+const CHECKOUT = `
+branch=$1 start=$2 earlier=$3 undo=$4
+git checkout --quiet -B "$branch" "$start" --
+${REST}`;
+/** For setup alone: nothing of the work is in the folder yet. */
+const CHECKOUT_BASE = `git checkout --quiet -B "$1" "$2" --`;
 /** One line for each submodule: its path and address, and `-` when nothing says where it is. */
 const SUBMODULES = `
 [ -f .gitmodules ] || exit 0
@@ -181,20 +185,21 @@ const AFTER_SETUP = `${FILES}
 git update-ref --no-deref refs/shift/setup "$(files_now)"
 cp "$mine.left" "$(git rev-parse --git-path shift-left)"
 `;
-/** The first puts all work into git, so that the second can take it away. */
-const BASE_FILES = `
-git read-tree --reset refs/shift/before
-git read-tree --reset -u "$1"
-`;
+/** After setup ran on `$5`: the work comes as if it had been there before, and what setup made stays around it. */
 const WORK_ON_TOP = `${FILES}
+branch=$1 start=$2 earlier=$3 undo=$4 base=$5
 now=$(files_now)
-work=$(apply "$1" refs/shift/before "$now")
+files=$(git rev-parse "$start^{tree}")
+work=$(apply "$base" "$files" "$now")
 export GIT_INDEX_FILE="$theirs"
 git read-tree --reset "$now"
 git read-tree --reset -u "$work"
+git symbolic-ref HEAD "refs/heads/$branch"
+git update-ref "refs/heads/$branch" "$start"
 git reset --quiet --mixed
-git update-ref --no-deref refs/shift/setup "$work"
-cp "$mine.left" "$(git rev-parse --git-path shift-left)"
+${REST}
+git update-ref --no-deref refs/shift/parent HEAD
+git update-ref --no-deref refs/shift/before "$files"
 `;
 /**
  * Commits everything that is not a commit yet: with `$2` on the branch, otherwise beside it.
@@ -333,6 +338,10 @@ export class Workspace {
   }
   readonly #ours: string;
   #start: Start | null = null;
+  /** The newest commit of the project's own base branch. A job may name another as its base. */
+  #own: string | null = null;
+  /** Setup runs on this commit, and the work comes on top. Null: it runs on the work. */
+  #under: string | null = null;
   readonly #say: (message: string) => void;
   /** Commits whose large files the host has. */
   readonly #sent: string[] = [];
@@ -381,9 +390,20 @@ export class Workspace {
     return inside(this.#sandbox!, script, args, { signal: this.#signal, ...options });
   }
 
+  /** Setup gets secrets, or prepares the judge of the work: then it runs no code that nobody merged. */
+  get #guarded(): boolean {
+    const { job, environment, repository } = this.#work;
+    const secret = environment?.secrets.some((s) => s.scope === "setup");
+    return !!repository.setupCommand && (!!job.reviewHeadSha || !!secret);
+  }
+  /** Setup ran without the job's own work. */
+  get setupOnBase(): boolean {
+    return this.#under !== null;
+  }
+
   /** The first of these files that the base branch has. No sandbox is needed, and no agent wrote it. */
   async baseFile(paths: string[]): Promise<string | null> {
-    const to = this.#start!.base;
+    const to = this.#guarded ? this.#own! : this.#start!.base;
     for (const path of paths) {
       const text = await this.#mirror.file(to, path);
       if (text !== null) return text;
@@ -397,7 +417,8 @@ export class Workspace {
     const [base, own] = [`refs/heads/${baseBranch}`, `refs/heads/${branch}`];
     const mirror = this.#mirror;
     const host = await this.#host("read");
-    const names = [base, own, ...(resumeRef ? [resumeRef] : [])];
+    const merged = `refs/heads/${this.#work.repository.setupBranch ?? baseBranch}`;
+    const names = [base, own, merged, ...(resumeRef ? [resumeRef] : [])];
     const { defaultBranch, refs } = await mirror.look(host, names, signal);
     if (!this.#work.job.readOnly && (branch === baseBranch || branch === defaultBranch))
       throw new JobError(
@@ -407,11 +428,16 @@ export class Workspace {
       throw new JobError(`${branch} already exists. Start a new job to use a different branch.`);
     const sample = refs.get(base);
     if (!sample) throw new JobError(`The repository has no branch ${baseBranch}.`);
+    if (this.#open && this.#guarded && !refs.has(merged))
+      throw new JobError(
+        `The repository has no branch ${this.#work.repository.setupBranch}, on which setup runs.`,
+      );
     // Someone else may have moved it. What the hub noted is what the agent left.
     const intact = resumeRef && (!resumeSha || refs.get(resumeRef) === resumeSha);
     const wanted = [
       { from: base, name: "base" },
       { from: own, name: "branch" },
+      { from: merged, name: "own" },
       ...(intact ? [{ from: resumeRef, name: "resume" }] : []),
     ].filter((r) => refs.has(r.from));
     await mirror.fetch(
@@ -467,18 +493,26 @@ export class Workspace {
         "The review commit is no longer on the branch. Refresh the change and run a new review.",
       );
     this.#start = start;
+    this.#own = await at("own");
+    if (this.#guarded && start.start !== this.#own) this.#under = this.#own;
     this.#sent.push(start.base);
     if (start.branch) this.#sent.push(start.branch);
     if (this.#open) await this.#fill(await this.#open(), signal);
     else if (start.earlier) throw new JobError(moved(branch));
     return start;
   }
-  /** Checks the work out in an empty sandbox. */
+  /** What brings the work into the folder, as `CHECKOUT` and `WORK_ON_TOP` take it. */
+  get #begin(): string[] {
+    const { start, earlier, undo } = this.#start!;
+    return [this.#work.repository.branch, start, earlier ?? "", undo ? "1" : ""];
+  }
+  /** Checks the work out in an empty sandbox, or only what setup may see of the repository. */
   async #fill(sandbox: Sandbox, signal: AbortSignal): Promise<void> {
     this.#sandbox = sandbox;
     const { baseBranch, branch } = this.#work.repository;
     const mirror = this.#mirror;
     const start = this.#start!;
+    const under = this.#under;
     const bundle = `${sandbox.paths.tmp}/repository.bundle`;
     const { stream, done } = mirror.bundle(this.#ours, signal);
     const long = { signal, timeoutMs: 30 * 60_000 };
@@ -497,16 +531,17 @@ export class Workspace {
       [bundle, start.base.length === 64 ? "sha256" : "sha1", baseBranch, branch, this.#ours],
       long,
     ).catch(unread);
-    await this.#largeFiles(start.start, signal).catch((error: Error) => {
-      signal.throwIfAborted();
-      this.#say(`Some Git LFS files are only pointers here: ${error.message}`);
-    });
-    await this.#inside(
-      CHECKOUT,
-      [branch, start.start, start.earlier ?? "", start.undo ? "1" : ""],
-      long,
+    await this.#largeFiles([start.start, ...(under ? [under] : [])], signal).catch(
+      (error: Error) => {
+        signal.throwIfAborted();
+        this.#say(`Some Git LFS files are only pointers here: ${error.message}`);
+      },
     );
-    await this.#submodules(signal);
+    await (under
+      ? this.#inside(CHECKOUT_BASE, [branch, under], long)
+      : this.#inside(CHECKOUT, this.#begin, long));
+    // Those of the work come with it, and are named then.
+    await this.#submodules(signal, under ? () => {} : this.#say);
   }
   /** The next checkpoint would replace what is saved, so without it nothing starts. */
   #lost(why: string): JobError {
@@ -571,8 +606,9 @@ export class Workspace {
       throw new NoLfs("Git LFS needs a repository at an https:// address.");
     return new LfsHost(url, () => this.#credential(purpose), this.#patience);
   }
-  async #largeFiles(commit: string, signal: AbortSignal) {
-    const wanted = await this.#mirror.pointers(commit);
+  async #largeFiles(commits: string[], signal: AbortSignal) {
+    const found = await Promise.all(commits.map((commit) => this.#mirror.pointers(commit)));
+    const wanted = [...new Map(found.flat().map((pointer) => [pointer.oid, pointer])).values()];
     if (!wanted.length) return;
     const { code } = await this.#sandbox!.run(["git", "lfs", "version"], { timeoutMs: 30_000 });
     if (code !== 0) throw new Error("git-lfs is not installed where jobs run.");
@@ -627,7 +663,7 @@ export class Workspace {
     this.#sent.push(commit);
   }
 
-  async #submodules(signal: AbortSignal) {
+  async #submodules(signal: AbortSignal, say: (message: string) => void) {
     const found = await this.#inside(SUBMODULES, [], { signal }).catch(() => "");
     for (const line of found.split("\n").filter(Boolean)) {
       const [path = "", url = "-"] = line.split("\t");
@@ -643,40 +679,43 @@ export class Workspace {
         if (code === 0) continue;
         why = `Shift fetches public submodules only. ${stderr.trim().split("\n").at(-1)!.slice(0, 300)}`;
       }
-      this.#say(`The submodule ${path} is empty here. ${why}`);
+      say(`The submodule ${path} is empty here. ${why}`);
     }
   }
 
   /**
    * Runs the setup command on the work as it is, because that says what it needs. Work that was cut
    * off in the middle can break it, so then it runs on the base branch, in a new sandbox, and the
-   * work goes back on top.
+   * work goes back on top. A guarded setup never sees the work.
    */
   async setup(run: () => Promise<void>): Promise<void> {
     const { base, start } = this.#start!;
-    const begin = async () => {
-      const packages = new Packages(this.#sandbox!, this.#mirror.dir, this.#signal);
-      await packages.unpack();
-      await this.#inside(BEFORE_SETUP, []);
-      return packages;
-    };
-    const packages = await begin();
     try {
-      await run();
-      if (start === base && !this.#work.environment?.secrets.length) await packages.keep();
-      await this.#inside(AFTER_SETUP, []);
+      await this.#setup(run);
     } catch (error) {
-      if (!(error instanceof JobError) || start === base) throw error;
+      if (!(error instanceof JobError) || this.#guarded || start === base) throw error;
       this.#say(
         "The setup command failed on the work so far, so it runs on the base branch. What the work adds to its dependencies may be missing.",
       );
+      this.#under = base;
       await this.#sandbox!.destroy();
       await this.#fill(await this.#open!(), this.#signal);
-      await begin();
-      await this.#inside(BASE_FILES, [base]);
-      await run();
-      await this.#inside(WORK_ON_TOP, [base]);
+      await this.#setup(run);
     }
+  }
+  async #setup(run: () => Promise<void>): Promise<void> {
+    const under = this.#under;
+    const packages = new Packages(this.#sandbox!, this.#mirror.dir, this.#signal);
+    await packages.unpack();
+    if (!under) await this.#inside(BEFORE_SETUP, []);
+    await run();
+    if ((under ?? this.#start!.start) === this.#own && !this.#work.environment?.secrets.length)
+      await packages.keep();
+    if (under) {
+      await this.#inside(WORK_ON_TOP, [...this.#begin, under]);
+      await this.#submodules(this.#signal, this.#say);
+    }
+    await this.#inside(AFTER_SETUP, []);
   }
 
   async #take(name: string): Promise<string> {

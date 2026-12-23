@@ -212,9 +212,10 @@ export function createConnection(
   }).catch(unique("model connection"));
 }
 
+/** Where the credential goes. Behind one name two paths can be two servers. */
 const effective = ({ provider, baseUrl }: Pick<Connection, "provider" | "baseUrl">) => {
   const url = baseUrl ?? providerFacts[provider].baseUrl;
-  return url && new URL(url).origin;
+  return url && new URL(url).href.replace(/\/+$/, "");
 };
 export function updateConnection(
   hub: Hub,

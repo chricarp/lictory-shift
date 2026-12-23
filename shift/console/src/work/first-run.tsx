@@ -87,7 +87,7 @@ export function FirstRun({ started }: { started: boolean }) {
       meta: agent
         ? [agent.name, agent.model].filter(Boolean).join(" · ") +
           (model?.settings?.codingTool ? " · the first job checks its sign-in" : "")
-        : "A key, or a server of your own",
+        : "A key, a plan, or a server of your own",
       done: agent !== undefined,
       problem: agent ? null : brokenModel?.problem,
       actions:

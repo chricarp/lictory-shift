@@ -1,6 +1,17 @@
 import { listPrice } from "@lictory/shift-contracts/prices";
 import type { ModelEntry, ModelPrice, ModelProvider } from "@lictory/shift-contracts/profiles";
+import { useState } from "react";
 import { Failure } from "../lib/api.ts";
+
+/** A credential as it was typed, and what for. */
+export type Typed = { target: string; value: string };
+/** It is only ever for what it was typed for: another provider or address starts empty. */
+export const typedFor = (typed: Typed | null, target: string) =>
+  typed?.target === target ? typed.value : "";
+export function useCredential(target: string) {
+  const [typed, setTyped] = useState<Typed | null>(null);
+  return [typedFor(typed, target), (value: string) => setTyped({ target, value })] as const;
+}
 
 /** A model as it is typed: prices in dollars per million tokens. */
 export type ModelDraft = {

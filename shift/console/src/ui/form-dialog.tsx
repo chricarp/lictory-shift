@@ -35,6 +35,7 @@ export function FormDialog({
   children,
   width = "max-w-md",
   ready = true,
+  about = "",
 }: {
   title: string;
   action: string;
@@ -43,13 +44,19 @@ export function FormDialog({
   children: ReactNode;
   width?: string;
   ready?: boolean;
+  /** What is asked for. What was wrong with one says nothing about another. */
+  about?: string;
 }) {
-  const { submit, busy, problem } = useSubmit(run);
+  const [asked, setAsked] = useState(about);
+  const { submit, busy, problem } = useSubmit(() => {
+    setAsked(about);
+    return run();
+  });
   return (
     <Dialog open onClose={onClose} title={title} width={width}>
       <form onSubmit={submit} className="space-y-4">
         {children}
-        <DialogActions problem={problem}>
+        <DialogActions problem={asked === about ? problem : null}>
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" busy={busy} disabled={!ready}>
             {action}

@@ -1,5 +1,13 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileLink } from "@lictory/shift-contracts/files";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
@@ -22,6 +30,8 @@ type Finish = Parameters<AttemptHub["finish"]>[0];
 /** One attempt with a hub that only takes notes. */
 function attempt(over: {
   setup?: string;
+  resume?: (repo: ReturnType<typeof repository>) => string;
+  secrets?: Assignment["environment"]["secrets"];
   prompt?: string;
   continuation?: string;
   deadlineMs?: number;
@@ -91,7 +101,7 @@ function attempt(over: {
         cloneUrl: repo.url,
         baseBranch: "main",
         branch: "shift/pay-1",
-        resumeRef: null,
+        resumeRef: over.resume?.(repo) ?? null,
         setupCommand: over.setup ?? null,
       },
       profile: {
@@ -128,6 +138,40 @@ test("a setup command that fails ends the job and shows its output without secre
   expect(command.data.output).toContain("42 [redacted]");
   expect(a.repo.has("refs/lictory-shift")).toBe("");
   expect(existsSync(a.sandbox)).toBe(false);
+});
+
+test("no code of the work ever meets a secret that is for setup only", async () => {
+  const out = folder();
+  const tool = (to: string) => `echo "$NPM_TOKEN" >> ${out}/${to}\n`;
+  const a = attempt({
+    // It leaves something running that knows the secret and shows nothing of it to the system.
+    setup: `sh ./tool.sh; printf %s "$NPM_TOKEN" > ../known
+env -u NPM_TOKEN sh -c 'sleep 2; NPM_TOKEN=$(cat ../known) sh ./tool.sh' > /dev/null 2>&1 &`,
+    secrets: [{ name: "NPM_TOKEN", value: "setup-only-secret-42", scope: "setup" }],
+    resume: (r) => {
+      r.commit("main", "tool.sh", tool("merged"));
+      r.commit("work", "tool.sh", tool("work"));
+      git(r.seed, "push", "--quiet", "origin", "+work:refs/lictory-shift/job1/1/1");
+      return "refs/lictory-shift/job1/1/1";
+    },
+    host: (host) => ({
+      ...host,
+      open: async (...args) => {
+        const sandbox = await host.open(...args);
+        const start: typeof sandbox.start = async (...how) => {
+          await sleep(3000);
+          return sandbox.start(...how);
+        };
+        return { ...sandbox, start };
+      },
+    }),
+  });
+  await a.running.run();
+  expect(readdirSync(out)).toEqual(["merged"]);
+  expect(readFileSync(join(out, "merged"), "utf8")).toBe("setup-only-secret-42\n");
+  expect(
+    a.said.some((e) => e.type === "error" && /left running/.test(String(e.data.message))),
+  ).toBe(true);
 });
 
 test("setup does not spend the agent time limit", async () => {

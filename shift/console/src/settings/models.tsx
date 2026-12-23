@@ -48,7 +48,15 @@ import { Row, Rows } from "../ui/rows.tsx";
 import { Select } from "../ui/select.tsx";
 import { Empty, Problem } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
-import { draftOf, entryOf, freeName, halfPriced, listed, type ModelDraft } from "./model-form.ts";
+import {
+  draftOf,
+  entryOf,
+  freeName,
+  halfPriced,
+  listed,
+  useCredential,
+  type ModelDraft,
+} from "./model-form.ts";
 
 export type Connection = Awaited<
   ReturnType<NonNullable<ReturnType<typeof queries.models>["queryFn"]>>
@@ -229,7 +237,8 @@ export function EditConnection({
   const [own, setOwn] = useState(connection ? connection.owner !== null : !shares);
   const [baseUrl, setBaseUrl] = useState(stored?.baseUrl ?? "");
   const [wires, setWires] = useState<readonly ModelWire[]>(stored?.wires ?? []);
-  const [secret, setSecret] = useState("");
+  const target = [provider, codingTool, baseUrl.trim()].join(" ");
+  const [secret, setSecret] = useCredential(target);
   const [models, setModels] = useState<readonly ModelDraft[]>(stored?.models.map(draftOf) ?? []);
   const signIn: SignIn | null =
     provider === "coding-tool-login" ? codingTools[codingTool].signIn : null;
@@ -293,12 +302,21 @@ export function EditConnection({
       width={connection ? "max-w-xl" : "max-w-md"}
       onClose={onClose}
       run={run}
+      about={target}
     >
       {connection?.problem && <Problem>{connection.problem}</Problem>}
       {!connection && (
         <Field label="Provider">
           {({ id }) => (
-            <Select id={id} value={provider} onChange={setProvider} options={providers} />
+            <Select
+              id={id}
+              value={provider}
+              onChange={(next) => {
+                setProvider(next);
+                setBaseUrl("");
+              }}
+              options={providers}
+            />
           )}
         </Field>
       )}

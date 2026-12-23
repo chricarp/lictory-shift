@@ -144,6 +144,14 @@ export const providerFacts: Record<ModelProvider, ProviderFacts> = {
     secret: "required",
     secretHint: "Project API key",
   },
+  "coding-tool-login": {
+    label: "Claude, ChatGPT or Copilot plan",
+    wires: [],
+    baseUrl: null,
+    baseUrlHint: null,
+    secret: "required",
+    secretHint: "Token of the coding tool's own sign-in",
+  },
   google: {
     label: "Google Gemini",
     wires: ["openai-chat"],
@@ -151,6 +159,22 @@ export const providerFacts: Record<ModelProvider, ProviderFacts> = {
     baseUrlHint: null,
     secret: "required",
     secretHint: "Gemini API key",
+  },
+  openrouter: {
+    label: "OpenRouter",
+    wires: ["openai-chat", "openai-responses", "anthropic-messages"],
+    baseUrl: "https://openrouter.ai/api/v1",
+    baseUrlHint: null,
+    secret: "required",
+    secretHint: "API key",
+  },
+  "self-hosted": {
+    label: "Self-hosted",
+    wires: ["openai-chat", "openai-responses", "anthropic-messages"],
+    baseUrl: null,
+    baseUrlHint: "http://<host>:8000/v1",
+    secret: "optional",
+    secretHint: "API key, if the server asks for one",
   },
   azure: {
     label: "Azure",
@@ -176,30 +200,6 @@ export const providerFacts: Record<ModelProvider, ProviderFacts> = {
       "https://aiplatform.googleapis.com/v1/projects/<project>/locations/<location>/endpoints/openapi",
     secret: "required",
     secretHint: "Service account key (JSON)",
-  },
-  openrouter: {
-    label: "OpenRouter",
-    wires: ["openai-chat", "openai-responses", "anthropic-messages"],
-    baseUrl: "https://openrouter.ai/api/v1",
-    baseUrlHint: null,
-    secret: "required",
-    secretHint: "API key",
-  },
-  "self-hosted": {
-    label: "Self-hosted",
-    wires: ["openai-chat", "openai-responses", "anthropic-messages"],
-    baseUrl: null,
-    baseUrlHint: "http://<host>:8000/v1",
-    secret: "optional",
-    secretHint: "API key, if the server asks for one",
-  },
-  "coding-tool-login": {
-    label: "The coding tool's own sign-in",
-    wires: [],
-    baseUrl: null,
-    baseUrlHint: null,
-    secret: "required",
-    secretHint: "Token of the coding tool's own sign-in",
   },
 };
 

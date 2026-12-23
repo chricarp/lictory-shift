@@ -4,7 +4,7 @@ import { organizationOf, takeToken } from "../auth/link.ts";
 import { cost } from "../lib/format.ts";
 import { describeCron, presets } from "../projects/cron.ts";
 import { auditQuery } from "./audit-query.ts";
-import { draftOf, entryOf, halfPriced, optionsOf, optionsText } from "./model-form.ts";
+import { draftOf, entryOf, halfPriced, optionsOf, optionsText, typedFor } from "./model-form.ts";
 import { everyDay, lastDays, measured, ticks } from "./usage-days.ts";
 
 test("the secret of a link leaves the address as soon as it is read", () => {
@@ -17,6 +17,13 @@ test("the secret of a link leaves the address as soon as it is read", () => {
   expect(address).toBe("/invite");
   expect(organizationOf(token!)).toBe("org_1");
   expect(organizationOf("setup-token")).toBe("");
+});
+
+test("a typed key is only for what it was typed for", () => {
+  const typed = { target: "anthropic", value: "synthetic" };
+  expect(typedFor(typed, "anthropic")).toBe("synthetic");
+  expect(typedFor(typed, "self-hosted http://192.0.2.1")).toBe("");
+  expect(typedFor(null, "")).toBe("");
 });
 
 test("editing a model keeps what the form does not show, and an empty price is unknown, not free", () => {

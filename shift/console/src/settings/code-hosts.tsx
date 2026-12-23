@@ -15,7 +15,7 @@ import { CopyText, Row, Rows } from "../ui/rows.tsx";
 import { Select } from "../ui/select.tsx";
 import { Empty } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
-import { freeName } from "./model-form.ts";
+import { freeName, useCredential } from "./model-form.ts";
 import { openForm } from "./open-form.ts";
 import Deliveries from "./deliveries.tsx";
 import { SettingsActions } from "./settings.tsx";
@@ -171,7 +171,8 @@ export function EditHost({ host, onClose }: { host: Host | null; onClose: () => 
   const [owner, setOwner] = useState("");
   const [appId, setAppId] = useState(host?.config.appId ?? "");
   const [installationId, setInstallationId] = useState(host?.config.installationId ?? "");
-  const [secret, setSecret] = useState("");
+  const target = `${way} ${baseUrl.trim()}`;
+  const [secret, setSecret] = useCredential(target);
   const [webhook, setWebhook] = useState(host?.webhookEnabled ?? false);
   const [webhookSecret, setWebhookSecret] = useState("");
   const run = async () => {
@@ -218,6 +219,7 @@ export function EditHost({ host, onClose }: { host: Host | null; onClose: () => 
       width="max-w-lg"
       onClose={onClose}
       run={run}
+      about={target}
     >
       {!host && (
         <Field label="Host">

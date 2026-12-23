@@ -171,6 +171,9 @@ describe("connections", () => {
     const elsewhere = { ...rest, baseUrl: provider.url.replace("127.0.0.1", "localhost") };
     const path = `/model-connections/${body.id}`;
     expect((await api("PUT", path, elsewhere)).status).toBe(400);
+    const beside = { ...rest, baseUrl: `${provider.url}/another-team` };
+    expect((await api("PUT", path, beside)).status).toBe(400);
+    expect((await api("PUT", path, { ...rest, baseUrl: `${provider.url}/` })).status).toBe(200);
     expect((await api("PUT", path, { ...elsewhere, secret: "sk-another" })).status).toBe(200);
     expect(
       await hub.db.select().from(secret).where(eq(secret.organizationId, shop.organizationId)),
