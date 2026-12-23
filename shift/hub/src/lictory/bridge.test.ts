@@ -5,7 +5,16 @@ import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { member } from "../db/auth-schema.ts";
-import { attempt, connection, job, lictorySession, node, outbox, agent } from "../db/schema.ts";
+import {
+  attempt,
+  connection,
+  job,
+  lictorySession,
+  node,
+  outbox,
+  agent,
+  project,
+} from "../db/schema.ts";
 import { newId, write } from "../domain/core.ts";
 import { answerRequest, cancelJob, messageJob, startJob } from "../domain/jobs.ts";
 import { emergencyStop } from "../domain/fleet.ts";
@@ -969,6 +978,34 @@ test("after an emergency stop each project works again once it is resumed", asyn
   });
   await again();
   expect((await jobs())[0]?.state).toBe("queued");
+});
+
+test("a heartbeat fits Lictory however much there is to say, what it offers before the reasons", async () => {
+  const [mine] = await hub.db.select().from(agent).where(eq(agent.id, org.agentId));
+  await hub.db
+    .insert(agent)
+    .values(
+      Array.from({ length: 60 }, (_, i) => ({ ...mine!, id: newId("prof"), name: `A ${i}` })),
+    );
+  const long = Array.from({ length: 60 }, (_, i) => `git.example.test/${"team/".repeat(50)}r${i}`);
+  const [own] = await hub.db.select().from(project).where(eq(project.id, org.project.id));
+  await hub.db.insert(project).values(
+    long.map((key, i) => ({
+      ...own!,
+      id: newId("proj"),
+      key: `LONG${i}`,
+      cloneUrl: `https://${key}.git`,
+      lictoryConnectionId: null,
+    })),
+  );
+  await allow("git.example.test/acme/payments", ...long);
+  await tick();
+  expect(await shown()).toMatchObject({ health: "online", problem: null });
+  const { agents, repositories } = remote.beats.at(-1)!.fleet;
+  expect(agents).toHaveLength(61);
+  expect(repositories.map((r) => r.url)).toEqual([null, "git.example.test/acme/payments", ...long]);
+  expect(Object.keys(repositories[2]!.waits)).toHaveLength(61);
+  expect(repositories.at(-1)!.waits).toEqual({});
 });
 
 test("Shift says who asked in Lictory, and lets that name allow nothing", async () => {

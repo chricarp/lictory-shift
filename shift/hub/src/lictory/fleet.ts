@@ -139,19 +139,15 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
         harnesses: [],
       };
     },
-    /** What it takes, and what keeps each agent from starting now: anywhere, or in one repository. */
-    offers(link: Of) {
+    /**
+     * What it takes, and what keeps each agent from starting now: anywhere, or in one repository.
+     * It fits in so many bytes. The agents and the repositories come first, then the reasons. A
+     * session given in spite of one Lictory has not heard goes back to it with the reason.
+     */
+    offers(link: Of, bytes = Infinity) {
+      const fits = (it: unknown) => (bytes -= Buffer.byteLength(JSON.stringify(it)) + 1) >= 0;
       const agents = shared.map((c) => ({ c, wait: waitOf(check(null, c, by)) }));
       const free = agents.filter((a) => !a.wait).map((a) => a.c);
-      let room = 2000;
-      const at = (url: string | null, key: string | null) => {
-        const found = place(link, key);
-        const waits = free.flatMap((c) => {
-          const wait = "project" in found ? why(found.project, c) : found;
-          return wait && room-- > 0 ? [[c.agent.id, wait] as const] : [];
-        });
-        return { url, waits: Object.fromEntries(waits) };
-      };
       const named = new Set(link.repositories);
       // Those a rule for all of an owner's let in have a project, and with it reasons of their own.
       const others = projects.flatMap((p) => {
@@ -160,7 +156,7 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
           ? [key]
           : [];
       });
-      return {
+      const whole = {
         url: config.SHIFT_URL,
         rules: {
           approval: floor.mergeBy !== "shift",
@@ -169,19 +165,33 @@ export async function fleet({ config }: Pick<Hub, "config">, tx: Executor, org: 
           protectedPaths: floor.protectedPaths.length > 0,
           requiredChecks: floor.requiredChecks,
         },
-        agents: agents.map(({ c, wait }) => ({
+        agents: agents.map(({ c }) => ({
           id: c.agent.id,
           name: c.agent.name.slice(0, 80),
           harness: codingTools[c.agent.codingTool].label,
           model: c.agent.model,
           minutes: c.agent.maxMinutes,
-          wait,
+          wait: null as WorkWait | null,
         })),
-        repositories: [at(null, null), ...[...named, ...others].map((key) => at(key, key))].slice(
-          0,
-          500,
-        ),
+        repositories: [] as { url: string | null; waits: Record<string, WorkWait> }[],
       };
+      fits(whole);
+      whole.repositories = [null, ...named, ...others]
+        .slice(0, 500)
+        .map((url) => ({ url, waits: {} }))
+        .filter(fits);
+      agents.forEach(({ wait }, i) => {
+        if (wait && fits(wait)) whole.agents[i]!.wait = wait;
+      });
+      for (const { url, waits } of whole.repositories) {
+        if (bytes <= 0) break;
+        const found = place(link, url);
+        for (const c of free) {
+          const wait = "project" in found ? why(found.project, c) : found;
+          if (wait && fits([c.agent.id, wait])) waits[c.agent.id] = wait;
+        }
+      }
+      return whole;
     },
     /** The agent Lictory asks for, never another, and why it cannot start in this project now. */
     choose(p: ProjectRow | null, id: string) {

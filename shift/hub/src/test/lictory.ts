@@ -251,7 +251,9 @@ export async function server() {
       if (req.method !== "POST" || !req.url?.startsWith("/api/runner/v1/")) throw Error();
       const parts: Buffer[] = [];
       for await (const buf of req) parts.push(buf);
-      const body: unknown = JSON.parse(Buffer.concat(parts).toString());
+      const sent = Buffer.concat(parts);
+      if (path === "heartbeat" && sent.length > 256 * 1024) return send({}, 413);
+      const body: unknown = JSON.parse(sent.toString());
       if (state.offline) return send({}, 503);
       if (state.old && ["registration", "revoke"].includes(path)) return send({}, 404);
       if (path === "registration") {

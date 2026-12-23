@@ -90,6 +90,8 @@ type Bridge = ReturnType<typeof bridge>;
 
 /** Lictory writes down why each queued session waits here, so it is asked while it may be given more. */
 const MOST = 64;
+/** Lictory reads 256 KiB of a heartbeat. */
+const HEARTBEAT = 255 * 1024;
 /** What a long poll was given. The round that stores it takes it out, so no session is stored twice. */
 type Given = { claimed: wire.Assignment | null };
 
@@ -112,13 +114,14 @@ async function cycle(b: Bridge, given?: Given) {
       ),
     ),
   );
+  const kept = {
+    ...runs.report(held.length - parked),
+    sessions: held.map(({ a }) => ({ sessionId: a.sessionId, leaseToken: a.leaseToken })),
+  };
+  const room = HEARTBEAT - Buffer.byteLength(JSON.stringify(kept));
   const heartbeat = await send(
     "/heartbeat",
-    {
-      ...runs.report(held.length - parked),
-      fleet: runs.offers(listOf(link)),
-      sessions: held.map(({ a }) => ({ sessionId: a.sessionId, leaseToken: a.leaseToken })),
-    },
+    { ...kept, fleet: runs.offers(listOf(link), room) },
     wire.beat,
   );
   const until = (end: string | null | undefined) => {
