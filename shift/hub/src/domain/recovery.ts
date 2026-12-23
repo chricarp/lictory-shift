@@ -12,7 +12,16 @@ import type { z } from "zod";
 import { attempt, job, jobInput, node, project, workerPass } from "../db/schema.ts";
 import { backoffMs, hostKey, reportFailure } from "./breaker.ts";
 import { hash, logLine, sameHash, write, type Hub, type Write } from "./core.ts";
-import { endAttempt, lockJob, log, moveJob, saveJob, wakeParked, type JobRow } from "./jobs.ts";
+import {
+  carry,
+  endAttempt,
+  lockJob,
+  log,
+  moveJob,
+  saveJob,
+  wakeParked,
+  type JobRow,
+} from "./jobs.ts";
 import { executionAuthorized } from "./leases.ts";
 
 // What becomes of a job whose attempt ended before its work was done.
@@ -154,7 +163,7 @@ export async function park(w: Write, row: JobRow, held: AttemptRow): Promise<voi
 }
 
 /** Whether the hub was away so recently that a silent node may only have been waiting for it. */
-async function hubWasAway(hub: Hub): Promise<boolean> {
+export async function hubWasAway(hub: Hub): Promise<boolean> {
   const { SHIFT_LEASE_SECONDS: lease } = hub.config;
   const [row] = await hub.db
     .select({
@@ -353,6 +362,7 @@ export async function reconcile(
           leaseExpiresAt: sql`clock_timestamp() + make_interval(secs => ${hub.config.SHIFT_LEASE_SECONDS})`,
         })
         .where(eq(attempt.id, now.id));
+      await carry(w, row, { generation: now.generation, acked: now.inputAcked }, false);
       await moveJob(w, row, "readopt", state, {
         recoveries: Math.max(0, row.recoveries - 1),
         notBefore: null,

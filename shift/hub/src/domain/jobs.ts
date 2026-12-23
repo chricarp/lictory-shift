@@ -648,6 +648,41 @@ const liveOf = (w: Write, row: JobRow) =>
     inArray(attempt.state, [...liveAttemptStates]),
   );
 
+/** Whether answers this attempt never got are for the next one. */
+export async function carry(
+  w: Write,
+  row: JobRow,
+  { generation, acked }: { generation: number; acked: number },
+  carried: boolean,
+): Promise<void> {
+  if (acked >= row.lastInputSeq) return;
+  await w.tx
+    .update(jobRequest)
+    .set({ carried })
+    .where(
+      and(
+        eq(jobRequest.organizationId, w.organizationId),
+        eq(jobRequest.jobId, row.id),
+        eq(jobRequest.generation, generation),
+        eq(jobRequest.state, "answered"),
+        inArray(
+          jobRequest.id,
+          w.tx
+            .select({ id: sql<string>`${jobInput.data}->>'request'` })
+            .from(jobInput)
+            .where(
+              and(
+                eq(jobInput.organizationId, w.organizationId),
+                eq(jobInput.jobId, row.id),
+                eq(jobInput.kind, "answer"),
+                gt(jobInput.seq, acked),
+              ),
+            ),
+        ),
+      ),
+    );
+}
+
 /** Ends the live attempt of a locked job. Its node learns at its next request and can change nothing more. */
 export async function endAttempt(
   w: Write,
@@ -662,32 +697,7 @@ export async function endAttempt(
     .where(liveOf(w, row))
     .returning({ generation: attempt.generation, acked: attempt.inputAcked });
   // An answer crossed a machine loss or a park. Only an identical request can consume it.
-  if (ended && (state === "lost" || state === "released") && ended.acked < row.lastInputSeq)
-    await w.tx
-      .update(jobRequest)
-      .set({ carried: true })
-      .where(
-        and(
-          eq(jobRequest.organizationId, w.organizationId),
-          eq(jobRequest.jobId, row.id),
-          eq(jobRequest.generation, ended.generation),
-          eq(jobRequest.state, "answered"),
-          inArray(
-            jobRequest.id,
-            w.tx
-              .select({ id: sql<string>`${jobInput.data}->>'request'` })
-              .from(jobInput)
-              .where(
-                and(
-                  eq(jobInput.organizationId, w.organizationId),
-                  eq(jobInput.jobId, row.id),
-                  eq(jobInput.kind, "answer"),
-                  gt(jobInput.seq, ended.acked),
-                ),
-              ),
-          ),
-        ),
-      );
+  if (ended && (state === "lost" || state === "released")) await carry(w, row, ended, true);
   if (!keepRequests) await expireRequests(w, row);
   await endProbe(w.tx, w.organizationId, row.id);
   await w.notify("input", row.id);
@@ -773,9 +783,11 @@ export const retryJob = (
   principal: Principal,
   jobId: string,
   raw: z.input<typeof retryInput> = {},
+  key?: string,
 ) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
     const input = retryInput.parse(raw);
+    if (input.message && (await repeated(w, row, by, input.message, key))) return;
     requireOurs(row);
     requireStartable(target);
     requireStep(jobMachine, row.state, "retry");

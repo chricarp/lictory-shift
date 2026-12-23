@@ -183,7 +183,13 @@ export const jobs = router()
     },
   )
   .post("/jobs/:id/retry", body(retryInput), async (c) => {
-    await retryJob(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json"));
+    await retryJob(
+      c.var.hub,
+      c.var.principal,
+      c.req.param("id"),
+      c.req.valid("json"),
+      c.req.header("idempotency-key"),
+    );
     return c.json(done);
   })
   .put("/jobs/:id/run-next", body(z.object({ next: z.boolean() })), async (c) => {

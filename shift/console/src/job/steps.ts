@@ -37,10 +37,6 @@ export const keepOpen = (id: string, open: boolean) =>
     () => read(api.jobs[":id"]["keep-open"].$put({ param: { id }, json: { open } })),
     open ? "Stays open until you finish it" : "Ends by itself again",
   );
-type Retry = { message: string | null; agentId?: string | null; baseBranch?: string | null };
-/** Runs a failed or canceled job again, as it was or with something changed. */
-const retry = (id: string, json: Retry) =>
-  read(api.jobs[":id"].retry.$post({ param: { id }, json }));
 export type Otherwise = { agentId: string | null; baseBranch: string | null };
 /** Says something to the agent, whatever that does to the job now. */
 export async function say(
@@ -50,16 +46,16 @@ export async function say(
   otherwise?: Otherwise,
   draft?: object,
 ) {
-  if (mode === "retry") return retry(id, { message: message || null, ...otherwise });
-  // Send back may have become Send while its reply was in flight.
+  // Send back or Try again may have become Send while its reply was in flight.
   const pending = draft && sending.get(draft);
   const key = pending?.message === message ? pending.key : crypto.randomUUID();
   if (draft) sending.set(draft, { message, key });
+  const once = { headers: { "idempotency-key": key } };
+  const to = api.jobs[":id"];
   const sent = await read(
-    api.jobs[":id"].messages.$post(
-      { param: { id }, json: { text: message } },
-      { headers: { "idempotency-key": key } },
-    ),
+    mode === "retry"
+      ? to.retry.$post({ param: { id }, json: { message: message || null, ...otherwise } }, once)
+      : to.messages.$post({ param: { id }, json: { text: message } }, once),
   );
   if (draft) sending.delete(draft);
   return sent;
