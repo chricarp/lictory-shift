@@ -574,7 +574,6 @@ CREATE TABLE "profile" (
 	"helpers" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"options" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"runtime_mode" text NOT NULL,
-	"command" jsonb,
 	"pool_id" text,
 	"max_minutes" integer DEFAULT 120 NOT NULL,
 	"archived_at" timestamp with time zone,

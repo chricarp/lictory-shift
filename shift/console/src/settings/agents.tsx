@@ -1,6 +1,6 @@
 import {
   harnesses,
-  offeredHarnesses,
+  harnessIds,
   harnessOptions,
   runtimeModes,
   type Harness,
@@ -17,7 +17,7 @@ import { useMe } from "../lib/session.ts";
 import { useNewOnArrival } from "../shell/arrival.ts";
 import { Segmented } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
-import { Checks, Field, flip, lines, Panel, TextArea, TextInput, Toggle } from "../ui/form.tsx";
+import { Checks, Field, flip, Panel, TextArea, TextInput, Toggle } from "../ui/form.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
 import { Menu, MenuItem } from "../ui/menu.tsx";
 import { Row, Rows } from "../ui/rows.tsx";
@@ -150,7 +150,7 @@ export default function Agents() {
   );
 }
 
-const agents = offeredHarnesses.map((value) => ({ value, label: harnesses[value].label }));
+const agents = harnessIds.map((value) => ({ value, label: harnesses[value].label }));
 const modes = runtimeModes.map((value) => ({
   value,
   label: runtimeModeLabel[value],
@@ -201,7 +201,6 @@ function EditProfile({
   const [options, setOptions] = useState<Record<string, string | boolean>>(profile?.options ?? {});
   const [free, setFree] = useState(optionsText(profile?.options ?? {}));
   const [mode, setMode] = useState<RuntimeMode>(profile?.runtimeMode ?? "full-access");
-  const [command, setCommand] = useState(profile?.command?.join("\n") ?? "");
   const [poolId, setPoolId] = useState(profile?.poolId ?? null);
   const [minutes, setMinutes] = useState(String(profile?.maxMinutes ?? 120));
   const known = harnessOptions[harness];
@@ -237,7 +236,6 @@ function EditProfile({
           helpers: helpers.filter((h) => candidates.some((c) => c.id === h)),
           options: known ? options : optionsOf(free),
           runtimeMode: mode,
-          command: harness === "acp" ? lines(command) : null,
           poolId,
           maxMinutes: Number(minutes),
         };
@@ -302,22 +300,6 @@ function EditProfile({
           )}
         </Field>
       </div>
-      {harness === "acp" && (
-        <Field label="Command" hint="One part per line">
-          {(wiring) => (
-            <TextArea
-              wiring={wiring}
-              required
-              rows={2}
-              spellCheck={false}
-              className="font-mono text-xs!"
-              placeholder={"my-agent\n--acp"}
-              value={command}
-              onChange={(e) => setCommand(e.target.value)}
-            />
-          )}
-        </Field>
-      )}
       <Field label="Model" optional={!models.length}>
         {(wiring) =>
           models.length ? (

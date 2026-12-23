@@ -10,7 +10,6 @@ const profile = (over: Partial<Assignment["profile"]>): Assignment["profile"] =>
   model: "some-model",
   options: {},
   runtimeMode: "auto-accept-edits",
-  command: null,
   gateway: null,
   environment: {},
   helpers: [],
@@ -25,10 +24,7 @@ const gateway = (...wires: NonNullable<Assignment["profile"]["gateway"]>["wires"
 
 test("only the profile's harness is on, with the profile's permissions", () => {
   for (const harness of Object.keys(harnesses) as Harness[]) {
-    const { settings, selection } = harnessSetup(
-      profile({ harness, command: ["agent", "--acp"] }),
-      nothing,
-    );
+    const { settings, selection } = harnessSetup(profile({ harness }), nothing);
     const instances = settings.providerInstances as Record<string, { enabled: boolean }>;
     expect(Object.keys(instances).filter((id) => instances[id]!.enabled)).toEqual([
       selection.instanceId,
@@ -97,5 +93,4 @@ test("a profile that cannot work is refused before anything starts", () => {
   expect(() =>
     agentSetup(profile({ gateway: gateway("anthropic-messages"), model: null }), "x"),
   ).toThrow();
-  expect(() => agentSetup(profile({ harness: "acp", command: null }), "x")).toThrow();
 });

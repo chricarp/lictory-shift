@@ -1,24 +1,18 @@
 import { connect } from "@lictory/shift-hub/lictory/connections";
 import { server } from "@lictory/shift-hub/test/lictory";
-import { job as jobs, profile } from "@lictory/shift-hub/db/schema";
+import { job as jobs } from "@lictory/shift-hub/db/schema";
 import { eq } from "drizzle-orm";
 import { afterAll, expect, test } from "vitest";
 import { openFactory, script, until } from "./world.ts";
 
 // Lictory itself is played by a server that knows its protocol. Everything of Shift is real.
-const factory = await openFactory(30, { SHIFT_PARK_SECONDS: "2" });
+const factory = await openFactory(30, { SHIFT_PARK_SECONDS: "2" }, true);
 const { hub, org } = factory;
 const lictory = await server();
 afterAll(() => lictory.close());
 
 test("an agent works with Lictory's tools, asks a person there and ends when Lictory says so", async () => {
   await factory.node("node-1");
-  await hub.db
-    .update(profile)
-    .set({
-      command: [process.execPath, new URL("agent.mjs", import.meta.url).pathname, "--http-tools"],
-    })
-    .where(eq(profile.id, org.profileId));
   Object.assign(lictory.task, {
     agent: { ...lictory.task.agent, fleetAgentId: org.profileId },
     // Without a repository there is still a place to work.

@@ -353,8 +353,6 @@ describe("profiles", () => {
     ["no model", { model: null }],
     ["an unknown option", { options: { turbo: true } }],
     ["an option of the wrong kind", { options: { effort: true } }],
-    ["a command for a harness Shift starts itself", { command: ["claude"] }],
-    ["an agent without its command", { harness: "acp", connectionId: null, model: null }],
   ])("refuses %s", async (_, over) => {
     expect((await apiOf(hub, admin)("POST", "/profiles", use(connectionId, over))).status).toBe(
       400,

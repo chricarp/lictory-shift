@@ -88,7 +88,6 @@ const assignedAgent = z.object({
   harness,
   model: z.string().nullable(),
   options: z.record(z.string(), z.union([z.string(), z.boolean()])),
-  command: z.array(z.string()).nullable(),
   /** The hub's model gateway for this attempt. Null: the harness signs in by itself. */
   gateway: z
     .object({

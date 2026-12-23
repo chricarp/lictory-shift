@@ -40,14 +40,23 @@ export async function until<T>(
 }
 
 /** A hub in its own process, a bare repository and as many nodes as a test starts. */
-export async function openFactory(leaseSeconds: number, env: Record<string, string> = {}) {
+export async function openFactory(
+  leaseSeconds: number,
+  env: Record<string, string> = {},
+  httpTools = false,
+) {
   const dir = mkdtempSync(join(tmpdir(), "shift-e2e-"));
+  writeFileSync(
+    join(dir, "copilot"),
+    `#!/bin/sh\nexec "${process.execPath}" "${path("agent.mjs")}" "$@" ${httpTools ? "--http-tools" : ""}\n`,
+    { mode: 0o755 },
+  );
   const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
   const { hub, url: database } = await openWorld({ SHIFT_URL: url });
   const children = new Set<ChildProcess>();
   const plain = {
-    PATH: process.env.PATH!,
+    PATH: `${dir}:${process.env.PATH}`,
     ...(process.env.LD_LIBRARY_PATH && { LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH }),
   };
   const latest = new Map<string, { child: ChildProcess; log: string }>();
@@ -154,10 +163,7 @@ export async function openFactory(leaseSeconds: number, env: Record<string, stri
       cloneUrl: `file://${repository}`,
     },
   });
-  await hub.db
-    .update(profile)
-    .set({ harness: "acp", command: [process.execPath, path("agent.mjs")] })
-    .where(eq(profile.id, org.profileId));
+  await hub.db.update(profile).set({ harness: "copilot" }).where(eq(profile.id, org.profileId));
 
   return {
     hub,

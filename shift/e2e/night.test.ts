@@ -1,9 +1,8 @@
-import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { job as jobs, jobSession, profile, usageDay } from "@lictory/shift-hub/db/schema";
 import { createBudget, removeBudget } from "@lictory/shift-hub/domain/budgets";
 import { answerRequest, messageJob } from "@lictory/shift-hub/domain/jobs";
@@ -53,14 +52,7 @@ await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 afterAll(() => void server.close());
 
 // A harness that speaks to its model through the gateway, played by the scripted agent.
-const bin = join(dir, "bin");
-mkdirSync(bin);
-writeFileSync(
-  join(bin, "copilot"),
-  `#!/bin/sh\nexec ${process.execPath} ${fileURLToPath(new URL("agent.mjs", import.meta.url))} "$@"\n`,
-);
-chmodSync(join(bin, "copilot"), 0o755);
-const node = (name: string) => factory.node(name, { PATH: `${bin}:${process.env.PATH}` });
+const node = (name: string) => factory.node(name);
 
 // A failure is about how a job went, so it is shown.
 let latest = "";
@@ -89,7 +81,7 @@ beforeAll(async () => {
   });
   await hub.db
     .update(profile)
-    .set({ harness: "copilot", command: null, connectionId, model: "big" })
+    .set({ connectionId, model: "big" })
     .where(eq(profile.id, org.profileId));
   first = await node("first");
 }, 60_000);

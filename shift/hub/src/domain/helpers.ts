@@ -64,12 +64,10 @@ export async function grantHelpers(
   const helpers: Helper[] = [];
   const missing: { name: string; why: string }[] = [];
   for (const chosen of await named(w.tx, w.organizationId, input.ids)) {
-    const { id, name, harness, model, options, command } = chosen.profile;
+    const { id, name, harness, model, options } = chosen.profile;
     const why =
       input.problem(chosen) ??
-      (harness === "acp" || input.installed.includes(harness)
-        ? null
-        : "This machine does not have its agent.");
+      (input.installed.includes(harness) ? null : "This machine does not have its agent.");
     if (why) missing.push({ name, why });
     else
       helpers.push({
@@ -78,7 +76,6 @@ export async function grantHelpers(
         harness,
         model,
         options,
-        command,
         ...(await grantModelAccess(hub, w, { ...input, ...chosen })),
       });
   }

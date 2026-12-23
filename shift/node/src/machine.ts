@@ -21,11 +21,11 @@ export async function inspect(
   if (!engineVersion) throw new Error("The engine does not start.");
   const harnesses: MachineReport["harnesses"] = [];
   // One after another: each may start a container.
-  for (const [id, program] of Object.entries(programs) as [Harness, string | null][]) {
-    const found = program === null ? engineVersion : await version([program, "--version"]);
+  for (const [id, program] of Object.entries(programs) as [Harness, string][]) {
+    const found = await version([program, "--version"]);
     if (found) harnesses.push({ id, version: found });
   }
-  harnesses.push({ id: "acp", version: null });
+
   return { engineVersion, harnesses };
 }
 

@@ -259,7 +259,10 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
           servicesUp,
           isNull(project.pausedAt),
           isNull(project.archivedAt),
-          inArray(profile.harness, self.node.machine.harnesses.map((h) => h.id).concat("acp")),
+          inArray(
+            profile.harness,
+            self.node.machine.harnesses.map((h) => h.id),
+          ),
           self.pool.isDefault
             ? or(isNull(profile.poolId), eq(profile.poolId, self.pool.id))
             : eq(profile.poolId, self.pool.id),
@@ -492,7 +495,7 @@ async function assign(
       },
     },
   ]);
-  const { harness, model, options, runtimeMode, command } = chosen.profile;
+  const { harness, model, options, runtimeMode } = chosen.profile;
   const guidance = row.authority === "lictory" ? await guidanceFor(hub, w, row.id) : null;
   return {
     attemptId,
@@ -538,7 +541,7 @@ async function assign(
       ...(await savedWork(w, row)),
       setupCommand: target.setupCommand,
     },
-    profile: { harness, model, options, runtimeMode, command, helpers, ...access },
+    profile: { harness, model, options, runtimeMode, helpers, ...access },
     environment: withLictory(
       hub,
       row,

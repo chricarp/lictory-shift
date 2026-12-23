@@ -462,8 +462,6 @@ async function checkProfile(
   if (input.connectionId && !visible) throw notFound("model connection");
   if (!isPersonal(connection ?? null)) requireCan(now, "manageProfiles");
 
-  if (input.harness !== "acp" && input.command !== null)
-    invalid(`Shift knows how to start ${label}. Leave the command out.`);
   const known = harnessOptions[input.harness];
   for (const [id, value] of known ? Object.entries(input.options) : []) {
     const option = known!.find((o) => o.id === id);

@@ -1,5 +1,5 @@
 {
-  "id": "c565d414-abfd-45ab-b3db-c658d56971ae",
+  "id": "90183aa6-34ef-41a5-bf1c-6792daf2ef73",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -5051,12 +5051,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "command": {
-          "name": "command",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
         },
         "pool_id": {
           "name": "pool_id",

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { profile, project } from "@lictory/shift-hub/db/schema";
+import { project } from "@lictory/shift-hub/db/schema";
 import { putProjectSecret, saveEnvironment } from "@lictory/shift-hub/domain/environment";
 import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, test } from "vitest";
@@ -17,7 +17,7 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
   const factory = await openFactory(12);
   const { hub, org } = factory;
   const docker = (...args: string[]) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-  const agent = `COPY --chmod=0444 <<'AGENT' /opt/agent.mjs\n${readFileSync(new URL("agent.mjs", import.meta.url), "utf8")}\nAGENT\n`;
+  const agent = `COPY --chmod=0444 <<'AGENT' /opt/agent.mjs\n${readFileSync(new URL("agent.mjs", import.meta.url), "utf8")}\nAGENT\nCOPY --chmod=0755 <<'SCRIPT' /usr/local/bin/copilot\n#!/bin/sh\nexec node /opt/agent.mjs "$@"\nSCRIPT\n`;
   const build = (tag: string, file: string) =>
     execFileSync("docker", ["build", "--quiet", "--tag", tag, "-"], {
       input: file,
@@ -31,10 +31,6 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
     own,
     `FROM ubuntu:22.04\nRUN apt-get update && apt-get install -y --no-install-recommends git postgresql-client\nRUN useradd someone\nUSER someone\nENTRYPOINT ["/bin/false"]\n${agent}`,
   );
-  await hub.db
-    .update(profile)
-    .set({ command: ["node", "/opt/agent.mjs"] })
-    .where(eq(profile.id, org.profileId));
   // A machine that trusts its company's own authority passes it on, also into an image that has none.
   const company = mkdtempSync(join(tmpdir(), "shift-ca-"));
   execFileSync(

@@ -283,7 +283,6 @@ export const profile = pgTable(
     helpers: jsonb("helpers").$type<string[]>().notNull().default([]),
     options: jsonb("options").$type<Record<string, string | boolean>>().notNull().default({}),
     runtimeMode: text("runtime_mode").$type<RuntimeMode>().notNull(),
-    command: jsonb("command").$type<string[] | null>(),
     poolId: text("pool_id").references(() => pool.id),
     maxMinutes: integer("max_minutes").notNull().default(120),
     archivedAt: at("archived_at"),

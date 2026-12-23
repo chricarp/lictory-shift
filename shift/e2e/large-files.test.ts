@@ -2,12 +2,10 @@ import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { profile } from "@lictory/shift-hub/db/schema";
 import { saveConnection } from "@lictory/shift-hub/domain/connections";
 import { updateProject } from "@lictory/shift-hub/domain/projects";
 import { folder, git, serve } from "@lictory/shift-node/test/host";
 import { largeFiles, pointerTo } from "@lictory/shift-node/test/lfs";
-import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, test } from "vitest";
 import { completed } from "./drills.ts";
 import { openFactory } from "./world.ts";
@@ -20,7 +18,7 @@ describe.skipIf(!image)("large files and submodules", async () => {
   const factory = await openFactory(30);
   const tag = `lictory-shift-e2e-lfs:${process.pid}`;
   execFileSync("docker", ["build", "--quiet", "--tag", tag, "-"], {
-    input: `FROM ${image}\nCOPY --chmod=0444 <<'AGENT' /opt/agent.mjs\n${readFileSync(new URL("agent.mjs", import.meta.url), "utf8")}\nAGENT\n`,
+    input: `FROM ${image}\nCOPY --chmod=0444 <<'AGENT' /opt/agent.mjs\n${readFileSync(new URL("agent.mjs", import.meta.url), "utf8")}\nAGENT\nCOPY --chmod=0755 <<'SCRIPT' /usr/local/bin/copilot\n#!/bin/sh\nexec node /opt/agent.mjs "$@"\nSCRIPT\n`,
     stdio: ["pipe", "ignore", "pipe"],
   });
   afterAll(() => void execFileSync("docker", ["rmi", "--force", tag]));
@@ -81,10 +79,6 @@ describe.skipIf(!image)("large files and submodules", async () => {
         cloneUrl: `${base}/acme/host.git`,
       },
     });
-    await hub.db
-      .update(profile)
-      .set({ command: ["node", "/opt/agent.mjs"] })
-      .where(eq(profile.id, org.profileId));
     await factory.node("node", {
       SHIFT_NODE_ISOLATION: "container",
       DOCKER_HOST: execFileSync(

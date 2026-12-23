@@ -61,12 +61,6 @@ ARG OPENCODE=2.6.7
 RUN [ -z "$OPENCODE" ] || shift-install "@opencode/cli@$OPENCODE"
 ARG PI=1.11.0
 RUN [ -z "$PI" ] || shift-install "@earendil-works/pi-coding-agent@$PI"
-# These two come only through their vendors' installers, which take no version we could pin. Kiro alone adds about 1 GB.
-ARG ANTIGRAVITY=
-RUN [ -z "$ANTIGRAVITY" ] || curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir /usr/local/bin
-ARG KIRO=
-RUN [ -z "$KIRO" ] || { curl -fsSL https://cli.kiro.dev/install | bash && mv /root/.local/bin/kiro-cli* /usr/local/bin/; }
-
 COPY --from=packages /opt/shift/engine /opt/shift/engine
 COPY apps /opt/shift/engine/apps
 COPY LICENSE /opt/shift/engine/LICENSE

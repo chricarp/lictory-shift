@@ -114,7 +114,7 @@ export function AddNode({
 
 /** Up when it answers and says what it can run. Joining alone starts no job. */
 function Joined({ node: { name, online, machine } }: { node: Node }) {
-  const agents = machine.harnesses.filter((h) => h.id !== "acp").map((h) => harnessLabel[h.id]);
+  const agents = machine.harnesses.map((h) => harnessLabel[h.id]);
   return (
     <div className="flex gap-2">
       {online ? (

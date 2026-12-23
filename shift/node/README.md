@@ -24,7 +24,7 @@ what a killed node left in Docker.
 Join each machine by itself. A copy of one that has joined is the same node to the hub, and the two take each other's
 jobs away: before you make an image of a machine, uninstall the node.
 
-Settings are in `/etc/lictory-shift/node.env`; restart the service after a change. [`src/config.ts`](src/config.ts)
+Settings are in `/etc/lictory-shift-node/node.env`; restart the service after a change. [`src/config.ts`](src/config.ts)
 says what each does. The usual ones: `SHIFT_NODE_SLOTS` (jobs at once), `SHIFT_NODE_MEMORY_MB` and `SHIFT_NODE_CPUS`
 (per job), `SHIFT_NODE_EGRESS`. [How many jobs a machine takes](../docs/install.md#how-many-jobs-at-once) and
 [proxies and certificates of a company](../docs/networks.md) have pages of their own.
@@ -128,7 +128,7 @@ The last line matters: a node does not start with an image whose user is root.
 
 The image is 1.2 GB to download and 4.1 GB on disk. Claude Code, Codex, Copilot, OpenCode and Pi are in it, each with a
 pinned version you can change or leave out:
-`node deploy/engine/build.ts my-engine --build-arg CODEX= --build-arg KIRO=1`. Kiro and Antigravity are off by default.
+`node deploy/engine/build.ts my-engine --build-arg CODEX=`.
 
 ## When something goes wrong
 

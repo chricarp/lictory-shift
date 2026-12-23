@@ -92,15 +92,44 @@ test("a paused node keeps in touch and takes nothing", async () => {
   await over;
 });
 
-test("a node the hub removed stops and says what to do", async () => {
-  const { supervisor, config } = await node({}, () => [
-    401,
-    { error: { kind: "unauthorized", message: "Unknown node." } },
-  ]);
-  await expect(supervisor.run()).rejects.toThrow("enroll again");
-  // The folder is free again for the next try.
-  const again = await Supervisor.open(config);
-  await expect(again.run()).rejects.toThrow("enroll again");
+test("a machine that was removed stops, and joins again with a fresh token", async () => {
+  let removed = true;
+  const { supervisor, config, calls } = await node({}, () =>
+    removed ? [401, { error: { kind: "unauthorized", message: "Unknown node." } }] : fine(),
+  );
+  await expect(supervisor.run()).rejects.toThrow("token");
+  // Started again as it is, it says the same.
+  const same = await Supervisor.open({ ...config, SHIFT_NODE_TOKEN: undefined });
+  await expect(same.run()).rejects.toThrow("token");
+  expect(count(calls, "enroll")).toBe(1);
+
+  const again = await Supervisor.open({ ...config, SHIFT_NODE_TOKEN: "a-fresh-token" });
+  expect(calls.at(-1)).toMatchObject({ path: "enroll", body: { token: "a-fresh-token" } });
+  removed = false;
+  const over = again.run();
+  await expect.poll(() => count(calls, "claim")).toBeGreaterThan(0);
+  again.drain();
+  await over;
+});
+test("a machine follows its hub to another address and stays the same machine", async () => {
+  const { supervisor, config, calls } = await node({}, fine);
+  supervisor.drain();
+  await supervisor.run();
+  const moved = {
+    ...config,
+    SHIFT_URL: config.SHIFT_URL.replace("127.0.0.1", "localhost"),
+    SHIFT_NODE_TOKEN: undefined,
+  };
+  for (const _ of ["the first start there", "every later one"]) {
+    const there = await Supervisor.open(moved);
+    there.drain();
+    await there.run();
+  }
+  expect(count(calls, "enroll")).toBe(1);
+  // One that is another's, or nobody's, does not take it in.
+  await expect(
+    Supervisor.open({ ...moved, SHIFT_URL: "http://127.0.0.1:1", SHIFT_NODE_TOKEN: "token" }),
+  ).rejects.toThrow("did not answer");
 });
 
 const assignment = (n: number, cloneUrl: string) => ({
@@ -116,8 +145,7 @@ const assignment = (n: number, cloneUrl: string) => ({
     setupCommand: null,
   },
   profile: {
-    harness: "acp",
-    command: ["agent"],
+    harness: "copilot",
     model: null,
     options: {},
     runtimeMode: "full-access",

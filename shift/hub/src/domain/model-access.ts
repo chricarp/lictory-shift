@@ -24,13 +24,11 @@ export const sharedWires = (profile: Pick<Profile, "harness">, wires: readonly M
 
 /** Why nothing can run with this profile, whoever asks, or null. */
 export function profileProblem(
-  profile: Pick<Profile, "name" | "harness" | "model" | "command" | "archivedAt">,
+  profile: Pick<Profile, "name" | "harness" | "model" | "archivedAt">,
   connection: Connection | null,
 ): string | null {
   const { label, signIn } = harnesses[profile.harness];
   if (profile.archivedAt) return `The agent ${profile.name} is archived. Choose another.`;
-  if (profile.harness === "acp" && !profile.command?.length)
-    return `${profile.name} needs the command that starts its agent.`;
   if (!connection) return null;
   if (connection.removedAt)
     return `The model connection ${connection.name} was removed. Choose another for ${profile.name}.`;

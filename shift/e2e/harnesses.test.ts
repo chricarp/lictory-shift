@@ -77,7 +77,6 @@ describe.skipIf(!image)("agents reach their model only through the gateway", () 
           model,
           options: {},
           runtimeMode: "full-access",
-          command: null,
           gateway: { baseUrl: hub, key: KEY, wires: [wire], hostsLimited: true },
           environment: {},
           helpers: [],

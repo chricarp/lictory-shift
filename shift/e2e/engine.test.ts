@@ -1,7 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { answerRequest, followUpJob } from "@lictory/shift-hub/domain/jobs";
 import { createProfile } from "@lictory/shift-hub/domain/models";
 import { seal } from "@lictory/shift-hub/domain/secrets";
@@ -15,16 +14,8 @@ import { openFactory, script, until } from "./world.ts";
 let alone = "";
 const factory = await openFactory(30);
 const { hub, org, dir } = factory;
-const agent = fileURLToPath(new URL("agent.mjs", import.meta.url));
-
-/** Another harness than the lead's, as the node finds it: a program on its path. */
-const bin = join(dir, "bin");
-mkdirSync(bin);
-writeFileSync(join(bin, "copilot"), `#!/bin/sh\nexec ${process.execPath} ${agent} "$@"\n`);
-chmodSync(join(bin, "copilot"), 0o755);
-
 beforeAll(async () => {
-  await factory.node("node-1", { PATH: `${bin}:${process.env.PATH}` });
+  await factory.node("node-1");
   const helper = await createProfile(hub, org.owner, {
     name: "Reviewer",
     harness: "copilot",
@@ -52,7 +43,7 @@ const delegate = (steps: object[], more: object = {}) => ({
   },
 });
 
-test("a lead hands work to a helper of another harness, and the job is over when both are", async () => {
+test("a lead hands work to a helper of its own, and the job is over when both are", async () => {
   const go = join(dir, "go");
   const { id } = await factory.start([
     delegate([

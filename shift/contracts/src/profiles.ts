@@ -28,31 +28,12 @@ export const harnesses = {
     wires: ["openai-chat", "openai-responses", "anthropic-messages"],
     signIn: { variable: "OPENCODE_API_KEY", shared: true },
   },
-  antigravity: {
-    label: "Antigravity",
-    driver: "antigravity",
-    wires: [],
-    signIn: { variable: "GEMINI_API_KEY", shared: true },
-  },
-  grok: {
-    label: "Grok Build",
-    driver: "cursor",
-    wires: [],
-    signIn: { variable: "CURSOR_API_KEY", shared: true },
-  },
-  kiro: {
-    label: "Kiro",
-    driver: "kiro",
-    wires: [],
-    signIn: { variable: "KIRO_API_KEY", shared: false },
-  },
   pi: {
     label: "Pi",
     driver: "pi",
     wires: ["openai-chat", "openai-responses", "anthropic-messages"],
     signIn: null,
   },
-  acp: { label: "ACP agent", driver: "acpRegistry", wires: [], signIn: null },
 } as const satisfies Record<
   string,
   {
@@ -69,15 +50,6 @@ export const harnesses = {
 export type Harness = keyof typeof harnesses;
 export const harnessIds = Object.keys(harnesses) as [Harness, ...Harness[]];
 export const harness = z.enum(harnessIds);
-/** What Shift's image has and its tests drive. The others work on a node whose own image has them. */
-export const offeredHarnesses = [
-  "claude",
-  "codex",
-  "copilot",
-  "opencode",
-  "pi",
-] as const satisfies readonly Harness[];
-
 /** `values: null` is on or off. Which values a model accepts is the harness's to say; these are the usual ones. */
 export type HarnessOption = { id: string; label: string; values: readonly string[] | null };
 /** Null: the agent names its options itself when it starts, so any are accepted. */
@@ -99,15 +71,6 @@ export const harnessOptions: Record<Harness, readonly HarnessOption[] | null> = 
     { id: "variant", label: "Reasoning", values: ["low", "medium", "high", "xhigh"] },
     { id: "agent", label: "Mode", values: ["build", "plan"] },
   ],
-  antigravity: null,
-  grok: null,
-  kiro: [
-    {
-      id: "reasoningEffort",
-      label: "Reasoning",
-      values: ["low", "medium", "high", "xhigh", "max"],
-    },
-  ],
   pi: [
     {
       id: "thinking",
@@ -115,7 +78,6 @@ export const harnessOptions: Record<Harness, readonly HarnessOption[] | null> = 
       values: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     },
   ],
-  acp: null,
 };
 
 export const modelWires = ["openai-chat", "openai-responses", "anthropic-messages"] as const;
@@ -320,8 +282,6 @@ export const profileInput = z.object({
   /** Harness options by the engine's option id, such as `effort`. */
   options: z.record(z.string().max(80), z.union([z.string().max(200), z.boolean()])).default({}),
   runtimeMode: z.enum(runtimeModes).default("full-access"),
-  /** For `acp`: the command the node runs. */
-  command: z.array(z.string().max(500)).max(40).nullable().default(null),
   poolId: z.string().nullable().default(null),
   maxMinutes: z.number().int().min(1).max(1440).default(120),
 });

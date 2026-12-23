@@ -2,15 +2,12 @@ import { secretsIn, type AssignedEnvironment } from "@lictory/shift-contracts/en
 import type { AssignedAgent, Assignment } from "@lictory/shift-contracts/node-protocol";
 import { harnesses, type Harness, type ModelWire } from "@lictory/shift-contracts/profiles";
 
-/** The program a node must have to offer a harness. Null: the engine brings it. */
-export const programs: Record<Exclude<Harness, "acp">, string | null> = {
+/** The program a node must have to offer a harness. */
+export const programs: Record<Harness, string> = {
   claude: "claude",
   codex: "codex",
   copilot: "copilot",
   opencode: "opencode",
-  antigravity: "agy",
-  grok: null,
-  kiro: "kiro-cli",
   pi: "pi",
 };
 
@@ -19,8 +16,6 @@ const defaults: Record<string, string> = {
   codex: "gpt-6.3-astra",
   claudeAgent: "claude-opus-5-5",
   opencode: "openai/gpt-5",
-  antigravity: "antigravity-default",
-  cursor: "auto",
 };
 
 type File = { path: string; text: string };
@@ -178,19 +173,6 @@ export function agentSetup(profile: AssignedAgent, instanceId: string, name?: st
           }),
         });
       }
-      break;
-    case "antigravity":
-      if (environment.GEMINI_API_KEY)
-        config = { authMethod: "gemini-api-key", apiKey: environment.GEMINI_API_KEY };
-      break;
-    case "acp": {
-      const [commandPath, ...commandArgs] = profile.command ?? [];
-      if (!commandPath) throw new Error("This profile has no command to start its agent.");
-      config = { source: "local", commandPath, commandArgs };
-      break;
-    }
-    case "kiro":
-    case "grok":
       break;
   }
   const known = harness !== "copilot" && model !== "default" && model !== "auto";

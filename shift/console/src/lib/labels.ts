@@ -119,11 +119,7 @@ export const harnessLabel: Record<Harness, string> = {
   codex: "Codex",
   copilot: "GitHub Copilot",
   opencode: "OpenCode",
-  antigravity: "Antigravity",
-  grok: "Grok Build",
-  kiro: "Kiro",
   pi: "Pi",
-  acp: "ACP agent",
 };
 export const wireLabel: Record<ModelWire, string> = {
   "openai-chat": "OpenAI Chat Completions",

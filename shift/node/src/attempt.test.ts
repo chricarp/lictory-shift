@@ -85,8 +85,7 @@ function attempt(over: {
         setupCommand: over.setup ?? null,
       },
       profile: {
-        harness: "acp",
-        command: ["agent"],
+        harness: "copilot",
         model: null,
         options: {},
         runtimeMode: "full-access",

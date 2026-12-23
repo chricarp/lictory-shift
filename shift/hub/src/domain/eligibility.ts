@@ -120,9 +120,7 @@ export function eligibility(
     );
   const installed = pools.filter(
     ({ node: n }) =>
-      n &&
-      n.state !== "removed" &&
-      (f.harness === "acp" || n.machine.harnesses.some((h) => h.id === f.harness)),
+      n && n.state !== "removed" && n.machine.harnesses.some((h) => h.id === f.harness),
   );
   const label = harnesses[f.harness].label;
   if (!installed.length)

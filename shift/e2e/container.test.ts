@@ -1,8 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { profile } from "@lictory/shift-hub/db/schema";
-import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, test } from "vitest";
 import { checkpointed, completed, heldBy } from "./drills.ts";
 import { openFactory, until } from "./world.ts";
@@ -17,13 +15,9 @@ describe.skipIf(!image)("in containers", async () => {
     execFileSync("docker", args, { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
   const tag = `lictory-shift-e2e:${process.pid}`;
   execFileSync("docker", ["build", "--quiet", "--tag", tag, "-"], {
-    input: `FROM ${image}\nCOPY --chmod=0444 <<'AGENT' /opt/agent.mjs\n${readFileSync(new URL("agent.mjs", import.meta.url), "utf8")}\nAGENT\n`,
+    input: `FROM ${image}\nCOPY --chmod=0444 <<'AGENT' /opt/agent.mjs\n${readFileSync(new URL("agent.mjs", import.meta.url), "utf8")}\nAGENT\nCOPY --chmod=0755 <<'SCRIPT' /usr/local/bin/copilot\n#!/bin/sh\nexec node /opt/agent.mjs "$@"\nSCRIPT\n`,
     stdio: ["pipe", "ignore", "pipe"],
   });
-  await factory.hub.db
-    .update(profile)
-    .set({ command: ["node", "/opt/agent.mjs"] })
-    .where(eq(profile.id, factory.org.profileId));
   const settings = {
     SHIFT_NODE_ISOLATION: "container",
     // The node's home is not this user's, where the client keeps its settings.
