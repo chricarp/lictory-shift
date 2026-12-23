@@ -5,14 +5,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { jobRow, plain, table } from "./print.ts";
 import { connect, forget, read, save, UserError } from "./session.ts";
-import { factory } from "./factory.ts";
 import { local, matches, remote } from "./git.ts";
 import { question, timeout, watch } from "./watch.ts";
 
 const help = `Lictory Shift
   login <hub> | logout
   projects | agents | fleet
-  export | plan | apply           -f shift.yml
   start <title> [task|-]          Use - to read stdin (50,000 characters)
       -p, --project <key>  --agent <name>  --base <branch>
       --priority <urgent|normal|low>  --interactive  --watch
@@ -32,7 +30,6 @@ Exit 0 success, 1 failed, 2 canceled, 3 needs answer, 4 timeout, 5 unreachable,
 const str = { type: "string" } as const;
 const flag = { type: "boolean" } as const;
 const options = {
-  file: { ...str, short: "f" },
   project: { ...str, short: "p" },
   agent: str,
   profile: str,
@@ -165,11 +162,6 @@ async function main() {
   };
   const cost = (n: number | null) => (n === null ? "unpriced" : "$" + (n / 1e6).toFixed(4));
   switch (cmd) {
-    case "export":
-    case "plan":
-    case "apply":
-      await factory(client, cmd, f.file ?? "shift.yml", f.json);
-      break;
     case "projects": {
       const list = await projects();
       show(

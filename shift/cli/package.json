@@ -14,7 +14,6 @@
   },
   "dependencies": {
     "@lictory/shift-contracts": "workspace:*",
-    "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

@@ -102,7 +102,6 @@ export const tokenScopeLabel: Record<TokenScope, string> = {
   "jobs:read": "Read jobs and projects",
   "jobs:write": "Start and steer jobs",
   "fleet:read": "Read machines",
-  "config:write": "Configure projects and agents",
   "audit:read": "Read the audit log",
 };
 export const priorityLabel = { urgent: "Urgent", normal: "Normal", low: "Low" } as const;

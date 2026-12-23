@@ -37,7 +37,6 @@ export type Service = { kind: "service"; organizationId: string; name: string; t
 export type Principal = Person | Service;
 
 const scopeOrganization: Record<TokenScope, readonly OrganizationCapability[]> = {
-  "config:write": ["createProject", "manageProfiles"],
   "jobs:read": [],
   "jobs:write": [],
   "fleet:read": ["readFleet"],
@@ -45,7 +44,6 @@ const scopeOrganization: Record<TokenScope, readonly OrganizationCapability[]> =
 };
 // Merging and a job's shell need a signed-in person, never a token.
 const scopeProject: Record<TokenScope, readonly ProjectCapability[]> = {
-  "config:write": ["readProject", "manageProject"],
   "jobs:read": ["readProject"],
   "jobs:write": ["readProject", "startJob", "steerJob", "answerRequest"],
   "fleet:read": [],
@@ -203,7 +201,6 @@ export async function refresh(tx: Executor, p: Principal): Promise<Principal> {
   if (p.kind === "person") {
     const now = await loadPerson(tx, p.organizationId, p.userId, true);
     if (!now) throw new ShiftError("forbidden", "You are no longer a member of this organization.");
-    if (p.token?.scopes.includes("config:write")) requireCan(now, "manageOwners");
     p = { ...p, ...now, token: p.token };
   }
   if (p.token) {

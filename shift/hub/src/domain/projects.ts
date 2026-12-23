@@ -102,8 +102,7 @@ export function createProject(
   return write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
     requireCan(now, "createProject");
-    if (input.repository.connectionId && !now.token?.scopes.includes("config:write"))
-      requireCan(now, "manageConnections");
+    if (input.repository.connectionId) requireCan(now, "manageConnections");
     await checkReferences(w, input);
     const by = actor(now);
     const rules = await organizationRules(w.tx, w.organizationId);
@@ -167,8 +166,7 @@ export function updateProject(
       row.cloneUrl !== input.repository.cloneUrl
     ) {
       if (row.connectionId || input.repository.connectionId) {
-        if (!principal.token?.scopes.includes("config:write"))
-          requireCan(await refresh(w.tx, principal), "manageConnections");
+        requireCan(await refresh(w.tx, principal), "manageConnections");
         const [used] = await w.tx
           .select({ id: job.id })
           .from(job)

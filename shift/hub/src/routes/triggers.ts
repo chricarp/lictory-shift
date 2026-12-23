@@ -1,10 +1,10 @@
 import { triggerInput } from "@lictory/shift-contracts/automation";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
-import { profile, trigger } from "../db/schema.ts";
+import { trigger } from "../db/schema.ts";
 import { requireProject } from "../domain/access.ts";
 import { hash, newId, notFound, own, sameHash, ShiftError, write } from "../domain/core.ts";
-import { checkKey, createJob } from "../domain/jobs.ts";
+import { checkKey, createJob, requireProfile } from "../domain/jobs.ts";
 import { manageProject } from "../domain/projects.ts";
 import { body, router } from "./kit.ts";
 
@@ -28,6 +28,24 @@ export const triggers = router()
       })),
     });
   })
+  .delete("/projects/:id/triggers/:name", async (c) => {
+    const { hub, principal } = c.var;
+    const { id, name } = c.req.param();
+    await manageProject(hub, principal, id, async (w, row, by) => {
+      const [removed] = await w.tx
+        .delete(trigger)
+        .where(and(mine(w.organizationId, row.id), eq(trigger.name, name)))
+        .returning({ id: trigger.id });
+      if (!removed) throw notFound("trigger");
+      await w.audit(
+        by,
+        "trigger.delete",
+        { kind: "trigger", id: removed.id, name },
+        { projectId: row.id },
+      );
+    });
+    return c.json({ ok: true });
+  })
   .put(
     "/projects/:id/triggers",
     body(triggerInput.extend({ secret: z.string().min(32).max(4096).optional() })),
@@ -37,17 +55,19 @@ export const triggers = router()
       const result = await manageProject(hub, p, c.req.param("id"), async (w, row, by) => {
         if (row.lictoryConnectionId || row.archivedAt)
           throw new ShiftError("conflict", "Choose an active project managed by Shift.");
-        const [agent] = await w.tx
-          .select({ id: profile.id })
-          .from(profile)
-          .where(and(own(profile, w.organizationId, data.profileId), isNull(profile.archivedAt)));
-        if (!agent) throw notFound("agent");
+        if (data.enabled)
+          await requireProfile(w, row, data.profileId, {
+            sourceKind: "api",
+            requestedBy: null,
+            runBy: null,
+            requestedByToken: null,
+          });
         const [old] = await w.tx
           .select()
           .from(trigger)
           .where(and(mine(w.organizationId, row.id), eq(trigger.name, data.name)));
-        if (!secret && (!old?.secretHash || old.secretEnv !== data.secretEnv))
-          throw new ShiftError("invalid", `Supply ${data.secretEnv} to configure this trigger.`);
+        if (!secret && !old?.secretHash)
+          throw new ShiftError("invalid", "Supply a secret to configure this trigger.");
         const id = old?.id ?? newId("trg");
         const values = {
           ...data,

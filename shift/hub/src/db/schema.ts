@@ -525,7 +525,6 @@ export const trigger = pgTable(
     profileId: text("profile_id")
       .notNull()
       .references(() => profile.id),
-    secretEnv: text("secret_env").notNull(),
     secretHash: text("secret_hash").notNull(),
     /** Who made the secret, and so may know it. */
     secretBy: text("secret_by").references(() => user.id, { onDelete: "set null" }),

@@ -219,16 +219,6 @@ export function reference(routes: Route[]) {
                   autocomplete="off"
                   pattern="[a-f0-9]{64}"
               /></label>
-              ${
-                can(p, "manageOwners")
-                  ? html`<p>
-                      <label
-                        ><input type="checkbox" name="config" /> Also configure projects, rules and
-                        agents</label
-                      >
-                    </p>`
-                  : null
-              }
               <p><button>Connect terminal</button></p>
             </form>`,
         ),
@@ -236,7 +226,7 @@ export function reference(routes: Route[]) {
     })
     .post("/cli/login", async (c) => {
       const p = requireSession(await principalOf(c.var.hub, c.var.auth, c.req.raw.headers, "POST"));
-      const { code, config } = await c.req.parseBody();
+      const { code } = await c.req.parseBody();
       if (typeof code !== "string" || !/^[a-f0-9]{64}$/.test(code))
         throw new ShiftError("invalid", "Copy the complete code from your terminal.");
       await createToken(
@@ -246,11 +236,7 @@ export function reference(routes: Route[]) {
           name: "Shift CLI",
           service: false,
           projectIds: null,
-          scopes: [
-            "jobs:write",
-            ...(can(p, "readFleet") ? ["fleet:read" as const] : []),
-            ...(config ? ["config:write" as const] : []),
-          ],
+          scopes: ["jobs:write", ...(can(p, "readFleet") ? ["fleet:read" as const] : [])],
         },
         code,
       );

@@ -42,29 +42,11 @@ for area in ledger webhooks; do
 done
 ```
 
-## Configure the factory
+## Start jobs automatically
 
-An owner selects configuration at login. Only an owner's personal token can carry `config:write`. It grants no merge decision. Review the file, including commands and Autopilot rules, before applying.
+For a project with a code host, enable issue starts in its rules and select the issue label. The project’s agent runs unless another label maps to a different shared agent. For a failing check on a Shift pull request, use automatic repairs on the existing job.
 
-```sh
-lictory-shift export > shift.yml
-lictory-shift plan
-lictory-shift apply
-```
-
-Edit the exported file between export and plan. Entries replace settings by agent name, project key, schedule title or trigger name. Omitted entries stay. Apply writes one entry at a time. Fix a refusal and run plan again. Use existing connection IDs. Agent references accept names or IDs. In project rules, `policy.intake.agents` maps approved issue labels to agents. Project secrets export as name and scope. Supply a new one's value through `SHIFT_SECRET_<NAME>`.
-
-Replace the project's empty triggers list with this entry. Set `SHIFT_TRIGGER_CI` to a random secret of at least 32 characters before applying. Use a new variable name to rotate it, or set `enabled: false` to stop intake.
-
-```yaml
-triggers:
-  - name: red-ci
-    profileId: Claude Code
-    template: Fix the failing test in this build.
-    secretEnv: SHIFT_TRIGGER_CI
-```
-
-Set `target` to the URL printed by apply. Send one JSON object per event. The following examples represent red CI, Sentry, Jira and Linear. Give each integration its own template and secret. For a provider that signs requests, verify its signature in your relay before forwarding selected fields. Never forward credentials. Payloads are untrusted task data. Identical bodies deduplicate unless you supply distinct delivery keys.
+For independent events, create a trigger in the project. Set a task and choose a shared agent. Save the secret as `SHIFT_TRIGGER_CI` and the address as `target`. Turn the trigger off to pause it or delete it to revoke its address. Send one JSON object per event. The following examples represent red CI, Sentry, Jira and Linear. Give each integration its own template and secret. For a provider that signs requests, verify its signature in your relay before forwarding selected fields. Never forward credentials. Payloads are untrusted task data. Identical bodies deduplicate unless you supply distinct delivery keys.
 
 ```sh
 for payload in '{"build":27,"failed":"ledger.test.ts"}' '{"event_id":"e42","exception":"TypeError"}' '{"issue":{"key":"PAY-13","summary":"Round totals"}}' '{"action":"create","data":{"identifier":"PAY-14"}}'; do

@@ -662,7 +662,6 @@ CREATE TABLE "trigger" (
 	"name" text NOT NULL,
 	"template" text NOT NULL,
 	"profile_id" text NOT NULL,
-	"secret_env" text NOT NULL,
 	"secret_hash" text NOT NULL,
 	"secret_by" text,
 	"enabled" boolean NOT NULL

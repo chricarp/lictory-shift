@@ -104,6 +104,7 @@ const deeds: Record<string, string> = {
   "sso.role": "changed the role of * by single sign-on",
   "token.create": "made the token *",
   "token.revoke": "revoked the token *",
+  "trigger.delete": "deleted the trigger *",
   "trigger.save": "saved the trigger *",
   "workspace.opened": "opened the workspace of *",
 };

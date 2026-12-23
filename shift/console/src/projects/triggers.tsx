@@ -1,12 +1,12 @@
 import type { triggerInput } from "@lictory/shift-contracts/automation";
 import { useQuery } from "@tanstack/react-query";
-import { Pencil, Plus, Webhook } from "lucide-react";
+import { Pencil, Plus, Trash2, Webhook } from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
 import { client, queries } from "../lib/queries.ts";
 import { Chip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
-import { Dialog } from "../ui/dialog.tsx";
+import { Confirm, Dialog } from "../ui/dialog.tsx";
 import { Field, Panel, TextArea, TextInput, Toggle } from "../ui/form.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
 import { CopyText, Row, Rows } from "../ui/rows.tsx";
@@ -23,6 +23,7 @@ const newSecret = () =>
 export function Triggers({ projectId }: { projectId: string }) {
   const query = useQuery(queries.triggers(projectId));
   const [editing, setEditing] = useState<Trigger | "new" | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
   const [made, setMade] = useState<Made | null>(null);
   return (
     <Panel
@@ -56,9 +57,28 @@ export function Triggers({ projectId }: { projectId: string }) {
             <IconButton label={`Edit ${t.name}`} onClick={() => setEditing(t)}>
               <Pencil aria-hidden />
             </IconButton>
+            <IconButton label={`Delete ${t.name}`} onClick={() => setRemoving(t.name)}>
+              <Trash2 aria-hidden />
+            </IconButton>
           </Row>
         )}
       </Rows>
+      <Confirm
+        open={removing !== null}
+        onClose={() => setRemoving(null)}
+        title={`Delete ${removing}?`}
+        action="Delete"
+        run={async () => {
+          await read(
+            api.projects[":id"].triggers[":name"].$delete({
+              param: { id: projectId, name: removing! },
+            }),
+          );
+          await client.invalidateQueries({ queryKey: ["project", projectId, "triggers"] });
+        }}
+      >
+        The address stops working. Jobs it started stay.
+      </Confirm>
       {editing && (
         <EditTrigger
           projectId={projectId}
@@ -128,8 +148,6 @@ function EditTrigger({
               template,
               profileId: profileId!,
               enabled,
-              // The command line reads the secret from here when it applies a file.
-              secretEnv: trigger?.secretEnv ?? `${name.toUpperCase().replaceAll("-", "_")}_SECRET`,
               ...(secret && { secret }),
             },
           }),
@@ -170,6 +188,8 @@ function EditTrigger({
         )}
       </Field>
       <ProfileField
+        projectId={projectId}
+        scheduled
         label="Agent"
         none="Choose an agent"
         value={profileId}

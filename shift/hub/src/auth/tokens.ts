@@ -67,11 +67,6 @@ export function createToken(
 ) {
   return write(hub, p.organizationId, async (w) => {
     const person = requireSession(await refresh(w.tx, p));
-    if (input.scopes.includes("config:write")) {
-      requireCan(person, "manageOwners");
-      if (input.service || input.projectIds)
-        throw new ShiftError("invalid", "Configuration needs a personal token for all projects.");
-    }
     if (input.service) {
       requireCan(person, "manageApiTokens");
       if (!input.projectIds?.length)

@@ -163,7 +163,7 @@ function requireBranches(target: ProjectRow, baseBranch: string, branch: string)
     throw new ShiftError("invalid", "A job cannot work directly on its base branch.");
 }
 /** Refuses a profile this work can never run with. */
-async function requireProfile(
+export async function requireProfile(
   w: Write,
   target: ProjectRow,
   profileId: string,

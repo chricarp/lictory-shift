@@ -101,8 +101,6 @@ async function tokenPrincipal(hub: Hub, value: string): Promise<Principal> {
       .update(apiToken)
       .set({ lastUsedAt: sql`now()` })
       .where(and(eq(apiToken.organizationId, row.organizationId), eq(apiToken.id, row.id)));
-  if (row.scopes.includes("config:write") && (!person || !can(person, "manageOwners")))
-    throw new ShiftError("forbidden", "Only an owner can configure Shift with a token.");
   const token = { id: row.id, scopes: row.scopes, projectIds: row.projectIds };
   return person
     ? { ...person, token }

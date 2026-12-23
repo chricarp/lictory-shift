@@ -32,7 +32,6 @@ async function setup() {
     profileId,
     name: "ci",
     template: "Fix it",
-    secretEnv: "SHIFT_TRIGGER_CI",
     secretHash: hash("known to Ada"),
     secretBy: admin.userId,
     enabled: true,

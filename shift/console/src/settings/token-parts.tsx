@@ -85,10 +85,7 @@ export function NewToken({
   const [lifetime, setLifetime] = useState(String(Math.min(TOKEN_DAYS, maxDays)));
   const [made, setMade] = useState<string | null>(null);
   const offered = (Object.keys(tokenScopeLabel) as TokenScope[]).filter(
-    (s) =>
-      (s !== "config:write" || (!service && can("manageOwners"))) &&
-      (s !== "audit:read" || can("readAudit")) &&
-      (s !== "fleet:read" || can("readFleet")),
+    (s) => (s !== "audit:read" || can("readAudit")) && (s !== "fleet:read" || can("readFleet")),
   );
   if (made)
     return (

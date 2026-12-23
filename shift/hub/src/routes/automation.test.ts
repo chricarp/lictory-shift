@@ -3,7 +3,8 @@ import { expect, test } from "vitest";
 import { createToken } from "../auth/tokens.ts";
 import { job, jobInput } from "../db/schema.ts";
 import { newSecret } from "../domain/core.ts";
-import { addMember, addOrganization, openWorld } from "../test/world.ts";
+import { invite, acceptInvitation } from "../domain/organizations.ts";
+import { addOrganization, openWorld } from "../test/world.ts";
 
 const { app, hub } = await openWorld();
 async function setup() {
@@ -11,7 +12,7 @@ async function setup() {
   const projectId = org.project.id;
   const { token } = await createToken(hub, org.owner, {
     service: false,
-    scopes: ["jobs:write", "config:write"],
+    scopes: ["jobs:write"],
     projectIds: null,
     name: "automation",
   });
@@ -87,29 +88,38 @@ test("start and steer keys bind the input, even across a lost response and a sta
   ).toHaveLength(1);
   expect((await (await setup()).request("/jobs/pay-1")).status).toBe(404);
 });
-test("only owners grant configuration and only people hold it", async () => {
-  const { owner, organizationId, projectId } = await setup();
-  const opts = {
-    name: "config",
-    service: false,
-    projectIds: null,
-    scopes: ["config:write" as const],
-  };
-  const admin = await addMember(hub, organizationId, "admin");
-  await expect(createToken(hub, admin, opts)).rejects.toMatchObject({ kind: "forbidden" });
-  await expect(
-    createToken(hub, owner, { ...opts, projectIds: [projectId], service: true }),
-  ).rejects.toMatchObject({ kind: "invalid" });
-});
 test("a trigger authenticates, deduplicates and never takes settings from the event", async () => {
-  const { projectId, request, profileId, organizationId } = await setup();
+  const { projectId, request, profileId, organizationId, owner } = await setup();
   const secret = newSecret("test");
   const path = "/projects/" + projectId + "/triggers";
-  const config = { name: "ci", template: "Fix red CI", profileId, secretEnv: "SHIFT_TRIGGER_CI" };
-  const { address } = (await (
-    await request(path, { ...config, secret }, undefined, "PUT")
-  ).json()) as { address: string };
-  expect(await (await request(path)).text()).not.toContain(secret);
+  const config = { name: "ci", template: "Fix red CI", profileId };
+  expect((await request(path, { ...config, secret }, undefined, "PUT")).status).toBe(403);
+  const email = "maintainer@example.test",
+    password = newSecret("test");
+  const { link } = await invite(hub, owner, { email, role: "admin" });
+  await acceptInvitation(hub, {
+    email,
+    name: "Admin",
+    password,
+    token: new URLSearchParams(new URL(link).hash.slice(1)).get("token")!,
+  });
+  const headers = { origin: hub.config.SHIFT_URL, "content-type": "application/json" };
+  const login = await app.request("/api/auth/sign-in/email", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ email, password }),
+  });
+  const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+  const manage = (method: string, data?: object) =>
+    app.request("/api/v1" + path + (method === "DELETE" ? "/ci" : ""), {
+      method,
+      headers: { ...headers, cookie },
+      ...(data && { body: JSON.stringify(data) }),
+    });
+  const { address } = (await (await manage("PUT", { ...config, secret })).json()) as {
+    address: string;
+  };
+  expect(await (await manage("GET")).text()).not.toContain(secret);
   const call = (value: string) =>
     request(address.slice(7), { profileId: "bad", priority: "urgent" }, "1", "POST", value);
   expect((await call("wrong")).status).toBe(404);
@@ -122,6 +132,11 @@ test("a trigger authenticates, deduplicates and never takes settings from the ev
     profileId,
     task: expect.stringContaining("bad"),
   });
-  await request(path, { ...config, enabled: false }, undefined, "PUT");
+  await manage("PUT", { ...config, enabled: false });
+  expect((await call(secret)).status).toBe(404);
+  await manage("PUT", config);
+  expect((await call(secret)).status).toBe(202);
+  expect((await manage("DELETE")).status).toBe(200);
+  expect((await manage("DELETE")).status).toBe(404);
   expect((await call(secret)).status).toBe(404);
 });

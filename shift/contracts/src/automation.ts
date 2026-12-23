@@ -5,7 +5,6 @@ export const triggerInput = z.object({
   template: z.string().trim().min(1).max(8000),
   profileId: z.string().min(1),
   enabled: z.boolean().default(true),
-  secretEnv: z.string().regex(/^[A-Z_][A-Z_0-9]{0,99}$/),
 });
 // Zod strips unknown fields by default, including in nested objects and unions.
 export function fieldProblem(raw: unknown, value: unknown, path = ""): string | undefined {
