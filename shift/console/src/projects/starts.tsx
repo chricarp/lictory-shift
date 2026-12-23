@@ -156,7 +156,12 @@ const stateOf = ({ state, reason, canceled }: Run): { label: string; tone?: Tone
     case "repairing":
       return { label: "Failed", tone: "danger" };
     case "outside":
-      return { label: reason?.replaceAll("_", " ") ?? "Broken elsewhere", tone: "danger" };
+      return {
+        label: reason
+          ? reason[0]!.toUpperCase() + reason.slice(1).replaceAll("_", " ")
+          : "Broken elsewhere",
+        tone: "danger",
+      };
   }
 };
 /** How the default branch stands, one row per workflow. */
@@ -182,10 +187,10 @@ const Runs = ({ runs }: { runs: Run[] }) =>
             meta={
               <>
                 {run.failed.length > 0 && <span className="block">{run.failed.join(", ")}</span>}
-                {flake && (
+                {flake && (run.state !== "flaky" || run.flakes.length > 1) && (
                   <span className="block">
                     {run.state !== "flaky" && `Flaky: ${flake.failed.join(", ")} · `}
-                    {run.flakes.length > 1 && `${run.flakes.length} times, last `}
+                    {run.flakes.length > 1 && `${run.flakes.length} times · `}
                     <Time at={flake.at} />
                   </span>
                 )}
