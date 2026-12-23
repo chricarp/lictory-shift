@@ -99,6 +99,8 @@ export class Supervisor {
   #notBefore = 0;
   /** Whether jobs can run here has to be looked at again. */
   #doubt = false;
+  /** What the hub was told last. */
+  #refusing = false;
   /** Attempts whose sandbox could not be removed. */
   readonly #left = new Map<string, Attempt>();
   #weighing = false;
@@ -384,6 +386,11 @@ export class Supervisor {
         for (const { problem } of running) if (problem) this.#failed(problem);
         const { unmeasured } = this.#state;
         if (unmeasured && !this.#lastError) this.#failed(`Jobs cannot run here: ${unmeasured}`);
+        this.#refusing =
+          this.#freeDisk < this.#config.SHIFT_NODE_MIN_DISK_MB ||
+          !!unmeasured ||
+          this.#doubt ||
+          this.#waiting;
         const answer = await this.#hub.heartbeat(
           {
             machine: {
@@ -395,11 +402,7 @@ export class Supervisor {
               }),
             },
             attempts: running.map((a) => ({ attemptId: a.id, leaseToken: a.leaseToken })),
-            refusing:
-              this.#freeDisk < this.#config.SHIFT_NODE_MIN_DISK_MB ||
-              !!unmeasured ||
-              this.#doubt ||
-              this.#waiting,
+            refusing: this.#refusing,
             lastError:
               this.#lastError ??
               (running.some((a) => a.rescue)
@@ -497,8 +500,6 @@ export class Supervisor {
         await this.#state.dropLease(id);
       }
       this.#doubt = false;
-      // The hub sends nothing until it hears of it.
-      this.#sleeper?.abort();
       return true;
     } catch (error) {
       // No job is at risk by looking, and what was only restarted is soon back.
@@ -533,6 +534,8 @@ export class Supervisor {
         ]);
         continue;
       }
+      // The hub sends nothing until it hears that this is over.
+      if (this.#refusing) this.#sleeper?.abort();
       const sent = performance.now();
       try {
         // Short against the lease, which counts from before the poll.
