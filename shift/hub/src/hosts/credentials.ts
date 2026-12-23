@@ -160,15 +160,17 @@ async function forProject(hub: Hub, p: Target, access: Record<string, string>) {
 export async function codeHost(
   hub: Hub,
   p: ProjectRow,
-  operation: "publish" | "observe" | "merge" | "intake" | "comment" | "pipeline",
+  operation: "publish" | "observe" | "merge" | "intake" | "comment" | "runs" | "rerun",
 ): Promise<Host> {
   const access: Record<string, string> = {};
-  if (operation === "pipeline")
+  // Its own token: an app that may not do this can still read.
+  if (operation === "rerun") access.actions = "write";
+  if (operation === "runs")
     Object.assign(access, { actions: "read", checks: "read", statuses: "read", contents: "read" });
   if (operation === "observe" || operation === "merge")
     Object.assign(access, {
       checks: permissions.checks,
-      actions: permissions.actions,
+      actions: "read",
       issues: "read",
       statuses: permissions.statuses,
       contents: "read",

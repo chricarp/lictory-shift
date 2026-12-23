@@ -5,7 +5,7 @@ import {
   type ProjectCapability,
   type ProjectRole,
 } from "@lictory/shift-contracts";
-import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { member, user } from "../db/auth-schema.ts";
 import { validateRepository } from "../hosts/credentials.ts";
@@ -23,6 +23,8 @@ import {
 } from "./access.ts";
 import { closeBreaker, hostKey, retryHost } from "./breaker.ts";
 import { newId, notFound, ShiftError, write, type Hub, type Write, own } from "./core.ts";
+import { jobName } from "./jobs.ts";
+import { branchRuns } from "./repairs.ts";
 import { organizationRules, policyOf, requireShared, sharedConnections } from "./settings.ts";
 
 function checkRepository(hub: Hub, url: string): void {
@@ -391,6 +393,30 @@ export async function listCandidates(hub: Hub, principal: Principal, id: string)
     .where(eq(member.organizationId, principal.organizationId))
     .orderBy(asc(user.name));
 }
+async function runsOf(hub: Hub, p: ProjectRow) {
+  const runs = branchRuns(p);
+  const ids = runs.flatMap((r) => r.jobId ?? []);
+  const jobs = ids.length
+    ? await hub.db
+        .select({ id: job.id, number: job.number })
+        .from(job)
+        .where(and(eq(job.organizationId, p.organizationId), inArray(job.id, ids)))
+    : [];
+  return runs.map(({ name, state, url, at, failed, reason, canceled, flakes, jobId }) => {
+    const made = jobs.find((j) => j.id === jobId);
+    return {
+      name,
+      state,
+      url,
+      at,
+      failed,
+      reason,
+      canceled,
+      flakes,
+      job: made ? { id: made.id, name: jobName(p.key, made.number) } : null,
+    };
+  });
+}
 export async function readProject(hub: Hub, principal: Principal, id: string) {
   const { capabilities, ...row } = await requireProject(hub.db, principal, id, "readProject");
   const members = await hub.db
@@ -411,6 +437,8 @@ export async function readProject(hub: Hub, principal: Principal, id: string) {
           maxFollowUps: 0,
           reviewAgentId: null,
         },
+    /** How the default branch stands, per workflow. */
+    runs: await runsOf(hub, row),
     /** What a maintainer can choose from. */
     modelConnections: capabilities.includes("manageProject")
       ? await sharedConnections(hub.db, principal.organizationId)

@@ -22,8 +22,11 @@ import {
   marker,
   mentions,
   people,
+  FAILURES,
+  type Failed,
   type Host,
   type Proof,
+  type Run,
 } from "./port.ts";
 
 export const githubApi = (base: string) =>
@@ -130,7 +133,8 @@ export const permissions = {
   issues: "write",
   checks: "read",
   statuses: "write",
-  actions: "read",
+  /** Write, to run a failed run again. */
+  actions: "write",
 };
 export async function installationToken(
   app: Client,
@@ -185,6 +189,8 @@ const identity = z.object({
   base: z.object({ ref: z.string(), sha: sha.optional() }),
 });
 const user = z.object({ id: z.int().optional(), login: z.string().min(1), type: z.string() });
+/** Conclusions that say the host, not a step, ended it. */
+const OUTSIDE = ["startup_failure", "timed_out"];
 const checkName = z.string().min(1).max(500);
 export function github({ api, pages, log }: Client, repo: string, slug?: string): Host {
   const path = "/repos/" + repo;
@@ -225,6 +231,48 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
         }),
       ),
     );
+  /** What a check says about its failure. One of Actions has the number of its job, and a log. */
+  const jobOutput = async (id: number, job: number | string | null = id) => {
+    const notes = await optionalDetail(() =>
+      pages(
+        path + "/check-runs/" + id + "/annotations",
+        z.array(
+          z.object({
+            path: z.string(),
+            start_line: z.int(),
+            message: z.string(),
+            title: z.string().nullish(),
+            annotation_level: z.string().nullish(),
+          }),
+        ),
+      ),
+    );
+    const trace = job
+      ? await optionalDetail(() => log(path + "/actions/jobs/" + job + "/logs"))
+      : null;
+    const error = trace?.match(/(?:Process completed with exit code|##\[error\])[^\n]*/i);
+    const end = error ? trace!.slice(0, error.index! + error[0].length) : trace;
+    return {
+      /** Test reporters put the name of the test here. */
+      titles: [
+        ...new Set(
+          notes?.flatMap((a) =>
+            a.title && a.annotation_level === "failure" ? [redact(a.title).slice(0, 200)] : [],
+          ),
+        ),
+      ],
+      text:
+        [
+          notes
+            ?.map((a) => redact(a.path + ":" + a.start_line + " " + a.message))
+            .join("\n")
+            .slice(0, 3000),
+          end?.slice(-5000),
+        ]
+          .filter(Boolean)
+          .join("\n") || null,
+    };
+  };
   return {
     async findOrCreate(branch, base, title, body, head, replaceClosed = false) {
       const params = new URLSearchParams({
@@ -334,7 +382,7 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
       const at = path + "/git/ref/heads/" + branch.split("/").map(encode).join("/");
       return (await api(at, z.object({ object: z.object({ sha }) }))).object.sha;
     },
-    async pipelines(branch) {
+    async runs(branch) {
       // Only trusted branch runs. A fork can give its pull request the same branch name.
       const { workflow_runs } = await api(
         path + "/actions/runs?branch=" + encode(branch) + "&per_page=100",
@@ -342,6 +390,7 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
           workflow_runs: z.array(
             z.object({
               id: z.int().positive(),
+              name: z.string().nullish(),
               workflow_id: z.int().positive(),
               run_attempt: z.int().positive(),
               head_branch: z.string().nullable(),
@@ -350,6 +399,7 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
               event: z.string(),
               status: z.string(),
               conclusion: z.string().nullable(),
+              created_at: z.iso.datetime(),
               head_repository: z.object({ full_name: z.string() }).nullable(),
             }),
           ),
@@ -357,26 +407,93 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
       );
       return workflow_runs
         .toSorted((a, b) => b.id - a.id)
-        .flatMap((r) => {
+        .flatMap((r): Run[] => {
+          const said = r.conclusion ?? "";
+          const state =
+            r.status !== "completed"
+              ? "running"
+              : said === "success"
+                ? "passed"
+                : said === "cancelled"
+                  ? "canceled"
+                  : said === "failure" || OUTSIDE.includes(said)
+                    ? "failed"
+                    : null;
           if (
+            !state ||
             r.head_branch !== branch ||
             r.head_repository?.full_name.toLowerCase() !== repo.toLowerCase() ||
-            !["push", "schedule", "workflow_dispatch"].includes(r.event) ||
-            r.status !== "completed" ||
-            !["failure", "timed_out", "success"].includes(r.conclusion ?? "")
+            !["push", "schedule", "workflow_dispatch"].includes(r.event)
           )
             return [];
           return [
             {
               workflow: String(r.workflow_id),
+              name: r.name || "Workflow",
               id: r.id,
               revision: r.run_attempt,
               head: r.head_sha,
               url: r.html_url,
-              failed: r.conclusion !== "success",
+              at: r.created_at,
+              state,
+              reran: r.run_attempt > 1,
+              ...(OUTSIDE.includes(said) && { outside: said }),
             },
           ];
         });
+    },
+    async failures(run) {
+      const at = path + "/actions/runs/" + run.id;
+      const attempt = async (n: number) =>
+        (
+          await pages(
+            at + "/attempts/" + n + "/jobs",
+            z
+              .object({
+                jobs: z.array(
+                  z.object({
+                    id: z.int().positive(),
+                    name: checkName,
+                    conclusion: z.string().nullable(),
+                    html_url: optionalLink,
+                  }),
+                ),
+              })
+              .transform((x) => x.jobs),
+          )
+        ).filter((j) => j.conclusion === "failure" || OUTSIDE.includes(j.conclusion ?? ""));
+      const outside = (j: { conclusion: string | null }) => j.conclusion !== "failure";
+      const jobs = (await attempt(run.revision)).toSorted((a, b) => +outside(a) - +outside(b));
+      const before =
+        run.revision > 1 ? ((await optionalDetail(() => attempt(run.revision - 1))) ?? []) : [];
+      const failed: Failed[] = [];
+      for (const j of jobs.slice(0, FAILURES)) {
+        const { text, titles } = await jobOutput(j.id);
+        const prior = before.find((b) => b.name === j.name);
+        failed.push({
+          name: j.name,
+          url: j.html_url ?? null,
+          outside: outside(j) ? j.conclusion : null,
+          tests: titles,
+          detail: text,
+          earlier: prior ? ((await jobOutput(prior.id)).text ?? "It failed.") : null,
+        });
+      }
+      return failed.length || !run.outside
+        ? failed
+        : [
+            {
+              name: run.name,
+              url: run.url,
+              outside: run.outside,
+              tests: [],
+              detail: null,
+              earlier: null,
+            },
+          ];
+    },
+    async rerun(run) {
+      await api(path + "/actions/runs/" + run.id + "/rerun-failed-jobs", z.unknown(), "POST");
     },
     async checks(head) {
       const url = path + "/commits/" + head;
@@ -445,30 +562,12 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
           r.status === "completed" &&
           ["failure", "timed_out", "action_required"].includes(r.conclusion ?? "")
         ) {
-          const annotations = await optionalDetail(() =>
-            pages(
-              path + "/check-runs/" + r.id + "/annotations",
-              z.array(z.object({ path: z.string(), start_line: z.int(), message: z.string() })),
-            ),
-          );
           const jobId = r.details_url?.match(/\/actions\/runs\/\d+\/job\/(\d+)/)?.[1];
-          const trace =
-            jobId || r.app?.slug === "github-actions"
-              ? await optionalDetail(() => log(path + "/actions/jobs/" + (jobId ?? r.id) + "/logs"))
-              : null;
-          const error = trace?.match(/(?:Process completed with exit code|##\[error\])[^\n]*/i);
-          const end = error ? trace!.slice(0, error.index! + error[0].length) : trace;
-          detail =
-            [
-              detail,
-              annotations
-                ?.map((a) => redact(a.path + ":" + a.start_line + " " + a.message))
-                .join("\n")
-                .slice(0, 3000),
-              end?.slice(-5000),
-            ]
-              .filter(Boolean)
-              .join("\n") || null;
+          const { text } = await jobOutput(
+            r.id,
+            jobId || r.app?.slug === "github-actions" ? (jobId ?? r.id) : null,
+          );
+          detail = [detail, text].filter(Boolean).join("\n") || null;
         }
         checks.push({
           kind: "check",

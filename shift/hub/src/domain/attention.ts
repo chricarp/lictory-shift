@@ -32,6 +32,7 @@ import {
 import { openBreakers } from "./breaker.ts";
 import { notFound, own, write, type Hub } from "./core.ts";
 import { jobName, lockJob } from "./jobs.ts";
+import { branchTroubles } from "./repairs.ts";
 import { hubTrouble, hubWasAway } from "./recovery.ts";
 import { listRequests, load } from "./views.ts";
 
@@ -342,6 +343,21 @@ async function outages(
         ...(wait.until && { until: wait.until }),
       });
   }
+  const seen = new Set<string>();
+  if (projects.length)
+    for (const { project: row, text } of await branchTroubles(
+      hub.db,
+      and(
+        eq(project.organizationId, org),
+        inArray(
+          project.id,
+          projects.map((r) => r.id),
+        ),
+      ),
+    )) {
+      if (!seen.has(row.id)) lines.push({ kind: "branch", id: row.id, name: row.name, text });
+      seen.add(row.id);
+    }
   if (can(p, "readFleet")) {
     const offline = sql<boolean>`${node.lastSeenAt} <= now() - make_interval(secs => ${ONLINE_SECONDS})`;
     const machines = await hub.db

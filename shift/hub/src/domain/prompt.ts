@@ -101,10 +101,18 @@ export function firstPrompt(input: {
       (job.sourceKind === "pull"
         ? `You are on branch ${job.branch} of a pull request into ${job.baseBranch}. It belongs to the people who made it: add commits, never rewrite, squash or rebase theirs. Shift pushes the branch, so do not. End with a short summary of what changed and how you checked it, or of why you could not repair it.`
         : `You are on branch ${job.branch}, based on ${job.baseBranch}. Commit your work here. Shift pushes the branch and opens the pull request, so do neither. End with a short summary of what changed and how you checked it.`),
+    job.authority === "shift" && job.sourceKind === "pipeline" && VERDICT,
   ]
     .filter(Boolean)
     .join("\n\n");
 }
+
+/** `repairs.ts` reads it. */
+const VERDICT = `Say in the summary which it is, and end with that line:
+"Verdict: fixed" if you changed the code, also to make an unreliable test reliable. Name the check that failed and now passes, and how you ran it.
+"Verdict: flaky" if the same commit fails and passes and you cannot repair that here. Name the runs that show it. Change nothing.
+"Verdict: not ours" if what is broken is outside this repository. Say what it is and what shows it. Change nothing.
+Never skip or weaken a check to make it pass.`;
 
 /** The log can be newer than both the files and the saved conversation. */
 export async function sinceCheckpoint(w: Write, row: JobRow) {

@@ -15,6 +15,7 @@ import {
 } from "../domain/changes.ts";
 import { databaseNow, newId, ShiftError, write, type Hub } from "../domain/core.ts";
 import { intakeEffects } from "../domain/intake.ts";
+import { branchRuns, repairFinished } from "../domain/repairs.ts";
 import type { Effects } from "../worker/outbox.ts";
 import { codeHost, pauseHost } from "./credentials.ts";
 import { deleteCheckpoints } from "./git.ts";
@@ -264,7 +265,10 @@ export async function pollHosts(
       );
       for (const p of targets) {
         // A host that calls us is asked now and then, for what a lost call would hide.
-        const quiet = !scope && heard.has(p.connectionId!);
+        const quiet =
+          !scope &&
+          heard.has(p.connectionId!) &&
+          !branchRuns(p).some((run) => run.state === "rerunning");
         const round = quiet ? "quarter" + Math.floor(Number(bucket) / 8) : bucket;
         const pipeline =
           p.policy.repairDefaultBranch &&
@@ -377,7 +381,10 @@ export const hostEffects: Effects = {
       .where(and(eq(job.organizationId, e.organizationId), eq(job.id, String(e.payload.jobId))));
     if (row?.sourceKind === "review")
       await write(hub, e.organizationId, (w) => reviewFinished(w, row));
-    else if (row?.followUps || row?.sourceKind === "pull") await refresh(hub, e);
+    else if (row?.sourceKind === "pipeline") {
+      await repairFinished(hub, e.organizationId, row.id);
+      if (row.followUps) await refresh(hub, e);
+    } else if (row?.followUps || row?.sourceKind === "pull") await refresh(hub, e);
   },
   "checkpoint.delete": async (hub, e) => {
     const where = and(

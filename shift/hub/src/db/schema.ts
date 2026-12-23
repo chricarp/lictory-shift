@@ -1,6 +1,7 @@
 import type { Method, Preferences } from "@lictory/shift-contracts/notifications";
 import type {
   AttemptState,
+  BranchRun,
   Cause,
   JobInput,
   Wait,
@@ -429,11 +430,8 @@ export const project = pgTable(
     lictoryConnectionId: text("lictory_connection_id").references(() => connection.id),
     nextJobNumber: integer("next_job_number").notNull().default(1),
     issuePoll: text("issue_poll"),
-    /** Latest finished run per workflow and the job covering its stretch of failures. */
-    pipelines: jsonb("pipelines")
-      .$type<Record<string, { id: number; revision: number; jobId: string | null }>>()
-      .notNull()
-      .default({}),
+    /** How the default branch stands, per workflow. */
+    pipelines: jsonb("pipelines").$type<Record<string, BranchRun>>().notNull().default({}),
     pausedAt: at("paused_at"),
     /** Paused by the emergency stop, and by nobody before it. */
     stopped: boolean("stopped").notNull().default(false),

@@ -226,6 +226,8 @@ export type NewJob = {
   /** An existing branch to work on, for work another system names itself. */
   branch?: string;
   readOnly?: boolean;
+  /** Start at this commit of the base branch instead of its newest. */
+  baseSha?: string;
   sourceHash?: string;
   /** A change that is on the code host already. */
   change?: Partial<typeof change.$inferInsert>;
@@ -328,6 +330,7 @@ export async function createJob(
       requester: input.requester ?? null,
       agentId,
       baseBranch,
+      baseSha: input.baseSha,
       branch,
     })
     .returning();

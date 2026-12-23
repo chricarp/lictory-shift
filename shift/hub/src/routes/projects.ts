@@ -12,6 +12,7 @@ import {
   updateProject,
 } from "../domain/projects.ts";
 import { deleteProject } from "../domain/retention.ts";
+import { repairLast } from "../domain/repairs.ts";
 import { body, done, query, router } from "./kit.ts";
 
 export const projects = router()
@@ -53,6 +54,9 @@ export const projects = router()
       );
       return c.json(done);
     },
+  )
+  .post("/projects/:id/repair", async (c) =>
+    c.json({ job: await repairLast(c.var.hub, c.var.principal, c.req.param("id")) }, 201),
   )
   .get("/projects/:id/candidates", async (c) =>
     c.json({ people: await listCandidates(c.var.hub, c.var.principal, c.req.param("id")) }),

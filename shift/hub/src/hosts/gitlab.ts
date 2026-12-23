@@ -21,9 +21,12 @@ import {
   marker,
   mentions,
   people,
+  FAILURES,
+  type Failed,
   type Host,
   type Proof,
   type Ref,
+  type Run,
 } from "./port.ts";
 
 export const gitlabClient = (base: string, token: string) =>
@@ -59,6 +62,35 @@ export async function gitlabRepositories({ pages }: Client) {
       ) >= 30,
   }));
 }
+/**
+ * Failures GitLab puts down to itself or its runners. What may also be the job's own fault, such as
+ * its time limit or its configuration, is not among them.
+ * https://gitlab.com/gitlab-org/gitlab/-/blob/master/app/models/concerns/enums/ci/commit_status.rb
+ */
+const OUTSIDE = [
+  "api_failure",
+  "stuck_or_timeout_failure",
+  "stuck_pending_with_matching_runners",
+  "stuck_pending_no_matching_runners",
+  "no_updates_running",
+  "no_updates_canceling",
+  "runner_system_failure",
+  "runner_external_dependency_failure",
+  "runner_interrupted",
+  "runner_unsupported",
+  "runtime_environment_unavailable",
+  "no_matching_runner",
+  "job_router_failure",
+  "scheduler_failure",
+  "stale_schedule",
+  "data_integrity_failure",
+  "archived_failure",
+  "ci_quota_exceeded",
+  "user_blocked",
+  "project_deleted",
+  "builds_disabled",
+  "ip_restriction_failure",
+];
 const identity = z.object({
   iid: z.int().positive(),
   source_project_id: z.int().nullable(),
@@ -201,7 +233,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       );
     },
     head,
-    async pipelines(branch) {
+    async runs(branch) {
       const runs = await api(
         path + "/pipelines?ref=" + encode(branch) + "&order_by=id&sort=desc&per_page=100",
         z.array(
@@ -211,20 +243,137 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
             sha,
             web_url: link,
             status: z.string(),
+            created_at: z.iso.datetime({ offset: true }),
             updated_at: z.iso.datetime({ offset: true }),
           }),
         ),
       );
-      return runs
-        .filter((run) => run.ref === branch && ["success", "failed"].includes(run.status))
-        .map((run) => ({
-          workflow: "pipeline",
-          id: run.id,
-          revision: Date.parse(run.updated_at),
-          head: run.sha,
-          url: run.web_url,
-          failed: run.status === "failed",
-        }));
+      const states: Record<string, Run["state"] | null> = {
+        success: "passed",
+        failed: "failed",
+        canceled: "canceled",
+        // Nothing runs in these until a person does something.
+        skipped: null,
+        manual: null,
+      };
+      return runs.flatMap((run) => {
+        const state = run.status in states ? states[run.status] : "running";
+        return run.ref === branch && state
+          ? [
+              {
+                workflow: "pipeline",
+                name: "Pipeline",
+                id: run.id,
+                revision: Date.parse(run.updated_at),
+                head: run.sha,
+                url: run.web_url,
+                at: run.created_at,
+                state,
+              },
+            ]
+          : [];
+      });
+    },
+    async failures(run) {
+      const at = path + "/pipelines/" + run.id;
+      const list = (what: string) =>
+        pages(
+          at + what,
+          z.array(
+            z.object({
+              id: z.int().positive(),
+              name: z.string(),
+              status: z.string(),
+              allow_failure: z.boolean().nullish(),
+              failure_reason: z.string().nullish(),
+              web_url: optionalLink,
+            }),
+          ),
+        );
+      const red = (jobs: Awaited<ReturnType<typeof list>>) =>
+        jobs.filter((j) => j.status === "failed" && !j.allow_failure);
+      const jobs = red(await list("/jobs"));
+      // A pipeline is also red when one it started is.
+      const bridges = jobs.length ? [] : red((await optionalDetail(() => list("/bridges"))) ?? []);
+      if (!jobs.length && !bridges.length)
+        // Another CI system reports to this commit.
+        return (await this.checks(run.head)).flatMap((c) =>
+          c.conclusion === "failure"
+            ? [
+                {
+                  name: c.name,
+                  url: c.url,
+                  outside: null,
+                  tests: [],
+                  detail: c.detail,
+                  earlier: null,
+                },
+              ]
+            : [],
+        );
+      const all = jobs.length ? red(await list("/jobs?include_retried=true")) : [];
+      const report = await optionalDetail(() =>
+        api(
+          at + "/test_report",
+          z.object({
+            test_suites: z.array(
+              z.object({
+                name: z.string(),
+                test_cases: z.array(
+                  z.object({
+                    status: z.string(),
+                    name: z.string().nullish(),
+                    classname: z.string().nullish(),
+                  }),
+                ),
+              }),
+            ),
+          }),
+        ),
+      ).catch(() => null);
+      const suites = new Map(
+        report?.test_suites.map((s) => [
+          s.name,
+          s.test_cases
+            .filter((t) => ["failed", "error"].includes(t.status))
+            .map((t) => redact([t.classname, t.name].filter(Boolean).join(" › ")).slice(0, 200)),
+        ]),
+      );
+      const trace = async (id: number) =>
+        (await optionalDetail(() => log(path + "/jobs/" + id + "/trace")))?.slice(-5000) ?? null;
+      const failed: Failed[] = [];
+      const outside = (reason?: string | null) => (OUTSIDE.includes(reason ?? "") ? reason! : null);
+      const first = [...jobs, ...bridges].toSorted(
+        (a, b) => +!!outside(a.failure_reason) - +!!outside(b.failure_reason),
+      );
+      for (const j of first.slice(0, FAILURES)) {
+        const prior = all
+          .filter((r) => r.name === j.name && r.id < j.id)
+          .toSorted((a, b) => b.id - a.id)[0];
+        failed.push({
+          name: j.name,
+          url: j.web_url ?? null,
+          outside: outside(j.failure_reason),
+          tests: suites.get(j.name) ?? [],
+          detail:
+            [j.failure_reason, jobs.length ? await trace(j.id) : null].filter(Boolean).join("\n") ||
+            null,
+          earlier: prior
+            ? [prior.failure_reason, await trace(prior.id)].filter(Boolean).join("\n") ||
+              "It failed."
+            : null,
+        });
+      }
+      return failed;
+    },
+    async rerun(run) {
+      const { status } = await api(
+        path + "/pipelines/" + run.id + "/retry",
+        z.object({ status: z.string() }),
+        "POST",
+      );
+      // It takes the call also when nothing in the pipeline can run again.
+      if (status === "failed") throw new HostError(422);
     },
     async checks(head) {
       const rows = await pages(

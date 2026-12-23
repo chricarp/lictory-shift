@@ -18,6 +18,7 @@ import { attention, summary } from "../domain/attention.ts";
 import { availability, queued } from "../domain/eligibility.ts";
 import { listBudgets } from "../domain/budgets.ts";
 import { can, readableProjects, type Person } from "../domain/access.ts";
+import { branchTroubles } from "../domain/repairs.ts";
 import { hubTrouble } from "../domain/recovery.ts";
 import { own, type Hub } from "../domain/core.ts";
 import { jobName } from "../domain/jobs.ts";
@@ -75,6 +76,17 @@ export async function current(hub: Hub, p: Person, c: Channel) {
         add("failed", j.id + ":" + j.generation, { ...item, cause: j.cause ?? "agent" });
     }
   }
+  if (wants("pipeline"))
+    for (const { key, project: r, text } of await branchTroubles(
+      hub.db,
+      and(readableProjects(p), c.projectId ? eq(project.id, c.projectId) : undefined),
+    ))
+      status(
+        "pipeline",
+        r.id + ":" + key,
+        r.key + " · " + text,
+        "/projects/" + r.id + "/schedules",
+      );
   if (wants("schedule")) {
     const rows = await hub.db
       .select({ id: schedule.id, projectId: schedule.projectId, key: project.key })

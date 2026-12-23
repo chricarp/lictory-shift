@@ -89,7 +89,9 @@ async function scan(hub: Hub, org: string, id: string) {
     if (!held) return;
     for (const group of groups.values()) {
       const keys = group.map((a) => a.key);
-      const repeat = ["connection", "machine", "delivery", "schedule"].includes(group[0]!.kind);
+      const repeat = ["connection", "machine", "delivery", "schedule", "pipeline"].includes(
+        group[0]!.kind,
+      );
       const since = row.since.toISOString();
       const key = hash(JSON.stringify([id, keys.toSorted(), repeat ? now.toISOString() : null]));
       await w.enqueue("notify", "notify:" + key, { id, keys, since });

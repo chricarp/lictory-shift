@@ -75,6 +75,7 @@ import {
   wakeParked,
   type JobRow,
 } from "./jobs.ts";
+import { withoutChange } from "./repairs.ts";
 import { withLictory } from "../lictory/mcp.ts";
 import { guidanceFor } from "../lictory/sessions.ts";
 import { assignEnvironment } from "./environment.ts";
@@ -577,7 +578,10 @@ async function assign(
         : !row.startedAt &&
           row.authority === "shift" &&
           !row.readOnly &&
-          row.sourceKind !== "review" && { fresh: true }),
+          row.sourceKind !== "review" && {
+            fresh: true,
+            ...(row.baseSha && { baseSha: row.baseSha }),
+          }),
       ...(await savedWork(w, row)),
       branchSha: await lastBranch(w, row),
       setupCommand: target.setupCommand,
@@ -1188,7 +1192,9 @@ export const finished = (
         recoveries: 0,
         ...(input.outcome === "completed" &&
           row.sourceKind !== "review" &&
-          ["none", "unchanged"].includes(input.publication ?? "") && { reason: "No changes" }),
+          ["none", "unchanged"].includes(input.publication ?? "") && {
+            reason: withoutChange(row, input.summary) ?? "No changes",
+          }),
       });
       if (unread.some((m) => m.workspaceAttempt !== held.id))
         await moveJob(w, done, "followUp", "queued", {

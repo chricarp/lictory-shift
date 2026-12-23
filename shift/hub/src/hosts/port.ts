@@ -46,17 +46,40 @@ export type Repository = {
   canPush: boolean;
 };
 export type Method = ProjectPolicy["mergeMethod"];
-export type Pipeline = {
+/** One run of a workflow, or of GitLab's pipeline. A rerun is the same run with a later revision. */
+export type Run = {
   workflow: string;
+  name: string;
   id: number;
   revision: number;
   head: string;
   url: string;
-  failed: boolean;
+  at: string;
+  state: "running" | "passed" | "failed" | "canceled";
+  /** It ran more than once. Absent where the host does not say so. */
+  reran?: boolean;
+  /** Why the host ended the whole run itself. */
+  outside?: string;
+};
+/** A job that failed in a run. */
+export type Failed = {
+  name: string;
+  url: string | null;
+  /** The host's own word for a failure that is not the code's: a lost runner, an image it could not get. */
+  outside: string | null;
+  /** Where the host names them. */
+  tests: string[];
+  detail: string | null;
+  /** What it said when it failed before in the same run. Null: this was the first time. */
+  earlier: string | null;
 };
 export type Host = {
-  /** Finished runs of this branch, the newest first. */
-  pipelines(branch: string): Promise<Pipeline[]>;
+  /** Runs of this branch that say something about it, the newest first. */
+  runs(branch: string): Promise<Run[]>;
+  /** What failed in a run, with its logs. */
+  failures(run: Run): Promise<Failed[]>;
+  /** Runs again what failed. */
+  rerun(run: Run): Promise<void>;
   /** Finds the open pull of this branch, or the one that carries `head`. Names are reused; commits are not. */
   findOrCreate(
     branch: string,
@@ -97,6 +120,7 @@ export type Host = {
   /** The one comment of a job, made or changed. */
   comment(on: Ref, jobId: string, body: string): Promise<void>;
 };
+export const FAILURES = 5;
 const MARK = "<!-- shift:";
 export const marker = (jobId: string) => MARK + jobId + " -->";
 /** A token may be a person's own. What Shift said with it is no feedback. */

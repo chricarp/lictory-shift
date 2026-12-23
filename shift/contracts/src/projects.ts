@@ -53,6 +53,35 @@ export const projectPolicy = z.object({
 });
 export type ProjectPolicy = z.infer<typeof projectPolicy>;
 
+/**
+ * How the default branch stands in one workflow. `rerunning`: it failed, and what failed runs once
+ * more. `flaky`: the same commit fails and passes. `outside`: broken, but not in this repository.
+ */
+export const branchStates = ["passed", "rerunning", "flaky", "repairing", "outside"] as const;
+type Flake = { url: string; at: string; failed: string[] };
+/** The newest finished run of a workflow on the default branch, and what Shift did about it. */
+export type BranchRun = {
+  name: string;
+  id: number;
+  revision: number;
+  head: string;
+  url: string;
+  at: string;
+  state: (typeof branchStates)[number];
+  /** The jobs that failed, with their tests where the host names them. */
+  failed: string[];
+  /** Why it is `outside`, in the host's own word. */
+  reason: string | null;
+  /** The job of this stretch of failures, also when it is over. */
+  jobId: string | null;
+  /** The one rerun of a commit. Unsent: nobody knows yet whether the host got it. */
+  rerun: { head: string; at: string; answer: "sent" | "refused" | null } | null;
+  /** A run after it that somebody or the host stopped. */
+  canceled: { url: string; at: string } | null;
+  /** Proven flakes, the newest first. */
+  flakes: Flake[];
+};
+
 export const projectInput = z.object({
   name: z.string().trim().min(1).max(80),
   /** Short uppercase key used in job names: PAY-12. */

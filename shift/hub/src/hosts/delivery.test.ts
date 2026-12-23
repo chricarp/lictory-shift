@@ -63,13 +63,11 @@ async function fake() {
     head: A,
     /** The branch, when its pull request does not know yet. */
     pushed: "",
-    pipeline: { id: 8, failed: true, attempt: 1, running: false },
     pipelineError: false,
     unreadableIssue: false,
     failEvents: false,
     limitEvents: false,
     eventReads: 0,
-    otherPipelines: [] as { id: number; failed: boolean; attempt: number; running: boolean }[],
     base: B,
     conflict: false,
     queue: false,
@@ -147,37 +145,8 @@ async function fake() {
         state: state.closed ? "closed" : "open",
         labels: state.labels.map((name) => ({ name })),
       });
-    if (path === "/actions/runs" || path.endsWith("/pipelines")) {
-      expect(
-        new URL(req.url!, baseUrl).searchParams.get(path === "/actions/runs" ? "branch" : "ref"),
-      ).toBe("main");
-      if (state.pipelineError) return reply({}, 403);
-      const runs = [state.pipeline, ...state.otherPipelines].toSorted((a, b) => b.id - a.id);
-      if (path === "/actions/runs")
-        return reply({
-          workflow_runs: runs.map(({ id, failed, attempt, running }) => ({
-            id,
-            workflow_id: 5,
-            run_attempt: attempt,
-            head_sha: A,
-            html_url: baseUrl + "/ci",
-            head_branch: "main",
-            head_repository: { full_name: "acme/demo" },
-            event: "push",
-            status: running ? "in_progress" : "completed",
-            conclusion: running ? null : failed ? "failure" : "success",
-          })),
-        });
-      return reply(
-        runs.map(({ id, failed, attempt, running }) => ({
-          id,
-          ref: "main",
-          sha: A,
-          web_url: baseUrl + "/ci",
-          status: running ? "running" : failed ? "failed" : "success",
-          updated_at: "2026-01-02T00:00:0" + attempt + ".000Z",
-        })),
-      );
+    if (path === "/actions/runs") {
+      return state.pipelineError ? reply({}, 403) : reply({ workflow_runs: [] });
     }
     if (path === "/acme/demo.git/info/refs" || path === "/acme/group/demo.git/info/refs") {
       if (req.url?.includes("receive-pack"))
@@ -1021,7 +990,7 @@ test("manifest binds both callbacks, signs a JWT and narrows GitHub tokens by re
     expect((await gitCredential(hub, p, purpose))?.expiresAt).toBeTruthy();
   await gitCredential(hub, p, "read");
   expect(init.manifest.hook_attributes).toBeUndefined();
-  expect(init.manifest.default_permissions).toMatchObject({ actions: "read", statuses: "write" });
+  expect(init.manifest.default_permissions).toMatchObject({ actions: "write", statuses: "write" });
   const [h, b, s] = t.state.jwt.split(".");
   expect(
     verify("RSA-SHA256", Buffer.from(h + "." + b), keys.publicKey, Buffer.from(s!, "base64url")),
@@ -1731,71 +1700,6 @@ test("a webhook narrows the poll by repository and pull number", async () => {
     expect(rows).toHaveLength(count);
   }
 });
-
-test.each(["github", "gitlab"] as const)(
-  "%s starts one job until a newer green default branch run",
-  async (kind) => {
-    const t = await setup({}, kind);
-    const poll = () => pollIssues(hub, t.org, t.p.id);
-    const jobs = () =>
-      hub.db
-        .select()
-        .from(job)
-        .where(
-          and(
-            eq(job.organizationId, t.org),
-            eq(job.projectId, t.p.id),
-            eq(job.sourceKind, "pipeline"),
-          ),
-        );
-    await poll();
-    expect(await jobs()).toHaveLength(0);
-    await t.configure({ repairDefaultBranch: true });
-    t.state.check = "failure";
-    t.state.lab.statuses = [{ id: 25, name: "test", sha: A, status: "failed" }];
-    await pollHosts(hub, {
-      org: t.org,
-      connectionId: t.connection.id,
-      delivery: "build",
-      hint: { head: A },
-    });
-    await Promise.all([t.effect("issue.poll"), poll()]);
-    const [first] = await jobs();
-    expect(first).toMatchObject({
-      baseBranch: "main",
-      state: "queued",
-      sourceUrl: t.baseUrl + "/ci",
-    });
-    expect(first!.task).toContain(A);
-    expect(first!.task).toContain(kind === "github" ? "trace" : "failed assertion");
-    t.state.pipeline.id++;
-    await poll();
-    t.state.pipeline.id--;
-    t.state.pipeline.failed = false;
-    await poll();
-    expect((await jobs()).map((j) => j.state)).toEqual(["queued"]);
-    t.state.pipeline.id++;
-    t.state.pipeline.attempt++;
-    await poll();
-    expect((await jobs()).map((j) => j.state)).toEqual(["canceled"]);
-    t.state.pipeline.failed = true;
-    t.state.pipeline.id++;
-    t.state.otherPipelines = [{ id: 99, failed: false, attempt: 1, running: true }];
-    await poll();
-    expect(await jobs()).toHaveLength(2);
-    // It passed and failed again since the last look.
-    t.state.otherPipelines = [
-      { id: t.state.pipeline.id + 1, failed: false, attempt: 1, running: false },
-    ];
-    t.state.pipeline.id += 2;
-    await poll();
-    expect((await jobs()).map((j) => j.state).toSorted()).toEqual([
-      "canceled",
-      "canceled",
-      "queued",
-    ]);
-  },
-);
 
 test("a failure the last push may have fixed waits until the host shows that push", async () => {
   const t = await setup();

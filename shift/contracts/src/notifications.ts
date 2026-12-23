@@ -8,6 +8,7 @@ export const events = {
   change_ready: "Change ready",
   change_blocked: "Change blocked",
   merged: "Change merged",
+  pipeline: "Default branch broken outside its code",
   schedule: "Schedule problem",
   machine: "Machine or queue problem",
   connection: "Connection down or back",
