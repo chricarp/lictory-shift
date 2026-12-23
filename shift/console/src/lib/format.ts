@@ -18,6 +18,11 @@ export function duration(ms: number): string {
   }
   return parts.join(" ");
 }
+/** The same inside a sentence. */
+export const since = (iso: string) => {
+  const time = ago(iso);
+  return time === "now" ? "just now" : /^\d+[a-z]$/.test(time) ? `${time} ago` : time;
+};
 export function ago(iso: string, now = Date.now()): string {
   const seconds = (now - Date.parse(iso)) / 1000;
   if (seconds < 45) return "now";

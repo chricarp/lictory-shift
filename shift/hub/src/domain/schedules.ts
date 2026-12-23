@@ -101,7 +101,7 @@ export function saveSchedule(hub: Hub, principal: Principal, input: Input, id?: 
     if (p.lictoryConnectionId || p.archivedAt)
       throw new ShiftError("conflict", "Choose an active project managed by Shift.");
     const chosen = input.profileId ?? p.defaultProfileId;
-    if (!chosen) throw new ShiftError("invalid", "Choose a profile for this schedule.");
+    if (!chosen) throw new ShiftError("invalid", "Choose an agent for this schedule.");
     const [available] = await w.tx
       .select({ profile, connection: modelConnection })
       .from(profile)
@@ -119,7 +119,7 @@ export function saveSchedule(hub: Hub, principal: Principal, input: Input, id?: 
           isNull(profile.archivedAt),
         ),
       );
-    if (!available) throw notFound("profile");
+    if (!available) throw notFound("agent");
     const by = actor(now);
     const { problem } = (await availability(w.tx, w.organizationId, [p.id]))(p, available, {
       sourceKind: "schedule",

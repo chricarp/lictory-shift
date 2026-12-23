@@ -11,11 +11,14 @@ import { act, toast } from "../ui/toast.tsx";
 
 /** Whether someone is asked if everything should stop. */
 export const stopping = createStore(false);
-export const resumeEverything = () =>
-  act(async () => {
+export const resumeEverything = async () => {
+  const worked = await act(async () => {
     await read(api.stop.$delete());
     await client.invalidateQueries();
   }, "Everything goes on");
+  // The button is gone with the notice.
+  if (worked) document.querySelector<HTMLElement>("#main h1")?.focus();
+};
 
 /** On every page while the organization is stopped: what waits, and the one way back. */
 export function Stopped() {

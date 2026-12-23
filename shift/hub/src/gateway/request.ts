@@ -158,7 +158,7 @@ export function readRequest(
   const refused = [model, ...others].find((id) => !allowed.includes(id));
   if (refused !== undefined)
     throw new RequestProblem(
-      `The profile of this job does not allow the model ${refused.slice(0, 200)}. It allows ${allowed.join(", ")}.`,
+      `The agent of this job does not allow the model ${refused.slice(0, 200)}. It allows ${allowed.join(", ")}.`,
       "model",
     );
   if (value("background") === true)

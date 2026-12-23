@@ -237,7 +237,7 @@ async function lockNode(w: Write, id: string) {
     .from(node)
     .where(and(eq(node.id, id), eq(node.organizationId, w.organizationId)))
     .for("update");
-  if (!row) throw notFound("node");
+  if (!row) throw notFound("machine");
   return row;
 }
 /** draining finishes what runs. quarantined and removed stop it now; its jobs move to another node. */

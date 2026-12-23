@@ -37,6 +37,7 @@ const deeds: Record<string, string> = {
   "lictory.disconnect": "disconnected Lictory",
   "lictory.reconnect": "connected Lictory again",
   "lictory.map": "mapped * to Lictory",
+  "lictory.repositories": "changed the repositories of *",
   "lictory.unmap": "unmapped * from Lictory",
   "member.remove": "removed *",
   "member.role": "changed the role of *",

@@ -12,7 +12,8 @@ import { useState } from "react";
 import { api, read } from "../lib/api.ts";
 import { client, queries } from "../lib/queries.ts";
 import { Column } from "../shell/page.tsx";
-import { Chip, Time } from "../ui/bits.tsx";
+import { since } from "../lib/format.ts";
+import { Chip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
 import { Field, lines, Panel, SettingsForm, TextArea, TextInput } from "../ui/form.tsx";
@@ -133,8 +134,11 @@ function Services({
       {value.map((s, i) => {
         const usual = s.kind === "image" ? null : serviceKinds[s.kind];
         return (
-          <div key={i} className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
-            <div className="w-40 shrink-0">
+          <div
+            key={i}
+            className="grid grid-cols-[minmax(0,1fr)_6rem_auto] items-center gap-2 sm:grid-cols-[10rem_minmax(0,1fr)_6rem_auto]"
+          >
+            <div className="max-sm:col-span-2">
               <Select
                 label={`Service ${i + 1}`}
                 value={s.kind}
@@ -146,7 +150,7 @@ function Services({
               aria-label={`Image of service ${i + 1}`}
               required={!usual}
               spellCheck={false}
-              className="min-w-0 flex-1 font-mono text-xs!"
+              className="font-mono text-xs! max-sm:order-1 max-sm:col-span-1"
               placeholder={usual?.image ?? "image:tag"}
               value={s.image ?? ""}
               onChange={(e) => edit(i, { image: e.target.value || null })}
@@ -157,7 +161,7 @@ function Services({
               type="number"
               min={1}
               max={65_535}
-              className="w-24! shrink-0"
+              className="max-sm:order-1"
               placeholder={usual ? String(usual.port) : "Port"}
               value={s.port ?? ""}
               onChange={(e) => edit(i, { port: e.target.valueAsNumber || null })}
@@ -233,11 +237,7 @@ function Secrets({
               key={s.name}
               icon={<KeyRound aria-hidden />}
               title={<span className="font-mono text-xs">{s.name}</span>}
-              meta={
-                <>
-                  Set <Time at={s.updatedAt} /> ago
-                </>
-              }
+              meta={<>Set {since(s.updatedAt)}</>}
             >
               <Chip tone={s.scope === "agent" ? "attention" : "neutral"}>
                 {scopes.find((x) => x.value === s.scope)!.label}

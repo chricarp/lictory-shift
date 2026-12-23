@@ -353,7 +353,7 @@ const FEW = 3;
 function Stuck({ group: { on: cause, wait, jobs } }: { group: Held }) {
   const [open, setOpen] = useState(false);
   const { can } = useMe();
-  const { may } = useProjects();
+  const { byId, may } = useProjects();
   const fix = remedy[cause];
   const shown = open ? jobs : jobs.slice(0, FEW);
   const resume = (job: JobView) =>
@@ -386,6 +386,7 @@ function Stuck({ group: { on: cause, wait, jobs } }: { group: Held }) {
     <div className="border-b last:border-b-0">
       <div className="flex items-center gap-3 px-4 pt-2.5 pb-1 md:px-5">
         <p className="min-w-0 flex-1 wrap-anywhere">
+          {cause === "paused" && `${byId(jobs[0]!.projectId)?.name}: `}
           {wait.text}
           {/* What a budget says names its time already. */}
           {wait.until && cause !== "budget" && (

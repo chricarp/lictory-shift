@@ -305,7 +305,7 @@
   [aria-pressed="true"],
   [aria-current="page"] {
     forced-color-adjust: none;
-    color: HighlightText;
+    color: HighlightText !important;
     background: Highlight;
   }
   [role="switch"] > *,

@@ -28,7 +28,7 @@ export function profileProblem(
   connection: Connection | null,
 ): string | null {
   const { label, signIn } = harnesses[profile.harness];
-  if (profile.archivedAt) return `The profile ${profile.name} is archived. Choose another.`;
+  if (profile.archivedAt) return `The agent ${profile.name} is archived. Choose another.`;
   if (profile.harness === "acp" && !profile.command?.length)
     return `${profile.name} needs the command that starts its agent.`;
   if (!connection) return null;

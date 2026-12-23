@@ -249,7 +249,7 @@ export function updateConnection(
     for (const p of await profilesOf(w.tx, row)) {
       const broken = profileProblem(p, { ...next, enabled: true });
       if (broken && !profileProblem(p, { ...row, enabled: true }))
-        throw new ShiftError("conflict", `The profile ${p.name} would stop working. ${broken}`);
+        throw new ShiftError("conflict", `The agent ${p.name} would stop working. ${broken}`);
     }
     await w.tx.update(modelConnection).set(next).where(eq(modelConnection.id, id));
     if (secret && row.secretId) await deleteSecret(w.tx, w.organizationId, row.secretId);
@@ -414,9 +414,9 @@ async function requireProfile(w: Write, p: Principal, id: string): Promise<Chose
     .leftJoin(modelConnection, eq(modelConnection.id, profile.connectionId))
     .where(and(eq(profile.id, id), eq(profile.organizationId, w.organizationId)))
     .for("update", { of: profile });
-  if (!found) throw notFound("profile");
+  if (!found) throw notFound("agent");
   if (isPersonal(found.connection)) {
-    if (!isOwn(p, found.connection!)) throw notFound("profile");
+    if (!isOwn(p, found.connection!)) throw notFound("agent");
   } else requireCan(p, "manageProfiles");
   return found;
 }
@@ -504,7 +504,7 @@ export function updateProfile(
     if (isPersonal(before.connection) !== isPersonal(connection))
       throw new ShiftError(
         "invalid",
-        "A shared profile and a personal one do not turn into each other. Create another profile.",
+        "A shared agent and a personal one do not turn into each other. Create another agent.",
       );
     await w.tx.update(profile).set(row).where(eq(profile.id, id));
     await requirePrices(w);
@@ -563,7 +563,7 @@ export const setProfileArchived = (
       if (users.length)
         throw new ShiftError(
           "conflict",
-          `${users.join(" and ")} still use ${found.profile.name}. Choose another profile there first.`,
+          `${users.join(" and ")} still use ${found.profile.name}. Choose another agent there first.`,
         );
     } else
       invalid(
@@ -673,6 +673,6 @@ export async function readProfile(
   const found =
     all.find((p) => p.id === id) ??
     (await listProfiles(hub, principal, true)).find((p) => p.id === id);
-  if (!found) throw notFound("profile");
+  if (!found) throw notFound("agent");
   return found;
 }

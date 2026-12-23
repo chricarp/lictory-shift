@@ -34,7 +34,7 @@ export const Logo = ({ className }: { className?: string }) => (
     src={logo}
     alt="Lictory Shift"
     // White letters. Forced colors may turn the frame white too.
-    className={cn("forced-colors:bg-black", className)}
+    className={cn("forced-color-adjust-none forced-colors:bg-black", className)}
   />
 );
 

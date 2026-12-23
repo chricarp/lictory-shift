@@ -31,18 +31,18 @@ export async function checkHelpers(
   lead: Chosen["connection"],
 ): Promise<void> {
   const found = await named(w.tx, w.organizationId, ids);
-  if (found.length !== ids.length) throw notFound("profile");
+  if (found.length !== ids.length) throw notFound("agent");
   for (const { profile: p, connection: c } of found) {
     // One person's subscription serves only their own work, and anyone may start a shared profile.
     if (c?.credentialKind === "person" && c.ownerUserId !== lead?.ownerUserId)
       throw c.ownerUserId && lead?.credentialKind === "person"
-        ? notFound("profile")
+        ? notFound("agent")
         : new ShiftError(
             "invalid",
-            `${p.name} is one person's own profile. Only another profile of theirs can use it as a helper.`,
+            `${p.name} is one person's own agent. Only another agent of theirs can use it as a helper.`,
           );
     if (p.archivedAt)
-      throw new ShiftError("invalid", `The profile ${p.name} is archived. Choose another.`);
+      throw new ShiftError("invalid", `The agent ${p.name} is archived. Choose another.`);
   }
 }
 

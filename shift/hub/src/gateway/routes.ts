@@ -214,7 +214,7 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
     throw new GatewayError(
       404,
       "not_found_error",
-      `${connection.name} does not speak this protocol. Choose another connection for this profile.`,
+      `${connection.name} does not speak this protocol. Choose another connection for this agent.`,
     );
   // An agent has a handful of calls open. This many is a runaway, and each holds its request in memory.
   if (calls.count(grant.attemptId) >= MAX_CALLS)
@@ -272,7 +272,7 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
         microUsd === null
           ? `The price of ${request.model} is unknown. Set it on ${connection.name}.`
           : request.premium &&
-            `The price of the ${request.premium} tier is unknown. Turn it off in the profile.`;
+            `The price of the ${request.premium} tier is unknown. Turn it off in the agent.`;
       if (
         current.budgeted &&
         (await holdBudget(

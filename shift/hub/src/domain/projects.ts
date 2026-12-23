@@ -63,7 +63,7 @@ async function checkReferences(
           isNull(profile.archivedAt),
         ),
       );
-    if (!row) throw notFound("profile");
+    if (!row) throw notFound("agent");
   }
   if (input.repository.connectionId) {
     const [row] = await w.tx
@@ -187,12 +187,7 @@ export function updateProject(
     if (row.lictoryConnectionId && row.cloneUrl !== input.repository.cloneUrl)
       throw new ShiftError(
         "conflict",
-        "Unmap this project in Lictory settings before changing its repository.",
-      );
-    if (row.lictoryConnectionId && input.policy.autonomy !== "assist")
-      throw new ShiftError(
-        "conflict",
-        "Lictory decides about this project's work, so its autonomy is set there.",
+        "Take this project back from Lictory in Settings before changing its repository.",
       );
     const policyChanged = !isDeepStrictEqual(row.policy, input.policy);
     await w.tx

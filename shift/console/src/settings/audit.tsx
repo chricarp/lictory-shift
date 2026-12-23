@@ -3,11 +3,11 @@ import { Link } from "@tanstack/react-router";
 import { ChevronRight, Download, X } from "lucide-react";
 import { useDeferredValue, useState } from "react";
 import { api, read, send } from "../lib/api.ts";
-import { ago, fullTime, plural } from "../lib/format.ts";
+import { since, fullTime, plural } from "../lib/format.ts";
 import { client, queries } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { Chip, Time } from "../ui/bits.tsx";
-import { Button, IconButton } from "../ui/button.tsx";
+import { Button, buttonClass, IconButton } from "../ui/button.tsx";
 import { Confirm, Dialog } from "../ui/dialog.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
 import { Field, Panel, TextInput } from "../ui/form.tsx";
@@ -194,6 +194,15 @@ export default function Audit() {
                       </pre>
                     )}
                     <div className="flex flex-wrap gap-2">
+                      {e.target.kind === "job" && (
+                        <Link
+                          to="/jobs/$jobId"
+                          params={{ jobId: e.target.id }}
+                          className={buttonClass("secondary", "sm")}
+                        >
+                          Open job
+                        </Link>
+                      )}
                       <Button size="sm" onClick={() => change({ actor: e.actor.id })}>
                         Only {e.actor.name}
                       </Button>
@@ -228,17 +237,7 @@ function Deed({ entry: { action, actor, target } }: { entry: Entry }) {
       {after !== null && (
         <>
           {" "}
-          {target.kind === "job" ? (
-            <Link
-              to="/jobs/$jobId"
-              params={{ jobId: target.id }}
-              className="rounded-sm underline decoration-input underline-offset-3 hover:decoration-current"
-            >
-              {name}
-            </Link>
-          ) : (
-            name
-          )}
+          <span className="font-medium">{name}</span>
           {after}
         </>
       )}
@@ -395,7 +394,7 @@ function DeliveryState({ hook, refetch }: { hook: NonNullable<Hook>; refetch: ()
     return (
       <p className="text-muted-foreground">
         {hook.waiting ? `${plural(hook.waiting, "entry", "entries")} on the way.` : "Up to date."}
-        {hook.deliveredAt && ` Last delivery ${ago(hook.deliveredAt)}.`}
+        {hook.deliveredAt && ` Last delivery ${since(hook.deliveredAt)}.`}
       </p>
     );
   return (

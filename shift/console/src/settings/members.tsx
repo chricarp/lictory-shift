@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Ellipsis, KeyRound, ShieldOff, UserMinus, UserPlus, X } from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
-import { ago, fullTime } from "../lib/format.ts";
+import { since, fullTime } from "../lib/format.ts";
 import { organizationRoleLabel } from "../lib/labels.ts";
 import { client, queries, refreshSettings } from "../lib/queries.ts";
 import { meQuery, useMe } from "../lib/session.ts";
@@ -64,7 +64,7 @@ export default function Members() {
                 meta={
                   <>
                     {m.email}
-                    {m.signedInAt && ` · signed in ${ago(m.signedInAt)}`}
+                    {m.signedInAt && ` · signed in ${since(m.signedInAt)}`}
                     {m.secondFactor && " · second factor"}
                   </>
                 }

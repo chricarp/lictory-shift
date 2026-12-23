@@ -18,8 +18,10 @@ import { useGlobalShortcuts } from "./shortcuts.ts";
 const SignIn = lazy(() => import("../auth/sign-in.tsx"));
 const SecondFactorGate = lazy(() => import("../auth/second-factor.tsx"));
 const LinkPage = lazy(() => import("../auth/links.tsx"));
-const NewJob = lazy(() => import("../work/new-job.tsx"));
-const Palette = lazy(() => import("./palette.tsx"));
+const loadNewJob = () => import("../work/new-job.tsx");
+const loadPalette = () => import("./palette.tsx");
+const NewJob = lazy(loadNewJob);
+const Palette = lazy(loadPalette);
 
 /** The app for whoever is signed in, or the sign-in page at the same address. */
 export function Root() {
@@ -71,6 +73,11 @@ function Shell() {
   useBadge();
   useConnection();
   useGlobalShortcuts();
+  // Fetched before they are asked for: who types right after the shortcut loses no letter.
+  useEffect(() => {
+    const timer = setTimeout(() => void Promise.allSettled([loadNewJob(), loadPalette()]), 1500);
+    return () => clearTimeout(timer);
+  }, []);
   const composing = useStore(newJob);
   const searching = useStore(palette);
   return (

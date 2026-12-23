@@ -2,7 +2,7 @@ import { TOKEN_DAYS, type TokenScope } from "@lictory/shift-contracts";
 import { X } from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
-import { ago, fullTime, plural } from "../lib/format.ts";
+import { since, fullTime, plural } from "../lib/format.ts";
 import { tokenScopeLabel } from "../lib/labels.ts";
 import { queries, refreshSettings, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
@@ -41,9 +41,7 @@ export function TokenRow({ token }: { token: Token }) {
           {theirs && `${token.owner ?? "Former member"} · `}
           {token.scopes.map((s) => tokenScopeLabel[s]).join(", ")} · {where}
           <br />
-          {token.lastUsedAt
-            ? `Last used ${ago(token.lastUsedAt) === "now" ? "just now" : ago(token.lastUsedAt)}`
-            : "Never used"}
+          {token.lastUsedAt ? `Last used ${since(token.lastUsedAt)}` : "Never used"}
           {!expired && ` · expires ${fullTime(token.expiresAt)}`}
         </>
       }

@@ -17,7 +17,8 @@ export function byCause(jobs: readonly JobView[]): { queued: JobView[]; stuck: H
       queued.push(job);
       continue;
     }
-    const key = `${wait.on} ${wait.connectionId ?? ""} ${wait.on === "person" ? "" : wait.text}`;
+    const where = wait.on === "paused" ? job.projectId : (wait.connectionId ?? "");
+    const key = `${wait.on} ${where} ${wait.on === "person" ? "" : wait.text}`;
     const group = stuck.get(key);
     if (group) group.jobs.push(job);
     else stuck.set(key, { on: wait.on, wait, jobs: [job] });
@@ -31,7 +32,7 @@ export const remedy: Partial<
 > = {
   provider: { to: "/settings/models", label: "Models", needs: "manageConnections" },
   rate_limit: { to: "/settings/models", label: "Models", needs: "manageConnections" },
-  budget: { to: "/settings/usage", label: "Budgets", needs: "manageBudgets" },
+  budget: { to: "/settings/budgets", label: "Budgets", needs: "manageBudgets" },
   host: { to: "/settings/code-hosts", label: "Code hosts", needs: "manageConnections" },
   machine: { to: "/machines", label: "Machines", needs: "manageFleet" },
   node: { to: "/machines", label: "Machines", needs: "readFleet" },

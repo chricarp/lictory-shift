@@ -294,10 +294,11 @@ export function WorkBand({ projectId, mine }: JobFilter) {
     <section aria-label="The last 24 hours" className="px-4 pt-3 pb-1.5 md:px-5">
       <p className="sr-only">{summaryOf(data)}</p>
       <div className="flex">
-        <div aria-hidden className="w-24 shrink-0 max-lg:hidden">
+        <div className="w-24 shrink-0 max-lg:hidden">
           {lanes.map((l) => (
             <p
               key={l.id}
+              aria-hidden
               className="flex items-center truncate pr-3 text-xs text-muted-foreground"
               style={{ height: laneHeight(l.bars, data) }}
             >
@@ -306,7 +307,7 @@ export function WorkBand({ projectId, mine }: JobFilter) {
           ))}
           {others > 0 && can("readFleet") && (
             <Link to="/machines" className="text-xs leading-5 text-muted-foreground underline">
-              {others} more
+              {others} more<span className="sr-only"> machines</span>
             </Link>
           )}
         </div>
