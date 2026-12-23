@@ -2,6 +2,7 @@
 const deeds: Record<string, string> = {
   "access.refuse": "was refused access",
   "audit.export": "exported the audit log",
+  "audit.webhook.change": "began to change the audit webhook",
   "audit.webhook.remove": "removed the audit webhook",
   "audit.webhook.set": "set the audit webhook",
   "budget.create": "set a budget for *",

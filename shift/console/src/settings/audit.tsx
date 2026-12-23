@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ChevronRight, Download, X } from "lucide-react";
 import { useDeferredValue, useState } from "react";
-import { api, read, send } from "../lib/api.ts";
+import { api, Failure, read, send } from "../lib/api.ts";
 import { since, fullTime, plural } from "../lib/format.ts";
 import { client, queries } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
@@ -288,6 +288,18 @@ function WebhookForm({
   const [header, setHeader] = useState({ name: "", value: "" });
   const [secret, setSecret] = useState("");
   const [removing, setRemoving] = useState(false);
+  // The receiver so far did not take the last entries: the next try goes on without it.
+  const [missed, setMissed] = useState(false);
+  const query = missed ? { anyway: "true" } : {};
+  async function change(run: () => Promise<unknown>, message: string) {
+    try {
+      await run();
+    } catch (error) {
+      if (error instanceof Failure && error.kind === "conflict") setMissed(true);
+      throw error;
+    }
+    await saved(message);
+  }
   async function saved(message: string) {
     toast(message);
     await Promise.all([
@@ -299,14 +311,18 @@ function WebhookForm({
   return (
     <FormDialog
       title="Audit webhook"
-      action="Save"
+      action={missed ? "Save anyway" : "Save"}
       onClose={close}
-      run={async () => {
-        await api.audit.webhook.$put({
-          json: { url, secret, header: header.name.trim() ? header : null },
-        });
-        await saved("Audit webhook saved");
-      }}
+      run={() =>
+        change(
+          () =>
+            api.audit.webhook.$put({
+              query,
+              json: { url, secret, header: header.name.trim() ? header : null },
+            }),
+          "Audit webhook saved",
+        )
+      }
     >
       {hook && <DeliveryState hook={hook} refetch={refetch} />}
       <Field label="Delivery URL" hint="Shift sends each audit entry here, in order.">
@@ -319,7 +335,10 @@ function WebhookForm({
             placeholder="https://"
             value={url}
             maxLength={2048}
-            onChange={(e) => setUrl(e.target.value)}
+            onChange={(e) => {
+              setUrl(e.target.value);
+              setMissed(false);
+            }}
           />
         )}
       </Field>
@@ -377,11 +396,8 @@ function WebhookForm({
         open={removing}
         onClose={() => setRemoving(false)}
         title="Stop audit delivery?"
-        action="Remove webhook"
-        run={async () => {
-          await api.audit.webhook.$delete();
-          await saved("Audit webhook removed");
-        }}
+        action={missed ? "Remove anyway" : "Remove webhook"}
+        run={() => change(() => api.audit.webhook.$delete({ query }), "Audit webhook removed")}
       >
         The audit log stays in Shift.
       </Confirm>

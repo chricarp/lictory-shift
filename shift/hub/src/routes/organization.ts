@@ -37,6 +37,8 @@ import { body, done, query, router } from "./kit.ts";
 
 /** What becomes of the service tokens and triggers of somebody who leaves. */
 const secretsOf = z.object({ secrets: z.enum(["end", "keep"]).default("end") });
+/** Also when the receiver so far did not take the last entries. */
+const leaving = z.object({ anyway: z.stringbool().optional() });
 
 export const organization = router()
   .get("/me", async (c) => c.json(await me(c.var.hub, c.var.principal)))
@@ -116,12 +118,14 @@ export const organization = router()
   .get("/audit/webhook", async (c) =>
     c.json({ webhook: await readWebhook(c.var.hub, c.var.principal) }),
   )
-  .put("/audit/webhook", body(auditWebhookInput), async (c) => {
-    await configureWebhook(c.var.hub, c.var.principal, c.req.valid("json"));
+  .put("/audit/webhook", query(leaving), body(auditWebhookInput), async (c) => {
+    const { anyway } = c.req.valid("query");
+    await configureWebhook(c.var.hub, c.var.principal, c.req.valid("json"), anyway);
     return c.json(done);
   })
-  .delete("/audit/webhook", async (c) => {
-    await configureWebhook(c.var.hub, c.var.principal, null);
+  .delete("/audit/webhook", query(leaving), async (c) => {
+    const { anyway } = c.req.valid("query");
+    await configureWebhook(c.var.hub, c.var.principal, null, anyway);
     return c.json(done);
   })
   .post("/audit/webhook/retry", async (c) => {

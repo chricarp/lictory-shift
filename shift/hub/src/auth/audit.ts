@@ -1,10 +1,19 @@
 import type { auditFilter, auditWebhookInput } from "@lictory/shift-contracts";
+import { setTimeout as sleep } from "node:timers/promises";
 import { and, asc, desc, eq, gt, gte, lt, lte, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Database, Executor } from "../db/client.ts";
 import { auditEntry, auditSeal, auditWebhook, authLimit } from "../db/schema.ts";
 import { actor, refresh, requireCan, type Principal } from "../domain/access.ts";
-import { hash, logError, rootCause, write, type Hub, type Subject } from "../domain/core.ts";
+import {
+  hash,
+  logError,
+  rootCause,
+  ShiftError,
+  write,
+  type Hub,
+  type Subject,
+} from "../domain/core.ts";
 import { deliver, retryDelay, type Destination } from "../domain/deliveries.ts";
 import { lockOrganization } from "../domain/organizations.ts";
 import { deleteSecret, readSecret, storeSecret } from "../domain/secrets.ts";
@@ -176,13 +185,62 @@ export async function readWebhook(hub: Hub, p: Principal) {
   return { ...rest, waiting: newest - delivered };
 }
 
+/** Long enough for one timeout, and shorter than whoever waits for it. */
+const LEAVING_SECONDS = 15;
+/** Tells a receiver that it is about to go, after all it did not get yet. Returns how far that is, and what stopped it. */
+async function takeLeave(hub: Hub, p: Principal, next: string | null) {
+  const { organizationId } = p;
+  const mine = eq(auditWebhook.organizationId, organizationId);
+  await write(hub, organizationId, async (w) => {
+    const by = await refresh(w.tx, p);
+    requireCan(by, "manageOrganization");
+    await w.audit(actor(by), "audit.webhook.change", {
+      kind: "organization",
+      id: organizationId,
+      name: next ?? "nobody",
+    });
+  });
+  const until = Date.now() + LEAVING_SECONDS * 1000;
+  const [head] = await hub.db
+    .update(auditWebhook)
+    .set({ runAt: sql`now()` })
+    .where(mine)
+    .returning({ seq: headSeq(organizationId) });
+  const seq = head?.seq ?? 0;
+  for (;;) {
+    // A worker may be at it already.
+    await deliverOne(hub, organizationId, LEAVING_SECONDS);
+    const [hook] = await hub.db.select().from(auditWebhook).where(mine);
+    if (!hook || hook.deliveredSeq >= seq) return { seq, problem: null };
+    if (hook.problem) return { seq, problem: hook.problem };
+    if (Date.now() > until) return { seq, problem: "It is still taking them." };
+    await sleep(200);
+  }
+}
+
+/** `anyway`: also when the receiver so far does not take what it did not get yet. */
 export async function configureWebhook(
   hub: Hub,
   p: Principal,
   input: z.infer<typeof auditWebhookInput> | null,
+  anyway = false,
 ) {
   requireCan(p, "manageOrganization");
   if (input) await destination(hub.config, new URL(input.url));
+  const [before] = await hub.db
+    .select({ url: auditWebhook.url })
+    .from(auditWebhook)
+    .where(eq(auditWebhook.organizationId, p.organizationId));
+  // With another secret it is still the same receiver, and gets the rest.
+  const left =
+    before && before.url !== input?.url
+      ? await takeLeave(hub, p, input && new URL(input.url).host)
+      : null;
+  if (left?.problem && !anyway)
+    throw new ShiftError(
+      "conflict",
+      `${new URL(before!.url).host} did not take the last entries. ${left.problem} Repair it, or go on without it. The log will say so.`,
+    );
   return write(hub, p.organizationId, async (w) => {
     await lockOrganization(w);
     const by = await refresh(w.tx, p);
@@ -192,6 +250,8 @@ export async function configureWebhook(
       .delete(auditWebhook)
       .where(eq(auditWebhook.organizationId, organizationId))
       .returning();
+    if (old?.url !== before?.url)
+      throw new ShiftError("conflict", "Somebody else just changed the receiver. Look again.");
     if (old) await deleteSecret(w.tx, organizationId, old.secretId);
     if (input) {
       const { url, ...secret } = input;
@@ -203,14 +263,20 @@ export async function configureWebhook(
         JSON.stringify(secret),
       );
       // A new destination never receives what was meant for the one before.
-      const deliveredSeq = headSeq(organizationId);
+      const deliveredSeq = left?.seq ?? old?.deliveredSeq ?? headSeq(organizationId);
       await w.tx.insert(auditWebhook).values({ organizationId, url, secretId, deliveredSeq });
     }
-    await w.audit(actor(by), input ? "audit.webhook.set" : "audit.webhook.remove", {
-      kind: "organization",
-      id: organizationId,
-      ...(input && { name: new URL(input.url).host }),
-    });
+    const undelivered = left && old ? Math.max(0, left.seq - old.deliveredSeq) : 0;
+    await w.audit(
+      actor(by),
+      input ? "audit.webhook.set" : "audit.webhook.remove",
+      {
+        kind: "organization",
+        id: organizationId,
+        ...(input && { name: new URL(input.url).host }),
+      },
+      undelivered ? { undelivered } : {},
+    );
     await w.notify("settings", organizationId);
   });
 }
@@ -241,7 +307,11 @@ export async function deliverAudit(hub: Hub): Promise<void> {
     );
   await Promise.all(due.map(({ organizationId }) => deliverOne(hub, organizationId)));
 }
-async function deliverOne({ db, config }: Hub, organizationId: string): Promise<void> {
+async function deliverOne(
+  { db, config }: Hub,
+  organizationId: string,
+  seconds = LEASE_SECONDS - 30,
+): Promise<void> {
   const mine = eq(auditWebhook.organizationId, organizationId);
   // `run_at` is the lease too: whoever moves it ahead sends, and nobody else until then.
   const [hook] = await db
@@ -259,7 +329,7 @@ async function deliverOne({ db, config }: Hub, organizationId: string): Promise<
     eq(auditWebhook.runAt, hook.runAt),
   );
   let { deliveredSeq } = hook;
-  const until = Date.now() + (LEASE_SECONDS - 30) * 1000;
+  const until = Date.now() + seconds * 1000;
   try {
     const stored = await readSecret(db, config, organizationId, "audit", hook.secretId);
     const to: Destination = { url: hook.url, ...JSON.parse(stored) };

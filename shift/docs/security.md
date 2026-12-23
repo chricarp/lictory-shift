@@ -101,7 +101,9 @@ docker compose exec hub node hub/src/admin.ts verify-audit
 
 Somebody who can write to the database can also compute the whole chain anew. So keep the newest hash elsewhere, or
 send the log to a system of your own with **Webhook** on its page: in order, signed, and tried again until it is taken.
-The page shows what waits and why.
+Before the webhook goes to another address or away, the receiver so far gets every entry left and one that says so. When it
+does not take them, an administrator can go on anyway, and the log says how many it missed. The page shows what waits and
+why.
 
 Auditors need no administrator's role: under **Settings, People**, give a viewer **the audit log**. Keep new projects
 private if they should not read those either.

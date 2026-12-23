@@ -142,10 +142,60 @@ test("receivers get every entry once and in order, however long they were away",
   expect(taken.map((e) => e.data.i)).toEqual([1, 2]);
   expect(taken[1]!.seq).toBe(taken[0]!.seq + 1);
   expect(await readWebhook(hub, owner)).toMatchObject({ waiting: 0, problem: null });
+  // It hears that it goes, and nothing after that.
   await configureWebhook(hub, owner, null);
   await example(organizationId, 1);
   await deliverAudit(hub);
-  expect(taken).toHaveLength(2);
+  expect(taken).toHaveLength(3);
+  expect(taken[2]).toMatchObject({ action: "audit.webhook.change", actor: { id: owner.userId } });
+});
+
+test("a receiver goes only after it took everything, or the log says that it did not", async () => {
+  const remote = vi.mocked(guardedFetch).mockReset();
+  const { owner, organizationId } = await addOrganization(hub);
+  const got: Record<string, { action: string }[]> = { "one.test": [], "two.test": [] };
+  let away = false;
+  remote.mockImplementation(async (_, url, init) => {
+    if (away && url.host === "one.test") throw new Error("Connection refused");
+    got[url.host]!.push(JSON.parse(String(init!.body)));
+    return new Response();
+  });
+  const secret = newSecret("siem");
+  const to = (host: string) => ({ url: `https://${host}/`, secret, header: null });
+  const last = async () => (await listAudit(hub, owner, { limit: 1 })).entries[0];
+  const actions = (host: string) => got[host]!.map((e) => e.action);
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await configureWebhook(hub, owner, to("one.test"));
+  away = true;
+  await example(organizationId, 2);
+  // The same receiver with another secret still gets what it missed.
+  await configureWebhook(hub, owner, { ...to("one.test"), secret: newSecret("siem") });
+  for (const next of [null, to("two.test")])
+    await expect(configureWebhook(hub, owner, next)).rejects.toMatchObject({ kind: "conflict" });
+  expect(await readWebhook(hub, owner)).toMatchObject({ url: "https://one.test/" });
+  expect(await last()).toMatchObject({ action: "audit.webhook.change" });
+
+  away = false;
+  await configureWebhook(hub, owner, to("two.test"));
+  expect(actions("one.test")).toEqual([
+    "audit.webhook.set",
+    "example.action",
+    "example.action",
+    "audit.webhook.set",
+    ...Array(3).fill("audit.webhook.change"),
+  ]);
+  expect((await last())!.data).toEqual({});
+  await deliverAudit(hub);
+  expect(actions("two.test")).toEqual(["audit.webhook.set"]);
+
+  await configureWebhook(hub, owner, to("one.test"));
+  away = true;
+  await example(organizationId, 2);
+  await configureWebhook(hub, owner, null, true);
+  // It missed that it was set, both of these, and that it goes.
+  expect(await last()).toMatchObject({ action: "audit.webhook.remove", data: { undelivered: 4 } });
+  errors.mockRestore();
 });
 
 test("a person's name goes on request, and the chain still proves the rest", async () => {
