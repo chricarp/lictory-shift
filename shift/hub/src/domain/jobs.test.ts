@@ -299,38 +299,56 @@ describe("running", () => {
     const { inputs } = await readInputs(hub, runner, given.attemptId, given.leaseToken, 0);
     expect(inputs).toMatchObject([{ kind: "answer", requestId: "r1" }]);
   });
-  test("allowing for the whole job needs the engine's offer, and the audit log says so", async () => {
+  test("only a named session rule is allowed, and only while policy and the attempt permit it", async () => {
     const row = await start();
     const given = await run(row.id);
-    const ask = { kind: "permission", title: "npm test" };
-    const options = ["accept", "acceptForSession"].map((id) => ({ id, label: id }));
+    const ask = (seq: number, label: string) =>
+      event(seq, "request", {
+        requestId: "r" + seq,
+        kind: "permission",
+        title: "npm test " + seq,
+        action: { kind: seq === 1 ? "command" : "file-read" },
+        options: [
+          { id: "accept", label: "OK" },
+          { id: "acceptForSession", label },
+        ],
+      });
+    const named = "Allow /src/* this session";
     await appendEvents(hub, runner, given.attemptId, {
       leaseToken: given.leaseToken,
-      events: [
-        event(1, "request", { requestId: "r1", ...ask, options: options.slice(0, 1) }),
-        event(2, "request", { requestId: "r2", ...ask, options }),
-      ],
+      events: [ask(1, "Allow npm test this session"), ask(2, named), ask(3, named)],
     });
-    const open = await listRequests(hub, org.owner, { open: true });
-    const [never, offered] = [1, 2].map((n) => open.find((r) => r.options.length === n)!.id);
-    const forJob = { decision: "approve", optionId: "acceptForSession" } as const;
-    await expect(answerRequest(hub, org.owner, never!, forJob)).rejects.toMatchObject({
+    const requests = () => listRequests(hub, org.owner, { open: true });
+    const grant = { decision: "approve", optionId: "acceptForSession" } as const;
+    const restricted = await requests();
+    expect(restricted.every((r) => r.options.length === 1)).toBe(true);
+    await expect(answerRequest(hub, org.owner, restricted[0]!.id, grant)).rejects.toMatchObject({
       kind: "invalid",
     });
-    await answerRequest(hub, org.owner, offered!, forJob);
-    await answerRequest(hub, org.owner, never!, { decision: "approve", optionId: "accept" });
-    const said = await hub.db
-      .select({ action: auditEntry.action, target: auditEntry.target })
-      .from(auditEntry).where(sql`${auditEntry.target}->>'kind' = 'request' and
-        ${auditEntry.organizationId} = ${org.organizationId}`);
-    expect(new Map(said.map((e) => [e.target.id, e.action]))).toEqual(
-      new Map([
-        [never, "request.answer"],
-        [offered, "request.allow_job"],
-      ]),
-    );
-    const { inputs } = await readInputs(hub, runner, given.attemptId, given.leaseToken, 0);
-    expect(inputs[0]).toMatchObject({ requestId: "r2", optionId: "acceptForSession" });
+    await hub.db.update(agent).set({ codingTool: "opencode" }).where(eq(agent.id, org.agentId));
+    const all = await requests();
+    const [one, two, three] = [1, 2, 3].map((n) => all.find((r) => r.title === "npm test " + n)!);
+    await expect(answerRequest(hub, org.owner, one!.id, grant)).rejects.toMatchObject({
+      kind: "invalid",
+    });
+    await answerRequest(hub, org.owner, two!.id, grant);
+    const [audit] = await hub.db
+      .select()
+      .from(auditEntry)
+      .where(
+        and(
+          eq(auditEntry.organizationId, org.organizationId),
+          eq(auditEntry.action, "request.allow_job"),
+        ),
+      );
+    expect(audit!.data).toMatchObject({ rule: "/src/*", generation: 1 });
+    await expire(given.attemptId);
+    await recoverLost(hub);
+    await expect(answerRequest(hub, org.owner, three!.id, grant)).rejects.toMatchObject({
+      kind: "invalid",
+    });
+    const [old] = await hub.db.select().from(jobRequest).where(eq(jobRequest.id, two!.id));
+    expect(old!.carried).toBe(false);
   });
   test("a request the agent takes back expires, and the job goes on", async () => {
     const row = await start();

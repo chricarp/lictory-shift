@@ -154,7 +154,9 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
   const body = useId();
   const permission = request.kind === "permission";
   const allow = once(request.options);
-  const long = isLong(code ?? "") || (reason?.length ?? 0) > 300;
+  const rule = offersJob(request.options);
+  const long =
+    (rule?.length ?? 0) > SHORT_LABEL || isLong(code ?? "") || (reason?.length ?? 0) > 300;
   const plain =
     !long &&
     options.length > 0 &&
@@ -223,14 +225,14 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
             Deny
           </Act>
           {/* Last, so that 2 denies in every row. */}
-          {offersJob(request.options) && (
+          {rule && (
             <Act
               n={3}
               disabled={busy}
-              aria-label={`Allow for this job: ${visibleText(code ?? request.title)}`}
+              className="h-auto min-h-7 max-w-full py-1 whitespace-pre-wrap wrap-anywhere"
               onClick={(e) => decide(e, "approve", FOR_JOB)}
             >
-              Allow for this job
+              Allow for this job · <code>{visibleText(rule)}</code>
             </Act>
           )}
         </>

@@ -1,5 +1,5 @@
 import type { RequestView } from "@lictory/shift-contracts/api";
-import { FOR_JOB, requestedAction } from "@lictory/shift-contracts/requests";
+import { FOR_JOB, requestedAction, sessionRule } from "@lictory/shift-contracts/requests";
 import { useId, useState, type MouseEvent } from "react";
 import { api } from "../lib/api.ts";
 import { visibleText } from "../lib/format.ts";
@@ -16,8 +16,7 @@ export function once(options: RequestView["options"]) {
   return options.length ? options.find((o) => o.id === "accept" || o.id === "allow")?.id : null;
 }
 
-/** Until the job ends, for this and what the engine takes for the same. Not every request has it. */
-export const offersJob = (options: RequestView["options"]) => options.some((o) => o.id === FOR_JOB);
+export const offersJob = sessionRule;
 
 /** What the title above does not say yet: why, and the whole action when the title is only its start. */
 export function details({ title, detail, action }: RequestView) {
@@ -129,6 +128,7 @@ export function RequestAnswer({
   };
   const { send, busy, missed, steady } = useAnswer<HTMLDivElement>(request);
   const allow = once(request.options);
+  const rule = offersJob(request.options);
   const code = titled ? requestedAction(request.action) : details(request).code;
   const { reason, options } = choicesOf(request);
   const [read, setRead] = useState(!code || question || !isLong(code));
@@ -259,9 +259,14 @@ export function RequestAnswer({
                 <Button size="sm" disabled={busy} onClick={answer("deny", null)}>
                   Deny
                 </Button>
-                {offersJob(request.options) && (
-                  <Button size="sm" disabled={busy || !read} onClick={answer("approve", FOR_JOB)}>
-                    Allow for this job
+                {rule && (
+                  <Button
+                    className="h-auto min-h-7 max-w-full py-1 whitespace-pre-wrap wrap-anywhere"
+                    size="sm"
+                    disabled={busy || !read}
+                    onClick={answer("approve", FOR_JOB)}
+                  >
+                    Allow for this job · <code>{visibleText(rule)}</code>
                   </Button>
                 )}
               </>

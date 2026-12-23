@@ -60,7 +60,6 @@ export type TranscriptPort = {
 /** What a request without options offers. The engine leaves them to who shows it, as for Claude Code's commands. */
 const usual = [
   { decision: "accept", label: "Approve" },
-  { decision: "acceptForSession", label: "Always allow this session" },
   { decision: "decline", label: "Decline" },
 ];
 
@@ -402,7 +401,13 @@ export class Transcript {
     if (ended.has(item.status) || this.#open.has(id) || !this.#waits(item.requestId)) return;
     const what =
       item.prompt?.trim() || item.title?.trim() || item.requestKind.replaceAll(/[-_]/g, " ");
-    const options = (item.options ?? usual).slice(0, 20);
+    const options = (item.options ?? usual)
+      .filter(
+        (o) =>
+          o.decision !== "acceptAlways" &&
+          (o.decision !== "acceptForSession" || (!o.warning && o.label.length <= 400)),
+      )
+      .slice(0, MAX_OPTIONS);
     const [first = what] = what.split("\n");
     const open: OpenRequest = {
       kind: "permission",
