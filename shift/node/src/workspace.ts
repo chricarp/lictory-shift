@@ -696,10 +696,10 @@ export class Workspace {
     const { version } = this.#mirror;
     if (version !== this.#version) {
       // The copy was damaged and made again without what this attempt had in it. The agent has it too.
-      this.#sent.length = 0;
+      // Resume commits may only be in the hub. Only the two host refs vouch for LFS content.
+      this.#sent.length = branch ? 2 : 1;
       this.#stamped.clear();
       for (const [i, sha] of known.entries()) await take(sha, `${this.#ours}/known-${i}`);
-      this.#sent.push(...known);
       this.#version = version;
     }
     // Both a checkpoint and a publication replace the hub's only bundle.
@@ -842,7 +842,7 @@ export class Workspace {
   }
   async #keep(sha: string, name: string) {
     const { base } = this.#start!;
-    const file = join(await this.#folder(), `${this.#work.job.id}.bundle`);
+    const file = join(await this.#folder(), `${this.#work.job.id}.${this.#work.attemptId}.bundle`);
     // Git cannot bundle an empty range. Supersede the old bundle with the exact ancestor instead.
     if (await this.#mirror.contains(base, sha)) await writeFile(file, "", { mode: 0o600 });
     else await this.#mirror.save(`${this.#ours}/${name}`, base, file);

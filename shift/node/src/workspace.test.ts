@@ -1342,3 +1342,48 @@ test("a person can recreate a deleted branch even when the last turn made no edi
   expect(retry.read("done")).toBe("existing work");
   expect((await retry.publish()).headSha).toBe(tip);
 });
+
+test("repairing a mirror does not count a hub-only LFS commit as already sent", async () => {
+  const repo = repository(),
+    keeper = hub();
+  repo.commit("main", ".gitattributes", "*.dat filter=lfs\n");
+  const a = await attempt(repo, { keeper });
+  await a.workspace.prepare(signal);
+  a.commit("asset.dat", pointerTo("missing").text);
+  await expect(a.workspace.checkpoint()).rejects.toThrow(/LFS/);
+  expect(keeper.head).not.toBeNull();
+  const next = await attempt(repo, { keeper, resumeSha: keeper.head });
+  await next.workspace.prepare(signal);
+  execFileSync("sh", ["-c", 'rm -rf "$1/objects"/*', "sh", next.mirror.dir]);
+  await (await attempt(repo, { branch: "shift/other" }, next.mirror)).workspace.prepare(signal);
+  await expect(next.publish()).rejects.toThrow(/LFS/);
+  expect(repo.has(`refs/heads/${BRANCH}`)).toBe("");
+});
+
+test("the next attempt cannot overwrite the only local recovery bundle", async () => {
+  const repo = repository(),
+    kept = folder();
+  const first = await attempt(repo, {
+    readOnly: true,
+    kept,
+    keeper: {
+      ...hub(),
+      put: async () => {
+        throw new Error("offline");
+      },
+    },
+  });
+  await first.workspace.prepare(signal);
+  first.write("only-here", "original");
+  await expect(first.workspace.checkpoint()).rejects.toThrow("offline");
+  const file = join(
+    kept,
+    readdirSync(kept).find((name) => name.endsWith(".bundle"))!,
+  );
+  const bytes = readFileSync(file);
+  const next = await attempt(repo, { readOnly: true, kept, generation: 2 });
+  await next.workspace.prepare(signal);
+  next.write("different", "new");
+  await next.workspace.checkpoint();
+  expect(readFileSync(file)).toEqual(bytes);
+});
