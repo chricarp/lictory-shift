@@ -102,8 +102,9 @@ export default function Agents() {
                   ]
                     .filter(Boolean)
                     .join(" · ")}
-                  {p.problem && !p.archived && (
-                    <span className="block text-destructive">{p.problem}</span>
+                  {/* A full fleet is not worth a word here: its jobs start by themselves. */}
+                  {!p.archived && (p.problem || (p.wait && p.wait.on !== "slot")) && (
+                    <span className="block text-destructive">{p.problem ?? p.wait!.text}</span>
                   )}
                 </>
               }

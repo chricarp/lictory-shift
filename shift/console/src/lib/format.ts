@@ -54,6 +54,9 @@ export function cost(micro: number | null): string {
   if (dollars > 0 && dollars < 0.01) return "< $0.01";
   return dollars.toLocaleString("en-US", { style: "currency", currency: "USD" });
 }
+/** What is spent for sure. Calls without a price come on top. */
+export const known = (spent: { costMicroUsd: number | null; unpriced: number }) =>
+  cost(spent.costMicroUsd) + (spent.unpriced && spent.costMicroUsd !== null ? " known" : "");
 export const gigabytes = (mb: number) =>
   `${(mb / 1024).toLocaleString("en", { maximumFractionDigits: mb < 10_240 ? 1 : 0 })} GB`;
 export const plural = (n: number, one: string, many = `${one}s`) =>

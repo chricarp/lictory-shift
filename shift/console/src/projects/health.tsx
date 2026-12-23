@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { cost, plural } from "../lib/format.ts";
+import { known, plural } from "../lib/format.ts";
 import { queries } from "../lib/queries.ts";
 import { lastDays } from "../settings/usage-days.ts";
 
@@ -51,7 +51,7 @@ export function Health({ projectId }: { projectId: string }) {
           <>
             {" · "}
             {plural(month.merged, "change")} merged from {plural(month.jobs, "job")} in 30 days
-            {month.costMicroUsd ? `, ${cost(month.costMicroUsd)}` : ""}
+            {month.costMicroUsd ? `, ${known(month)}` : ""}
           </>
         )}
       </p>

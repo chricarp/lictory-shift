@@ -4,7 +4,7 @@ import type {
   AgentView,
   TokenScope,
 } from "@lictory/shift-contracts";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
 import { member as memberRow } from "../db/auth-schema.ts";
 import {
@@ -398,6 +398,22 @@ describe("agents", () => {
     expect((await api("GET", path)).status).toBe(404);
     expect((await api("PUT", path, use(connectionId))).status).toBe(404);
     expect((await api("POST", `${path}/steps`, { step: "archive" })).status).toBe(404);
+  });
+  test("say what they wait for, without a project nobody named", async () => {
+    const api = apiOf(hub, admin);
+    await api("POST", "/agents", use(connectionId));
+    const wait = async () =>
+      ((await api("GET", "/agents")).body.agents as AgentView[]).find((p) => p.name === "Agent")!
+        .wait;
+    expect(await wait()).toBeNull();
+    await hub.db
+      .update(node)
+      .set({ machine: sql`${node.machine} || '{"harnesses":[]}'::jsonb` })
+      .where(eq(node.organizationId, shop.organizationId));
+    expect(await wait()).toMatchObject({
+      on: "machine",
+      text: expect.stringMatching(/^It needs a machine with/),
+    });
   });
   test("are listed for whoever can start work, and changed by those who may", async () => {
     await apiOf(hub, admin)("POST", "/agents", use(connectionId));

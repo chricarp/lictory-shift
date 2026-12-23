@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "../lib/cn.ts";
-import { cost, plural } from "../lib/format.ts";
+import { known } from "../lib/format.ts";
 import { causeLabel } from "../lib/labels.ts";
 import { queries, type JobFilter } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
@@ -85,8 +85,7 @@ export function Away({
               : "Nothing finished"}
           </span>
           since {day(new Date(since))}
-          {(data.costMicroUsd ?? 0) > 0 && ` · ${cost(data.costMicroUsd)}`}
-          {data.unpriced > 0 && ` · ${plural(data.unpriced, "call")} without a price`}
+          {(data.costMicroUsd ?? 0) > 0 && ` · ${known(data)}`}
         </p>
       ) : (
         <span className="flex h-7 flex-1 items-center">
