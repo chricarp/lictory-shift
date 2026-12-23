@@ -177,7 +177,7 @@ export async function codeHost(
   if (operation === "publish" || operation === "merge") access.pull_requests = "write";
   if (operation === "merge") access.contents = "write";
   if (operation === "intake" || operation === "comment")
-    access.issues = operation === "intake" ? "read" : "write";
+    access.issues = access.pull_requests = operation === "intake" ? "read" : "write";
   const { kind, base, credential, slug } = await forProject(hub, p, access);
   return kind === "github"
     ? github(githubClient(base, credential.password), p.repository, slug)

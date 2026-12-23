@@ -73,7 +73,7 @@ export function credentialProblem(
   const owner = connection.ownerUserId;
   const own =
     owner !== null &&
-    job.sourceKind === "person" &&
+    ["person", "pull"].includes(job.sourceKind) &&
     job.requestedByToken === null &&
     job.requestedBy === owner &&
     job.runBy === owner;

@@ -44,7 +44,7 @@ test("the public reference describes validated requests and the job result", asy
         content: {
           "application/json": {
             schema: {
-              required: expect.arrayContaining(["projectId", "title", "task"]),
+              required: expect.arrayContaining(["projectId"]),
               properties: {
                 files: {
                   type: "array",

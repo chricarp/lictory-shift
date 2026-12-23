@@ -14,7 +14,16 @@ import {
   sha,
   type Client,
 } from "./http.ts";
-import { combineChecks, comparison, type Host, type Proof } from "./port.ts";
+import {
+  combineChecks,
+  comparison,
+  isOurs,
+  marker,
+  mentions,
+  people,
+  type Host,
+  type Proof,
+} from "./port.ts";
 
 export const githubApi = (base: string) =>
   base === "https://github.com" ? "https://api.github.com" : base + "/api/v3";
@@ -179,10 +188,10 @@ const checkName = z.string().min(1).max(500);
 export function github({ api, pages, log }: Client, repo: string, slug?: string): Host {
   const path = "/repos/" + repo;
   const pulls = path + "/pulls";
-  const same = (pr: z.infer<typeof identity>, branch: string, base: string) =>
-    pr.head.repo?.full_name.toLowerCase() === repo.toLowerCase() &&
-    pr.head.ref === branch &&
-    pr.base.ref === base;
+  const ours = (pr: z.infer<typeof identity>) =>
+    pr.head.repo?.full_name.toLowerCase() === repo.toLowerCase();
+  const same = (pr: z.infer<typeof identity>, branch: string, base: string | null) =>
+    ours(pr) && pr.head.ref === branch && (base === null || pr.base.ref === base);
   let changed: number | undefined;
   let nodeId: string | undefined, ownStatus: string | undefined;
   async function queue() {
@@ -203,10 +212,6 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
     );
     return result.data.node;
   }
-  const mentions = (s: string) =>
-    [...s.matchAll(/(?:^|\s)@([a-z0-9-]+)/gi)].some(([, name]) =>
-      ["shift", "lictory-shift", slug?.toLowerCase()].includes(name!.toLowerCase()),
-    );
   const events = (n: number) =>
     pages(
       path + "/issues/" + n + "/events",
@@ -276,6 +281,7 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
         state: p.merged ? "merged" : p.state,
         mergedSha: p.merged ? p.merge_commit_sha : null,
         draft: p.draft,
+        base: p.base.ref,
         ...(p.base.sha && { baseSha: p.base.sha }),
         ...(p.mergeable === false || p.mergeable_state === "dirty"
           ? { update: "conflict" as const }
@@ -285,6 +291,40 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
               ? { update: "checking" as const }
               : {}),
       };
+    },
+    async theirs(number) {
+      const p = await api(
+        pulls + "/" + number,
+        identity.extend({ title: z.string(), body: z.string().nullable() }),
+      );
+      return {
+        title: p.title,
+        body: p.body ?? "",
+        branch: p.head.ref,
+        base: p.base.ref,
+        open: p.state === "open",
+        fork: !ours(p),
+      };
+    },
+    async authors(number) {
+      const pr = pulls + "/" + number;
+      const { user: opened } = await api(pr, z.object({ user: user.nullable() }));
+      const id = z.object({ id: z.int().optional() }).nullish();
+      const email = z.object({ email: z.string().nullish() }).nullish();
+      const commits = await pages(
+        pr + "/commits",
+        z.array(
+          z.object({
+            author: id,
+            committer: id,
+            commit: z.object({ author: email, committer: email }),
+          }),
+        ),
+      );
+      return people(
+        [opened?.id, ...commits.flatMap((c) => [c.author?.id, c.committer?.id])],
+        commits.flatMap((c) => [c.commit.author?.email, c.commit.committer?.email]),
+      );
     },
     async head(branch) {
       const at = path + "/git/ref/heads/" + branch.split("/").map(encode).join("/");
@@ -583,7 +623,7 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
         });
       }
       for (const c of comments)
-        if (mentions(c.body) && (await allowed(c.user))) {
+        if (mentions(c.body, slug) && !isOurs(c.body) && (await allowed(c.user))) {
           const id = "comment:" + c.id;
           proof.push({
             kind: "review",
@@ -660,9 +700,10 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
       );
       if (!result.merged) throw new HostError(405);
     },
-    async openIssueLabels(n) {
+    // Here every pull request is also an issue.
+    async openLabels({ number }) {
       const row = await api(
-        path + "/issues/" + n,
+        path + "/issues/" + number,
         z.object({
           state: z.enum(["open", "closed"]),
           labels: z.array(z.object({ name: z.string() })),
@@ -684,25 +725,28 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
           }),
         ),
       );
-      return rows
-        .filter((r) => !r.pull_request)
-        .map((r) => ({
-          number: r.number,
-          url: r.html_url,
-          title: r.title,
-          body: r.body ?? "",
-          labels: r.labels.map((l) => l.name),
-        }));
+      return rows.map((r) => ({
+        number: r.number,
+        pull: !!r.pull_request,
+        url: r.html_url,
+        title: r.title,
+        body: r.body ?? "",
+        labels: r.labels.map((l) => l.name),
+      }));
     },
-    async labeler(n, label) {
-      const last = (await events(n)).findLast(
+    async labeler({ number }, label) {
+      const last = (await events(number)).findLast(
         (r) => r.label?.name === label && ["labeled", "unlabeled"].includes(r.event),
       );
       return last?.event === "labeled" && last.actor?.type === "User"
-        ? { user: last.actor.login, at: last.created_at }
+        ? {
+            user: last.actor.login,
+            account: last.actor.id ? String(last.actor.id) : null,
+            at: last.created_at,
+          }
         : null;
     },
-    async editors(n, since) {
+    async editors({ number: n, pull }, since) {
       const renamed = (await events(n)).filter(
         (r) => r.event === "renamed" && Date.parse(r.created_at) >= Date.parse(since),
       );
@@ -721,7 +765,9 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
         "POST",
         {
           query:
-            "query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){lastEditedAt editor{login}}}}",
+            "query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){" +
+            (pull ? "issue:pullRequest" : "issue") +
+            "(number:$n){lastEditedAt editor{login}}}}",
           variables: { owner, name, n },
         },
       );
@@ -746,14 +792,16 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
         throw e;
       }
     },
-    async comment(n, body, marker) {
-      const url = path + "/issues/" + n + "/comments";
-      if (
-        !(await pages(url, z.array(z.object({ body: z.string() })))).some((c) =>
-          c.body.includes(marker),
-        )
-      )
-        await api(url, z.unknown(), "POST", { body: body + "\n\n" + marker });
+    async comment({ number }, jobId, text) {
+      const url = path + "/issues/" + number + "/comments";
+      const mark = marker(jobId);
+      const body = text + "\n\n" + mark;
+      const mine = (await pages(url, z.array(z.object({ id: z.int(), body: z.string() })))).find(
+        (c) => c.body.includes(mark),
+      );
+      if (!mine) await api(url, z.unknown(), "POST", { body });
+      else if (mine.body !== body)
+        await api(path + "/issues/comments/" + mine.id, z.unknown(), "PATCH", { body });
     },
   };
 }

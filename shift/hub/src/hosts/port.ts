@@ -19,10 +19,25 @@ export type Pull = {
   state: "open" | "merged" | "closed";
   mergedSha: string | null;
   draft: boolean;
+  /** The branch it merges into. */
+  base: string;
   baseSha?: string;
   update?: "conflict" | "behind" | "checking";
 };
-export type Issue = { number: number; url: string; title: string; body: string; labels: string[] };
+/** Numbers of issues and pull requests overlap on GitLab. */
+export type Ref = { number: number; pull: boolean };
+export type Issue = Ref & { url: string; title: string; body: string; labels: string[] };
+/** An open pull request as its people made it. `fork`: its branch is in another repository. */
+export type Theirs = {
+  title: string;
+  body: string;
+  branch: string;
+  base: string;
+  open: boolean;
+  fork: boolean;
+};
+/** Who made something: accounts on the host, and the addresses in its commits. */
+export type Authors = { accounts: string[]; emails: string[] };
 export type Repository = {
   fullName: string;
   cloneUrl: string;
@@ -51,11 +66,15 @@ export type Host = {
     head: string,
     replaceClosed?: boolean,
   ): Promise<number>;
-  read(number: number, branch: string, base: string): Promise<Pull>;
+  /** Without a base it may merge anywhere: people may have changed that. */
+  read(number: number, branch: string, base: string | null): Promise<Pull>;
+  theirs(number: number): Promise<Theirs>;
+  authors(number: number): Promise<Authors>;
   /** The commit a branch is on. A host tells its pull request a few seconds later. */
   head(branch: string): Promise<string>;
   checks(head: string): Promise<Proof[]>;
-  reviews(number: number, head: string): Promise<Proof[]>;
+  /** `theirs`: between people a plain comment is talk, so it counts only when it names Shift. */
+  reviews(number: number, head: string, theirs?: boolean): Promise<Proof[]>;
   compare(
     number: number,
     head: string,
@@ -64,15 +83,33 @@ export type Host = {
   inQueue?(): Promise<boolean>;
   merge(number: number, head: string, method: Method): Promise<void | "queued">;
   status(head: string, passed: boolean, url: string): Promise<void>;
+  /** Open issues and pull requests with this label. */
   issues(label: string): Promise<Issue[]>;
-  openIssueLabels(number: number): Promise<string[]>;
-  /** The person who applied the label that is on the issue now. Null for a bot. */
-  labeler(number: number, label: string): Promise<{ user: string; at: string } | null>;
-  /** Who changed the issue's text since then, bots included. */
-  editors(number: number, since: string): Promise<string[]>;
+  openLabels(on: Ref): Promise<string[]>;
+  /** The person who applied the label that is there now. Null for a bot. */
+  labeler(
+    on: Ref,
+    label: string,
+  ): Promise<{ user: string; account: string | null; at: string } | null>;
+  /** Who changed the text since then, bots included. */
+  editors(on: Ref, since: string): Promise<string[]>;
   canWrite(user: string): Promise<boolean>;
-  comment(number: number, body: string, marker: string): Promise<void>;
+  /** The one comment of a job, made or changed. */
+  comment(on: Ref, jobId: string, body: string): Promise<void>;
 };
+const MARK = "<!-- shift:";
+export const marker = (jobId: string) => MARK + jobId + " -->";
+/** A token may be a person's own. What Shift said with it is no feedback. */
+export const isOurs = (comment: string) => comment.includes(MARK);
+export const mentions = (text: string, slug?: string) =>
+  [...text.matchAll(/(?:^|\s)@([a-z0-9-]+)/gi)].some(([, name]) =>
+    ["shift", "lictory-shift", slug?.toLowerCase()].includes(name!.toLowerCase()),
+  );
+/** What a pull request's commits say about who made them. */
+export const people = (accounts: unknown[], emails: (string | null | undefined)[]): Authors => ({
+  accounts: [...new Set(accounts.filter(Boolean).map(String))],
+  emails: [...new Set(emails.filter((e) => !!e).map((e) => e!.toLowerCase()))],
+});
 export function combineChecks(rows: Proof[]) {
   const severity = { success: 0, neutral: 1, pending: 2, failure: 3 };
   const names = new Map<string, Proof>();

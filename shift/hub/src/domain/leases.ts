@@ -550,10 +550,12 @@ async function assign(
             : target.cloneUrl,
       baseBranch: row.baseBranch,
       branch: row.branch,
-      ...(!row.startedAt &&
-        row.authority === "shift" &&
-        !row.readOnly &&
-        row.sourceKind !== "review" && { fresh: true }),
+      ...(row.sourceKind === "pull"
+        ? { shared: true }
+        : !row.startedAt &&
+          row.authority === "shift" &&
+          !row.readOnly &&
+          row.sourceKind !== "review" && { fresh: true }),
       ...(await savedWork(w, row)),
       branchSha: await lastBranch(w, row),
       setupCommand: target.setupCommand,

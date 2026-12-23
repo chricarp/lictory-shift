@@ -13,7 +13,17 @@ import {
   sha,
   type Client,
 } from "./http.ts";
-import { combineChecks, comparison, type Host, type Proof } from "./port.ts";
+import {
+  combineChecks,
+  comparison,
+  isOurs,
+  marker,
+  mentions,
+  people,
+  type Host,
+  type Proof,
+  type Ref,
+} from "./port.ts";
 
 export const gitlabClient = (base: string, token: string) =>
   client(base + "/api/v4", { "PRIVATE-TOKEN": token });
@@ -60,10 +70,10 @@ const identity = z.object({
 export function gitlab({ api, pages, log }: Client, repo: string): Host {
   const path = "/projects/" + encode(repo);
   const pulls = path + "/merge_requests";
-  const same = (pr: z.infer<typeof identity>, branch: string, base: string) =>
-    pr.source_project_id === pr.target_project_id &&
-    pr.source_branch === branch &&
-    pr.target_branch === base;
+  const ours = (pr: z.infer<typeof identity>) => pr.source_project_id === pr.target_project_id;
+  const same = (pr: z.infer<typeof identity>, branch: string, base: string | null) =>
+    ours(pr) && pr.source_branch === branch && (base === null || pr.target_branch === base);
+  const at = ({ number, pull }: Ref) => (pull ? pulls : path + "/issues") + "/" + number;
   const head = async (branch: string) =>
     (
       await api(
@@ -141,7 +151,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       if (!same(p, branch, base) || p.iid !== number || p.state === "locked")
         throw invalidResponse();
       changed = p.changes_count ?? null;
-      const target = p.diff_refs && p.state === "opened" ? await head(base) : null;
+      const target = p.diff_refs && p.state === "opened" ? await head(p.target_branch) : null;
       return {
         number,
         url: p.web_url,
@@ -150,6 +160,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
         mergedSha:
           p.state === "merged" ? (p.merge_commit_sha ?? p.squash_commit_sha ?? p.sha) : null,
         draft: p.draft,
+        base: p.target_branch,
         ...(p.diff_refs && { baseSha: target ?? p.diff_refs.start_sha }),
         ...(p.has_conflicts || p.detailed_merge_status === "conflict"
           ? { update: "conflict" as const }
@@ -160,6 +171,33 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
               ? { update: "checking" as const }
               : {}),
       };
+    },
+    async theirs(number) {
+      const p = await api(
+        pulls + "/" + number,
+        identity.extend({ title: z.string(), description: z.string().nullable() }),
+      );
+      return {
+        title: p.title,
+        body: p.description ?? "",
+        branch: p.source_branch,
+        base: p.target_branch,
+        open: p.state === "opened",
+        fork: !ours(p),
+      };
+    },
+    async authors(number) {
+      const mr = pulls + "/" + number;
+      const { author } = await api(mr, z.object({ author: z.object({ id: z.int() }).nullable() }));
+      const email = z.string().nullish();
+      const commits = await pages(
+        mr + "/commits",
+        z.array(z.object({ author_email: email, committer_email: email })),
+      );
+      return people(
+        [author?.id],
+        commits.flatMap((c) => [c.author_email, c.committer_email]),
+      );
     },
     head,
     async pipelines(branch) {
@@ -237,7 +275,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       }
       return combineChecks(proof);
     },
-    async reviews(number, head) {
+    async reviews(number, head, theirs = false) {
       const mr = pulls + "/" + number;
       const reviewers = await pages(
         mr + "/reviewers",
@@ -321,7 +359,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       for (const { notes } of discussions) {
         if (notes[0]?.resolved) continue;
         for (const n of notes) {
-          if (n.system || n.resolved || !(await allowed(n.author))) continue;
+          if (n.system || n.resolved || isOurs(n.body) || !(await allowed(n.author))) continue;
           const pos = n.position;
           const file = pos?.new_line ? pos.new_path : pos?.old_path;
           const line = pos?.new_line ?? pos?.old_line;
@@ -331,7 +369,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
           const detail = redact(prefix + n.body).slice(0, 3000);
           if (obj && !n.resolvable && !pos)
             obj.detail = [obj.detail, detail].filter(Boolean).join("\n").slice(0, 8000);
-          else {
+          else if (!theirs || n.resolvable || pos || mentions(n.body)) {
             const id = "note:" + n.id;
             proof.push({
               kind: "review",
@@ -399,37 +437,38 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       });
       if (r.state !== "merged") throw new HostError(405);
     },
-    async openIssueLabels(n) {
-      const row = await api(
-        path + "/issues/" + n,
-        z.object({ state: z.enum(["opened", "closed"]), labels: z.array(z.string()) }),
-      );
+    async openLabels(on) {
+      const row = await api(at(on), z.object({ state: z.string(), labels: z.array(z.string()) }));
       return row.state === "opened" ? row.labels : [];
     },
     async issues(label) {
-      const rows = await pages(
-        path + "/issues?state=opened&scope=all&labels=" + encode(label),
-        z.array(
-          z.object({
-            iid: z.int().positive(),
-            web_url: link,
-            title: z.string(),
-            description: z.string().nullable(),
-            labels: z.array(z.string()),
-          }),
-        ),
-      );
-      return rows.map((r) => ({
-        number: r.iid,
-        url: r.web_url,
-        title: r.title,
-        body: r.description ?? "",
-        labels: r.labels,
-      }));
+      const list = async (pull: boolean) =>
+        (
+          await pages(
+            (pull ? pulls : path + "/issues") + "?state=opened&scope=all&labels=" + encode(label),
+            z.array(
+              z.object({
+                iid: z.int().positive(),
+                web_url: link,
+                title: z.string(),
+                description: z.string().nullable(),
+                labels: z.array(z.string()),
+              }),
+            ),
+          )
+        ).map((r) => ({
+          number: r.iid,
+          pull,
+          url: r.web_url,
+          title: r.title,
+          body: r.description ?? "",
+          labels: r.labels,
+        }));
+      return [...(await list(false)), ...(await list(true))];
     },
-    async labeler(n, label) {
+    async labeler(on, label) {
       const rows = await pages(
-        path + "/issues/" + n + "/resource_label_events",
+        at(on) + "/resource_label_events",
         z.array(
           z.object({
             action: z.string(),
@@ -444,12 +483,12 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       return last?.action === "add" &&
         last.user &&
         !/^(?:(?:project|group)_\d+_bot|service_account_)/.test(last.user.username)
-        ? { user: String(last.user.id), at: last.created_at }
+        ? { user: String(last.user.id), account: String(last.user.id), at: last.created_at }
         : null;
     },
-    async editors(n, since) {
+    async editors(on, since) {
       const notes = await pages(
-        path + "/issues/" + n + "/notes",
+        at(on) + "/notes",
         z.array(
           z.object({
             author: z.object({ id: z.int().positive() }),
@@ -480,14 +519,18 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
         throw e;
       }
     },
-    async comment(n, body, marker) {
-      const url = path + "/issues/" + n + "/notes";
-      if (
-        !(await pages(url, z.array(z.object({ body: z.string() })))).some((c) =>
-          c.body.includes(marker),
+    async comment(on, jobId, text) {
+      const url = at(on) + "/notes";
+      const mark = marker(jobId);
+      const body = text + "\n\n" + mark;
+      const mine = (
+        await pages(
+          url + "?sort=asc&order_by=created_at",
+          z.array(z.object({ id: z.int(), body: z.string() })),
         )
-      )
-        await api(url, z.unknown(), "POST", { body: body + "\n\n" + marker });
+      ).find((c) => c.body.includes(mark));
+      if (!mine) await api(url, z.unknown(), "POST", { body });
+      else if (mine.body !== body) await api(url + "/" + mine.id, z.unknown(), "PUT", { body });
     },
   };
 }

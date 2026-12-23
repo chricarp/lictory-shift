@@ -54,6 +54,9 @@ export async function webhook(hub: Hub, org: string, id: string, request: Reques
         : null;
     hint = {
       ...(typeof repo === "string" && { repo }),
+      ...((data.pull_request ? data.action === "labeled" : data.changes?.labels) && {
+        labeled: true,
+      }),
       ...(Number.isSafeInteger(number)
         ? { number }
         : typeof head === "string"

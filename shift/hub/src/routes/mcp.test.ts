@@ -51,6 +51,8 @@ test("an agent starts a job once, reads it and stops it", async () => {
   ];
   expect(again.id).toBe(first.id);
   await use("cancel_job", { jobId: first.id });
+  const pull = { projectId: org.project.id, pull: 12 };
+  expect((await use("start_job", pull)).content[0].text).toContain("code host");
   expect(JSON.parse((await use("read_job", { jobId: first.id })).content[0].text)).toMatchObject({
     state: "canceled",
     change: { readiness: { state: "unsupported" } },

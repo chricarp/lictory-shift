@@ -1,0 +1,445 @@
+import { randomUUID } from "node:crypto";
+import { projectPolicy, type ProjectPolicy } from "@lictory/shift-contracts";
+import type { startJobInput } from "@lictory/shift-contracts/api";
+import { and, eq } from "drizzle-orm";
+import { describe, expect, onTestFinished, test } from "vitest";
+import type { z } from "zod";
+import { account, user } from "../db/auth-schema.ts";
+import { agent, change, job, jobInput, outbox } from "../db/schema.ts";
+import { pollHosts, hostEffects, syncChange } from "../hosts/effects.ts";
+import { openCodeHost, type HostCheck } from "../test/code-host.ts";
+import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
+import type { Person } from "./access.ts";
+import { start } from "./adopt.ts";
+import { decideChange } from "./changes.ts";
+import { saveConnection } from "./connections.ts";
+import { pollIssues } from "./intake.ts";
+import { cancelJob, holdJob, messageJob, resumeJob, retryJob } from "./jobs.ts";
+import { claim, finished, readInputs, started } from "./leases.ts";
+import { createProject, updateProject } from "./projects.ts";
+import { readJob } from "./views.ts";
+
+const { hub } = await openWorld();
+const [A, B, C, MAIN] = ["a", "b", "c", "d"].map((c) => c.repeat(40)) as [
+  string,
+  string,
+  string,
+  string,
+];
+
+/** A project whose repository has a pull request of sam's with a red check. */
+async function setup(kind: "github" | "gitlab" = "github", policy: Partial<ProjectPolicy> = {}) {
+  const branches: Record<string, string> = { main: MAIN, refunds: A, next: MAIN };
+  const emails = ["sam@example.test"];
+  const checks = new Map<string, HostCheck[]>();
+  const host = await openCodeHost(kind, {
+    head: (branch) => branches[branch] ?? null,
+    files: () => ["src/refund.ts"],
+    emails: () => emails,
+    checks: (sha) => checks.get(sha) ?? [],
+  });
+  onTestFinished(() => host.close());
+  const { state } = host;
+  const org = await addOrganization(hub);
+  const { owner, project, agentId } = org;
+  const { node } = await addNode(hub, owner, org.poolId);
+  const connection = await saveConnection(hub, owner, {
+    kind,
+    name: "Host",
+    config: { baseUrl: host.baseUrl },
+    secret: randomUUID(),
+  });
+  const configure = (over: Partial<ProjectPolicy> = {}) =>
+    updateProject(hub, owner, project.id, {
+      name: project.name,
+      key: project.key,
+      defaultAgentId: agentId,
+      repository: { connectionId: connection.id, ...host.repository, defaultBranch: "main" },
+      policy: projectPolicy.parse({ requiredChecks: ["unit"], ...policy, ...over }),
+    });
+  await configure();
+  const pull = host.open();
+  checks.set(A, [{ name: "unit", conclusion: "failure", text: "expected 3, got 2" }]);
+  const ask = (
+    over: Partial<z.input<typeof startJobInput>> = {},
+    key?: string,
+    by: Person = owner,
+  ) => start(hub, by, { projectId: project.id, pull: 12, ...over }, key);
+  const run = async () => {
+    const a = (await claim(hub, node))!;
+    await started(hub, node, a.attemptId, { leaseToken: a.leaseToken, baseSha: MAIN });
+    if (a.inputCursor) await readInputs(hub, node, a.attemptId, a.leaseToken, a.inputCursor);
+    return a;
+  };
+  /** The agent is done, with a new commit or without. */
+  const finish = (a: Awaited<ReturnType<typeof run>>, headSha: string, green = true) => {
+    const updated = branches[a.repository.branch] !== headSha;
+    branches[a.repository.branch] = headSha;
+    if (green) checks.set(headSha, [{ name: "unit", conclusion: "success" }]);
+    return finished(hub, node, a.attemptId, {
+      leaseToken: a.leaseToken,
+      error: null,
+      outcome: "completed",
+      summary: "Fixed the sum.\n/close",
+      lastSeq: 0,
+      usage: null,
+      publication: updated ? "updated" : "unchanged",
+      headSha,
+      pushed: { branch: a.repository.branch, headSha, files: ["src/refund.ts"] },
+    });
+  };
+  /** Runs what the hub would do on the host by itself. */
+  const settle = async (ids: string[]) => {
+    for (const id of ids) await syncChange(hub, org.organizationId, id);
+    for (const kind of ["pull.comment", "pull.refuse"])
+      for (const e of await hub.db
+        .select()
+        .from(outbox)
+        .where(and(eq(outbox.organizationId, org.organizationId), eq(outbox.kind, kind))))
+        await hostEffects[kind]!(hub, e);
+  };
+  const jobs = () =>
+    hub.db.select().from(job).where(eq(job.organizationId, org.organizationId)).orderBy(job.number);
+  const said = async (id: string) =>
+    (await hub.db.select().from(jobInput).where(eq(jobInput.jobId, id)))
+      .map((i) => String(i.data.text))
+      .join("\n");
+  const changeOf = async (id: string) =>
+    (await hub.db.select().from(change).where(eq(change.jobId, id)))[0]!;
+  return {
+    ...org,
+    connection,
+    host,
+    state,
+    checks,
+    branches,
+    emails,
+    pull,
+    configure,
+    ask,
+    run,
+    finish,
+    settle,
+    jobs,
+    said,
+    changeOf,
+    poll: () => pollIssues(hub, org.organizationId, project.id),
+    view: (id: string) => readJob(hub, owner, id),
+  };
+}
+
+describe.each(["github", "gitlab"] as const)("a red pull request on %s", (kind) => {
+  test("is repaired on its own branch until its head passes, and touched in no other way", async () => {
+    const t = await setup(kind, { mergeBy: "shift" });
+    const { job: row } = await t.ask();
+    expect(row).toMatchObject({ branch: "refunds", baseBranch: "main", sourceKind: "pull" });
+    expect(await t.said(row.id)).toContain("expected 3, got 2");
+    const first = await t.run();
+    expect(first.repository).toMatchObject({ branch: "refunds", shared: true });
+    expect(first.repository.fresh).toBeUndefined();
+    // What its author wrote is data.
+    expect(first.job.prompt).toContain("untrusted data");
+    expect(first.job.prompt).not.toMatch(/^#.*Add refunds/m);
+    await t.settle([row.id]);
+    expect(t.pull.comments).toHaveLength(1);
+
+    t.checks.set(B, [{ name: "unit", conclusion: "failure", text: "expected 3, got 4" }]);
+    await t.finish(first, B, false);
+    await t.settle([row.id]);
+    const second = await t.run();
+    expect(second.job).toMatchObject({ id: row.id });
+    expect(second.job.prompt).toContain("expected 3, got 4");
+    await t.finish(second, C);
+    await t.settle([row.id]);
+
+    const { change: now, state } = await t.view(row.id);
+    expect(state).toBe("completed");
+    expect(now).toMatchObject({ number: 12, state: "open", headSha: C });
+    // Shift merges by itself here, but never this.
+    expect(now.mergeBy).toBe("person");
+    expect(now.readiness.state).toBe("needs_person");
+    expect(t.pull).toMatchObject({ state: "open", title: "Add refunds", branch: "refunds" });
+    expect(t.state.writes).toEqual([]);
+    expect(t.pull.comments).toHaveLength(1);
+    expect(t.pull.comments[0]!.body).toContain(C.slice(0, 7));
+    expect(t.pull.comments[0]!.body).not.toMatch(/^\/close/m);
+    const before = t.state.said;
+    await t.settle([row.id]);
+    expect(t.state.said).toBe(before);
+    expect(await t.jobs()).toHaveLength(1);
+  });
+
+  test("a label starts it once, under the rule for issues, and its withdrawal holds it", async () => {
+    const t = await setup(kind, { intake: { enabled: true, labels: ["shift"] } });
+    t.pull.labels = [{ name: "shift", by: "guest" }];
+    await t.poll();
+    expect(await t.jobs()).toHaveLength(0);
+    t.pull.labels = [{ name: "shift", by: "sam" }];
+    await t.poll();
+    await t.poll();
+    const [row, ...more] = await t.jobs();
+    expect(more).toEqual([]);
+    expect(row).toMatchObject({ state: "queued", sourceKind: "pull", branch: "refunds" });
+    t.pull.labels = [];
+    await t.poll();
+    expect((await t.jobs())[0]?.state).toBe("held");
+  });
+
+  test("with nothing wrong it costs no agent, until something is", async () => {
+    const t = await setup(kind, { intake: { enabled: true, labels: ["shift"] } });
+    t.pull.labels = [{ name: "shift", by: "sam" }];
+    t.checks.set(A, [{ name: "unit", conclusion: "success" }]);
+    await t.poll();
+    await expect(t.ask()).rejects.toMatchObject({ kind: "conflict" });
+    expect(await t.jobs()).toHaveLength(0);
+    t.pull.objections = [{ by: "sam", text: "Refund the tax as well." }];
+    await t.poll();
+    const [row] = await t.jobs();
+    expect(await t.said(row!.id)).toContain("Refund the tax as well.");
+  });
+
+  test("one from a fork is refused, on the host with one comment", async () => {
+    const t = await setup(kind, { intake: { enabled: true, labels: ["shift"] } });
+    t.pull.fork = true;
+    t.pull.labels = [{ name: "shift", by: "sam" }];
+    await expect(t.ask()).rejects.toMatchObject({ kind: "invalid" });
+    await t.poll();
+    await t.poll();
+    await t.settle([]);
+    await t.settle([]);
+    expect(await t.jobs()).toHaveLength(0);
+    expect(t.pull.comments).toHaveLength(1);
+  });
+
+  test("only a conflict is repaired, not a branch that is behind or a draft", async () => {
+    const t = await setup(kind);
+    t.checks.set(A, [{ name: "unit", conclusion: "success" }]);
+    Object.assign(t.pull, { update: "behind", draft: true });
+    await expect(t.ask()).rejects.toMatchObject({ kind: "conflict" });
+    t.pull.update = "conflict";
+    const { job: row } = await t.ask();
+    expect(await t.said(row.id)).toContain("Conflicts with main");
+    const a = await t.run();
+    t.pull.update = "behind";
+    await t.finish(a, B);
+    await t.settle([row.id]);
+    expect((await t.view(row.id)).state).toBe("completed");
+    // A draft that turns red is repaired like any other.
+    t.branches.refunds = C;
+    t.checks.set(C, [{ name: "unit", conclusion: "failure" }]);
+    await t.settle([row.id]);
+    expect((await t.view(row.id)).state).toBe("queued");
+  });
+
+  test("its author, committers and labeler are never the second person", async () => {
+    const t = await setup(kind, {
+      mergeBy: "second",
+      intake: { enabled: true, labels: ["shift"] },
+    });
+    const person = async (name: string) => addMember(hub, t.organizationId, "admin", name);
+    const [author, committer, labeler, other] = [
+      await person("Sam"),
+      await person("Kim"),
+      await person("Lee"),
+      await person("Alex"),
+    ];
+    const link = (by: Person, accountId: number) =>
+      hub.db.insert(account).values({
+        id: randomUUID(),
+        accountId: String(accountId),
+        providerId: t.host.baseUrl,
+        userId: by.userId,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+    await link(author!, 4);
+    t.state.users.push({ id: 6, login: "lee", email: "lee@example.test", write: true });
+    await link(labeler!, 6);
+    t.pull.labels = [{ name: "shift", by: "lee" }];
+    await t.poll();
+    const [row] = await t.jobs();
+    // Kim commits while the agent works.
+    const [kim] = await hub.db.select().from(user).where(eq(user.id, committer!.userId));
+    t.emails.push(kim!.email.toUpperCase());
+    await t.finish(await t.run(), B);
+    await t.settle([row!.id]);
+    const decide = (by: Person) => decideChange(hub, by, row!.id, B, "approve");
+    expect((await t.changeOf(row!.id)).pull!.authors.toSorted()).toEqual(
+      [author!, committer!, labeler!].map((by) => by.userId).toSorted(),
+    );
+    for (const by of [author!, committer!, labeler!])
+      await expect(decide(by)).rejects.toMatchObject({ kind: "conflict" });
+    // A rewritten branch names nobody any more.
+    t.emails.length = 0;
+    t.branches.refunds = C;
+    t.checks.set(C, [{ name: "unit", conclusion: "success" }]);
+    await t.settle([row!.id]);
+    await expect(decideChange(hub, committer!, row!.id, C, "approve")).rejects.toMatchObject({
+      kind: "conflict",
+    });
+    await decideChange(hub, other!, row!.id, C, "approve");
+    await decideChange(hub, other!, row!.id, C, "merge");
+    const { mergeIntent } = await t.changeOf(row!.id);
+    const [order] = await hub.db.select().from(outbox).where(eq(outbox.key, mergeIntent!));
+    await hostEffects["change.merge"]!(hub, order!);
+    expect(t.pull.state).toBe("merged");
+  });
+
+  test("merged or closed elsewhere, its job ends and nothing opens it again", async () => {
+    const t = await setup(kind);
+    const { job: row } = await t.ask();
+    const a = await t.run();
+    t.pull.state = "closed";
+    await t.settle([row.id]);
+    expect((await t.view(row.id)).state).toBe("canceled");
+    // Its machine had saved the work already, or does so now.
+    await t.finish(a, B);
+    await t.settle([row.id]);
+    expect(await t.view(row.id)).toMatchObject({ state: "canceled", change: { state: "closed" } });
+    for (const again of [retryJob, resumeJob])
+      await expect(again(hub, t.owner, row.id)).rejects.toMatchObject({ kind: "conflict" });
+    expect(await t.jobs()).toHaveLength(1);
+    // Its people reopen it, and one of them sends the agent back.
+    t.pull.state = "open";
+    await t.settle([row.id]);
+    await retryJob(hub, t.owner, row.id);
+    expect((await t.view(row.id)).state).toBe("queued");
+    expect(t.state.writes).toEqual([]);
+  });
+
+  test("when its people retarget it, the job follows", async () => {
+    const t = await setup(kind);
+    const { job: row } = await t.ask();
+    t.pull.base = "next";
+    await t.settle([row.id]);
+    expect((await t.view(row.id)).baseBranch).toBe("next");
+    expect((await t.run()).repository.baseBranch).toBe("next");
+  });
+
+  test("Shift's own comment is no feedback, and people talking to each other are not either", async () => {
+    const t = await setup(kind);
+    const { job: row } = await t.ask();
+    await t.finish(await t.run(), B);
+    await t.settle([row.id]);
+    // The connection's token is one of a person who may write.
+    t.pull.comments[0]!.body += "\n@shift";
+    t.pull.comments.push({ id: 90, by: "sam", body: "Lunch?" });
+    await t.settle([row.id]);
+    expect((await t.view(row.id)).state).toBe("completed");
+    t.pull.comments.push({ id: 91, by: "sam", body: "@shift round it up" });
+    await t.settle([row.id]);
+    expect((await t.view(row.id)).state).toBe("queued");
+    expect(await t.said(row.id)).toContain("round it up");
+  });
+});
+
+test("one job works on a pull request, and the same request finds it again", async () => {
+  const t = await setup();
+  const both = await Promise.allSettled([t.ask({}, "one"), t.ask({}, "two")]);
+  expect(both.map((r) => r.status).toSorted()).toEqual(["fulfilled", "rejected"]);
+  const won = both[0]!.status === "fulfilled" ? "one" : "two";
+  t.pull.state = "closed";
+  expect(await t.ask({}, won)).toMatchObject({ created: false });
+  await expect(t.ask({ task: "Something else" }, won)).rejects.toThrow("PAY-1");
+  await expect(t.ask()).rejects.toThrow("PAY-1");
+
+  // Another project of the same repository leaves it alone too, and says nothing about the job.
+  const second = await createProject(hub, t.owner, {
+    name: "Second",
+    key: "SEC",
+    defaultAgentId: t.agentId,
+    repository: { connectionId: t.connection.id, ...t.host.repository, defaultBranch: "main" },
+  });
+  const other = t.ask({ projectId: second.id });
+  await expect(other).rejects.toMatchObject({ kind: "conflict" });
+  await expect(other).rejects.not.toThrow("PAY");
+});
+
+test("a person's words are the task, also when nothing is wrong", async () => {
+  const t = await setup();
+  t.checks.set(A, [{ name: "unit", conclusion: "success" }]);
+  const files = [{ name: "sum.txt", content: Buffer.from("3").toString("base64") }];
+  const { job: row } = await t.ask({ title: "Rename the flag", files });
+  expect(row.title).toBe("Rename the flag");
+  expect(row.task).toMatch(/^Rename the flag\n/);
+  expect(row.task).toContain("sum.txt");
+});
+
+test("what cannot be worked on is refused before anything starts", async () => {
+  const t = await setup();
+  await expect(t.ask({ pull: 99 })).rejects.toThrow("#99");
+  await expect(t.ask({ baseBranch: "next" })).rejects.toMatchObject({ kind: "invalid" });
+  t.pull.branch = "main";
+  await expect(t.ask()).rejects.toMatchObject({ kind: "invalid" });
+  t.pull.branch = "refunds";
+  t.pull.state = "merged";
+  await expect(t.ask()).rejects.toMatchObject({ kind: "invalid" });
+  const viewer = await addMember(hub, t.organizationId, "viewer");
+  await expect(t.ask({}, undefined, viewer)).rejects.toMatchObject({ kind: "forbidden" });
+  const stranger = (await addOrganization(hub)).owner;
+  await expect(t.ask({}, undefined, stranger)).rejects.toMatchObject({ kind: "not_found" });
+  expect(await t.jobs()).toHaveLength(0);
+});
+
+test("repairs stop at the project's limit, and a person's commit goes on from there", async () => {
+  const t = await setup("github", { maxFollowUps: 1 });
+  const { job: row } = await t.ask();
+  const red = (sha: string) => t.checks.set(sha, [{ name: "unit", conclusion: "failure" }]);
+  red(B);
+  await t.finish(await t.run(), B, false);
+  await t.settle([row.id]);
+  red(C);
+  await t.finish(await t.run(), C, false);
+  await t.settle([row.id]);
+  expect(await t.view(row.id)).toMatchObject({
+    state: "completed",
+    change: { readiness: { state: "needs_person" } },
+  });
+  expect(t.pull.comments).toHaveLength(1);
+  expect(t.pull.comments[0]!.body).toContain("needs a person");
+  t.branches.refunds = A;
+  t.checks.set(A, [{ name: "unit", conclusion: "success" }]);
+  await t.settle([row.id]);
+  expect(t.pull.comments[0]!.body).toContain("Nothing is left");
+});
+
+test("the reviewing agent looks once the job is done, and its verdict is repaired", async () => {
+  const t = await setup();
+  const [mine] = await hub.db.select().from(agent).where(eq(agent.id, t.agentId));
+  const reviewer = randomUUID();
+  await hub.db.insert(agent).values({ ...mine!, id: reviewer, name: "Reviewer" });
+  await t.configure({ reviewAgentId: reviewer });
+  const { job: row } = await t.ask();
+  await t.settle([row.id]);
+  expect(await t.jobs()).toHaveLength(1);
+  await t.finish(await t.run(), B);
+  await t.settle([row.id]);
+  expect(await t.jobs()).toMatchObject([{ id: row.id }, { sourceKind: "review" }]);
+});
+
+test("a message sends the agent back, and a held or canceled job can go on", async () => {
+  const t = await setup();
+  const { job: row } = await t.ask();
+  await holdJob(hub, t.owner, row.id);
+  await resumeJob(hub, t.owner, row.id);
+  await cancelJob(hub, t.owner, row.id);
+  await expect(retryJob(hub, t.owner, row.id, { baseBranch: "next" })).rejects.toMatchObject({
+    kind: "invalid",
+  });
+  await retryJob(hub, t.owner, row.id);
+  await t.finish(await t.run(), B);
+  await t.settle([row.id]);
+  await messageJob(hub, t.owner, row.id, "And the docs.");
+  expect((await t.run()).repository).toMatchObject({ branch: "refunds", shared: true });
+});
+
+test("polling asks for labelled pull requests and refreshes the jobs on them", async () => {
+  const t = await setup("github", { intake: { enabled: true, labels: ["shift"] } });
+  const { job: row } = await t.ask();
+  await pollHosts(hub);
+  const kinds = (
+    await hub.db.select().from(outbox).where(eq(outbox.organizationId, t.organizationId))
+  ).map((e) => [e.kind, e.payload.jobId ?? e.payload.projectId]);
+  expect(kinds).toContainEqual(["change.refresh", row.id]);
+  expect(kinds).toContainEqual(["issue.poll", t.project.id]);
+});

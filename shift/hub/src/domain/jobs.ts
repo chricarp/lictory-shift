@@ -150,6 +150,7 @@ export async function moveJob(
 }
 
 const branchName = /^(?!-)(?!.*(?:\.\.|@\{|\/\/|\.lock(?:\/|$)))[A-Za-z0-9._/-]{1,200}(?<![./])$/;
+export const isBranch = (name: string) => branchName.test(name);
 const slug = (title: string) =>
   title
     .toLowerCase()
@@ -161,7 +162,7 @@ const slug = (title: string) =>
 export const jobName = (key: string, number: number) => `${key}-${number}`;
 
 function requireBranches(target: ProjectRow, baseBranch: string, branch: string): void {
-  if (!branchName.test(baseBranch) || !branchName.test(branch))
+  if (!isBranch(baseBranch) || !isBranch(branch))
     throw new ShiftError("invalid", "This branch name is not valid.");
   if (branch === target.defaultBranch || branch === baseBranch)
     throw new ShiftError("invalid", "A job cannot work directly on its base branch.");
@@ -226,8 +227,28 @@ export type NewJob = {
   branch?: string;
   readOnly?: boolean;
   sourceHash?: string;
+  /** A change that is on the code host already. */
+  change?: Partial<typeof change.$inferInsert>;
+};
+/** What a job on a pull request takes from it. */
+export type OnPull = Pick<
+  Required<NewJob>,
+  "title" | "task" | "baseBranch" | "branch" | "source" | "change"
+> & {
+  /** In the same step, once the job exists. */
+  begin(w: Write, row: JobRow): Promise<void>;
 };
 
+/** Its lock makes the number, the deduplication and the policy check one step. */
+async function lockProject(w: Write, id: string): Promise<ProjectRow> {
+  const [target] = await w.tx
+    .select()
+    .from(project)
+    .where(and(eq(project.id, id), eq(project.organizationId, w.organizationId)))
+    .for("update");
+  if (!target) throw notFound("project");
+  return target;
+}
 /** Creates a job, or returns the one this source already started. Authorization is the caller's. */
 export async function createJob(
   w: Write,
@@ -235,13 +256,7 @@ export async function createJob(
   input: NewJob,
   by: Actor,
 ): Promise<{ job: JobRow; created: boolean }> {
-  // The project row's lock makes the number, the deduplication and the policy check one step.
-  const [target] = await w.tx
-    .select()
-    .from(project)
-    .where(and(eq(project.id, projectRow.id), eq(project.organizationId, w.organizationId)))
-    .for("update");
-  if (!target) throw notFound("project");
+  const target = await lockProject(w, projectRow.id);
   if (input.source.key !== null) {
     const [existing] = await w.tx
       .select()
@@ -316,9 +331,13 @@ export async function createJob(
       branch,
     })
     .returning();
-  await w.tx
-    .insert(change)
-    .values({ jobId: id, organizationId: w.organizationId, projectId: target.id, branch });
+  await w.tx.insert(change).values({
+    ...input.change,
+    jobId: id,
+    organizationId: w.organizationId,
+    projectId: target.id,
+    branch,
+  });
   await log(w, row!, [
     { type: "created", data: { by: { id: by.id, name: by.name }, source: input.source.kind } },
   ]);
@@ -349,14 +368,29 @@ export function checkKey(key?: string) {
   return key;
 }
 
-export function startJob(
+export async function startJob(
   hub: Hub,
   principal: Principal,
   raw: z.input<typeof startJobInput>,
   idempotencyKey?: string,
+  pull?: {
+    /** The job this request already started. Throws when the pull request has another one. */
+    find(db: Executor, asked?: string): Promise<JobRow | null>;
+    /** Reads the pull request on its host. */
+    read(): Promise<OnPull>;
+  },
 ): Promise<{ job: JobRow; created: boolean }> {
   checkKey(idempotencyKey);
   const { files = [], ...input } = startJobInput.parse(raw);
+  if (!pull && !(input.title && input.task))
+    throw new ShiftError("invalid", "Give the job a title and a task.");
+  const key = idempotencyKey && `${keyOwner(actor(principal))}:${idempotencyKey}`;
+  const hashed = JSON.stringify(files.length ? { ...input, files } : input);
+  // A pull request is its own key, so there the caller's goes into the hash.
+  const sourceHash = key && hash(pull ? key + hashed : hashed);
+  const replayed = await pull?.find(hub.db, sourceHash);
+  if (replayed) return { job: replayed, created: false };
+  const on = await pull?.read();
   return write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
     const target = await requireProject(w.tx, now, input.projectId, "startJob");
@@ -364,17 +398,19 @@ export function startJob(
     const kind = now.kind === "person" && !now.token ? "person" : "api";
     const shared: NewJob = {
       ...input,
-      ...(idempotencyKey && {
-        sourceHash: hash(JSON.stringify(files.length ? { ...input, files } : input)),
-      }),
-      source: {
-        kind,
-        key: idempotencyKey ? `${keyOwner(by)}:${idempotencyKey}` : null,
-      },
+      ...(sourceHash && { sourceHash }),
+      source: { kind, key: key ?? null },
+      ...on,
       requestedBy: now.kind === "person" ? now.userId : null,
       requestedByToken: now.token?.id ?? null,
     };
+    if (pull) {
+      await lockProject(w, target.id);
+      const existing = await pull.find(w.tx, sourceHash);
+      if (existing) return { job: existing, created: false };
+    }
     const started = await createJob(w, target, shared, by);
+    if (started.created) await on?.begin(w, started.job);
     if (!started.created || !files.length) return started;
     // In the same step: a machine that takes the job finds them.
     const links: string[] = [];
@@ -382,7 +418,7 @@ export function startJob(
       const kept = await keepFile(hub, w, started.job.id, name, Buffer.from(content, "base64"));
       links.push(fileLink(started.job.id, kept));
     }
-    const task = `${input.task}\n\n${links.join("\n")}`;
+    const task = `${shared.task}\n\n${links.join("\n")}`;
     await w.tx
       .update(job)
       .set({ task })
@@ -646,9 +682,23 @@ async function takeOver(
   };
 }
 
+/** Shift neither opens people's pull request again nor makes another one for it. */
+export async function requireOpenPull(w: Write, row: JobRow): Promise<void> {
+  if (row.sourceKind !== "pull") return;
+  const [found] = await w.tx
+    .select({ state: change.state })
+    .from(change)
+    .where(and(eq(change.organizationId, w.organizationId), eq(change.jobId, row.id)));
+  if (!changeMachine.allows(found!.state, "close"))
+    throw new ShiftError(
+      "conflict",
+      "This pull request is no longer open. Reopen it on the code host first.",
+    );
+}
 export const resumeJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
     requireStartable(target);
+    await requireOpenPull(w, row);
     const taken = await takeOver(w, row, target, by);
     await moveJob(
       w,
@@ -793,6 +843,7 @@ export async function followUpLocked(
     .for("update");
   if (!changeMachine.allows(current!.state, "push"))
     throw new ShiftError("conflict", "This change is already merged or merging. Start a new job.");
+  await requireOpenPull(w, row);
   // The instruction must survive a recovery or retry, which replaces the handoff.
   await addMessage(w, row, text, by);
   await moveJob(
@@ -827,6 +878,7 @@ export const retryJob = (
     requireOurs(row);
     requireStartable(target);
     requireStep(jobMachine, row.state, "retry");
+    await requireOpenPull(w, row);
     const taken = await takeOver(w, row, target, by);
     const agentId = input.agentId ?? row.agentId;
     if (input.agentId)
@@ -840,6 +892,8 @@ export const retryJob = (
       });
     const { baseBranch } = input;
     if (baseBranch) {
+      if (row.sourceKind === "pull")
+        throw new ShiftError("invalid", "Change the base branch of the pull request itself.");
       if (row.checkpointSha)
         throw new ShiftError(
           "conflict",

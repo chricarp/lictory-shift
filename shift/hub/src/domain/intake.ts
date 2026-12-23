@@ -1,12 +1,13 @@
 import { jobMachine } from "@lictory/shift-contracts";
-import { and, eq, inArray, sql } from "drizzle-orm";
-import { connection, job, project } from "../db/schema.ts";
+import { and, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { change, connection, job, project } from "../db/schema.ts";
 import { codeHost, pauseHost } from "../hosts/credentials.ts";
 import { HostError } from "../hosts/http.ts";
-import type { Issue } from "../hosts/port.ts";
+import type { Issue, Ref } from "../hosts/port.ts";
 import type { Effects } from "../worker/outbox.ts";
 import { type ProjectRow } from "./access.ts";
-import { newId, ShiftError, write, type Actor, type Hub } from "./core.ts";
+import { jobOn, look, NothingToRepair } from "./adopt.ts";
+import { newId, ShiftError, write, type Actor, type Hub, type Write } from "./core.ts";
 import { cancelLocked, createJob, moveJob } from "./jobs.ts";
 
 const by: Actor = { id: "issue", name: "Issue intake", kind: "system" };
@@ -128,6 +129,11 @@ async function repair(hub: Hub, org: string, p: ProjectRow) {
   }
 }
 
+const keyOf = ({ number, pull }: Ref) => (pull ? "pull:" : "issue:") + number;
+const refOf = (key: string): Ref => ({
+  number: Number(key.split(":")[1]),
+  pull: key.startsWith("pull:"),
+});
 /** An issue that was deleted, or moved to another repository, has no labels here any more. */
 const gone = (error: unknown): string[] => {
   if (error instanceof HostError && [301, 404, 410].includes(error.status)) return [];
@@ -140,20 +146,34 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
   const queued = and(
     eq(job.organizationId, org),
     eq(job.projectId, id),
-    eq(job.sourceKind, "issue"),
+    // A person may have asked for a pull request without any label.
+    or(eq(job.sourceKind, "issue"), and(eq(job.sourceKind, "pull"), isNotNull(job.sourceLabel))),
     inArray(job.state, [...jobMachine.steps.hold.from]),
     sql`${job.runBy} is null`,
     eq(job.generation, 0),
   );
-  // By issue: whether its job still waits for a first start that a withdrawn label can stop.
-  const known = new Map(
-    (
-      await hub.db
-        .select({ key: job.sourceKey, waits: sql<boolean>`${queued}` })
-        .from(job)
-        .where(and(eq(job.organizationId, org), eq(job.projectId, id), eq(job.sourceKind, "issue")))
-    ).map((r) => [r.key!, r.waits]),
-  );
+  // Whether the job of each still waits for a first start that a withdrawn label can stop.
+  const known = new Map<string, boolean>();
+  for (const { source, key, pull, waits } of await hub.db
+    .select({
+      source: job.sourceKind,
+      key: job.sourceKey,
+      pull: change.number,
+      waits: sql<boolean>`${queued}`,
+    })
+    .from(job)
+    .innerJoin(change, and(eq(change.jobId, job.id), eq(change.organizationId, org)))
+    .where(
+      and(
+        eq(job.organizationId, org),
+        eq(job.projectId, id),
+        or(eq(job.sourceKind, "issue"), isNotNull(change.number)),
+      ),
+    )) {
+    if (source === "issue") known.set("issue:" + key, waits);
+    // Also those Shift opened itself.
+    if (pull) known.set("pull:" + pull, source === "pull" && waits);
+  }
   const waiting = [...known].flatMap(([key, waits]) => (waits ? [key] : []));
   if (p.pausedAt || (!labels.length && !waiting.length)) return;
   // An older poll that finishes last cannot reinstate work after a label was removed.
@@ -165,28 +185,28 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
   // A comma-separated filter means ALL labels on both hosts. Intake wants ANY.
   const issues = new Map<string, Issue>();
   for (const label of new Set(labels))
-    for (const issue of await host.issues(label)) issues.set(String(issue.number), issue);
+    for (const issue of await host.issues(label)) issues.set(keyOf(issue), issue);
   // An absent search result does not prove a queued issue was closed or unlabelled.
   const keys = new Set([...issues.keys(), ...(labels.length ? waiting : [])]);
-  const accepted = new Map<string, { label: string; user: string }>();
+  const accepted = new Map<string, { label: string; user: string; account: string | null }>();
   const unreadable = new Map<string, unknown>();
   let down: HostError | undefined;
   for (const key of keys) {
     if (known.get(key) === false) continue;
     try {
       if (down) throw down;
-      const number = Number(key);
-      const current = issues.get(key)?.labels ?? (await host.openIssueLabels(number).catch(gone));
+      const on = refOf(key);
+      const current = issues.get(key)?.labels ?? (await host.openLabels(on).catch(gone));
       for (const label of labels.filter((l) => current.includes(l))) {
-        const labeled = await host.labeler(number, label);
+        const labeled = await host.labeler(on, label);
         if (!labeled || !(await host.canWrite(labeled.user))) continue;
-        const { user, at } = labeled;
+        const { user, account, at } = labeled;
         // The label vouches for the text it was put on, not for what an outsider wrote there later.
         if (!known.has(key)) {
-          const editors = [...new Set(await host.editors(number, at))];
+          const editors = [...new Set(await host.editors(on, at))];
           if (!(await Promise.all(editors.map((e) => host.canWrite(e)))).every(Boolean)) continue;
         }
-        accepted.set(key, { label, user });
+        accepted.set(key, { label, user, account });
         break;
       }
     } catch (error) {
@@ -195,34 +215,52 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
       if (error instanceof HostError && (error.retryAfter || !error.status)) down = error;
     }
   }
-  await write(hub, org, async (w) => {
+  /** The project, while what this poll saw still counts. */
+  const current = async (w: Write) => {
     const [target] = await w.tx.select().from(project).where(where).for("update");
-    if (
-      !target ||
+    return !target ||
       target.issuePoll !== ticket ||
       target.policyVersion !== p.policyVersion ||
       target.connectionId !== p.connectionId ||
       target.lictoryConnectionId ||
       target.archivedAt ||
       target.pausedAt
-    )
-      return;
+      ? null
+      : target;
+  };
+  const accept = async (w: Write, key: string, jobId: string) => {
+    const { number, pull } = refOf(key);
+    await w.audit(
+      by,
+      pull ? "pull.accept" : "issue.accept",
+      { kind: "job", id: jobId },
+      { ...accepted.get(key)!, number, policyVersion: p.policyVersion },
+    );
+  };
+  const agentFor = (target: ProjectRow, label: string) =>
+    Object.hasOwn(target.policy.intake.agents ?? {}, label)
+      ? target.policy.intake.agents![label]!
+      : null;
+  await write(hub, org, async (w) => {
+    const target = await current(w);
+    if (!target) return;
     for (const row of await w.tx.select().from(job).where(queued).for("update")) {
-      if (accepted.has(row.sourceKey!) || unreadable.has(row.sourceKey!)) continue;
+      const key = row.sourceKind + ":" + row.sourceKey;
+      if (accepted.has(key) || unreadable.has(key)) continue;
       await moveJob(
         w,
         row,
         "hold",
         "held",
         {
-          reason: "Issue closed or intake no longer authorized. Review the issue before resuming.",
+          reason: `${row.sourceKind === "pull" ? "Pull request" : "Issue"} closed or intake no longer authorized. Review it before resuming.`,
         },
         by,
       );
       await w.audit(by, "job.hold", { kind: "job", id: row.id });
     }
     for (const [key, issue] of issues) {
-      if (known.has(key)) continue;
+      if (known.has(key) || issue.pull) continue;
       const approval = accepted.get(key);
       if (!approval) continue;
       const task =
@@ -232,29 +270,69 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
         w,
         target,
         {
-          title: ("Issue #" + key + " · " + issue.title.replace(/[\r\n\0]/g, " ")).slice(0, 200),
+          title: ("Issue #" + issue.number + " · " + issue.title.replace(/[\r\n\0]/g, " ")).slice(
+            0,
+            200,
+          ),
           task,
           interactive: false,
-          agentId: Object.hasOwn(target.policy.intake.agents ?? {}, approval.label)
-            ? target.policy.intake.agents![approval.label]!
-            : null,
+          agentId: agentFor(target, approval.label),
           baseBranch: null,
           requestedBy: null,
-          source: { kind: "issue", key, url: issue.url, label: approval.label },
+          source: {
+            kind: "issue",
+            key: String(issue.number),
+            url: issue.url,
+            label: approval.label,
+          },
         },
         by,
       );
       if (result.created) {
-        await w.audit(
-          by,
-          "issue.accept",
-          { kind: "job", id: result.job.id },
-          { ...approval, number: issue.number, policyVersion: p.policyVersion },
-        );
+        await accept(w, key, result.job.id);
         await w.enqueue("issue.comment", "comment:" + result.job.id, { jobId: result.job.id });
       }
     }
   });
+  for (const [key, { label, user, account }] of accepted) {
+    const { number, pull } = refOf(key);
+    if (!pull || known.has(key) || down) continue;
+    try {
+      const found = await look(hub, p, number);
+      await write(hub, org, async (w) => {
+        const target = await current(w);
+        if (!target) return;
+        if (found.refused !== null)
+          return w.enqueue("pull.refuse", ["refuse", id, number].join(":"), {
+            projectId: id,
+            number,
+            text: found.refused,
+          });
+        // Whoever set the label asked for it, and so cannot be the second person.
+        if (account) found.seen.authors?.accounts.push(account);
+        const { begin, ...on } = jobOn(number, found);
+        const { job: row, created } = await createJob(
+          w,
+          target,
+          {
+            ...on,
+            source: { ...on.source, label },
+            interactive: false,
+            agentId: agentFor(target, label),
+            requestedBy: null,
+          },
+          by,
+        );
+        if (!created) return;
+        await begin(w, row);
+        await accept(w, key, row.id);
+      });
+    } catch (error) {
+      // Green now is not green forever: it is looked at again.
+      if (error instanceof NothingToRepair) continue;
+      unreadable.set(key, error);
+    }
+  }
   if (unreadable.size) throw down ?? unreadable.values().next().value;
 }
 export const intakeEffects: Effects = {
@@ -277,9 +355,36 @@ export const intakeEffects: Effects = {
     if (!row?.p.connectionId || row.p.lictoryConnectionId) return;
     const host = await codeHost(hub, row.p, "comment");
     await host.comment(
-      Number(row.j.sourceKey),
+      { number: Number(row.j.sourceKey), pull: false },
+      row.j.id,
       "[Follow this job in Shift](" + hub.config.SHIFT_URL + "/jobs/" + row.j.id + ")",
-      "<!-- shift:" + row.j.id + " -->",
     );
+  },
+  "pull.comment": async (hub, e) => {
+    const org = e.organizationId;
+    const [row] = await hub.db
+      .select({ p: project, c: change })
+      .from(change)
+      .innerJoin(project, and(eq(project.id, change.projectId), eq(project.organizationId, org)))
+      .where(and(eq(change.organizationId, org), eq(change.jobId, String(e.payload.jobId))));
+    // What is true now, also when several of these waited.
+    if (!row?.p.connectionId || !row.c.pull?.said || !row.c.number) return;
+    const host = await codeHost(hub, row.p, "comment");
+    const link = "[Job in Shift](" + hub.config.SHIFT_URL + "/jobs/" + row.c.jobId + ")";
+    await host.comment(
+      { number: row.c.number, pull: true },
+      row.c.jobId,
+      row.c.pull.said + "\n\n" + link,
+    );
+  },
+  "pull.refuse": async (hub, e) => {
+    const { projectId, number, text } = e.payload;
+    const [p] = await hub.db
+      .select()
+      .from(project)
+      .where(projectWhere(e.organizationId, String(projectId)));
+    if (!p?.connectionId) return;
+    const host = await codeHost(hub, p, "comment");
+    await host.comment({ number: Number(number), pull: true }, p.id, String(text));
   },
 };

@@ -511,7 +511,7 @@ async function fake() {
       return reply({ permission: state.write ? "write" : "read" });
     if (path === "/issues/9/comments") {
       if (body.body) state.comments.push(body.body);
-      return reply(state.comments.map((body) => ({ body })));
+      return reply(state.comments.map((body, id) => ({ id, body })));
     }
     return reply({}, 404);
   });
@@ -1090,11 +1090,11 @@ test("GitLab handles nested namespaces, both sides of renames, and SHA-condition
   expect((await host.reviews(number, A))[0]?.conclusion).toBe("pending");
   t.state.write = true;
   expect((await host.reviews(number, A))[0]?.conclusion).toBe("failure");
-  const labeled = await host.labeler(9, "ready");
+  const labeled = await host.labeler({ number: 9, pull: false }, "ready");
   expect(labeled?.user).toBe("4");
-  expect(await host.editors(9, labeled!.at)).toEqual(["8"]);
+  expect(await host.editors({ number: 9, pull: false }, labeled!.at)).toEqual(["8"]);
   t.state.lab.labeler = "project_3_bot_a1b2";
-  expect(await host.labeler(9, "ready")).toBeNull();
+  expect(await host.labeler({ number: 9, pull: false }, "ready")).toBeNull();
   t.state.lab.review = "approved";
   t.state.approvedAt = "2025-12-01T10:00:00Z";
   expect((await host.reviews(number, A))[0]?.conclusion).toBe("neutral");

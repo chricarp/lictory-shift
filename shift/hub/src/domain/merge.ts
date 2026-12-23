@@ -123,10 +123,16 @@ export function mergeReadiness(
   principal?: Principal,
 ) {
   if (facts.floor) p = { ...p, policy: applyFloor(p.policy, facts.floor) };
+  // What people made is never Shift's to merge.
+  if (c.pull && p.policy.mergeBy === "shift")
+    p = { ...p, policy: { ...p.policy, mergeBy: "person" } };
   const voters = facts.mergers.get(p.id) ?? new Set<string>();
   const second = p.policy.mergeBy === "second";
   const steered = (id: string) =>
-    j.requestedBy === id || j.runBy === id || facts.authors.get(j.id)?.has(id);
+    j.requestedBy === id ||
+    j.runBy === id ||
+    facts.authors.get(j.id)?.has(id) ||
+    c.pull?.authors.includes(id);
   const independent = (id: string) => !second || !steered(id);
   const evidence = (facts.proof.get(j.id) ?? []).map((e) => {
     const vote =
@@ -138,7 +144,9 @@ export function mergeReadiness(
       else if (!e.userId && (second || e.kind === "approval"))
         discounted = "This approval has no linked account.";
       else if (e.userId && !independent(e.userId))
-        discounted = "The approver started or steered this job.";
+        discounted = c.pull?.authors.includes(e.userId)
+          ? "The approver worked on this pull request."
+          : "The approver started or steered this job.";
     }
     const required =
       e.kind === "check"

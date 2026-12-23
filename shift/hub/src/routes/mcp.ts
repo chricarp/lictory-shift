@@ -5,7 +5,8 @@ import { auditOnce, auditRead } from "../auth/audit.ts";
 import { principalOf } from "../auth/principal.ts";
 import { tokenAllows, type Principal } from "../domain/access.ts";
 import { ShiftError, type Hub } from "../domain/core.ts";
-import { cancelJob, messageJob, startJob } from "../domain/jobs.ts";
+import { start } from "../domain/adopt.ts";
+import { cancelJob, messageJob } from "../domain/jobs.ts";
 import { listProjects } from "../domain/projects.ts";
 import { listAgents } from "../domain/models.ts";
 import { readDiff } from "../domain/work.ts";
@@ -80,7 +81,7 @@ const tools: Record<string, Tool> = {
     },
   ),
   start_job: tool(
-    "Start a job by project key or id and optional agent name or id (agentId). Follow with read_job. Reuse idempotencyKey after a lost response.",
+    "Start a job by project key or id and optional agent name or id (agentId). With pull it repairs that pull request on its own branch. Follow with read_job. Reuse idempotencyKey after a lost response.",
     startJobInput
       .pick({
         projectId: true,
@@ -88,6 +89,7 @@ const tools: Record<string, Tool> = {
         task: true,
         agentId: true,
         baseBranch: true,
+        pull: true,
       })
       .extend({ idempotencyKey: once }),
     false,
@@ -99,7 +101,7 @@ const tools: Record<string, Tool> = {
         if (!agent) throw new ShiftError("not_found", "Choose an agent from list_agents.");
         input.agentId = agent.id;
       }
-      return brief(await readJob(hub, by, (await startJob(hub, by, input, idempotencyKey)).job.id));
+      return brief(await readJob(hub, by, (await start(hub, by, input, idempotencyKey)).job.id));
     },
   ),
   list_jobs: tool(

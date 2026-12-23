@@ -26,6 +26,8 @@ export type Gates = {
   failedChecks: string[];
   missingChecks: string[];
   warnings: string[];
+  /** The one of `blockers` that is only a person's decision. */
+  approval: string | null;
   /** Empty: a person may merge. */
   blockers: string[];
   /** Empty: Shift may merge by itself. Always contains `blockers`. */
@@ -110,12 +112,13 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
     blockers.push(
       `Changes requested on an earlier commit by ${waiting.map((r) => r.name).join(", ")}. Ask for another look.`,
     );
-  if (policy.mergeBy !== "shift" && !approved)
-    blockers.push(
-      policy.mergeBy === "second"
+  const approval =
+    policy.mergeBy === "shift" || approved
+      ? null
+      : policy.mergeBy === "second"
         ? "Needs approval from someone who did not start or steer this job."
-        : "Needs a person's approval.",
-    );
+        : "Needs a person's approval.";
+  if (approval) blockers.push(approval);
   if (policy.reviewAgentId && agent?.conclusion !== "success")
     blockers.push(
       agent?.conclusion === "failure"
@@ -153,6 +156,7 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
     failedChecks,
     missingChecks: missing,
     warnings,
+    approval,
     blockers,
     automaticBlockers,
   };

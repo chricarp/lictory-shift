@@ -7,6 +7,7 @@ import {
   locked,
   refuse,
   readiness,
+  report,
   reviewFinished,
   updateChange,
   type Context,
@@ -19,26 +20,8 @@ import type { Effects } from "../worker/outbox.ts";
 import { codeHost, pauseHost } from "./credentials.ts";
 import { deleteCheckpoints } from "./git.ts";
 import { HostError } from "./http.ts";
-import type { Host } from "./port.ts";
+import { snapshot } from "./snapshot.ts";
 
-async function snapshot(host: Host, { p, j, c }: Context, number: number): Promise<Snapshot> {
-  const read = () => host.read(number, j.branch, j.baseBranch);
-  const pull = await read();
-  if (pull.state !== "open") return { pull, proof: [], files: [], diff: null };
-  const { headSha } = pull;
-  // Right after a push a host still shows the commit before, with its checks.
-  if (headSha !== c.headSha && (await host.head(j.branch)) !== headSha)
-    throw new ShiftError("conflict", "The code host is still taking in the last push.");
-  const [comparison, checks] = await Promise.all([
-    host.compare(number, headSha, !!p.policy.reviewAgentId),
-    host.checks(headSha),
-  ]);
-  const reviews = await host.reviews(number, headSha);
-  const latest = await read();
-  if (latest.headSha !== headSha || latest.state !== pull.state || latest.baseSha !== pull.baseSha)
-    throw new ShiftError("conflict", "The pull request changed during refresh. Check it again.");
-  return { pull: latest, proof: [...checks, ...reviews], ...comparison };
-}
 const safe = (error: unknown) =>
   error instanceof ShiftError
     ? error
@@ -158,11 +141,13 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
         current.c.hostLeaseUntil! <= (await databaseNow(w.tx))
       )
         return null;
+      if (current.c.pull) await report(w, current);
       const gate = await readiness(w, current);
       return !gate.blockers.length;
     });
     if (status === null) throw new ShiftError("conflict", "Refresh expired. Retry the change.");
-    await host.status(data.pull.headSha, status, hub.config.SHIFT_URL + "/jobs/" + id);
+    // On a pull request of people it would block their merge.
+    if (!c.pull) await host.status(data.pull.headSha, status, hub.config.SHIFT_URL + "/jobs/" + id);
     if (!permitted || !order) return;
     // Publishing the status was another network hop. Fence the intent and authority once more.
     if (!(await save(data, order))) return;
@@ -187,7 +172,7 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
       });
       return;
     }
-    const receipt = await host.read(number, j.branch, j.baseBranch);
+    const receipt = await host.read(number, j.branch, c.pull ? null : j.baseBranch);
     if (receipt.state !== "merged") throw new HostError(405);
     await save({ pull: receipt, proof: [], files: [], diff: null });
   } catch (error) {
@@ -292,7 +277,7 @@ export async function pollHosts(
           !waiting.has(p.id) &&
           !p.lictoryConnectionId &&
           (pipeline ||
-            (!hint?.number &&
+            ((!hint?.number || hint.labeled) &&
               !hint?.head &&
               !hint?.branch &&
               ((p.policy.intake.enabled && p.policy.intake.labels.length) ||
@@ -304,7 +289,7 @@ export async function pollHosts(
                       and(
                         eq(job.organizationId, org),
                         eq(job.projectId, p.id),
-                        eq(job.sourceKind, "issue"),
+                        inArray(job.sourceKind, ["issue", "pull"]),
                         isNull(job.endedAt),
                       ),
                     )
@@ -393,7 +378,7 @@ export const hostEffects: Effects = {
       .where(and(eq(job.organizationId, e.organizationId), eq(job.id, String(e.payload.jobId))));
     if (row?.sourceKind === "review")
       await write(hub, e.organizationId, (w) => reviewFinished(w, row));
-    else if (row?.followUps) await refresh(hub, e);
+    else if (row?.followUps || row?.sourceKind === "pull") await refresh(hub, e);
   },
   "checkpoint.delete": async (hub, e) => {
     const where = and(

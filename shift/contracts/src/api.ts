@@ -15,6 +15,7 @@ export const jobSourceKinds = [
   "person",
   "api",
   "issue",
+  "pull",
   "pipeline",
   "schedule",
   "lictory",
@@ -32,10 +33,17 @@ export const MOST_FILES = 10;
 
 export const startJobInput = z.object({
   projectId: z.string(),
-  title: z.string().trim().min(1).max(200),
-  task: z.string().trim().min(1).max(50_000),
+  title: z.string().trim().max(200).default("").describe("Required without pull."),
+  task: z.string().trim().max(50_000).default("").describe("Required without pull."),
   agentId: z.string().nullable().default(null),
   baseBranch: z.string().max(250).nullable().default(null),
+  pull: z
+    .int()
+    .positive()
+    .optional()
+    .describe(
+      "Number of an open pull or merge request in the project's repository. The job works on its branch. Without a task it repairs checks, conflicts and requested changes.",
+    ),
   /** Kept open: it ends when a person finishes it, not when a turn does. Can change while the job lives. */
   interactive: z.boolean().default(false),
   /** Linked below the task. Content in base64. */

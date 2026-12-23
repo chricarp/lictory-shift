@@ -41,7 +41,7 @@ const refusedPush = () => new Response("Shift takes only this job's branch.\n", 
 const gitTimeout = (req: Request, info: boolean) =>
   AbortSignal.any([req.signal, AbortSignal.timeout(info ? 60_000 : 3_600_000)]);
 /**
- * What a push may change: its job's branch and checkpoints. Whoever takes a node's credential gets no
+ * What a push may change, and never delete: its job's branch and checkpoints. Whoever takes a node's credential gets no
  * further. Reads the commands ahead of the pack and returns the whole body again, or null.
  */
 async function pushOf(row: { jobId: string; branch: string | null }, req: Request) {
@@ -66,8 +66,10 @@ async function pushOf(row: { jobId: string; branch: string | null }, req: Reques
       .toString("utf8", at + 4, at + size)
       .split("\0")[0]!
       .replace(/\n$/, "");
-    const ref = line.match(/^[0-9a-f]{40,64} [0-9a-f]{40,64} (.+)$/)?.[1];
-    if (ref ? !allowed(ref) : !/^shallow [0-9a-f]{40,64}$/.test(line)) return null;
+    const [, sha, ref] = line.match(/^[0-9a-f]{40,64} ([0-9a-f]{40,64}) (.+)$/) ?? [];
+    // Nothing a job does deletes a branch. The hub removes old checkpoints itself.
+    if (ref ? !allowed(ref) || /^0+$/.test(sha!) : !/^shallow [0-9a-f]{40,64}$/.test(line))
+      return null;
     at += size;
   }
   return (async function* () {

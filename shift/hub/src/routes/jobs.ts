@@ -22,8 +22,8 @@ import {
   messageJob,
   resumeJob,
   retryJob,
-  startJob,
 } from "../domain/jobs.ts";
+import { start } from "../domain/adopt.ts";
 import { attention, summary, dismissJob } from "../domain/attention.ts";
 import { listJobs, listRequests, readJob, readJobEvents } from "../domain/views.ts";
 import { publishJob, readDiff, readPatch } from "../domain/work.ts";
@@ -73,7 +73,7 @@ const upTo = (maxSize: number, message: string) =>
   });
 const mb = (bytes: number) => `${bytes / 2 ** 20} MB`;
 /** Files arrive in base64, which makes three bytes four. */
-const start = upTo(
+const startSize = upTo(
   MAX_START_FILES * 1.4,
   `Send files of up to ${mb(MAX_START_FILES)} together with a new job. Send larger ones in a message.`,
 );
@@ -109,8 +109,8 @@ export const jobs = router()
   .get("/jobs", query(listQuery), async (c) =>
     c.json(await listJobs(c.var.hub, c.var.principal, c.req.valid("query"))),
   )
-  .post("/jobs", start, body(startJobInput), async (c) => {
-    const { job, created } = await startJob(
+  .post("/jobs", startSize, body(startJobInput), async (c) => {
+    const { job, created } = await start(
       c.var.hub,
       c.var.principal,
       c.req.valid("json"),

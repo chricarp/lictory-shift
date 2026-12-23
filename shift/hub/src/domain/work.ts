@@ -13,7 +13,15 @@ import { attempt, job, jobChange, jobWork, project, type agent } from "../db/sch
 import { readableProjects, type Principal } from "./access.ts";
 import { updateChange } from "./changes.ts";
 import { notFound, own, ShiftError, type Hub, type Write } from "./core.ts";
-import { jobName, moveJob, requireStartable, saveJob, steer, type JobRow } from "./jobs.ts";
+import {
+  jobName,
+  moveJob,
+  requireOpenPull,
+  requireStartable,
+  saveJob,
+  steer,
+  type JobRow,
+} from "./jobs.ts";
 import { matchesPath } from "./gates.ts";
 import { ProtocolError, withLease, type NodeRow } from "./leases.ts";
 import { policyOf } from "./settings.ts";
@@ -57,6 +65,7 @@ async function visible(hub: Hub, principal: Principal, id: string) {
       number: job.number,
       branch: job.branch,
       organizationId: project.organizationId,
+      source: job.sourceKind,
       policy: project.policy,
     })
     .from(job)
@@ -96,10 +105,13 @@ export async function readDiff(hub: Hub, principal: Principal, id: string): Prom
   return {
     ...found,
     protected: found.files
-      .filter((f) =>
-        protectedPaths.some(
-          (p) => matchesPath(p, f.path) || (f.previousPath && matchesPath(p, f.previousPath)),
-        ),
+      .filter(
+        (f) =>
+          // What people changed in their own pull request is theirs to know.
+          (target.source !== "pull" || f.byAgent) &&
+          protectedPaths.some(
+            (p) => matchesPath(p, f.path) || (f.previousPath && matchesPath(p, f.previousPath)),
+          ),
       )
       .map((f) => f.path),
   };
@@ -279,6 +291,7 @@ export async function mayPublish(db: Executor, organizationId: string, jobId: st
 export const publishJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by, target) => {
     requireStartable(target);
+    await requireOpenPull(w, row);
     if (
       jobMachine.allows(row.state, "publish") &&
       !(await mayPublish(w.tx, w.organizationId, jobId))
