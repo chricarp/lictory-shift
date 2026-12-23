@@ -94,7 +94,12 @@ export function agentSetup(profile: AssignedAgent, instanceId: string, name?: st
       if (gateway) {
         wire("openai-responses");
         const provider = `{name="Lictory Shift",base_url=${JSON.stringify(`${root}/v1`)},wire_api="responses",env_key="${KEY}",requires_openai_auth=false,supports_websockets=false}`;
-        config.launchArgs = ['model_provider="shift"', `model_providers.shift=${provider}`]
+        config.launchArgs = [
+          'model_provider="shift"',
+          `model_providers.shift=${provider}`,
+          // It offers this one with every request, and the gateway would refuse them all.
+          ...(gateway.hostsLimited ? ['web_search="disabled"'] : []),
+        ]
           .map((value) => `-c ${JSON.stringify(value)}`)
           .join(" ");
       }

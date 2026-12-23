@@ -5,12 +5,12 @@ import { jobSession } from "../db/schema.ts";
 import type { Hub, Write } from "./core.ts";
 import type { JobRow } from "./jobs.ts";
 import { ProtocolError, withLease, type NodeRow } from "./leases.ts";
-import { seal, unseal } from "./secrets.ts";
+import { purposes, seal, unseal } from "./secrets.ts";
 
 // The agents' own files of their conversations, so a later attempt goes on where this one was. They
 // hold whatever the agents saw. Nobody but the job's next attempt reads them.
 
-const PURPOSE = "job.session";
+const PURPOSE = purposes.session;
 const of = (w: Write, row: JobRow) =>
   and(eq(jobSession.organizationId, w.organizationId), eq(jobSession.jobId, row.id));
 

@@ -3,7 +3,8 @@ import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { member } from "../db/auth-schema.ts";
 import { attempt, budget, gatewayKey, job, modelConnection, usageRecord } from "../db/schema.ts";
 import { releaseHold, renewHolds } from "../domain/budgets.ts";
-import { hash, logError, type Hub } from "../domain/core.ts";
+import { hash, logError, write, type Hub } from "../domain/core.ts";
+import { lockJob, log } from "../domain/jobs.ts";
 import { executionAuthorized, inTime } from "../domain/leases.ts";
 import { addUsage } from "../domain/usage.ts";
 import { costOf, type Metered } from "./meter.ts";
@@ -23,6 +24,7 @@ export type Grant = {
   jobId: string;
   attemptId: string;
   models: string[];
+  hostsLimited: boolean;
   budgeted: boolean;
   connection: typeof modelConnection.$inferSelect;
 };
@@ -96,6 +98,7 @@ export async function grantOf(hub: Hub, key: string): Promise<Grant | null> {
         organizationId: found.key.organizationId,
         attemptId: found.key.attemptId,
         models: found.key.models,
+        hostsLimited: found.key.hostsLimited,
         batchId: found.batchId,
         budgeted: found.budgeted || !!found.batchId,
         jobId: found.jobId,
@@ -115,6 +118,7 @@ class Calls {
   readonly #hub: Hub;
   readonly #open = new Set<Open>();
   readonly #settling = new Set<Promise<void>>();
+  readonly #told = new Set<string>();
   #timer: NodeJS.Timeout | undefined;
   #unsubscribe: (() => void) | undefined;
   #checked = 0;
@@ -190,6 +194,21 @@ class Calls {
         void this.#check();
       }
     }
+  }
+
+  /** Says in the job's log what was refused, each rule once: an agent may try for hours. */
+  async refused({ attemptId, organizationId, jobId }: Grant, rule: string, message: string) {
+    const key = `${attemptId} ${rule}`;
+    if (this.#told.has(key)) return;
+    if (this.#told.size >= 10_000) this.#told.clear();
+    this.#told.add(key);
+    await write(this.#hub, organizationId, async (w) => {
+      const row = await lockJob(w.tx, organizationId, jobId);
+      await log(w, row, [
+        { type: "error", data: { message: `Refused a request to the model. ${message}` } },
+      ]);
+      await w.notify("log", row.id, row.projectId);
+    }).catch((error) => logError(error, { task: "refused model call", jobId }));
   }
 
   /** Writes down what a call used. Repeated until the database takes it, because the money is spent. */

@@ -296,6 +296,7 @@ CREATE TABLE "gateway_key" (
 	"attempt_id" text NOT NULL,
 	"connection_id" text NOT NULL,
 	"models" jsonb NOT NULL,
+	"hosts_limited" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint

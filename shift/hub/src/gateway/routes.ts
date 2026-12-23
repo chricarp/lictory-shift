@@ -19,7 +19,8 @@ import {
   wirePaths,
   withoutSecret,
 } from "./providers.ts";
-import { readRequest, RequestProblem, type ModelRequest } from "./request.ts";
+import { readRequest, type ModelRequest } from "./request.ts";
+import { RequestProblem } from "./scan.ts";
 import { decoded, readSmall, send, UpstreamError } from "./upstream.ts";
 
 // What engines call for their models, authenticated by the attempt's own key. A request goes on as the
@@ -261,7 +262,13 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
   let secret: string | null;
   try {
     const sentBody = await readBody(c);
-    request = readRequest(sentBody, wire, grant.models, asksForUsage(connection));
+    request = readRequest(
+      sentBody,
+      wire,
+      grant.models,
+      asksForUsage(connection),
+      grant.hostsLimited,
+    );
     // Uploads can outlive a lease. Recheck it and the budget alongside the credential read.
     const [current, endpoint] = await Promise.all([authenticate(c), endpointOf(hub, connection)]);
     if (current.connection.secretId !== connection.secretId) throw ended();
@@ -306,7 +313,7 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
       ) {
         // This server does not know the question. Its streams are estimated from now on.
         withoutUsage.set(usageKey(connection), Date.now());
-        request = readRequest(sentBody, wire, grant.models, false);
+        request = readRequest(sentBody, wire, grant.models, false, grant.hostsLimited);
         response = await post(request.body, true);
         if (response.statusCode! >= 300)
           refused = await refusedBy(response, secret, connection.name);
@@ -332,6 +339,8 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
         text: `${connection.name} is not answering.`,
       });
     if (error instanceof UpstreamError) providerFailure(hub, connection.id, 502);
+    if (error instanceof RequestProblem && !["invalid", "model"].includes(error.kind))
+      await calls.refused(grant, error.kind, error.message);
     throw asGatewayError(error as Error, connection.name);
   }
 

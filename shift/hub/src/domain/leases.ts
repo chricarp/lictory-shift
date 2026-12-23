@@ -462,7 +462,12 @@ async function assign(
     // Until the engine runs, nothing of the prompt has reached an agent.
     inputAcked: told,
   });
-  const to = { attemptId, jobId: row.id, reason: row.nextReason };
+  const to = {
+    attemptId,
+    jobId: row.id,
+    reason: row.nextReason,
+    hostsLimited: target.policy.allowedHosts != null || by.machine.hostsLimited === true,
+  };
   // A message that came meanwhile is work for the agent after all.
   const publishOnly = row.nextReason === "publish" && !messages.some((m) => m.seq > told);
   const access = publishOnly

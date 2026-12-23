@@ -9,7 +9,7 @@ import { openBus } from "./live/bus.ts";
 
 const usage = `recover [email]   Print a link that gives an owner a new password and removes their second factor.
 verify-audit      Recompute the audit log's chain. Ends with 1 if an entry was changed or removed.
-rotate-key        Encrypt stored credentials again with SHIFT_ENCRYPTION_KEY.`;
+rotate-key        Encrypt again what is stored, with SHIFT_ENCRYPTION_KEY. Ends with 1 while the old key is needed.`;
 
 const [command, email] = process.argv.slice(2);
 if (!command || !["recover", "verify-audit", "rotate-key"].includes(command)) {
@@ -34,10 +34,23 @@ try {
       );
     }
   } else {
-    const rotated = await rotateSecrets(db, config);
-    console.log(
-      `${rotated} credentials encrypted with the new key. Remove SHIFT_ENCRYPTION_KEY_OLD and restart every hub.`,
-    );
+    if (!config.SHIFT_ENCRYPTION_KEY_OLD)
+      console.error("SHIFT_ENCRYPTION_KEY_OLD is not set, so nothing older can be opened.");
+    const { rotated, left, lost } = await rotateSecrets(db, config);
+    console.log(`Encrypted with the new key: ${rotated} credentials, files and conversations.`);
+    if (lost)
+      console.error(
+        `${lost} more were encrypted with yet another key. Set that one as SHIFT_ENCRYPTION_KEY_OLD and run this again, or enter those credentials anew.`,
+      );
+    if (left)
+      console.error(
+        `Keep SHIFT_ENCRYPTION_KEY_OLD: ${left} still need it. A hub that runs with the old key wrote them. Restart every hub, then run this again.`,
+      );
+    if (left || lost) process.exitCode = 1;
+    else
+      console.log(
+        "Nothing needs the old key. Remove SHIFT_ENCRYPTION_KEY_OLD and restart every hub.",
+      );
   }
 } catch (error) {
   console.error(

@@ -54,6 +54,7 @@ export async function grantHelpers(
     attemptId: string;
     jobId: string;
     reason: AttemptReason;
+    hostsLimited: boolean;
     ids: readonly string[];
     /** The agents the machine has. */
     installed: readonly Harness[];

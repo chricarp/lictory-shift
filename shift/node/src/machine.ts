@@ -47,6 +47,8 @@ export function report(
     freeDiskMb,
     slots: config.SHIFT_NODE_SLOTS,
     isolation: config.SHIFT_NODE_ISOLATION,
+    hostsLimited:
+      config.SHIFT_NODE_ISOLATION === "container" && config.SHIFT_NODE_EGRESS === "allowlist",
     ...found,
   };
 }

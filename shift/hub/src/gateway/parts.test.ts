@@ -1,7 +1,8 @@
 import type { ModelPrice, ModelWire } from "@lictory/shift-contracts";
 import { describe, expect, test } from "vitest";
 import { costOf, Meter, mostOf } from "./meter.ts";
-import { readRequest, RequestProblem } from "./request.ts";
+import { readRequest } from "./request.ts";
+import { RequestProblem } from "./scan.ts";
 import { price } from "./test/attempt.ts";
 import { events } from "./test/provider.ts";
 import { addressProblem, urlProblem } from "./upstream.ts";
@@ -11,12 +12,18 @@ const connection = (own: ModelPrice) => ({
   models: [{ id: "big", price: own }],
 });
 
-const read = (body: object | string, wire: ModelWire = "openai-chat", ask = true) =>
+const read = (
+  body: object | string,
+  wire: ModelWire = "openai-chat",
+  ask = true,
+  hostsLimited = false,
+) =>
   readRequest(
     Buffer.from(typeof body === "string" ? body : JSON.stringify(body)),
     wire,
     ["big", "é"],
     ask,
+    hostsLimited,
   );
 const metered = (wire: ModelWire, all: unknown[], size = Infinity, requestBytes = 400) => {
   const meter = new Meter(wire, true, requestBytes);
@@ -34,7 +41,7 @@ describe("a request", () => {
   test("goes on byte for byte, apart from the question for usage", () => {
     const odd =
       ' {"messages":[{"content":"a \\"model\\": \\\\"}], "model" : "big" , "x":[{"y":"}"}],"stream":true } ';
-    expect(read(odd, "openai-responses").body.toString()).toBe(odd);
+    expect(read(odd, "anthropic-messages").body.toString()).toBe(odd);
     const asked = read(odd);
     expect(asked.usageAsked).toBe(true);
     expect(JSON.parse(asked.body.toString())).toEqual({
@@ -77,6 +84,157 @@ describe("a request", () => {
     expect(() => read({ model: "big", background: true }, "openai-responses")).toThrow(
       RequestProblem,
     ));
+});
+
+describe("the hosts of a job", () => {
+  const image = "data:image/png;base64,iVBORw0KGgo=";
+  const inside = "http://10.0.0.5:8080/admin";
+  /** What agents send, with things in it that only look like something to fetch. */
+  const usual: Record<ModelWire, object> = {
+    "anthropic-messages": {
+      model: "big",
+      max_tokens: 10,
+      system: [{ type: "text", text: `See ${inside}`, cache_control: { type: "ephemeral" } }],
+      tools: [
+        { name: "Open", input_schema: { properties: { url: { type: "string" }, tools: {} } } },
+        { type: "bash_20250124", name: "bash" },
+      ],
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            { type: "tool_use", name: "Open", input: { source: { url: inside }, image: inside } },
+            { type: "web_search_tool_result", content: [{ url: "https://example.com/" }] },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBOR" } },
+            { type: "search_result", source: "https://example.com/", content: [] },
+          ],
+        },
+      ],
+    },
+    "openai-responses": {
+      model: "big",
+      instructions: inside,
+      store: false,
+      tools: [
+        { type: "function", name: "open", parameters: { image_url: { default: inside } } },
+        { type: "namespace", name: "docs", tools: [{ type: "function", name: "read" }] },
+      ],
+      input: [
+        { role: "user", content: [{ type: "input_image", image_url: image, file_url: null }] },
+        { type: "function_call", name: "open", arguments: JSON.stringify({ image_url: inside }) },
+      ],
+    },
+    "openai-chat": {
+      model: "big",
+      tools: [{ type: "function", function: { name: "open", parameters: { url: {} } } }],
+      messages: [
+        { role: "user", content: [{ type: "image_url", image_url: { url: image } }] },
+        { role: "user", content: [{ type: "file", file: { file_data: "JVBERi0=" } }] },
+        { role: "assistant", content: inside },
+      ],
+    },
+  };
+  test.each(["anthropic-messages", "openai-responses", "openai-chat"] as const)(
+    "let what agents send over %s pass",
+    (wire) => {
+      for (const limited of [false, true])
+        expect(read(usual[wire], wire, false, limited).body.toString()).toBe(
+          JSON.stringify(usual[wire]),
+        );
+    },
+  );
+
+  const user = (part: unknown) => [{ role: "user", content: [part] }];
+  const source = (url: string) => ({ type: "image", source: { type: "url", url } });
+  test.each<[ModelWire, object | string]>([
+    ["anthropic-messages", { messages: user(source(inside)) }],
+    ["anthropic-messages", { messages: user(source("https://example.com/a.png")) }],
+    [
+      "anthropic-messages",
+      {
+        messages: user({ type: "tool_result", content: [{ ...source(inside), type: "document" }] }),
+      },
+    ],
+    // The second of two is what our own parser would see.
+    [
+      "anthropic-messages",
+      `{"model":"big","messages":[{"content":[{"source":{"url":"${inside}","url":"${image}"}}]}]}`,
+    ],
+    ["openai-responses", { input: user({ type: "input_image", image_url: inside }) }],
+    ["openai-responses", { input: user({ type: "input_file", file_url: inside }) }],
+    [
+      "openai-responses",
+      { input: [{ output: { type: "computer_screenshot", image_url: inside } }] },
+    ],
+    ["openai-chat", { messages: user({ type: "image_url", image_url: { url: inside } }) }],
+    ["openai-chat", { messages: user({ type: "image_url", image_url: inside }) }],
+    ["openai-chat", { messages: user({ type: "image_url", image_url: "file:///etc/passwd" }) }],
+    ["openai-chat", { messages: user({ type: "video_url", video_url: { url: inside } }) }],
+    ["openai-chat", { messages: user({ type: "audio_url", audio_url: { url: inside } }) }],
+    ["openai-chat", { messages: user({ type: "file", file: { file_data: inside } }) }],
+    ["openai-chat", { messages: user({ type: "image", image: inside }) }],
+    ["openai-chat", { messages: user({ type: "video", video: [inside] }) }],
+    ["openai-chat", { messages: user({ type: "image", url: inside }) }],
+    ["openai-chat", { messages: user({ type: "image_url", IMAGE_URL: { Url: inside } }) }],
+    [
+      "openai-chat",
+      `{"model":"big","messages":[{"content":[{"im\\u0061ge_url":{"url":"\\u0068ttp:\\/\\/10.0.0.5"}}]}]}`,
+    ],
+  ])("hold over %s for an address in %j", (wire, body) => {
+    const whole = typeof body === "string" ? body : { model: "big", ...body };
+    for (const limited of [false, true])
+      expect(() => read(whole, wire, false, limited)).toThrow(
+        expect.objectContaining({ kind: "address" }),
+      );
+  });
+
+  test.each<[ModelWire, object, "tool" | "field"]>([
+    ["anthropic-messages", { tools: [{ type: "web_fetch_20250910", name: "web_fetch" }] }, "tool"],
+    ["anthropic-messages", { tools: [{ type: "web_search_20250305" }] }, "tool"],
+    ["anthropic-messages", { tools: [{ type: "code_execution_20250825" }] }, "tool"],
+    ["anthropic-messages", { tools: [{ type: "mcp_toolset", mcp_server_name: "x" }] }, "tool"],
+    ["anthropic-messages", { mcp_servers: [{ type: "url", url: "https://example.com" }] }, "field"],
+    ["anthropic-messages", { container: { skills: [] } }, "field"],
+    ["openai-responses", { tools: [{ type: "mcp", server_url: "https://example.com" }] }, "tool"],
+    ["openai-responses", { tools: [{ type: "web_search" }] }, "tool"],
+    ["openai-responses", { tools: [{ type: "code_interpreter" }] }, "tool"],
+    ["openai-responses", { tools: [{ type: "namespace", tools: [{ type: "mcp" }] }] }, "tool"],
+    ["openai-responses", { input: [{ tools: [{ type: "web_search" }] }] }, "tool"],
+    ["openai-responses", { tools: [{ server_url: "https://example.com" }] }, "tool"],
+    ["openai-responses", { prompt: { id: "pmpt_1" } }, "field"],
+    ["openai-chat", { web_search_options: {} }, "field"],
+    ["openai-chat", { plugins: [{ id: "web" }] }, "field"],
+    ["openai-chat", { tools: [{ type: "openrouter:web_search" }] }, "tool"],
+  ])("keep a provider over %s from running %j", (wire, body, kind) => {
+    const whole = { model: "big", ...body };
+    expect(() => read(whole, wire, false, true)).toThrow(expect.objectContaining({ kind }));
+    // Where the job may reach the internet itself, this gives it nothing.
+    expect(read(whole, wire, false).model).toBe("big");
+  });
+  test("reads a request nested without end in one pass", () => {
+    const deep = `{"model":"big","messages":${"[".repeat(2_000_000)}${"]".repeat(2_000_000)}}`;
+    const began = performance.now();
+    read(deep, "anthropic-messages", false, true);
+    expect(performance.now() - began).toBeLessThan(5_000);
+  });
+  test("go with a request nobody keeps", () => {
+    const sent = (body: object, wire: ModelWire) =>
+      JSON.parse(read({ model: "big", ...body }, wire).body.toString());
+    expect(sent({}, "openai-responses").store).toBe(false);
+    expect(sent({ stream: true, store: true, n: 1 }, "openai-chat")).toEqual({
+      model: "big",
+      stream: true,
+      store: false,
+      n: 1,
+      stream_options: { include_usage: true },
+    });
+    expect(sent({}, "openai-chat")).not.toHaveProperty("store");
+  });
 });
 
 describe("the meter", () => {

@@ -5,11 +5,11 @@ import { readableProjects, type Principal } from "./access.ts";
 import { newId, notFound, ShiftError, type Hub } from "./core.ts";
 import { steer } from "./jobs.ts";
 import { ProtocolError, withLease, type NodeRow } from "./leases.ts";
-import { seal, unseal } from "./secrets.ts";
+import { purposes, seal, unseal } from "./secrets.ts";
 
 // What people send along with a message. It goes with the job's other details.
 
-const PURPOSE = "job.file";
+const PURPOSE = purposes.file;
 
 export const addFile = (
   hub: Hub,

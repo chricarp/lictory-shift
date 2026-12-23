@@ -1,7 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { eq, sql } from "drizzle-orm";
+import { eq, is, sql } from "drizzle-orm";
+import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import { expect, test } from "vitest";
 import { verifyAudit } from "../auth/audit.ts";
+import * as schema from "../db/schema.ts";
 import {
   auditEntry,
   change,
@@ -9,17 +11,27 @@ import {
   job,
   jobEvent,
   jobInput,
+  jobSession,
+  jobWork,
   outbox,
-  secret,
   usageTotal,
 } from "../db/schema.ts";
 import { addModel, addShop, runJob } from "../gateway/test/attempt.ts";
 import { addMember, openWorld } from "../test/world.ts";
 import { newId } from "./core.ts";
+import { addFile, readFile } from "./files.ts";
 import { cancelJob, messageJob, startJob } from "./jobs.ts";
 import { setProjectArchived } from "./projects.ts";
 import { cleanUp, deleteProject, expireDetails } from "./retention.ts";
-import { readSecret, rotateSecrets, storeSecret } from "./secrets.ts";
+import {
+  purposes,
+  readSecret,
+  rotateSecrets,
+  seal,
+  sealed,
+  storeSecret,
+  unseal,
+} from "./secrets.ts";
 import { updateSettings } from "./settings.ts";
 import { readJob } from "./views.ts";
 
@@ -132,10 +144,21 @@ test("a deleted project takes its jobs with it and leaves the log and the costs"
 });
 
 test("a new key takes over while the old one still reads, and nothing is left behind", async () => {
-  const { organizationId } = await addShop(hub);
+  const shop = await addShop(hub);
+  const { organizationId } = shop;
   const key = () => randomBytes(32).toString("hex");
   const before = hub.config;
   const id = await storeSecret(hub.db, before, organizationId, "test", "a credential");
+  const { job: open } = await startJob(hub, shop.owner, {
+    projectId: shop.project.id,
+    title: "Open",
+    task: "x",
+  });
+  const file = await addFile(hub, shop.owner, open.id, "notes.txt", Buffer.from("an attachment"));
+  const talk = Buffer.from("a conversation");
+  const kept = { jobId: open.id, organizationId, attemptId: "att", profileId: "prof", inputSeq: 0 };
+  const talked = seal(before, organizationId, open.id, purposes.session, talk);
+  await hub.db.insert(jobSession).values({ ...kept, archive: talked });
   const both = {
     SHIFT_ENCRYPTION_KEY: key(),
     SHIFT_ENCRYPTION_KEY_OLD: before.SHIFT_ENCRYPTION_KEY,
@@ -143,10 +166,35 @@ test("a new key takes over while the old one still reads, and nothing is left be
   const read = (keys: Parameters<typeof readSecret>[1]) =>
     readSecret(hub.db, keys, organizationId, "test", id);
   expect(await read(both)).toBe("a credential");
-  expect(await rotateSecrets(hub.db, both)).toBe(await hub.db.$count(secret));
-  expect(await rotateSecrets(hub.db, both)).toBe(0);
-  expect(await read({ SHIFT_ENCRYPTION_KEY: both.SHIFT_ENCRYPTION_KEY })).toBe("a credential");
+  const [secrets, files, talks] = await Promise.all(
+    sealed.map(({ table }) => hub.db.$count(table)),
+  );
+  const only = { SHIFT_ENCRYPTION_KEY: both.SHIFT_ENCRYPTION_KEY };
+  const all = secrets! + files! + talks!;
+  // Without the old key nothing changes, and nobody is told it could go.
+  expect(await rotateSecrets(hub.db, only)).toEqual({ rotated: 0, left: 0, lost: all });
+  expect(await rotateSecrets(hub.db, both)).toEqual({ rotated: all, left: 0, lost: 0 });
+  // A hub that still has the old key goes on writing with it.
+  await hub.db.update(jobSession).set({ archive: talked }).where(eq(jobSession.jobId, open.id));
+  expect(await rotateSecrets(hub.db, both)).toEqual({ rotated: 1, left: 0, lost: 0 });
+  expect(await rotateSecrets(hub.db, both)).toEqual({ rotated: 0, left: 0, lost: 0 });
+  expect(await read(only)).toBe("a credential");
+  const after = { ...hub, config: { ...hub.config, ...only } };
+  expect((await readFile(after, shop.owner, open.id, file.id)).content.toString()).toBe(
+    "an attachment",
+  );
+  const [again] = await hub.db.select().from(jobSession).where(eq(jobSession.jobId, open.id));
+  expect(unseal(only, organizationId, open.id, purposes.session, again!.archive)).toEqual(talk);
   await expect(read(before)).rejects.toThrow("SHIFT_ENCRYPTION_KEY_OLD");
   // Nobody else's row, organization or purpose opens it.
   await expect(readSecret(hub.db, both, organizationId, "other", id)).rejects.toThrow();
+});
+
+test("a new key reaches every column that is encrypted", () => {
+  const binary = Object.values(schema)
+    .filter((t) => is(t, PgTable))
+    .flatMap((t) => getTableConfig(t).columns)
+    .filter((c) => c.getSQLType() === "bytea");
+  // Commits the code host did not take are kept as they are, like transcripts.
+  expect(new Set(binary)).toEqual(new Set([...sealed.map((s) => s.column), jobWork.bundle]));
 });

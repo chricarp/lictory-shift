@@ -1,5 +1,5 @@
 {
-  "id": "28045405-2f9e-4a9e-a0d7-b129a8eabcc8",
+  "id": "336abf41-efc0-4b22-8324-44ac1dadd73b",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -2504,6 +2504,13 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true
+        },
+        "hosts_limited": {
+          "name": "hosts_limited",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "created_at": {
           "name": "created_at",

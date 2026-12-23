@@ -99,7 +99,12 @@ export async function requireOwnCredential(
 }
 
 export type ModelAccess = {
-  gateway: { baseUrl: string; key: string; wires: Connection["wires"] } | null;
+  gateway: {
+    baseUrl: string;
+    key: string;
+    wires: Connection["wires"];
+    hostsLimited: boolean;
+  } | null;
   environment: Record<string, string>;
 };
 /**
@@ -113,6 +118,7 @@ export async function grantModelAccess(
     attemptId: string;
     jobId: string;
     reason: AttemptReason;
+    hostsLimited: boolean;
     profile: Profile;
     connection: Connection | null;
   },
@@ -139,12 +145,14 @@ export async function grantModelAccess(
     attemptId: input.attemptId,
     connectionId: connection.id,
     models: profile.model === null ? [] : [profile.model],
+    hostsLimited: input.hostsLimited,
   });
   return {
     gateway: {
       baseUrl: `${hub.config.SHIFT_URL.replace(/\/+$/, "")}/gateway`,
       key,
       wires: sharedWires(profile, connection.wires),
+      hostsLimited: input.hostsLimited,
     },
     environment: {},
   };

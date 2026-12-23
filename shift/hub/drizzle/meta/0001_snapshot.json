@@ -1,6 +1,6 @@
 {
-  "id": "7a2e0599-2ea4-4313-91c2-b67ab7fd71f2",
-  "prevId": "28045405-2f9e-4a9e-a0d7-b129a8eabcc8",
+  "id": "3a74ce4c-46d3-437e-8fb9-c7f8d2e2147c",
+  "prevId": "336abf41-efc0-4b22-8324-44ac1dadd73b",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -2504,6 +2504,13 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true
+        },
+        "hosts_limited": {
+          "name": "hosts_limited",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "created_at": {
           "name": "created_at",

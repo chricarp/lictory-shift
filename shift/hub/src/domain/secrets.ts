@@ -1,8 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Config } from "../config.ts";
 import type { Database, Executor } from "../db/client.ts";
-import { secret } from "../db/schema.ts";
+import { jobFile, jobSession, secret } from "../db/schema.ts";
 import { newId } from "./core.ts";
 
 // AES-256-GCM. The organization, row and purpose are authenticated with it, so a ciphertext copied
@@ -34,7 +34,8 @@ function decrypt(keys: Keys, aad: Buffer, stored: Buffer): Buffer {
   decipher.setAuthTag(stored.subarray(16, 32));
   return Buffer.concat([decipher.update(stored.subarray(32)), decipher.final()]);
 }
-/** The same protection for what a table keeps itself, because it is large. */
+/** What the tables of large things use, which they encrypt themselves. */
+export const purposes = { file: "job.file", session: "job.session" } as const;
 export const seal = (
   config: Keys,
   organizationId: string,
@@ -90,29 +91,60 @@ export async function deleteSecret(
   await tx.delete(secret).where(and(eq(secret.id, id), eq(secret.organizationId, organizationId)));
 }
 
-/** Encrypts everything with the new key that still is not. Safe to repeat, and while hubs run. */
-export async function rotateSecrets(db: Database, config: Keys): Promise<number> {
-  const current = keyId(config.SHIFT_ENCRYPTION_KEY);
-  let rotated = 0;
-  for (let after = ""; ;) {
-    const rows = await db
-      .select()
-      .from(secret)
-      .where(gt(secret.id, after))
-      .orderBy(asc(secret.id))
-      .limit(200);
-    if (!rows.length) return rotated;
-    after = rows.at(-1)!.id;
-    for (const row of rows) {
-      if (current.equals(row.ciphertext.subarray(0, 4))) continue;
-      const aad = bound(row.organizationId, row.id, row.purpose);
-      const changed = await db
-        .update(secret)
-        .set({ ciphertext: encrypt(config, aad, decrypt(config, aad, row.ciphertext)) })
-        // Only what was read: somebody may have replaced it meanwhile.
-        .where(and(eq(secret.id, row.id), eq(secret.ciphertext, row.ciphertext)))
-        .returning({ id: secret.id });
-      rotated += changed.length;
+/** Every column that holds what this file encrypts, and what each row's purpose is. */
+export const sealed = [
+  { table: secret, id: secret.id, column: secret.ciphertext, purpose: secret.purpose },
+  { table: jobFile, id: jobFile.id, column: jobFile.content, purpose: sql`${purposes.file}` },
+  {
+    table: jobSession,
+    id: jobSession.jobId,
+    column: jobSession.archive,
+    purpose: sql`${purposes.session}`,
+  },
+] as const;
+
+/**
+ * Encrypts everything with the new key that still is not. Safe to repeat, and while hubs run.
+ * `left`: rows only the old key opens, such as those of a hub not restarted yet. `lost`: neither does.
+ */
+export async function rotateSecrets(db: Database, config: Keys) {
+  const { SHIFT_ENCRYPTION_KEY: key, SHIFT_ENCRYPTION_KEY_OLD: old } = config;
+  let [rotated, left, lost] = [0, 0, 0];
+  for (const { table, id, column, purpose } of sealed) {
+    const from = sql`substring(${column} from 1 for 4)`;
+    const stale = await db
+      .select({ id: sql<string>`${id}` })
+      .from(table)
+      .where(sql`${from} <> ${keyId(key)}`);
+    // One at a time: a conversation can have many megabytes.
+    for (const { id: at } of old ? stale : []) {
+      const [row] = await db
+        .select({
+          organizationId: table.organizationId,
+          purpose: sql<string>`${purpose}`,
+          stored: sql<Buffer>`${column}`,
+        })
+        .from(table)
+        .where(and(eq(id, at), sql`${from} = ${keyId(old!)}`));
+      if (!row) continue;
+      const aad = bound(row.organizationId, at, row.purpose);
+      const again = encrypt(config, aad, decrypt(config, aad, row.stored));
+      // Only what was read: somebody may have replaced it meanwhile. The iv is never the same twice.
+      const { count } = await db.execute(
+        sql`update ${table} set ${sql.identifier(column.name)} = ${again}
+          where ${eq(id, at)} and substring(${column} from 5 for 12) = ${row.stored.subarray(4, 16)}`,
+      );
+      rotated += count;
     }
+    const [rest] = await db
+      .select({
+        left: sql<number>`(count(*) filter (where ${from} = ${old ? keyId(old) : null}))::int`,
+        all: sql<number>`count(*)::int`,
+      })
+      .from(table)
+      .where(sql`${from} <> ${keyId(key)}`);
+    left += rest!.left;
+    lost += rest!.all - rest!.left;
   }
+  return { rotated, left, lost };
 }

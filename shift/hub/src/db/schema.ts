@@ -310,6 +310,8 @@ export const gatewayKey = pgTable(
       .references(() => modelConnection.id, { onDelete: "cascade" }),
     /** The only models it may ask for, as the profile named them when the attempt began. */
     models: jsonb("models").$type<string[]>().notNull(),
+    /** The project or its machine named the hosts this attempt reaches. */
+    hostsLimited: boolean("hosts_limited").notNull().default(false),
     createdAt: created(),
   },
   (t) => [index("gateway_attempt").on(t.attemptId)],

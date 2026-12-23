@@ -1,47 +1,16 @@
 import type { ModelWire } from "@lictory/shift-contracts";
-
-// A harness's request is forwarded byte for byte, so the gateway never builds the whole document: it
-// finds the members of the outermost object where they stand and reads only the few it needs.
-
-/** Refused before anything reached a provider. */
-export class RequestProblem extends Error {
-  readonly kind: "invalid" | "model";
-  constructor(message: string, kind: "invalid" | "model" = "invalid") {
-    super(message);
-    this.kind = kind;
-  }
-}
-const malformed = () => new RequestProblem("The request body is not a JSON object.");
-
-const QUOTE = 0x22;
-const BACKSLASH = 0x5c;
-const isSpace = (c: number | undefined) => c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09;
-
-/** The end of the string that starts at `at`, past its closing quote. */
-function stringEnd(body: Buffer, at: number): number {
-  for (let i = body.indexOf(QUOTE, at + 1); i !== -1; i = body.indexOf(QUOTE, i + 1)) {
-    let slashes = 0;
-    while (body[i - 1 - slashes] === BACKSLASH) slashes++;
-    if (slashes % 2 === 0) return i + 1;
-  }
-  throw malformed();
-}
-function valueEnd(body: Buffer, at: number): number {
-  const first = body[at];
-  if (first === QUOTE) return stringEnd(body, at);
-  let depth = 0;
-  for (let i = at; i < body.length; i++) {
-    const c = body[i];
-    if (c === QUOTE) i = stringEnd(body, i) - 1;
-    else if (c === 0x7b || c === 0x5b) depth++;
-    else if (c === 0x7d || c === 0x5d) {
-      if (depth === 0) return i;
-      if (--depth === 0) return i + 1;
-    } else if (depth === 0 && (c === 0x2c || isSpace(c))) return i;
-  }
-  throw malformed();
-}
-type Member = { start: number; end: number };
+import {
+  folded,
+  isSpace,
+  malformed,
+  QUOTE,
+  read,
+  RequestProblem,
+  stringEnd,
+  valueEnd,
+  type Member,
+} from "./scan.ts";
+import { checkHosts } from "./hosts.ts";
 
 // Members that decide which model answers or what it costs.
 const watched = new Set([
@@ -60,11 +29,9 @@ const watched = new Set([
   "service_tier",
   "speed",
   "background",
+  "store",
   "tools",
 ]);
-/** As a parser that ignores case would read it: Go's does, and Ollama is written in Go. */
-const folded = (key: string) => key.toUpperCase().toLowerCase();
-
 export function topLevel(body: Buffer): Map<string, Member> {
   const members = new Map<string, Member>();
   let i = 0;
@@ -104,14 +71,6 @@ export function topLevel(body: Buffer): Map<string, Member> {
   if (i < body.length) throw malformed();
   return members;
 }
-function read<T>(body: Buffer, { start, end }: Member): T {
-  try {
-    return JSON.parse(body.toString("utf8", start, end)) as T;
-  } catch {
-    throw malformed();
-  }
-}
-
 export type ModelRequest = {
   model: string;
   stream: boolean;
@@ -135,8 +94,10 @@ export function readRequest(
   wire: ModelWire,
   allowed: readonly string[],
   askForUsage: boolean,
+  hostsLimited = false,
 ): ModelRequest {
   const members = topLevel(body);
+  checkHosts(body, wire, hostsLimited);
   const value = (key: string): unknown => {
     const member = members.get(key);
     return member && read(body, member);
@@ -183,7 +144,13 @@ export function readRequest(
     answers,
     maxOutputTokens: limits.length ? Math.ceil(Math.max(...limits) * answers) : null,
     premium: [tier, speed].find((t) => !isStandardTier(t))?.toString() ?? null,
-    body: usageAsked ? withUsage(body, members.get("stream_options"), options) : body,
+    body: withMembers(body, members, {
+      ...(usageAsked && { stream_options: { ...options, include_usage: true } }),
+      // OpenAI keeps answers for 30 days unless told not to.
+      ...((wire === "openai-responses" ? value("store") !== false : value("store") === true) && {
+        store: false,
+      }),
+    }),
     usageAsked,
   };
 }
@@ -194,18 +161,23 @@ const modelNames = (value: unknown): string[] =>
         .flat()
         .map((v) => String(typeof v === "object" ? (v as { model?: unknown } | null)?.model : v));
 
-function withUsage(
+/** The same document with these members of its outermost object set. */
+function withMembers(
   body: Buffer,
-  at: Member | undefined,
-  options: object | null | undefined,
+  members: Map<string, Member>,
+  set: Record<string, unknown>,
 ): Buffer {
-  const text = JSON.stringify({ ...options, include_usage: true });
-  if (at)
-    return Buffer.concat([body.subarray(0, at.start), Buffer.from(text), body.subarray(at.end)]);
   const open = body.indexOf(0x7b) + 1;
-  return Buffer.concat([
-    body.subarray(0, open),
-    Buffer.from(`"stream_options":${text},`),
-    body.subarray(open),
-  ]);
+  for (const { key, at } of Object.keys(set)
+    .map((key) => ({ key, at: members.get(key) }))
+    // From the end, so the places of the others stay true.
+    .sort((a, b) => (b.at?.start ?? 0) - (a.at?.start ?? 0))) {
+    const text = JSON.stringify(set[key]);
+    body = Buffer.concat(
+      at
+        ? [body.subarray(0, at.start), Buffer.from(text), body.subarray(at.end)]
+        : [body.subarray(0, open), Buffer.from(`"${key}":${text},`), body.subarray(open)],
+    );
+  }
+  return body;
 }

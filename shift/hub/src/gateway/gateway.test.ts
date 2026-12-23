@@ -1,8 +1,8 @@
 import { harnesses, modelWires, type ModelWire } from "@lictory/shift-contracts";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { generateKeyPairSync } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
-import { attempt, gatewayKey, job, modelCall, modelConnection } from "../db/schema.ts";
+import { attempt, gatewayKey, job, jobEvent, modelCall, modelConnection } from "../db/schema.ts";
 import { checkConnection } from "../domain/checks.ts";
 import { cancelJob } from "../domain/jobs.ts";
 import { finished } from "../domain/leases.ts";
@@ -644,4 +644,43 @@ test("a budget wait cannot carry a request beyond its lease", async () => {
   await releaseHold(hub.db, at.jobId);
   expect((await waiting).status).toBe(401);
   expect(provider.seen).toHaveLength(0);
+});
+
+test("a job whose hosts are limited cannot have its provider go further, and its log says so once", async () => {
+  provider.answer = json(200, bodies["anthropic-messages"]);
+  const search = { stream: false, tools: [{ type: "web_search_20250305", name: "web_search" }] };
+  const free = await openAt();
+  expect(free.assignment.profile.gateway!.hostsLimited).toBe(false);
+  expect((await call(free.key, "anthropic-messages", search)).status).toBe(200);
+  provider.seen.length = 0;
+
+  await hub.db.execute(
+    sql`update project set policy = jsonb_set(policy, '{allowedHosts}', '["registries"]')
+      where id = ${shop.project.id}`,
+  );
+  const held = await openAt();
+  expect(held.assignment.profile.gateway!.hostsLimited).toBe(true);
+  for (let i = 0; i < 2; i++) {
+    const answer = await call(held.key, "anthropic-messages", search);
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toMatchObject({ error: { type: "invalid_request_error" } });
+  }
+  expect((await call(held.key, "anthropic-messages", { stream: false })).status).toBe(200);
+  expect(provider.seen).toHaveLength(1);
+  const said = await hub.db
+    .select({ data: jobEvent.data })
+    .from(jobEvent)
+    .where(and(eq(jobEvent.jobId, held.jobId), eq(jobEvent.type, "error")));
+  expect(said).toEqual([{ data: { message: expect.stringContaining("web_search_20250305") } }]);
+});
+test("a machine that limits hosts limits the model's requests too", async () => {
+  await hub.db.execute(
+    sql`update node set machine = machine || '{"hostsLimited": true}' where id = ${shop.node.id}`,
+  );
+  const at = await openAt();
+  const keys = await hub.db
+    .select({ limited: gatewayKey.hostsLimited })
+    .from(gatewayKey)
+    .where(eq(gatewayKey.attemptId, at.lease.attemptId));
+  expect(keys).toEqual([{ limited: true }]);
 });

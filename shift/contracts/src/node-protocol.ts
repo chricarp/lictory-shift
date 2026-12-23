@@ -36,6 +36,8 @@ export const machineReport = z.object({
   freeDiskMb: z.number().int().nonnegative(),
   slots: z.number().int().min(1).max(128),
   isolation: z.enum(isolations),
+  /** Jobs here reach only the hosts somebody named. */
+  hostsLimited: z.boolean().optional(),
   harnesses: z.array(z.object({ id: harness, version: z.string().max(80).nullable() })).max(20),
   /** The node may be told to take the hub's version. */
   updates: z.boolean().optional(),
@@ -89,7 +91,13 @@ const assignedAgent = z.object({
   command: z.array(z.string()).nullable(),
   /** The hub's model gateway for this attempt. Null: the harness signs in by itself. */
   gateway: z
-    .object({ baseUrl: z.string(), key: z.string(), wires: z.array(z.enum(modelWires)) })
+    .object({
+      baseUrl: z.string(),
+      key: z.string(),
+      wires: z.array(z.enum(modelWires)),
+      /** It takes no request that lets the provider look something up by itself. */
+      hostsLimited: z.boolean().optional(),
+    })
     .nullable(),
   /** What the harness itself needs to sign in without the gateway. Reaches the engine, so never anything else. */
   environment: z.record(z.string(), z.string()),
