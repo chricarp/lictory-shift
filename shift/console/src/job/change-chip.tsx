@@ -19,7 +19,7 @@ function iconOf({ state, checks, review, blockers }: JobView["change"], tone: st
   if (state === "closed") return GitPullRequestClosed;
   if (state === "pushed") return GitBranch;
   if (checks === "pending") return Clock;
-  if (!blockers.length) return CircleCheck;
+  if (!blockers.length) return tone === "success" ? CircleCheck : CircleAlert;
   return review === "none" ? Hand : GitPullRequest;
 }
 /** The one thing to know about a change now. */
@@ -37,6 +37,12 @@ export function ChangeChip({ change }: { change: JobView["change"] }) {
 export function StatusChip({ job }: { job: JobView }) {
   const { label, tone } = statusOf(job);
   if (label === changeStatus(job.change)?.label) return <ChangeChip change={job.change} />;
+  if (job.state === "running" && job.wait)
+    return (
+      <Chip tone={tone} icon={<Clock aria-hidden />}>
+        {label}
+      </Chip>
+    );
   return job.openRequests > 0 ? (
     <Chip tone={tone} icon={<Hand aria-hidden />}>
       {label}

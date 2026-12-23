@@ -1,4 +1,4 @@
-import { checkedWords } from "../review/standing.ts";
+import { checkedWords, openOf } from "../review/standing.ts";
 import type { AttentionItem, RequestView } from "@lictory/shift-contracts/api";
 import { requestedAction } from "@lictory/shift-contracts/requests";
 import { passes, type Cause } from "@lictory/shift-contracts/causes";
@@ -389,14 +389,17 @@ function Job({
 }
 
 /** What speaks for a change that can be merged. */
-const proven = ({ change }: AttentionItem["job"]) =>
-  [
+const proven = ({ change }: AttentionItem["job"]) => {
+  const open = openOf({ change }).length;
+  return [
     change.number && `#${change.number}`,
+    open && `${open} open`,
     checkedWords[change.checks],
     change.review === "approved" ? "approved" : "not reviewed",
   ]
     .filter(Boolean)
     .join(" · ");
+};
 
 /** Three or more that failed for the same reason are one thing to decide. */
 const TOGETHER = 3;

@@ -7,7 +7,7 @@ import {
 } from "@lictory/shift-contracts";
 import type { JobDetail, JobEventView, JobView, RequestView } from "@lictory/shift-contracts/api";
 import { localEvidence, localWarnings } from "@lictory/shift-contracts/evidence";
-import { and, asc, desc, eq, gt, inArray, lt, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import { user } from "../db/auth-schema.ts";
 import {
   attempt,
@@ -67,7 +67,10 @@ export async function load(
       requesterName: user.name,
       node: { id: node.id, name: node.name },
       connection: modelConnection,
+      attemptEndedAt: attempt.endedAt,
+      attemptHead: attempt.headSha,
       publication: attempt.publication,
+      trouble: attempt.trouble,
     })
     .from(page)
     .innerJoin(job, and(eq(job.id, page.id), eq(job.organizationId, principal.organizationId)))
@@ -104,7 +107,7 @@ export async function load(
   return rows.map((row) => {
     const { job: j, project: p, change: c } = row;
     const gate = mergeReadiness({ p, j, c }, facts, principal);
-    let wait: Wait | null = j.wait;
+    let wait: Wait | null = j.state === "running" ? row.trouble : j.wait;
     if (j.state === "queued" && check) {
       const { problem, wait: delay } = check(p, row, j);
       const retry = j.notBefore && j.notBefore > new Date();
@@ -256,6 +259,59 @@ export async function listJobs(
 }
 export const runningStates = jobStates.filter((s) => jobMachine.allows(s, "cancel"));
 
+// One query for the visible page. Only the job itself also needs command output.
+export async function addLocalEvidence(
+  hub: Hub,
+  principal: Principal,
+  jobs: Awaited<ReturnType<typeof load>>,
+  detail = false,
+) {
+  const ended = jobs.filter(({ row }) => row.attemptEndedAt && !row.job.detailsRemovedAt);
+  if (!ended.length) return;
+  const rows = await hub.db
+    .select({
+      jobId: jobEvent.jobId,
+      seq: jobEvent.seq,
+      generation: jobEvent.generation,
+      type: jobEvent.type,
+      at: jobEvent.at,
+      data: sql<Record<string, unknown>>`case
+          when ${jobEvent.type} = 'file_change' then '{}'::jsonb
+          when ${jobEvent.type} = 'command' then (${jobEvent.data} - 'output') ||
+            jsonb_build_object('output',right(${jobEvent.data}->>'output',1500))
+          else ${jobEvent.data} end`,
+    })
+    .from(jobEvent)
+    .where(
+      and(
+        eq(jobEvent.organizationId, principal.organizationId),
+        or(
+          ...ended.map(({ view }) =>
+            and(eq(jobEvent.jobId, view.id), eq(jobEvent.generation, view.generation)),
+          ),
+        ),
+        sql`(${jobEvent.type} in ('command','file_change','plan','request_answered')
+            or (${jobEvent.type}='tool' and ${jobEvent.data} ? 'by'))`,
+      ),
+    )
+    .orderBy(asc(jobEvent.seq));
+
+  const events = Map.groupBy(rows, (e) => e.jobId);
+  for (const { row, view } of ended) {
+    const local = localEvidence(
+      (events.get(view.id) ?? []).map((e) => ({ ...e, at: e.at.toISOString() })),
+      { generation: view.generation, headSha: row.attemptHead, endedAt: row.attemptEndedAt },
+      view.agent?.codingTool,
+    );
+    if (detail) view.change.local = local;
+    if (view.change.state === "open")
+      view.change.warnings = [
+        ...(view.change.warnings ?? []),
+        ...localWarnings(local, view.change.headSha),
+      ];
+  }
+}
+
 export async function readJob(hub: Hub, principal: Principal, id: string): Promise<JobDetail> {
   const name = id.match(jobPattern);
   const [found] = await load(
@@ -300,41 +356,7 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     );
   // An approval is stored under who gave it. People read a name.
   const { evidence } = found.view.change;
-  const last = attempts.at(-1)?.attempt;
-  if (last?.endedAt && last.generation === j.generation && !j.detailsRemovedAt) {
-    const rows = await hub.db
-      .select({
-        seq: jobEvent.seq,
-        generation: jobEvent.generation,
-        type: jobEvent.type,
-        at: jobEvent.at,
-        data: sql<Record<string, unknown>>`case
-          when ${jobEvent.type} = 'file_change' then '{}'::jsonb
-          when ${jobEvent.type} = 'command' then (${jobEvent.data} - 'output') ||
-            jsonb_build_object('output',right(${jobEvent.data}->>'output',1500))
-          else ${jobEvent.data} end`,
-      })
-      .from(jobEvent)
-      .where(
-        and(
-          eq(jobEvent.organizationId, principal.organizationId),
-          eq(jobEvent.jobId, id),
-          eq(jobEvent.generation, last.generation),
-          sql`(${jobEvent.type} in ('command','file_change','plan','request_answered')
-            or (${jobEvent.type}='tool' and ${jobEvent.data} ? 'by'))`,
-        ),
-      )
-      .orderBy(asc(jobEvent.seq));
-    const local = localEvidence(
-      rows.map((e) => ({ ...e, at: e.at.toISOString() })),
-      last,
-      found.view.agent?.codingTool,
-    );
-    const change = found.view.change;
-    change.local = local;
-    if (change.state === "open")
-      change.warnings = [...(change.warnings ?? []), ...localWarnings(local, change.headSha)];
-  }
+  await addLocalEvidence(hub, principal, [found], true);
   const approvers = evidence?.flatMap((e) => (e.kind === "approval" && e.userId) || []) ?? [];
   const names = new Map(
     approvers.length

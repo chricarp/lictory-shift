@@ -83,7 +83,9 @@ export async function reportFailure(
   const { organizationId, kind, key } = service;
   if (down && !row.until) {
     logLine("warn", "Connection down", { organizationId, kind, key, cause: failure.cause });
-    await tx.execute(sql`select pg_notify('shift', ${JSON.stringify({organizationId,topic:"settings",id:key})})`);
+    await tx.execute(
+      sql`select pg_notify('shift', ${JSON.stringify({ organizationId, topic: "settings", id: key })})`,
+    );
   }
 }
 
@@ -111,7 +113,7 @@ export async function closeBreaker(w: Write, kind: Service["kind"], key: string)
     .returning({ until: breaker.until });
   if (!closed?.until) return;
   logLine("info", "Connection back", { organizationId: w.organizationId, kind, key });
-  await w.notify("settings",key);
+  await w.notify("settings", key);
   await w.notify("work", key);
 }
 export const reportSuccess = (hub: Pick<Hub, "db">, s: Service): Promise<void> =>
@@ -177,7 +179,12 @@ export const endProbe = (tx: Executor, organizationId: string, jobId: string) =>
     .set({ probeJobId: null, probeUntil: null })
     .where(and(eq(breaker.organizationId, organizationId), eq(breaker.probeJobId, jobId)));
 
-type Call = { organizationId: string; projectId?:string; attemptId: string; connection: { id: string; name: string } };
+type Call = {
+  organizationId: string;
+  projectId?: string;
+  attemptId: string;
+  connection: { id: string; name: string };
+};
 /** A model call failed for a reason that is not the job's. If the agent gives up now, this is why. */
 export async function callFailed(
   hub: Pick<Hub, "db" | "config">,
@@ -195,10 +202,16 @@ export async function callFailed(
     const [changed] = await tx
       .update(attempt)
       .set({ trouble })
-      .where(and(eq(attempt.id, attemptId), eq(attempt.organizationId, organizationId),
-        sql`${attempt.trouble} - 'since' is distinct from ${JSON.stringify(trouble)}::jsonb - 'since'`))
-      .returning({jobId:attempt.jobId});
-    if (changed && projectId) await writer(tx,organizationId).notify("job",changed.jobId,projectId);
+      .where(
+        and(
+          eq(attempt.id, attemptId),
+          eq(attempt.organizationId, organizationId),
+          sql`${attempt.trouble} - 'since' is distinct from ${JSON.stringify(trouble)}::jsonb - 'since'`,
+        ),
+      )
+      .returning({ jobId: attempt.jobId });
+    if (changed && projectId)
+      await writer(tx, organizationId).notify("job", changed.jobId, projectId);
     // A spent budget is ours, not the provider's.
     if (failure.cause !== "budget")
       await reportFailure(
@@ -217,14 +230,21 @@ export async function callWorked(hub: Pick<Hub, "db">, call: Call): Promise<void
     key: call.connection.id,
   };
   const [row] = await hub.db
-    .select({ jobId:attempt.jobId, troubled: sql<boolean>`${attempt.trouble} is not null`, breaker: breaker.key })
+    .select({
+      jobId: attempt.jobId,
+      troubled: sql<boolean>`${attempt.trouble} is not null`,
+      breaker: breaker.key,
+    })
     .from(attempt)
     .leftJoin(breaker, where(service))
     .where(and(eq(attempt.id, call.attemptId), eq(attempt.organizationId, call.organizationId)));
   if (row?.troubled)
-    await write(hub,call.organizationId,async w=>{
-      await w.tx.update(attempt).set({ trouble: null }).where(and(eq(attempt.id, call.attemptId),eq(attempt.organizationId,w.organizationId)));
-      if(call.projectId)await w.notify("job",row.jobId,call.projectId);
+    await write(hub, call.organizationId, async (w) => {
+      await w.tx
+        .update(attempt)
+        .set({ trouble: null })
+        .where(and(eq(attempt.id, call.attemptId), eq(attempt.organizationId, w.organizationId)));
+      if (call.projectId) await w.notify("job", row.jobId, call.projectId);
     });
   if (row?.breaker) await reportSuccess(hub, service);
 }

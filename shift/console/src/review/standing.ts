@@ -1,5 +1,6 @@
 import { changeMachine, isPublished, jobMachine } from "@lictory/shift-contracts";
 import type { JobDetail, JobView } from "@lictory/shift-contracts/api";
+import { clock } from "../lib/format.ts";
 import { jobStateLabel, jobStateTone, type Tone } from "../lib/labels.ts";
 
 // Where a job stands, in one status, one sentence and the one thing to do next. The hub decided
@@ -30,12 +31,16 @@ export function changeStatus(change: Change): Status | null {
         return { label: "Changes requested", tone: "danger" };
       if (change.problem) return { label: "Merge issue", tone: "attention" };
       if (change.checks === "pending") return { label: "Checks pending", tone: "neutral" };
-      if (!change.blockers.length) return { label: "Ready to merge", tone: "success" };
+      if (!change.blockers.length) {
+        const open = openOf({ change }).length;
+        return open
+          ? { label: `${open} open`, tone: "attention" }
+          : { label: "Ready to merge", tone: "success" };
+      }
       if (change.review === "none") return { label: "Needs review", tone: "attention" };
       return { label: "Blocked", tone: "attention" };
   }
 }
-/** One status per job: while it runs, how it runs; after that, what became of its change. */
 export const checkedWords: Record<Change["checks"], string> = {
   none: "Not checked",
   pending: "Optional checks still run",
@@ -43,7 +48,7 @@ export const checkedWords: Record<Change["checks"], string> = {
   failed: "Optional checks failed",
 };
 /** What a person who merges now accepts. Silence counts: nothing checked or read is open too. */
-export const openOf = ({ change }: JobView) => [
+export const openOf = ({ change }: Pick<JobView, "change">) => [
   ...(change.problem ? [change.problem] : []),
   ...change.blockers,
   ...(change.checks === "none" && !change.missingChecks?.length
@@ -52,13 +57,24 @@ export const openOf = ({ change }: JobView) => [
   ...(change.review === "none" && !change.blockers.length ? ["Nobody reviewed this commit."] : []),
   ...(change.warnings ?? []),
 ];
+/** One status per job: while it runs, how it runs; after that, what became of its change. */
 export function statusOf(job: JobView): Status {
   if (job.openRequests > 0) return { label: "Needs an answer", tone: "attention" };
+  if (job.state === "running" && job.wait) return { label: "Waiting", tone: "neutral" };
   if (job.state === "completed") {
     const change = changeStatus(job.change);
     if (change) return change;
   }
   return { label: jobStateLabel[job.state], tone: jobStateTone[job.state] };
+}
+
+export function waitText(job: JobView) {
+  const wait = job.wait;
+  if (!wait || job.state !== "running" || !wait.since) return wait?.text;
+  const unavailable = wait.text.match(/^(.+) is not answering(?: \(\d+\))?\.$/);
+  return unavailable
+    ? `Waiting for ${unavailable[1]} since ${clock(wait.since)}.`
+    : `${wait.text} Waiting since ${clock(wait.since)}.`;
 }
 
 export type Action =
@@ -103,7 +119,7 @@ export function standingOf(
     );
   if (jobMachine.allows(job.state, "resume"))
     return say(job.wait?.text ?? "On hold", has("resume") ? "resume" : null);
-  if (job.wait) return say(job.wait.text, has("finish") ? "finish" : source);
+  if (job.wait) return say(waitText(job)!, has("finish") ? "finish" : source);
   if (jobMachine.allows(job.state, "cancel")) return say("");
   if (jobMachine.allows(job.state, "retry")) {
     const what = job.error ?? job.reason ?? (job.state === "canceled" ? "Canceled" : "It failed");

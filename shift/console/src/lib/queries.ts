@@ -384,6 +384,7 @@ export function applyLive(event: LiveEvent): void {
       stale("requests");
       return;
     case "node":
+      stale("attention");
       stale("fleet");
       stale("settings", "agents");
       changedLists(event);

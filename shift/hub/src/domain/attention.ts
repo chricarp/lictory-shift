@@ -1,4 +1,5 @@
 import {
+  ONLINE_SECONDS,
   changeMachine,
   jobMachine,
   type Attention,
@@ -8,6 +9,9 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   change,
+  connection,
+  modelConnection,
+  node,
   job,
   jobRequest,
   project,
@@ -17,15 +21,17 @@ import {
 } from "../db/schema.ts";
 import {
   actor,
+  can,
   projectCapabilitiesOf,
   readableProjects,
   refresh,
   requireProject,
   type Principal,
 } from "./access.ts";
+import { openBreakers } from "./breaker.ts";
 import { notFound, own, write, type Hub } from "./core.ts";
 import { jobName, lockJob } from "./jobs.ts";
-import { listRequests, load } from "./views.ts";
+import { addLocalEvidence, listRequests, load } from "./views.ts";
 
 type Filter = { projectId?: string; mine?: boolean };
 const scope = (p: Principal, f: Filter) =>
@@ -48,7 +54,13 @@ export async function attention(
   const org = p.organizationId;
   const user = p.kind === "person" ? p.userId : "";
   const rights = await hub.db
-    .select({ id: project.id, visibility: project.visibility, memberRole: projectMember.role })
+    .select({
+      id: project.id,
+      name: project.name,
+      connectionId: project.connectionId,
+      visibility: project.visibility,
+      memberRole: projectMember.role,
+    })
     .from(project)
     .leftJoin(
       projectMember,
@@ -109,6 +121,7 @@ export async function attention(
           ),
         )
     : [];
+  const loaded: Awaited<ReturnType<typeof load>> = [];
   for (let offset = 0; offset < candidates.length; offset += 500) {
     const ids = candidates.slice(offset, offset + 500).map((r) => r.id);
     const keys = sql`(select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))`;
@@ -200,6 +213,7 @@ export async function attention(
       }
       const gate = view.change;
       if (!problem && gate.decisions?.includes("merge")) {
+        if (!f.notifications) loaded.push({ row, view });
         add("change_ready", "review", c.updatedAt, null);
         continue;
       }
@@ -224,24 +238,34 @@ export async function attention(
         );
     }
   }
-  // An agent that stands still first, then what can be finished, then what went wrong.
+  // Failures and questions stay ahead of the finished work, even across pages.
   const rank = {
     question: 0,
     permission: 0,
     message: 0,
     change_ready: 1,
     change_blocked: 2,
-    failed: 2,
+    failed: 0,
   };
   items.sort(
     (a, b) =>
-      Number(b.mine) - Number(a.mine) ||
       rank[a.kind] - rank[b.kind] ||
+      Number(b.mine) - Number(a.mine) ||
       a.since.localeCompare(b.since) ||
       a.job.id.localeCompare(b.job.id),
   );
   const start = f.cursor ? items.findIndex((i) => i.job.id === f.cursor) + 1 : 0;
   const page = f.notifications ? items : items.slice(start, start + Math.min(f.limit ?? 50, 100));
+  if (!f.notifications) {
+    const reviews = new Set(
+      page.filter((i) => i.kind === "change_ready" && i.action === "review").map((i) => i.job.id),
+    );
+    await addLocalEvidence(
+      hub,
+      p,
+      loaded.filter(({ view }) => reviews.has(view.id)),
+    );
+  }
   const requestIds = page.flatMap((i) => (i.requestId ? [i.requestId] : []));
   if (!f.notifications && requestIds.length) {
     const requests = await listRequests(hub, p, { ids: requestIds, open: true });
@@ -249,12 +273,85 @@ export async function attention(
       if (item.requestId) item.request = requests.find((r) => r.id === item.requestId);
   }
   return {
+    ...(!f.cursor &&
+      !f.notifications &&
+      p.kind === "person" &&
+      !p.token && { outages: await outages(hub, p, rights) }),
     items: page,
     total: items.length,
     counts,
     causes: [...groups].filter(([, n]) => n > 1).map(([cause, count]) => ({ cause, count })),
     next: start + page.length < items.length ? page.at(-1)!.job.id : null,
   };
+}
+
+/** The same problems as Settings and Machines, including services with no job in the list. */
+async function outages(
+  hub: Hub,
+  p: Extract<Principal, { kind: "person" }>,
+  projects: { id: string; name: string; connectionId: string | null }[],
+) {
+  const org = p.organizationId;
+  const shared = can(p, "manageConnections");
+  const lines: NonNullable<Attention["outages"]> = [];
+  const down = await openBreakers(hub.db, org);
+  for (const kind of ["model", "host"] as const) {
+    if (kind === "host" && !shared) continue;
+    const table = kind === "model" ? modelConnection : connection;
+    const rows = await hub.db
+      .select({ id: table.id, name: table.name, problem: table.problem })
+      .from(table)
+      .where(
+        and(
+          eq(table.organizationId, org),
+          kind === "model"
+            ? and(
+                eq(modelConnection.enabled, true),
+                sql`${modelConnection.removedAt} is null`,
+                shared ? undefined : eq(modelConnection.ownerUserId, p.userId),
+              )
+            : sql`${connection.kind} <> 'lictory' and ${connection.secretId} is not null`,
+        ),
+      );
+    for (const row of rows) {
+      const wait =
+        kind === "model" ? down(row.id, null) : down(null, { id: row.id, connectionId: row.id });
+      const text = row.problem ?? wait?.text;
+      if (text)
+        lines.push({ kind, name: row.name, text, ...(wait?.until && { until: wait.until }) });
+    }
+  }
+  for (const row of projects) {
+    if (row.connectionId) continue;
+    const wait = down(null, { id: row.id, connectionId: null });
+    if (wait)
+      lines.push({
+        kind: "host",
+        name: row.name,
+        text: wait.text,
+        ...(wait.until && { until: wait.until }),
+      });
+  }
+  if (can(p, "readFleet")) {
+    const offline = sql<boolean>`${node.lastSeenAt} <= now() - make_interval(secs => ${ONLINE_SECONDS})`;
+    const machines = await hub.db
+      .select({ name: node.name, offline })
+      .from(node)
+      .where(
+        and(
+          eq(node.organizationId, org),
+          eq(node.state, "active"),
+          sql`(${offline} or ${node.refusing})`,
+        ),
+      );
+    for (const m of machines)
+      lines.push({
+        kind: "machine",
+        name: m.name,
+        text: m.offline ? "Offline. Another machine can take its jobs." : "Refusing new jobs.",
+      });
+  }
+  return lines;
 }
 
 const toTake = (

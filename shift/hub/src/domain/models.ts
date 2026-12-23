@@ -32,7 +32,7 @@ import {
   type Principal,
 } from "./access.ts";
 import { availability } from "./eligibility.ts";
-import { closeBreaker } from "./breaker.ts";
+import { closeBreaker, openBreakers } from "./breaker.ts";
 import { lockModelSettings, requirePrices } from "./budgets.ts";
 import { newId, notFound, ShiftError, write, type Actor, type Hub, type Write } from "./core.ts";
 import { checkHelpers } from "./helpers.ts";
@@ -367,6 +367,7 @@ export async function listConnections(
       ),
     )
     .orderBy(asc(sql`lower(${modelConnection.name})`));
+  const down = await openBreakers(hub.db, principal.organizationId);
   return rows.map(({ row, owner, agents }) => {
     const steps = connectionSteps(principal, row);
     const { provider, codingTool, wires, baseUrl, models, secretId } = row;
@@ -378,7 +379,7 @@ export async function listConnections(
       enabled: row.enabled,
       agents,
       steps,
-      problem: row.problem,
+      problem: row.problem ?? down(row.id, null)?.text ?? null,
       checkedAt: row.checkedAt?.toISOString() ?? null,
       settings: steps.includes("update")
         ? { provider, codingTool, wires, baseUrl, hasSecret: secretId !== null, models }

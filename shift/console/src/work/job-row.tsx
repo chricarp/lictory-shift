@@ -1,13 +1,13 @@
 import type { Doing } from "@lictory/shift-contracts/band";
 import type { JobView } from "@lictory/shift-contracts/api";
 import { Link } from "@tanstack/react-router";
-import { ArrowUp } from "lucide-react";
+import { ArrowUp, Clock } from "lucide-react";
 import { memo, type KeyboardEvent, type ReactNode } from "react";
 import { StateIcon, toneText } from "../job/state-icon.tsx";
 import { cn } from "../lib/cn.ts";
 import { cost, duration, visibleText } from "../lib/format.ts";
 import { causeWords } from "../lib/labels.ts";
-import { statusOf } from "../review/standing.ts";
+import { statusOf, waitText } from "../review/standing.ts";
 import { Avatar, Time, useNow } from "../ui/bits.tsx";
 
 const rows = () => [...document.querySelectorAll<HTMLElement>("#main [data-row]")];
@@ -71,7 +71,7 @@ export const JobRow = memo(function JobRow({
       : null
     : job.openRequests > 0
       ? "Waits for a person’s answer"
-      : (job.wait?.text ?? null);
+      : (waitText(job) ?? null);
   const running = !ended && !note && job.startedAt;
   return (
     <li className="relative flex items-center border-b last:border-b-0">
@@ -81,11 +81,15 @@ export const JobRow = memo(function JobRow({
         params={{ jobId: job.id }}
         className="grid min-h-11 min-w-0 flex-1 grid-cols-[1rem_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-1.5 hover:bg-muted/60 focus-visible:bg-muted/60 focus-inset max-md:py-2.5 md:grid-cols-[1rem_4rem_minmax(0,1fr)_auto] md:px-5"
       >
-        <StateIcon
-          state={job.state}
-          {...(ended && { tone })}
-          className="size-3.5! max-md:mt-0.5 max-md:self-start"
-        />
+        {job.state === "running" && job.wait ? (
+          <Clock className="size-3.5 text-muted-foreground" aria-label={label} />
+        ) : (
+          <StateIcon
+            state={job.state}
+            {...(ended && { tone })}
+            className="size-3.5! max-md:mt-0.5 max-md:self-start"
+          />
+        )}
         <span className="truncate font-mono text-xs text-muted-foreground max-md:hidden">
           {job.name}
         </span>

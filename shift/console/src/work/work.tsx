@@ -211,6 +211,20 @@ function Overview({
   // The sky stands from the first moment, so that nothing below it moves.
   const frame = (counts: ReactNode, rest: ReactNode) => (
     <div className="pb-8">
+      <div role="status">
+        {needs.data?.pages[0]?.outages?.map(({ name, kind, text, until }) => (
+          <p key={kind + name} className="px-4 pt-2 wrap-anywhere md:px-5">
+            <strong className="text-destructive">{name}</strong>
+            {text.startsWith(name) && /^(?:[ :,.]|$)/.test(text.slice(name.length))
+              ? text.slice(name.length)
+              : " · " + text}
+            {until &&
+              (Date.parse(until) > Date.now()
+                ? ` Tries again at ${clock(until)}.`
+                : " Waiting to retry.")}
+          </p>
+        ))}
+      </div>
       <OwnRepository />
       {filter.projectId && <Health projectId={filter.projectId} />}
       <Away {...filter} />
@@ -235,7 +249,13 @@ function Overview({
   const past = recent.data.pages.flatMap((p) => p.jobs).filter(unique);
   const stuckJobs = stuck.reduce((sum, g) => sum + g.jobs.length, 0);
   const nothing =
-    !count && !failures && !live.length && !queued.length && !stuckJobs && !past.length;
+    !needs.data.pages[0]?.outages?.length &&
+    !count &&
+    !failures &&
+    !live.length &&
+    !queued.length &&
+    !stuckJobs &&
+    !past.length;
   if (nothing && maySetUp && !filter.mine && !filter.projectId) return <FirstRun />;
   if (nothing)
     return (
@@ -249,10 +269,12 @@ function Overview({
       </>
     );
   const parts = [
-    ["running", live.length, running.hasNextPage, "progress"],
-    ["queued", queued.length, false, "progress"],
-    ["stuck", stuckJobs, waiting.hasNextPage, "stuck"],
+    [count === 1 ? "needs you" : "need you", count, false, "needs"],
     ["failed", failures, false, "failed"],
+    ["stuck", stuckJobs, waiting.hasNextPage, "stuck"],
+    ["running", live.filter((j) => !j.wait).length, running.hasNextPage, "progress"],
+    ["waiting", live.filter((j) => j.wait).length, false, "progress"],
+    ["queued", queued.length, false, "progress"],
   ] as const;
   return frame(
     <p className="text-muted-foreground">

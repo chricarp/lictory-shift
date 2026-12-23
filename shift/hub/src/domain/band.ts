@@ -40,6 +40,7 @@ export async function readBand(
       machine: node.name,
       state: attempt.state,
       jobState: job.state,
+      latest: sql<boolean>`${attempt.generation} = ${job.generation}`,
       cause: attempt.cause,
       stoppedAt: attempt.clockStoppedAt,
       from: sql<Date>`coalesce(${attempt.startedAt}, ${attempt.createdAt})`.mapWith(
@@ -93,6 +94,7 @@ export async function readBand(
   const waits = Map.groupBy(asked, (r) => of(r.jobId, r.generation));
   const outcome = (r: (typeof rows)[number]): BarOutcome => {
     if (!r.to) return "running";
+    if (r.latest && r.jobState === "failed") return "failed";
     if (r.state === "failed") return r.cause && passes(r.cause) ? "stopped" : "failed";
     if (r.state !== "completed") return "stopped";
     return r.merged ? "merged" : "done";

@@ -94,6 +94,12 @@ test("one status and one action for every place a job can stand in", () => {
     "merge",
     null,
   ]);
+  const warned = {
+    warnings: ["No recorded test after the last edit."],
+    decisions: ["merge" as const],
+  };
+  expect(at({ change: warned })).toEqual(["1 open", "merge", null]);
+  expect(statusOf(job({ change: warned })).tone).toBe("attention");
   expect(at({ change: { state: "merging" } })).toEqual(["Merging", null, null]);
   expect(at({ change: { state: "merged" } })).toEqual(["Merged", null, null]);
   expect(
