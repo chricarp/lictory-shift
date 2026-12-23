@@ -142,6 +142,7 @@ apply() {
 }
 `;
 const BEFORE_SETUP = `${FILES}
+git update-ref --no-deref refs/shift/parent HEAD
 git update-ref --no-deref refs/shift/before "$(files_now)"
 `;
 const AFTER_SETUP = `${FILES}
@@ -149,7 +150,9 @@ git update-ref --no-deref refs/shift/setup "$(files_now)"
 `;
 /** The first puts all work into git, so that the second can take it away. */
 const BASE_FILES = `${FILES}
+now=$(files_now)
 export GIT_INDEX_FILE="$theirs"
+git read-tree --reset "$now"
 git read-tree --reset -u refs/shift/before
 git read-tree --reset -u "$1"
 `;
@@ -170,13 +173,31 @@ git update-ref --no-deref refs/shift/setup "$work"
 const COMMIT = `${FILES}
 if [ -n "$2" ] && [ -n "$(GIT_INDEX_FILE=$theirs git ls-files --unmerged)" ]; then echo unmerged; exit 0; fi
 all=$(files_now) tree=$all
-if git rev-parse --quiet --verify refs/shift/setup >/dev/null; then tree=$(apply refs/shift/setup "$all" refs/shift/before); fi
 out=$(git rev-parse HEAD)
-if [ "$tree" != "$(git rev-parse 'HEAD^{tree}')" ]; then
-  out=$(printf '%s\\n' "$1" | git -c commit.gpgSign=false commit-tree "$tree" -p HEAD)
+if setup=$(git rev-parse --quiet --verify refs/shift/setup) && [ "$setup" != "$(git rev-parse refs/shift/before)" ]; then
+  tree=$(apply refs/shift/setup "$all" refs/shift/before)
+  # A later deletion cannot remove setup output from an earlier commit or its mail patch.
+  parent=$(git rev-parse refs/shift/parent)
+  if [ "$out" != "$parent" ]; then
+    git diff --name-only --no-renames refs/shift/before refs/shift/setup > "$mine.setup"
+    git log --format= -m --name-only --no-renames "$parent..HEAD" > "$mine.history"
+    if grep -Fxf "$mine.setup" "$mine.history" >/dev/null; then
+      committed=$(apply refs/shift/setup HEAD refs/shift/before)
+      out=$parent
+      if [ "$committed" != "$(git rev-parse "$parent^{tree}")" ]; then
+        out=$(git log -1 --format=%B HEAD | git -c commit.gpgSign=false commit-tree "$committed" -p "$parent")
+      fi
+    fi
+  fi
+fi
+if [ "$tree" != "$(git rev-parse "$out^{tree}")" ]; then
+  out=$(printf '%s\\n' "$1" | git -c commit.gpgSign=false commit-tree "$tree" -p "$out")
 fi
 git update-ref ${OUT} "$out"
-if [ -n "$2" ]; then git -c core.hooksPath=/dev/null update-ref HEAD "$out"; fi
+if [ -n "$2" ]; then
+  git -c core.hooksPath=/dev/null update-ref HEAD "$out"
+  git update-ref --no-deref refs/shift/parent "$out"
+fi
 echo "$tree $(git rev-parse HEAD)"
 if [ -n "$2" ]; then git diff --name-only --diff-filter=M "$tree" "$all" | sed 's/^/setup: /' | head -n 20; fi
 `;

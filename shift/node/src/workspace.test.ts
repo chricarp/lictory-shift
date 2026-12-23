@@ -244,6 +244,20 @@ test("what setup made is not the agent's work, also when it commits everything",
   ]);
   const { pushed } = await a.publish();
   expect(pushed!.files).toEqual(["docs.md", "installed/more.js", "odd n.log"]);
+  for (const sha of [saved.sha, pushed!.headSha]) {
+    expect(
+      git(
+        repo.bare,
+        "log",
+        "--format=%H",
+        `main..${sha}`,
+        "--",
+        "lock.json",
+        ":(literal)odd [name]*.log",
+      ),
+    ).toBe("");
+    expect((await a.workspace.change(sha)).patch).not.toContain("lock.json");
+  }
   // Nothing went from the folder the agent sees.
   expect(a.has("lock.json")).toBe(true);
 });
@@ -288,7 +302,11 @@ test("half-written work that breaks setup does not end the job", async () => {
 
   const second = await attempt(repo, { resumeRef: saved.ref, generation: 2 });
   await second.workspace.prepare(signal);
-  await second.workspace.setup(install(second));
+  await second.workspace.setup(async () => {
+    if (second.read("needs.json").includes("<<")) second.write("failed-output", "must disappear");
+    else expect(second.has("failed-output")).toBe(false);
+    await install(second)();
+  });
   expect(second.said).toHaveLength(1);
   expect(second.read("installed/x.js")).toBe("a");
   expect(second.read("needs.json")).toBe("a <<");

@@ -48,9 +48,25 @@ test("an attempt goes on from half-written work, and what setup makes is never p
     "needs.json",
     "new.txt",
   ]);
+  expect(factory.git("log", "--format=%H", `main..${branch}`, "--", "lock.json")).toBe("");
+  expect((await readPatch(hub, org.owner, id)).patch.toString()).not.toContain("lock.json");
   expect(factory.file(branch, "needs.json")).toBe("{}");
   expect(job.attempts.at(-1)).toMatchObject({ publication: "updated" });
   await setup(null);
+});
+
+test("a broken filter cannot finish empty or publish an older checkpoint", async () => {
+  const { id } = await factory.start([
+    {
+      run: "git config filter.bad.clean false && git config filter.bad.required true && echo '*.dat filter=bad' > .gitattributes && echo data > raw.dat",
+    },
+  ]);
+  const ended = await until("capture failure", async () => {
+    const job = await factory.job(id);
+    return job.state === "failed" && job;
+  });
+  expect(ended.error).toContain("raw.dat");
+  expect(ended.steps).not.toContain("publish");
 });
 
 test("a host that takes nothing leaves a patch, and publishing later needs no agent", async () => {

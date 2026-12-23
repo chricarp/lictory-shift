@@ -35,7 +35,8 @@ it is gone, the job says so. While the host takes no checkpoints, they go to the
 
 **The agent's work is what differs from setup.** The node notes the files right before and right after the setup
 command. Those that are still as setup left them are never saved or published, whatever folder they are in, even when
-the agent commits them. On a resume setup runs on the saved work, because that says what it needs; when it fails there,
+the agent commits them. If the agent commits a path changed by setup, Shift folds those commits into one filtered commit.
+On a resume setup runs on the saved work, because that says what it needs; when it fails there,
 it runs on the base branch and the work goes back on top.
 
 **Finished work waits for the host, not the other way round.** Each attempt notes its `publication`. A host that is

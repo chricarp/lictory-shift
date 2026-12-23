@@ -226,7 +226,7 @@ export async function unpublished(
 /** Whether publishing again could bring the host something it does not have. */
 export async function mayPublish(db: Executor, organizationId: string, jobId: string) {
   const [latest] = await db
-    .select({ publication: attempt.publication })
+    .select({ publication: attempt.publication, state: attempt.state })
     .from(attempt)
     .where(
       and(
@@ -237,7 +237,8 @@ export async function mayPublish(db: Executor, organizationId: string, jobId: st
     )
     .orderBy(desc(attempt.generation))
     .limit(1);
-  return latest?.publication === "kept";
+  // A failed capture may leave only an older checkpoint. It must go back to the agent.
+  return latest?.publication === "kept" && latest.state === "completed";
 }
 
 /** Brings saved work to the host again, without the agent. */
