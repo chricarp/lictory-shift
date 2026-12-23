@@ -181,11 +181,8 @@ git update-ref --no-deref refs/shift/setup "$(files_now)"
 cp "$mine.left" "$(git rev-parse --git-path shift-left)"
 `;
 /** The first puts all work into git, so that the second can take it away. */
-const BASE_FILES = `${FILES}
-now=$(files_now)
-export GIT_INDEX_FILE="$theirs"
-git read-tree --reset "$now"
-git read-tree --reset -u refs/shift/before
+const BASE_FILES = `
+git read-tree --reset refs/shift/before
 git read-tree --reset -u "$1"
 `;
 const WORK_ON_TOP = `${FILES}
@@ -319,7 +316,8 @@ const KEPT_BYTES = 2 * 2 ** 30;
 export class Workspace {
   readonly #mirror: Mirror;
   /** Null: the agent was done before, and only its work is left. */
-  #sandbox: Sandbox | null;
+  readonly #open: (() => Promise<Sandbox>) | null;
+  #sandbox: Sandbox | null = null;
   readonly #work: Assignment;
   readonly #credential: (purpose: "read" | "publish") => Promise<GitCredential>;
   readonly #keeper: Keeper;
@@ -336,6 +334,8 @@ export class Workspace {
   }
   readonly #ours: string;
   #start: Start | null = null;
+  /** What the copy holds for this attempt under names of its own. */
+  #found: string[] = [];
   readonly #say: (message: string) => void;
   /** Commits whose large files the host has. */
   readonly #sent: string[] = [];
@@ -352,7 +352,7 @@ export class Workspace {
 
   constructor(input: {
     mirror: Mirror;
-    sandbox: Sandbox | null;
+    open: (() => Promise<Sandbox>) | null;
     assignment: Assignment;
     credential: (purpose: "read" | "publish") => Promise<GitCredential>;
     keeper: Keeper;
@@ -367,7 +367,7 @@ export class Workspace {
   }) {
     this.#say = input.say ?? (() => {});
     this.#mirror = input.mirror;
-    this.#sandbox = input.sandbox;
+    this.#open = input.open;
     this.#work = input.assignment;
     this.#credential = input.credential;
     this.#keeper = input.keeper;
@@ -395,7 +395,7 @@ export class Workspace {
   }
 
   /** Fetches the repository and what an earlier attempt left, and checks it out for the agent. */
-  async prepare(signal: AbortSignal, open?: () => Promise<Sandbox>): Promise<Start> {
+  async prepare(signal: AbortSignal): Promise<Start> {
     const { baseBranch, branch, resumeRef, resumeSha, branchSha } = this.#work.repository;
     const [base, own] = [`refs/heads/${baseBranch}`, `refs/heads/${branch}`];
     const mirror = this.#mirror;
@@ -466,15 +466,20 @@ export class Workspace {
     this.#start = start;
     this.#sent.push(start.base);
     if (start.branch) this.#sent.push(start.branch);
-    if (open) this.#sandbox = await open();
-    if (!this.#sandbox) {
-      if (start.earlier) throw new JobError(moved(branch));
-      return start;
-    }
-
-    const bundle = `${this.#sandbox.paths.tmp}/repository.bundle`;
+    this.#found = found;
+    if (this.#open) await this.#fill(await this.#open(), signal);
+    else if (start.earlier) throw new JobError(moved(branch));
+    return start;
+  }
+  /** Checks the work out in an empty sandbox. */
+  async #fill(sandbox: Sandbox, signal: AbortSignal): Promise<void> {
+    this.#sandbox = sandbox;
+    const { baseBranch, branch } = this.#work.repository;
+    const mirror = this.#mirror;
+    const start = this.#start!;
+    const bundle = `${sandbox.paths.tmp}/repository.bundle`;
     const { stream, done } = mirror.bundle(
-      found.map((name) => `${this.#ours}/${name}`),
+      this.#found.map((name) => `${this.#ours}/${name}`),
       signal,
     );
     const long = { signal, timeoutMs: 30 * 60_000 };
@@ -490,7 +495,7 @@ export class Workspace {
     await done.catch(unread);
     await this.#inside(
       PREPARE,
-      [bundle, sample.length === 64 ? "sha256" : "sha1", baseBranch, branch, this.#ours],
+      [bundle, start.base.length === 64 ? "sha256" : "sha1", baseBranch, branch, this.#ours],
       long,
     ).catch(unread);
     await this.#largeFiles(start.start, signal).catch((error: Error) => {
@@ -503,7 +508,6 @@ export class Workspace {
       long,
     );
     await this.#submodules(signal);
-    return start;
   }
   /** The next checkpoint would replace what is saved, so without it nothing starts. */
   #lost(why: string): JobError {
@@ -653,13 +657,18 @@ export class Workspace {
 
   /**
    * Runs the setup command on the work as it is, because that says what it needs. Work that was cut
-   * off in the middle can break it, so then it runs on the base branch and the work goes back on top.
+   * off in the middle can break it, so then it runs on the base branch, in a new sandbox, and the
+   * work goes back on top.
    */
   async setup(run: () => Promise<void>): Promise<void> {
     const { base, start } = this.#start!;
-    const packages = new Packages(this.#sandbox!, this.#mirror.dir, this.#signal);
-    await packages.unpack();
-    await this.#inside(BEFORE_SETUP, []);
+    const begin = async () => {
+      const packages = new Packages(this.#sandbox!, this.#mirror.dir, this.#signal);
+      await packages.unpack();
+      await this.#inside(BEFORE_SETUP, []);
+      return packages;
+    };
+    const packages = await begin();
     try {
       await run();
       if (start === base && !this.#work.environment?.secrets.length) await packages.keep();
@@ -669,6 +678,9 @@ export class Workspace {
       this.#say(
         "The setup command failed on the work so far, so it runs on the base branch. What the work adds to its dependencies may be missing.",
       );
+      await this.#sandbox!.destroy();
+      await this.#fill(await this.#open!(), this.#signal);
+      await begin();
       await this.#inside(BASE_FILES, [base]);
       await run();
       await this.#inside(WORK_ON_TOP, [base]);

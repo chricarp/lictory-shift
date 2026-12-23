@@ -61,21 +61,25 @@ async function attempt(
     hurry?: AbortSignal;
     /** The node's folder, when an earlier attempt left something there. */
     kept?: string;
+    /** Just before its sandbox opens. */
+    opening?: () => Promise<void>;
   } = {},
   mirror = new Mirror(join(folder(), "copy.git")),
 ) {
   const id = randomBytes(6).toString("hex");
-  const sandbox = await processHost({ dir: folder(), nodeId: `test-${id}`, engine: "none" }).open(
-    id,
-  );
-  onTestFinished(() => sandbox.destroy());
+  const host = processHost({ dir: folder(), nodeId: `test-${id}`, engine: "none" });
+  const sandbox = await host.open(id);
+  onTestFinished(() => host.remove(id));
+  let opened = 0;
   const asked: string[] = [];
   const said: string[] = [];
   const keeper = over.keeper ?? hub();
   const kept = over.kept ?? join(folder(), "kept");
   const workspace = new Workspace({
     mirror,
-    sandbox: over.publishOnly ? null : sandbox,
+    open: over.publishOnly
+      ? null
+      : async () => (await over.opening?.(), opened++ ? host.open(id) : sandbox),
     signal,
     keeper,
     dir: kept,
@@ -136,13 +140,14 @@ async function attempt(
 
 test("image discovery and checkout see the same fetch even if the base moves", async () => {
   const repo = repository();
-  const a = await attempt(repo);
-  const fetch = vi.spyOn(a.mirror, "fetch");
-  const ready = await a.workspace.prepare(signal, async () => {
-    expect(await a.workspace.baseFile(["README.md"])).toBe("# Payments\n");
-    repo.commit("main", "README.md", "other");
-    return a.sandbox;
+  const a = await attempt(repo, {
+    opening: async () => {
+      expect(await a.workspace.baseFile(["README.md"])).toBe("# Payments\n");
+      repo.commit("main", "README.md", "other");
+    },
   });
+  const fetch = vi.spyOn(a.mirror, "fetch");
+  const ready = await a.workspace.prepare(signal);
   expect(ready.base).not.toBe(repo.has("refs/heads/main"));
   expect(a.read("README.md")).toBe("# Payments\n");
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -439,6 +444,7 @@ test("what the agent changes of it is, and stays so when the job resumes", async
 
 test("half-written work that breaks setup does not end the job", async () => {
   const repo = withSetup();
+  repo.commit("main", ".gitignore", "node_modules/\n");
   const first = await attempt(repo);
   await first.workspace.prepare(signal);
   await first.workspace.setup(install(first));
@@ -450,8 +456,10 @@ test("half-written work that breaks setup does not end the job", async () => {
   const second = await attempt(repo, { resumeRef: saved.ref, generation: 2 });
   await second.workspace.prepare(signal);
   await second.workspace.setup(async () => {
-    if (second.read("needs.json").includes("<<")) second.write("failed-output", "must disappear");
-    else expect(second.has("failed-output")).toBe(false);
+    // What the first try left, ignored by git or outside the folder, is not there for the second.
+    const left = ["failed-output", "node_modules/.partial", "../home/.tool/lock"];
+    expect(left.filter(second.has)).toEqual([]);
+    if (second.read("needs.json").includes("<<")) left.forEach((f) => second.write(f, "partial"));
     await install(second)();
   });
   expect(second.said).toHaveLength(1);

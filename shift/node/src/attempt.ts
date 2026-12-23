@@ -347,9 +347,30 @@ export class Attempt {
     const signal = AbortSignal.any([lease.signal, this.#over.signal]);
     this.#outbox.add("status", { phase: "preparing" });
     signal.throwIfAborted();
-    const workspace = (this.#workspace = new Workspace({
+    const times: string[] = [];
+    let since = performance.now();
+    const timed = (what: string) => {
+      const now = performance.now();
+      times.push(what + " " + ((now - since) / 1000).toFixed(1) + "s");
+      since = now;
+    };
+    const egress = job.publishOnly ? null : this.#wayOut();
+    const open = async () => {
+      timed(times.length ? "Setup" : "Fetch");
+      const needs = await this.#needs(workspace);
+      signal.throwIfAborted();
+      this.#clean = false;
+      this.#unfit = this.#opening = true;
+      this.#sandbox = host.open(this.id, egress, needs);
+      const sandbox = await this.#sandbox;
+      this.#unfit = this.#opening = false;
+      signal.throwIfAborted();
+      timed("Sandbox");
+      return sandbox;
+    };
+    const workspace: Workspace = (this.#workspace = new Workspace({
       mirror,
-      sandbox: null,
+      open: job.publishOnly ? null : open,
       assignment,
       credential: this.#credential,
       keeper: {
@@ -373,29 +394,8 @@ export class Attempt {
       await hub.start({ baseSha: base, branchSha: branch });
       return this.#end({ kind: "completed" });
     }
-    const egress = this.#wayOut();
-    const times: string[] = [];
-    let since = performance.now();
-    const timed = (what: string) => {
-      const now = performance.now();
-      times.push(what + " " + ((now - since) / 1000).toFixed(1) + "s");
-      since = now;
-    };
-    const start = await workspace.prepare(signal, async () => {
-      timed("Fetch");
-      const needs = await this.#needs(workspace);
-      signal.throwIfAborted();
-      this.#clean = false;
-      this.#unfit = this.#opening = true;
-      this.#sandbox = host.open(this.id, egress, needs);
-      const sandbox = await this.#sandbox;
-      this.#unfit = this.#opening = false;
-      signal.throwIfAborted();
-      timed("Sandbox");
-      return sandbox;
-    });
+    const start = await workspace.prepare(signal);
     timed("Copy");
-    const sandbox = await this.#sandbox!;
     await hub.start({
       baseSha: start.base,
       branchSha: start.branch,
@@ -406,6 +406,7 @@ export class Attempt {
     if (setupCommand) {
       since = performance.now();
       await workspace.setup(async () => {
+        const sandbox = await this.#sandbox!;
         await this.#setup(sandbox, setupCommand, signal).finally(async () => {
           const said = await forgetSetupSecrets(sandbox, environment, signal);
           if (said) this.#outbox.add("error", { message: said.slice(0, 4000) });
@@ -415,6 +416,7 @@ export class Attempt {
     }
     signal.throwIfAborted();
 
+    const sandbox = await this.#sandbox!;
     const engine = new Engine({
       sandbox,
       redact: this.#redact,
