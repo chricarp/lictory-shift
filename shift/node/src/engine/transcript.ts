@@ -415,13 +415,13 @@ export class Transcript {
     if (ended.has(item.status) || this.#open.has(id) || !this.#waits(item.requestId)) return;
     const what =
       item.prompt?.trim() || item.title?.trim() || item.requestKind.replaceAll(/[-_]/g, " ");
-    const options = (item.options ?? usual)
-      .filter(
+    const options = (
+      item.options?.filter(
         (o) =>
           o.decision !== "acceptAlways" &&
           (o.decision !== "acceptForSession" || (!o.warning && o.label.length <= 400)),
-      )
-      .slice(0, MAX_OPTIONS);
+      ) ?? usual
+    ).slice(0, MAX_OPTIONS);
     const [first = what] = what.split("\n");
     const open: OpenRequest = {
       kind: "permission",

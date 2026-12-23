@@ -325,7 +325,7 @@ test("an approved command checkpoints once when its result arrives", () => {
     ),
   );
   transcript.answered("req", true);
-  const step = (input: string, status: string) =>
+  const step = (input: string, status: TurnItem["status"]) =>
     update(item("command_execution", { id: input, input, status }));
   transcript.read(step("make publish", "running"));
   transcript.read(step("make check", "completed"));
