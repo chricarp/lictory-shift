@@ -6,7 +6,6 @@ import { useState } from "react";
 import { cn } from "../lib/cn.ts";
 import { duration, gigabytes, plural, visibleText } from "../lib/format.ts";
 import { causeLabel, codingToolLabel } from "../lib/labels.ts";
-import { usePhone } from "../lib/media.ts";
 import { queries } from "../lib/queries.ts";
 import { BackLink, Column, Page } from "../shell/page.tsx";
 import { Segmented, Time, useNow } from "../ui/bits.tsx";
@@ -14,7 +13,7 @@ import { Button, buttonClass } from "../ui/button.tsx";
 import { Panel } from "../ui/form.tsx";
 import { Fact } from "../ui/rows.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
-import { barWords, Lanes, waitsNow } from "../work/band.tsx";
+import { BandKey, barWords, Lanes, waitsNow } from "../work/band.tsx";
 import { useFleet, type Node, type Pool } from "./fleet.tsx";
 import { MachineChips, MachineMenu, Slots, Troubles } from "./parts.tsx";
 
@@ -72,7 +71,6 @@ function Machine({
   pools: readonly Pool[];
   release: string | null;
 }) {
-  const phone = usePhone();
   const [hours, setHours] = useState<keyof typeof spans>("24");
   const [most, setMost] = useState(FEW);
   const band = useQuery(queries.band({ machineId: node.id, hours }));
@@ -140,16 +138,18 @@ function Machine({
               <Lanes
                 data={band.data}
                 lanes={[{ id: node.id, name: node.name, bars }]}
-                every={hours === "168" ? 24 : phone ? 6 : 4}
                 label={`Runs on ${node.name}`}
               />
             </div>
-            <p className="border-b px-4 pb-3 text-muted-foreground">
-              {plural(bars.length, "run")}
-              {band.data.more && " and older ones"}
-              {failed > 0 && ` · ${failed} failed`}
-              {lost > 0 && ` · ${lost} lost here`}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-1.5 border-b px-4 pb-3">
+              <p className="text-muted-foreground">
+                {plural(bars.length, "run")}
+                {band.data.more && " and older ones"}
+                {failed > 0 && ` · ${failed} failed`}
+                {lost > 0 && ` · ${lost} lost here`}
+              </p>
+              <BandKey />
+            </div>
             <ul>
               {past.slice(0, most).map((b) => (
                 <Run key={b.id} bar={b}>

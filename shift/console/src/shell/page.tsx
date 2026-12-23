@@ -74,8 +74,20 @@ export const BackLink = ({
   </Link>
 );
 /** The column pages keep their content in. */
-export const Column = ({ children, wide = false }: { children: ReactNode; wide?: boolean }) => (
-  <div className={cn("w-full space-y-6 px-4 py-5 md:px-5", wide ? "max-w-6xl" : "max-w-3xl")}>
+export const Column = ({
+  children,
+  wide = false,
+}: {
+  children: ReactNode;
+  /** "all": for a picture that gets better with every pixel. */
+  wide?: boolean | "all";
+}) => (
+  <div
+    className={cn(
+      "w-full space-y-6 px-4 py-5 md:px-5",
+      !wide ? "max-w-3xl" : wide === "all" ? "max-w-[112rem]" : "max-w-6xl",
+    )}
+  >
     {children}
   </div>
 );

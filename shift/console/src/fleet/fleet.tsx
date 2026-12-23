@@ -5,7 +5,7 @@ import { Ellipsis, OctagonX, Pencil, Plus, Search, Server, Trash2 } from "lucide
 import { useMemo, useState } from "react";
 import { api, read } from "../lib/api.ts";
 import { plural } from "../lib/format.ts";
-import { useWide } from "../lib/media.ts";
+import { usePhone } from "../lib/media.ts";
 import { client, queries, useProjects, type Fleet } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { stopping } from "../shell/stopped.tsx";
@@ -16,7 +16,7 @@ import { Confirm } from "../ui/dialog.tsx";
 import { Panel, TextInput } from "../ui/form.tsx";
 import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
-import { Axis, Lanes } from "../work/band.tsx";
+import { Axis, BandKey, Lanes } from "../work/band.tsx";
 import { AddNode, EditPool } from "./dialogs.tsx";
 import { Dot, MachineChips, MachineMenu, Slots, Troubles } from "./parts.tsx";
 import { troubles } from "./trouble.ts";
@@ -36,6 +36,7 @@ export function FleetPage() {
   const manage = can("manageFleet");
   const { data, error, refetch } = useFleet();
   const { data: band } = useQuery(queries.band({}));
+  const wide = !usePhone();
   const [adding, setAdding] = useState<string | null>(null);
   const [pool, setPool] = useState<Pool | "new" | null>(null);
   const [term, setTerm] = useState("");
@@ -98,10 +99,10 @@ export function FleetPage() {
           <RowsLoading label="Loading machines" />
         )
       ) : (
-        <Column wide>
+        <Column wide="all">
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3 empty:hidden">
             {data.machines.length > 0 && (
-              <p className="flex-1 text-muted-foreground">
+              <p className="text-muted-foreground md:mr-auto">
                 <strong className="font-medium text-foreground">
                   {online.length} of {plural(data.machines.length, "machine")} online
                 </strong>
@@ -109,6 +110,7 @@ export function FleetPage() {
                 {behind > 0 && ` · ${behind} not on version ${data.release}`}
               </p>
             )}
+            {wide && bars.size > 0 && <BandKey />}
             {data.machines.length > MANY && (
               <div className="relative w-full sm:w-60">
                 <Search
@@ -165,7 +167,7 @@ export function FleetPage() {
 
 const PAGE = 25;
 const columns =
-  "lg:grid-cols-[11rem_minmax(0,1fr)_16rem_1.75rem] xl:grid-cols-[13rem_minmax(0,1fr)_20rem_1.75rem]";
+  "md:grid-cols-[10rem_minmax(0,1fr)_1.75rem] xl:grid-cols-[13rem_minmax(0,1fr)_20rem_1.75rem]";
 function PoolPanel({
   pool,
   nodes,
@@ -188,7 +190,7 @@ function PoolPanel({
   onEdit: () => void;
 }) {
   const projects = useProjects();
-  const wide = useWide();
+  const wide = !usePhone();
   const [removing, setRemoving] = useState(false);
   const [most, setMost] = useState(PAGE);
   const names = pool.projectIds?.map((id) => projects.byId(id)?.name ?? "a project you cannot see");
@@ -243,10 +245,10 @@ function PoolPanel({
       {nodes.length ? (
         <>
           {wide && band && (
-            <div aria-hidden className={`grid gap-x-4 px-4 pt-2 text-xs ${columns}`}>
+            <div aria-hidden className={`grid items-center gap-x-4 px-4 pt-2 text-xs ${columns}`}>
               <span className="text-muted-foreground">Last 24 hours</span>
               <Axis from={Date.parse(band.from)} to={Date.parse(band.to)} />
-              <span className="text-muted-foreground">Slots</span>
+              <span className="text-muted-foreground max-xl:hidden">Slots</span>
             </div>
           )}
           <ul>
@@ -278,7 +280,7 @@ function PoolPanel({
                       )}
                     </div>
                   )}
-                  <div className="max-lg:order-1 max-lg:col-span-2">
+                  <div className="max-xl:order-1 max-xl:col-span-full">
                     <Slots node={n} bars={bars.get(n.id) ?? []} />
                   </div>
                   <div className="flex justify-end">

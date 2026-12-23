@@ -33,7 +33,7 @@ import { More } from "../ui/more.tsx";
 import { Select } from "../ui/select.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
 import { act } from "../ui/toast.tsx";
-import { Away } from "./away.tsx";
+import { Away, useAway } from "./away.tsx";
 import { BandKey, WorkBand } from "./band.tsx";
 import { Decisions } from "./decisions.tsx";
 import { FirstRun, OwnRepository, useMaySetUp } from "./first-run.tsx";
@@ -189,6 +189,14 @@ function Overview({
     }),
     enabled: (running.data?.pages[0]?.jobs.length ?? 0) > 0,
   });
+  const [since, close] = useAway();
+  const band = useQuery({
+    ...queries.band({
+      ...(filter.projectId && { projectId: filter.projectId }),
+      ...(filter.mine && { mine: "true" }),
+    }),
+    enabled: wide,
+  });
   const all = [needs, running, waiting, recent];
   const failed = all.find((r) => r.isError && r.data === undefined);
   if (failed)
@@ -213,25 +221,28 @@ function Overview({
       </Empty>
     );
   const outages = <Outages all={needs.data?.pages[0]?.outages ?? []} />;
-  // The sky stands from the first moment, so that nothing below it moves.
   const frame = (counts: ReactNode, rest: ReactNode) => (
     <div className="pb-8">
+      {since !== null && <Away since={since} close={close} {...filter} />}
       {outages}
       <OwnRepository />
       {filter.projectId && <Health projectId={filter.projectId} />}
-      <Away {...filter} />
-      <div className="space-y-2 px-4 pt-3 md:px-5">
-        <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-6 gap-y-1">
-          {counts}
-          {wide && <BandKey />}
-        </div>
-        {wide && <WorkBand {...filter} />}
+      <div className="space-y-2 px-4 pt-3 empty:hidden md:px-5">
+        {(counts || (wide && ran)) && (
+          <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-6 gap-y-1">
+            {counts}
+            {wide && ran && <BandKey />}
+          </div>
+        )}
+        {wide && ran && <WorkBand data={ran} />}
       </div>
       {rest}
     </div>
   );
-  if (!running.data || !waiting.data || !recent.data || !needs.data)
-    return frame(<span />, <RowsLoading rows={9} label="Loading jobs" />);
+  const ran = band.data?.bars.length ? band.data : null;
+  // Together, so that nothing moves when one of them arrives.
+  if (!running.data || !waiting.data || !recent.data || !needs.data || (wide && band.isPending))
+    return frame(null, <RowsLoading rows={9} label="Loading jobs" />);
   // A job stands in the first group it belongs to. The lists arrive one after another.
   const shown = new Set<string>();
   const unique = (job: JobView) => !shown.has(job.id) && shown.add(job.id);
@@ -249,17 +260,14 @@ function Overview({
       ))}
     </Section>
   );
-  const working = (
+  const more = running.hasNextPage || waiting.hasNextPage;
+  const working = (live.length + queued.length > 0 || more) && (
     <Section
       id="progress"
       title="In progress"
       count={counted(live.length + queued.length, running.hasNextPage)}
     >
-      {live.length + queued.length ? (
-        <List jobs={[...live, ...queued]} doing={doing} />
-      ) : (
-        <p className="px-4 py-3 text-muted-foreground md:px-5">Nothing is running.</p>
-      )}
+      <List jobs={[...live, ...queued]} doing={doing} />
       <More query={running} />
       <More query={waiting} />
     </Section>
@@ -294,22 +302,25 @@ function Overview({
     ["queued", queued.length, false, "progress"],
   ] as const;
   return frame(
-    <p className="text-muted-foreground">
-      {parts
-        .filter(([, n]) => n > 0)
-        .map(([name, n, more, id], i) => (
-          <Fragment key={name}>
-            {i > 0 && " · "}
-            <button
-              type="button"
-              onClick={() => jump(id)}
-              className="rounded-sm underline-offset-3 hover:text-foreground hover:underline touch:py-2"
-            >
-              {counted(n, more)} {name}
-            </button>
-          </Fragment>
-        ))}
-    </p>,
+    // One line of numbers: what was done meanwhile, or what is on now.
+    since === null && (
+      <p className="text-muted-foreground">
+        {parts
+          .filter(([, n]) => n > 0)
+          .map(([name, n, more, id], i) => (
+            <Fragment key={name}>
+              {i > 0 && " · "}
+              <button
+                type="button"
+                onClick={() => jump(id)}
+                className="rounded-sm underline-offset-3 hover:text-foreground hover:underline touch:py-2"
+              >
+                {counted(n, more)} {name}
+              </button>
+            </Fragment>
+          ))}
+      </p>
+    ),
     <>
       <Arrivals key={`${filter.projectId} ${filter.mine}`} items={items} />
       <Decisions

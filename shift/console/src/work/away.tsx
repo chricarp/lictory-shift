@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { cn } from "../lib/cn.ts";
 import { cost, plural } from "../lib/format.ts";
 import { causeLabel } from "../lib/labels.ts";
 import { queries, type JobFilter } from "../lib/queries.ts";
@@ -12,7 +13,7 @@ const AWAY = 4 * 3600_000;
 type Seen = { at: number; since: number | null };
 
 /** When this person was last here, if that was hours ago. It stays until they close it. */
-function useAway() {
+export function useAway() {
   const { me } = useMe();
   const key = `seen.${me?.person.id}`;
   const [since, setSince] = useState(() => {
@@ -43,53 +44,56 @@ const day = (at: Date) => {
 };
 
 /** What the machines got done while the person was away. */
-export function Away({ projectId, mine }: JobFilter) {
-  const [since, close] = useAway();
-  const { data } = useQuery({
-    ...queries.summary({
-      since: new Date(since ?? 0).toISOString(),
+export function Away({
+  since,
+  close,
+  projectId,
+  mine,
+}: JobFilter & { since: number; close: () => void }) {
+  const { data } = useQuery(
+    queries.summary({
+      since: new Date(since).toISOString(),
       ...(projectId && { projectId }),
       ...(mine && { mine: "true" }),
     }),
-    enabled: since !== null,
-  });
-  if (since === null) return null;
-  // Its line is there before what it says.
-  if (!data)
-    return (
-      <div className="flex h-8 items-center px-4 pt-3 md:px-5">
-        <span className="skeleton h-3 w-64" />
-      </div>
-    );
-  const failed = Object.entries(data.failed);
+  );
+  const failed = Object.entries(data?.failed ?? {});
   const failures = failed.reduce((sum, [, n]) => sum + n, 0);
-  const facts = [
-    data.merged > 0 && ["font-semibold text-foreground", `${data.merged} merged`],
-    data.finished > 0 && ["", `${data.finished} finished`],
-    failures > 0 && [
-      "text-destructive",
-      `${failures} failed${failed.length === 1 ? ` (${causeLabel(failed[0]![0])})` : ""}`,
-    ],
-    (data.costMicroUsd ?? 0) > 0 && [
-      "",
-      cost(data.costMicroUsd) +
-        (data.unpriced ? ` and ${plural(data.unpriced, "call")} without a price` : ""),
-    ],
-  ].filter((f): f is [string, string] => Boolean(f));
+  const results = data
+    ? [
+        data.merged > 0 && ["text-merged", `${data.merged} merged`],
+        data.finished > 0 && ["", `${data.finished} finished`],
+        failures > 0 && [
+          "text-destructive",
+          `${failures} failed${failed.length === 1 ? ` (${causeLabel(failed[0]![0])})` : ""}`,
+        ],
+      ].filter((f): f is [string, string] => Boolean(f))
+    : [];
   return (
-    <div className="flex min-h-8 items-center gap-2 px-4 pt-3 text-muted-foreground md:px-5">
-      <p className="min-w-0 flex-1">
-        Since {day(new Date(since))}:{" "}
-        {facts.length
-          ? facts.map(([look, text], i) => (
-              <span key={text}>
-                {i > 0 && ", "}
-                <span className={look}>{text}</span>
-              </span>
-            ))
-          : "nothing finished"}
-      </p>
-      <IconButton label="Close" className="-my-1 -mr-1.5" onClick={close}>
+    <div className="flex items-start gap-2 px-4 pt-3.5 md:px-5">
+      {/* Its line is there before what it says. */}
+      {data ? (
+        <p className="min-w-0 flex-1 text-muted-foreground">
+          <span className="mr-2.5 text-xl font-semibold text-foreground">
+            {results.length
+              ? results.map(([look, text], i) => (
+                  <span key={text}>
+                    {i > 0 && ", "}
+                    <span className={cn("whitespace-nowrap", look)}>{text}</span>
+                  </span>
+                ))
+              : "Nothing finished"}
+          </span>
+          since {day(new Date(since))}
+          {(data.costMicroUsd ?? 0) > 0 && ` · ${cost(data.costMicroUsd)}`}
+          {data.unpriced > 0 && ` · ${plural(data.unpriced, "call")} without a price`}
+        </p>
+      ) : (
+        <span className="flex h-7 flex-1 items-center">
+          <span className="skeleton h-4 w-72" />
+        </span>
+      )}
+      <IconButton label="Close" className="-mr-1.5" onClick={close}>
         <X aria-hidden />
       </IconButton>
     </div>
