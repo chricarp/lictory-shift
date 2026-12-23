@@ -19,12 +19,14 @@ export const messageOf = (error: unknown) =>
 /** Set by the app: a session that ended anywhere brings back the sign-in page. */
 export const onSignedOut = { run: () => {} };
 
-async function failureOf(response: Response): Promise<Failure> {
+async function failureOf(response: Response, act: boolean): Promise<Failure> {
   const body = (await response.json().catch(() => null)) as {
     error?: { kind?: ApiErrorKind; message?: string };
   } | null;
   if (body?.error?.kind && body.error.message)
     return new Failure(body.error.kind, body.error.message);
+  // From something in front of the hub, which gives its own reason.
+  if (act && response.status >= 500) return unanswered(act);
   return new Failure(
     "unavailable",
     `The hub answered with an error (${response.status}). Try again.`,
@@ -68,10 +70,9 @@ export async function send(
       replies.set(response, { act, until, late });
       return response;
     }
-    const failure = await failureOf(response);
+    const failure = await failureOf(response, act);
     if (failure.kind === "unauthenticated") onSignedOut.run();
-    if (late.signal.aborted || (act && response.status >= 500 && failure.kind === "unavailable"))
-      throw unanswered(act);
+    if (late.signal.aborted) throw unanswered(act);
     throw failure;
   } catch (error) {
     if (init.signal?.aborted || error instanceof Failure) throw error;

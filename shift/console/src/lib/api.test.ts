@@ -55,6 +55,18 @@ test.each([200, 502])("an act whose %i body never comes is still uncertain", asy
     Promise.race([act, new Promise((resolve) => setTimeout(resolve, 200))]),
   ).rejects.toMatchObject({ unsure: true });
 });
+
+test.each([
+  [JSON.stringify({ error: { kind: "unavailable", message: "GitLab is away." } }), false],
+  ["<html>Bad gateway</html>", true],
+])("a failed act is uncertain only without the hub's own reason: %s", async (body, unsure) => {
+  const fetching = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => new Response(body, { status: 503 }));
+  onTestFinished(() => fetching.mockRestore());
+  await expect(send("/approve", { method: "POST" })).rejects.toMatchObject({ unsure });
+});
+
 test("a slow diff gets longer than a decision", async () => {
   vi.useFakeTimers();
   onTestFinished(() => {
