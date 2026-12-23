@@ -21,6 +21,19 @@ import { readFile, rm } from "node:fs/promises";
 import { State, type Identity } from "./state.ts";
 import { Installation } from "./update.ts";
 
+/** Whether this hub still knows the machine. One that is away does, unless its address is another. */
+async function known(url: string, { url: joined, credential }: Identity, machine: MachineReport) {
+  try {
+    const beat = { machine, attempts: [], refusing: true, lastError: null };
+    await new HubClient(url, credential).heartbeat(beat, {});
+    return true;
+  } catch (error) {
+    if (isHubError(error, "unauthorized")) return false;
+    if (url === joined) return true;
+    throw error;
+  }
+}
+
 /** Keeps one machine working: takes jobs while there is room and holds their leases. */
 export class Supervisor {
   readonly #config: Config;
@@ -58,6 +71,7 @@ export class Supervisor {
   /** Attempts whose sandbox could not be removed. */
   readonly #left = new Set<string>();
   #weighing = false;
+  #full = false;
   #away = false;
 
   private constructor(input: {
@@ -102,21 +116,26 @@ export class Supervisor {
         config.SHIFT_NODE_ISOLATION === "container"
           ? ["node", ENGINE_IN_IMAGE]
           : [process.execPath, config.SHIFT_ENGINE];
-      if (identity && identity.url !== config.SHIFT_URL)
-        throw new Error(
-          `This node belongs to ${identity.url}. Set SHIFT_NODE_DIR to another folder to join ${config.SHIFT_URL}.`,
-        );
       const host = hostFor(identity?.nodeId ?? "new");
       // Before the one-time token is used, so a machine that cannot work does not spend it.
       if (identity) await host.sweep().then((n) => n && info("Ended leftovers", { count: n }));
       await host.check();
       const found = await inspect(host, engine);
+      const token =
+        config.SHIFT_NODE_TOKEN ??
+        (SHIFT_NODE_TOKEN_FILE &&
+          (await readFile(SHIFT_NODE_TOKEN_FILE, "utf8").catch(() => "")).trim());
+      secrets.add(token);
+      const machine = report(config, found, await state.freeDiskMb());
+      // The installer ran again: with a token because the machine was removed, or with the hub's new address.
+      if (identity && (token || identity.url !== config.SHIFT_URL)) {
+        if (!(await known(config.SHIFT_URL, identity, machine))) identity = null;
+        else if (identity.url !== config.SHIFT_URL) {
+          identity = { ...identity, url: config.SHIFT_URL };
+          await state.saveIdentity(identity);
+        }
+      }
       if (!identity) {
-        const token =
-          config.SHIFT_NODE_TOKEN ??
-          (SHIFT_NODE_TOKEN_FILE &&
-            (await readFile(SHIFT_NODE_TOKEN_FILE, "utf8").catch(() => "")).trim());
-        secrets.add(token);
         if (!token)
           throw new Error(
             "This machine has not joined. Create a node in Shift and set SHIFT_NODE_TOKEN.",
@@ -124,7 +143,7 @@ export class Supervisor {
         const joined = await new HubClient(config.SHIFT_URL, null).enroll({
           token,
           name: config.SHIFT_NODE_NAME,
-          machine: report(config, found, await state.freeDiskMb()),
+          machine,
         });
         identity = { url: config.SHIFT_URL, nodeId: joined.nodeId, credential: joined.credential };
         await state.saveIdentity(identity);
@@ -165,12 +184,30 @@ export class Supervisor {
     const taking = Promise.all([this.#returnLeases(), this.#met.promise]).then(() => this.#take());
     taking.catch(() => {});
     try {
-      await Promise.race([beating, taking]);
+      await Promise.race([
+        beating,
+        taking,
+        new Promise<void>((done) => {
+          if (this.#drain.signal.aborted) done();
+          else this.#drain.signal.addEventListener("abort", () => done(), { once: true });
+        }),
+      ]);
     } finally {
       this.#drain.abort();
       this.#met.resolve();
-      await taking.catch(() => {});
-      await Promise.all([...this.#attempts.values()].map((a) => a.done));
+      // Even sandbox creation or cleanup may hang. The next start sweeps leftovers and
+      // returns outstanding leases. Fence the old attempts before switching versions.
+      const finished = taking
+        .catch(() => {})
+        .then(() => Promise.all([...this.#attempts.values()].map((a) => a.done)));
+      const limit = new AbortController();
+      await Promise.race([
+        finished,
+        sleep(120_000, undefined, { signal: limit.signal, ref: false }).catch(() => {}),
+      ]);
+      limit.abort();
+      for (const { attempt } of this.#attempts.values()) attempt.lease.lose("The node stopped.");
+
       this.#sleeper?.abort();
       this.#stopped = true;
       disconnect();
@@ -214,6 +251,10 @@ export class Supervisor {
       for (const { attempt } of this.#attempts.values())
         if (this.#away || !attempt.lease.held) attempt.lease.lose("The hub was away.");
     }, 20_000).unref();
+    setTimeout(() => {
+      for (const { attempt } of this.#attempts.values())
+        attempt.lease.lose("The node is stopping.");
+    }, 90_000).unref();
   }
 
   attempt(id: string): Attempt | null {
@@ -297,9 +338,8 @@ export class Supervisor {
       } catch (error) {
         if (isHubError(error, "unauthorized")) {
           for (const { attempt } of this.#attempts.values()) attempt.lease.lose();
-          this.#drain.abort();
           throw new Error(
-            `The hub no longer knows this node: ${error.message} Remove ${this.#state.dir} and enroll again.`,
+            `The hub no longer knows this node: ${error.message} Add a machine in Shift and run the installer again with its token.`,
             { cause: error },
           );
         }
@@ -317,7 +357,14 @@ export class Supervisor {
   /** A full disk breaks every job at once, so the one that takes the most gives way before that. */
   #guardDisk() {
     const limit = this.#config.SHIFT_NODE_MIN_DISK_MB;
-    if (this.#freeDisk >= limit) return;
+    const full = this.#freeDisk < limit;
+    if (full !== this.#full)
+      (full ? warn : info)(full ? "Too little disk: taking no work" : "Enough disk again", {
+        freeMb: this.#freeDisk,
+        limitMb: limit,
+      });
+    this.#full = full;
+    if (!full) return;
     this.#failed(
       `Only ${this.#freeDisk} MB of disk are free. The node takes no work below ${limit} MB.`,
     );

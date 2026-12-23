@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { expect, onTestFinished, test, vi } from "vitest";
+import { Attempt } from "./attempt.ts";
 import { readConfig } from "./config.ts";
 import { Supervisor } from "./supervisor.ts";
 import { folder, repository } from "./test/host.ts";
@@ -155,6 +156,33 @@ const assignment = (n: number, cloneUrl: string) => ({
   inputCursor: 0,
   deadline: new Date(Date.now() + 60_000).toISOString(),
   maxSeconds: 60,
+});
+
+test("drain fences a stuck attempt even while its lease is valid", async () => {
+  const { url } = repository();
+  const task = assignment(1, url);
+  const { supervisor } = await node({ SHIFT_NODE_SLOTS: "1" }, fine, () => ({
+    ...task,
+    repository: { ...task.repository, setupCommand: "sleep 120" },
+  }));
+  const over = supervisor.run();
+  await vi.waitUntil(() => supervisor.attempt("att1"), { timeout: 5000 });
+  const { lease } = supervisor.attempt("att1")!;
+  lease.renew(performance.now(), 180_000);
+  const release = vi.spyOn(Attempt.prototype, "release").mockImplementationOnce(() => {});
+  try {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    supervisor.drain();
+    vi.advanceTimersByTime(25_000);
+    expect(lease.held).toBe(true);
+    vi.advanceTimersByTime(70_000);
+    expect(lease.signal.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    release.mockRestore();
+    lease.lose();
+    await over;
+  }
 });
 
 test("a machine that lost its engine does not take one job after another and lose them all", async () => {

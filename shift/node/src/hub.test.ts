@@ -39,6 +39,31 @@ test("a call is repeated until the hub answers, and what it refuses is not", asy
   expect(calls).toBe(4);
 });
 
+test("unavailable optional evidence cannot stall a release", async () => {
+  let calls = 0;
+  const url = await hub((req, res) => {
+    calls++;
+    if (req.url!.endsWith("/release")) res.writeHead(200).end("{}");
+    else res.writeHead(503).end();
+  });
+  const a = new HubClient(url, "credential").attempt("a", "lease", signal);
+  await Promise.all(
+    [
+      a.diff({
+        base: "a".repeat(40),
+        head: "b".repeat(40),
+        files: [],
+        truncated: false,
+        patch: null,
+      }),
+      a.keepSession({ inputSeq: 0 }, Buffer.alloc(1)),
+      a.keptSession(),
+    ].map((sent) => expect(sent).rejects.toMatchObject({ kind: "unavailable" })),
+  );
+  await a.release({ reason: "Stop", lastSeq: 0 });
+  expect(calls).toBe(4);
+});
+
 test("a lost lease ends a call that waits", async () => {
   const url = await hub(() => {});
   const lost = new AbortController();

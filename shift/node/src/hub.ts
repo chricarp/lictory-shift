@@ -167,6 +167,8 @@ export class HubClient {
       answer: T,
       options: Options = {},
     ) => this.#call(`${path}/${step}`, { leaseToken, ...body }, answer, { signal, ...options });
+    // The next checkpoint can replace these. Retrying them must not hold up the work itself.
+    const optional = { signal, timeoutMs: 30_000, retry: false };
     type Without<T extends z.ZodType> = Omit<z.input<T>, "leaseToken">;
     return {
       start: (body: Without<typeof startRequest>) => post("start", body, anything),
@@ -178,8 +180,7 @@ export class HubClient {
           timeoutMs: ((body.wait ?? 25) + 15) * 1000,
           ...(stop && { signal: AbortSignal.any([signal, stop]) }),
         }),
-      diff: (body: Without<typeof diffRequest>) =>
-        post("diff", body, anything, { timeoutMs: 120_000 }),
+      diff: (body: Without<typeof diffRequest>) => post("diff", body, anything, optional),
       /** Has the hub keep a git bundle the code host did not take. */
       keepWork: (about: Without<typeof workRequest>, bundle: Buffer) =>
         this.#call(
@@ -197,9 +198,9 @@ export class HubClient {
           `${path}/session`,
           Buffer.concat([Buffer.from(`${JSON.stringify({ leaseToken, ...about })}\n`), archive]),
           anything,
-          { signal, timeoutMs: 5 * 60_000 },
+          optional,
         ),
-      keptSession: () => post("session/read", {}, z.instanceof(Buffer), { timeoutMs: 5 * 60_000 }),
+      keptSession: () => post("session/read", {}, z.instanceof(Buffer), optional),
       finish: (body: Without<typeof finishRequest>) => post("finish", body, anything),
       release: (body: Without<typeof releaseRequest>, options: Options = {}) =>
         post("release", body, anything, options),
