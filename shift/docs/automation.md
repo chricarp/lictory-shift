@@ -64,7 +64,22 @@ The pull request stays with its authors. Shift only adds commits, never force-pu
 
 Without a code host, issue starts, repairs and agent reviews stay inactive. Check `hostProblem` and `effectivePolicy` after saving. Select labels in Automation. They start issues and [open pull requests](#repair-a-pull-request). Labels can override the default agent.
 
-In **Automation**, turn on default branch repairs to watch GitHub Actions or GitLab pipelines. Each failing workflow starts one job with the commit, run link and available failed checks. More failures join the same incident until a newer passing run stops the job. A finished change stays available for review. The switch is off by default. Choose a shared project agent first.
+### When the default branch breaks
+
+A new project offers **When main breaks, have a fix ready**. Later it is in **Automation**. It needs a code host with GitHub Actions or GitLab pipelines and a shared project agent.
+
+1. Shift runs what failed once more, once per commit. That includes a failed deploy job. A person's rerun counts too.
+2. If it passes, no agent starts. **Automation** and the audit log name the flaky jobs and tests.
+3. If it fails again, one job starts with both results. Failures in later commits join it until a run passes, which stops the job.
+4. The agent ends with a verdict: fixed, with the check that passes now, **Flaky** or **Not ours**. The last two change nothing and complete the job. A fix waits for review like any change.
+
+A failure of the host starts no agent: on GitHub `startup_failure` and `timed_out`, on GitLab reasons such as `runner_system_failure` or `stuck_or_timeout_failure`. Shift shows it, and alerts if it is still broken after the rerun. A canceled run is only shown, with an alert after an hour.
+
+The rerun needs **Actions: write** on GitHub. An app connected with read access has to be granted it there. On GitLab the token's owner has to be allowed to merge into the default branch. Without it the repair starts at once and says so. Shift cannot run external CI that only reports a status again.
+
+**Try it on the last red run** starts a repair of the newest failed run at once, also when the branch has passed since. The same is `POST /projects/:id/repair`.
+
+### Other starts
 
 Create a schedule with an `Idempotency-Key` to replay it safely. Turn off starts from issues to keep your labels for later. Repairs are on by default for up to three rounds. Set the limit to zero through the API or turn off repairs in Automation. Send more instructions with `say` whether the job is running or finished. Use **Run next** on a queued job to move it ahead of ordinary work.
 
