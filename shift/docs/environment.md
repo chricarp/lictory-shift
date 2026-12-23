@@ -7,7 +7,8 @@ Each project has an environment of its own. All of it needs machines with contai
 A job runs in the first of these:
 
 1. the image named in the project's environment;
-2. the image that `.devcontainer/devcontainer.json` names on the base branch. Only `image` counts: a dev container that
+2. the image that `.devcontainer/devcontainer.json` names on the job's base branch, or with setup-only secrets the
+   project's. Only `image` counts: a dev container that
    is built from a file has none until you build, push and name it. If it cannot be used, the log says why and the job
    runs in Shift's image;
 3. Shift's image: Debian with Git, Node, pnpm, Yarn, Python, uv, a C compiler and the usual command line tools.
@@ -31,17 +32,24 @@ you gave the service:
 | MySQL      | `MYSQL_URL`, `MYSQL_HOST`, `MYSQL_PWD`, user `root`, database `app`      |
 | Redis      | `REDIS_URL`                                                              |
 
-Each gets up to 1 GB of memory on top of the job's own.
+Each gets up to 1 GB of memory on top of the job's own, and is held like the agent: the same container runtime and CPU
+limit, no rights, a read-only system. An image you name yourself may also start as root, change its user and write to its own system.
 
 ## Secrets
 
 A secret is a variable. It is stored encrypted, never shown again, and hidden in logs.
 
-- **Setup only** (default) gives the variable to the setup command. Shift ends processes it finds with that
-  variable and leaves it out of the agent's environment. Setup and the agent share files. Use environment
-  substitution for registry tokens and remove any temporary credentials before setup ends.
+- **Setup only** (default) gives the variable to the setup command, which then runs only on the project's base branch.
+  Shift ends everything setup left running before it puts the job's own work on top. Setup and the agent share files,
+  so let tools read a token from the variable and do not write it to a file.
 - **Setup and agent**: the agent and everything it runs can read it, and send it wherever the job may connect. Use a key
   that can do little, and name the [hosts](../node/README.md#network) the job may reach.
+
+**What that costs:** dependencies the work itself adds or changes are not installed on a retry, a follow-up or a review.
+The agent is told which command ran, and can install them without the secret. If your registry has them only with it,
+merge the dependency first, or give the agent a read-only token of its own.
+
+A reviewing agent's setup runs on the base branch too, with or without secrets, so the change prepares nothing for its judge.
 
 A setup that receives any project secret exports no cache. On the base branch, other setups can leave downloaded
 packages for this project's next job on the same machine. Shift copies package stores for npm, pnpm, Bun, Yarn,

@@ -37,7 +37,8 @@ it is gone, the job says so. While the host takes no checkpoints, they go to the
 command. Those that are still as setup left them are never saved or published, whatever folder they are in, even when
 the agent commits them. If the agent commits a path changed by setup, Shift folds those commits into one filtered commit.
 On a resume setup runs on the saved work, because that says what it needs; when it fails there,
-it runs on the base branch and the work goes back on top.
+it runs on the base branch and the work goes back on top. With setup-only secrets, and for a review, it never runs on
+the work: only the project's base branch is there until setup and all it started have ended.
 
 **Finished work waits for the host, not the other way round.** Each attempt notes its `publication`. A host that is
 away has the job wait and publish later, without the agent, a model or a budget. If the host refuses the push,

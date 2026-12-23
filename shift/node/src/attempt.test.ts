@@ -31,7 +31,6 @@ type Finish = Parameters<AttemptHub["finish"]>[0];
 function attempt(over: {
   setup?: string;
   resume?: (repo: ReturnType<typeof repository>) => string;
-  secrets?: Assignment["environment"]["secrets"];
   prompt?: string;
   continuation?: string;
   deadlineMs?: number;

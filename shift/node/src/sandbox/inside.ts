@@ -38,13 +38,18 @@ function kill(pid: number): boolean {
     return false;
   }
 }
-function killAll() {
+/** How many there were. */
+function killAll(): number {
   if (engine?.pid) kill(-engine.pid);
+  const ended = new Set<number>();
   // Again until none is left: a process may fork between the look and the kill.
   for (let round = 0; round < 20; round++) {
-    if (!others().filter(kill).length) return;
+    const killed = others().filter(kill);
+    if (!killed.length) break;
+    for (const pid of killed) ended.add(pid);
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   }
+  return ended.size;
 }
 const end = () => {
   killAll();
@@ -83,8 +88,7 @@ mux.onControl = (order) => {
   } else if (order.stop) {
     if (engine?.pid) kill(-engine.pid);
     engine = null;
-    killAll();
-    mux.control({ stopped: true });
+    mux.control({ stopped: killAll() });
   }
 };
 mux.onBroken = end;

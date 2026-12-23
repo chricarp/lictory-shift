@@ -30,7 +30,7 @@ import { pick } from "./environment.ts";
 import { Outbox } from "./outbox.ts";
 import { redactor } from "./redact.ts";
 import type { Needs, Sandbox, SandboxHost } from "./sandbox/sandbox.ts";
-import { DEV_CONTAINER, devContainerImage, forgetSetupSecrets, servicesOf } from "./setup.ts";
+import { DEV_CONTAINER, devContainerImage, servicesOf } from "./setup.ts";
 import { JobError, Workspace, type Outcome } from "./workspace.ts";
 
 /** How an attempt ends. `release` puts the job back in the queue: the cause is this machine, not the job. */
@@ -404,14 +404,18 @@ export class Attempt {
     });
 
     const { setupCommand } = repository;
+    const setupOnly = environment.secrets.filter((s) => s.scope === "setup");
     if (setupCommand) {
       since = performance.now();
       await workspace.setup(async () => {
         const sandbox = await this.#sandbox!;
-        await this.#setup(sandbox, setupCommand, signal).finally(async () => {
-          const said = await forgetSetupSecrets(sandbox, environment, signal);
-          if (said) this.#outbox.add("error", { message: said.slice(0, 4000) });
-        });
+        await this.#setup(sandbox, setupCommand, signal);
+        // Whatever goes on running may know them, and would run the work next to it.
+        if (setupOnly.length && (await sandbox.stop()))
+          this.#outbox.add("error", {
+            message:
+              "Shift ended what the setup command left running, because it had secrets the agent may not see. Add a service for what the agent needs.",
+          });
       });
       timed("Setup");
     }
@@ -461,6 +465,8 @@ export class Attempt {
     const notes = [
       start.earlier &&
         "Work of an earlier attempt no longer fits on this branch. Merge the local branch shift-earlier-work, keeping what is still useful.",
+      workspace.setupOnBase &&
+        `The setup command ran on the base branch, before the work on this branch was put on top:\n\n${setupCommand}\n\nWhere this work needs other dependencies, install them again.${setupOnly.length ? ` You do not have ${setupOnly.map((s) => s.name).join(", ")}.` : ""}`,
     ];
     const say = (first: string) => [first, ...notes].filter(Boolean).join("\n\n");
     // Without them, or when the hub keeps none of this agent, the prompt tells it everything.

@@ -46,8 +46,8 @@ export type Sandbox = {
   freeze(still: boolean): Promise<void>;
   /** Whether the system ended something in here because its memory was used up. */
   starved(): Promise<boolean>;
-  /** Ends the engine and everything it started. Files stay and `run` works. */
-  stop(): Promise<void>;
+  /** Ends everything that runs in here, and tells how much that was. Files stay and `run` works. */
+  stop(): Promise<number>;
   /** Ends everything and removes the files. */
   destroy(): Promise<void>;
 };
@@ -58,6 +58,8 @@ export type Service = {
   image: string;
   port: number;
   environment: Record<string, string>;
+  /** Whom it runs as in the image Shift chose. Null: the project named the image, which knows best. */
+  user: string | null;
 };
 /** What a project wants of a sandbox. */
 export type Needs = {

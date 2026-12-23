@@ -3,7 +3,11 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { project } from "@lictory/shift-hub/db/schema";
-import { putProjectSecret, saveEnvironment } from "@lictory/shift-hub/domain/environment";
+import {
+  deleteProjectSecret,
+  putProjectSecret,
+  saveEnvironment,
+} from "@lictory/shift-hub/domain/environment";
 import { messageJob } from "@lictory/shift-hub/domain/jobs";
 import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, test } from "vitest";
@@ -119,9 +123,21 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
     expect(log).not.toContain("token-for-setup-only");
     await gone();
 
-    // Its setup fails after it made the table, so the second try needs a database without one.
-    await messageJob(hub, org.owner, id, `Go on.\n\n${script([{ say: "Went on." }])}`);
-    await until("the second turn", async () => (await said(id)).includes("Went on."), 100_000);
+    // With a secret for setup, the work is not there yet when it runs.
+    const goOn = async (word: string) => {
+      const steps = [{ run: "cat broken" }, { say: word }];
+      await messageJob(hub, org.owner, id, `Go on.\n\n${script(steps)}`);
+      await until("the next turn", async () => (await said(id)).includes(word), 100_000);
+    };
+    await goOn("Went on.");
+    expect(await said(id)).toContain("for the next setup");
+    expect(await said(id, "error")).toBe("");
+    await completed(factory, id);
+    await gone();
+
+    // Without one it fails after it made the table, so the second try needs a database without one.
+    await deleteProjectSecret(hub, org.owner, org.project.id, "NPM_TOKEN");
+    await goOn("Again.");
     expect(await said(id, "error")).toContain("so it runs on the base branch");
     await completed(factory, id);
     await gone();

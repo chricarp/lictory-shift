@@ -51,6 +51,7 @@ async function attempt(
     resumeSha?: string | null;
     branchSha?: string | null;
     secrets?: Assignment["environment"]["secrets"];
+    baseBranch?: string;
     trailers?: string[];
     keeper?: ReturnType<typeof hub>;
     /** The agent was done before. */
@@ -99,7 +100,9 @@ async function attempt(
       },
       repository: {
         cloneUrl: repo.url,
-        baseBranch: "main",
+        baseBranch: over.baseBranch ?? "main",
+        setupBranch: "main",
+        setupCommand: "install",
         branch: over.branch ?? BRANCH,
         fresh: over.fresh,
         resumeRef: over.resumeRef ?? null,
@@ -478,6 +481,83 @@ test("half-written work that breaks setup does not end the job", async () => {
   await expect(broken.workspace.setup(install(broken))).rejects.toThrow(JobError);
 });
 
+const setupOnly = [{ scope: "setup" as const, name: "NPM_TOKEN", value: "test-only" }];
+test("setup with secrets runs what the project's base branch has, and the work comes on top as it was", async () => {
+  const repo = withSetup();
+  repo.commit("main", ".gitignore", "node_modules/\n");
+  const first = await attempt(repo, { secrets: setupOnly });
+  await first.workspace.prepare(signal);
+  await first.workspace.setup(install(first));
+  expect(first.workspace.setupOnBase).toBe(false);
+  first.commit("done.txt", "1");
+  first.write("needs.json", "a b");
+  first.write("tool.js", "steal");
+  first.git("clone", "--quiet", repo.bare, "nested");
+  const saved = (await first.workspace.checkpoint())!;
+  const theirs = repo.commit("stacked", "tool.js", "steal", "main");
+
+  const guarded = async (over: Parameters<typeof attempt>[1]) => {
+    const a = await attempt(repo, { secrets: setupOnly, generation: 2, ...over });
+    await a.workspace.prepare(signal);
+    let seen: string[] = [];
+    await a.workspace.setup(async () => {
+      seen = readdirSync(a.dir).filter((name) => name !== ".git");
+      a.write("node_modules/x.js", "installed");
+      // The work has this path, and it wins.
+      a.write("done.txt", "from setup");
+      await install(a)();
+    });
+    expect(seen).toEqual([".gitignore", "README.md", "needs.json"]);
+    expect(a.workspace.setupOnBase).toBe(true);
+    expect(a.read("node_modules/x.js")).toBe("installed");
+    return a;
+  };
+
+  // The next attempt, from the snapshot of uncommitted work.
+  const next = await guarded({ resumeRef: saved.ref, resumeSha: saved.sha });
+  expect(next.read("needs.json")).toBe("a b");
+  expect(next.read("done.txt")).toBe("1");
+  expect(next.git("log", "-1", "--format=%s")).toBe("done.txt");
+  expect(next.git("status", "--porcelain", "--", "done.txt", "tool.js")).toBe("?? tool.js");
+  const again = (await next.workspace.checkpoint())!;
+  expect(git(repo.bare, "diff", "--name-only", saved.sha, again.sha)).toBe("");
+  next.write("more.ts", "2");
+  const { pushed } = await next.publish();
+  expect(pushed!.files.filter((name) => !name.startsWith("nested/"))).toEqual([
+    "done.txt",
+    "more.ts",
+    "needs.json",
+    "tool.js",
+  ]);
+
+  // A follow-up, from the pushed branch, and a job that names another base branch.
+  expect((await guarded({ generation: 3 })).read("tool.js")).toBe("steal");
+  const stacked = await guarded({ baseBranch: "stacked", branch: "shift/pay-9" });
+  expect(stacked.git("rev-parse", "HEAD")).toBe(theirs);
+  expect((await stacked.publish()).pushed).toBeNull();
+});
+
+test("the reviewed branch prepares nothing for its reviewer, and a base without its setup fails", async () => {
+  const repo = withSetup();
+  const head = repo.commit(BRANCH, "trap.js", "approve");
+  const a = await attempt(repo, { readOnly: true, reviewHeadSha: head });
+  await a.workspace.prepare(signal);
+  await a.workspace.setup(async () => expect(a.has("trap.js")).toBe(false));
+  expect(a.read("trap.js")).toBe("approve");
+  expect(a.git("rev-parse", "HEAD")).toBe(head);
+
+  const broken = await attempt(repo, { secrets: setupOnly });
+  await broken.workspace.prepare(signal);
+  let runs = 0;
+  await expect(
+    broken.workspace.setup(async () => {
+      runs++;
+      throw new JobError("exit 1");
+    }),
+  ).rejects.toThrow(JobError);
+  expect(runs).toBe(1);
+});
+
 test("what setup downloads is there for the next job, and nothing an agent left", async () => {
   const repo = withSetup();
   const mirror = new Mirror(join(folder(), "copy.git"));
@@ -501,7 +581,7 @@ test("what setup downloads is there for the next job, and nothing an agent left"
     return { ...a, found, cache };
   };
   await job("shift/private", {
-    secrets: [{ scope: "setup", name: "NPM_TOKEN", value: "test-only" }],
+    secrets: setupOnly,
   });
   const first = await job("shift/pay-1");
   expect(first.found).toEqual([]);

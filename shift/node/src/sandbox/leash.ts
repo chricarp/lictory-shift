@@ -25,7 +25,7 @@ export class Leash {
   readonly child: ChildProcess;
   /** The end of the engine's output, for an error a person can act on. */
   #output = "";
-  #stopped: (() => void) | null = null;
+  #stopped: ((ended: number) => void) | null = null;
   readonly #ready = Promise.withResolvers<void>();
   readonly #mux: Mux;
   /** Settles once: the engine ended by itself, or the sandbox did. */
@@ -57,9 +57,9 @@ export class Leash {
       this.#output = (this.#output + chunk.toString("utf8")).slice(-8000);
     });
     this.#mux = new Mux(child.stdout!, child.stdin!, "supervisor");
-    this.#mux.onControl = (said: { ready?: true; stopped?: true; exit?: Exit }) => {
+    this.#mux.onControl = (said: { ready?: true; stopped?: number; exit?: Exit }) => {
       if (said.ready) this.#ready.resolve();
-      if (said.stopped) this.#stopped?.();
+      if (said.stopped !== undefined) this.#stopped?.(said.stopped);
       if (said.exit) this.#ended.resolve(said.exit);
     };
     // Whoever speaks for the sandbox now is not our program any more.
@@ -69,7 +69,7 @@ export class Leash {
       this.#ready.reject(
         new Error(exit.error ?? (this.output.trim() || "The sandbox did not start.")),
       );
-      this.#stopped?.();
+      this.#stopped?.(0);
       this.#ended.resolve(exit);
     };
     child.once("error", (error) => gone({ code: null, signal: null, error: error.message }));
@@ -95,14 +95,20 @@ export class Leash {
     this.#mux.control({ start: { argv, env, cwd } });
   }
 
-  /** Ends the engine and all it started. The sandbox stays, to take the work out of it. */
-  async stop(): Promise<void> {
-    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 10_000);
-      this.#stopped = () => {
+  /**
+   * Ends all that runs in the sandbox, and tells how much that was. The sandbox stays, to take the
+   * work out of it.
+   */
+  async stop(): Promise<number> {
+    if (this.child.exitCode !== null || this.child.signalCode !== null) return 0;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error("The sandbox does not end what runs in it.")),
+        10_000,
+      );
+      this.#stopped = (ended) => {
         clearTimeout(timer);
-        resolve();
+        resolve(ended);
       };
       this.#mux.control({ stop: true });
     });
