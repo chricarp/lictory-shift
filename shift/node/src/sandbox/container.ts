@@ -1,6 +1,7 @@
 import { createServer, type AddressInfo } from "node:net";
 import { pipeline } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import { rootCertificates } from "node:tls";
 import { ownAuthorities, trusting } from "../authorities.ts";
 import type { Config } from "../config.ts";
 import { PROXY_PORT, type Egress } from "../egress.ts";
@@ -232,12 +233,22 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
     });
     await call(["exec", name, "mkdir", "-p", "-m", "0700", ...Object.values(paths).slice(1)]);
     if (authorities) {
-      const write = "cat /etc/ssl/certs/ca-certificates.crt - > /shift/ca.pem";
-      await must([runtime, "exec", "--interactive", name, "sh", "-c", write], {
-        env,
-        timeoutMs: 120_000,
-        stdin: authorities,
-      });
+      // A small image may have no public authorities, or keep them elsewhere. Then it gets those of Node.
+      const write =
+        "f=/etc/ssl/certs/ca-certificates.crt; if [ -s $f ]; then cat $f - > /shift/ca.pem; else exit 3; fi";
+      const put = (script: string, stdin: string) =>
+        run([runtime, "exec", "--interactive", name, "sh", "-c", script], {
+          env,
+          timeoutMs: 120_000,
+          stdin,
+        });
+      let { code, stderr } = await put(write, authorities);
+      if (code === 3)
+        ({ code, stderr } = await put(
+          "cat > /shift/ca.pem",
+          [...rootCertificates, authorities].join("\n"),
+        ));
+      if (code !== 0) throw new Error(stderr.trim());
     }
     const exec = (argv: string[], cwd?: string, names: string[] = []) => [
       runtime,

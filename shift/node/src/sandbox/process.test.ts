@@ -31,9 +31,15 @@ writeFileSync("pids", JSON.stringify([process.pid, a.pid, b.pid])); writeFileSyn
   return file;
 };
 const read = async (file: string) => {
-  for (let i = 0; i < 200 && !existsSync(file); i++) await sleep(25);
-  await sleep(50);
-  return JSON.parse(readFileSync(file, "utf8"));
+  // It is written while we look.
+  for (let i = 0; i < 200; i++) {
+    try {
+      return JSON.parse(readFileSync(file, "utf8"));
+    } catch {
+      await sleep(25);
+    }
+  }
+  throw new Error(`${file} never held JSON.`);
 };
 
 test.skipIf(process.platform !== "linux")(

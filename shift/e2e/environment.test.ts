@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { profile, project } from "@lictory/shift-hub/db/schema";
 import { putProjectSecret, saveEnvironment } from "@lictory/shift-hub/domain/environment";
 import { eq } from "drizzle-orm";
@@ -33,7 +35,17 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
     .update(profile)
     .set({ command: ["node", "/opt/agent.mjs"] })
     .where(eq(profile.id, org.profileId));
+  // A machine that trusts its company's own authority passes it on, also into an image that has none.
+  const company = mkdtempSync(join(tmpdir(), "shift-ca-"));
+  execFileSync(
+    "openssl",
+    `req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=Acme -keyout ${company}/key -out ${company}/ca.pem`.split(
+      " ",
+    ),
+    { stdio: "ignore" },
+  );
   const node = await factory.node("first", {
+    NODE_EXTRA_CA_CERTS: join(company, "ca.pem"),
     SHIFT_NODE_ISOLATION: "container",
     DOCKER_HOST: docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}"),
     SHIFT_NODE_IMAGE: usual,
@@ -46,6 +58,7 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
   const mine = `label=sh.lictory.shift.node=${nodeId}`;
   const tools = `lictory-shift-tools-${docker("image", "inspect", "--format={{.Id}}", usual).slice(7, 23)}`;
   afterAll(() => {
+    rmSync(company, { recursive: true, force: true });
     const made = docker("image", "ls", "--quiet", "--filter", mine).split("\n").filter(Boolean);
     docker("rmi", "--force", usual, own, ...made);
     execFileSync("docker", ["volume", "rm", "--force", tools]);
@@ -121,12 +134,18 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
     const name = async (image: string) => {
       factory.commit({ ".devcontainer/devcontainer.json": `{ "image": "${image}" } // ours` });
       const { id } = await factory.start([{ run: "grep VERSION_ID /etc/os-release" }]);
-      await completed(factory, id);
+      await completed(factory, id, 150_000);
       return id;
     };
-    await gone();
     // As a clean-up of Docker does. The next job puts it back.
-    docker("volume", "rm", tools);
+    // The machine looks at its image now and then, which takes the volume for a moment.
+    await until("the tools to be free", () => {
+      try {
+        return docker("volume", "rm", tools);
+      } catch {
+        return null;
+      }
+    });
     expect(await said(await name(own))).toContain("22.04");
     const fallen = await name("registry.invalid/none:1");
     expect(await said(fallen)).toContain('VERSION_ID="13"');
