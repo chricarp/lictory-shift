@@ -89,6 +89,17 @@ async function setup(kind: "github" | "gitlab" = "github", policy: Partial<Proje
       pushed: { branch: a.repository.branch, headSha, files: ["src/refund.ts"] },
     });
   };
+  const fail = (a: Awaited<ReturnType<typeof run>>, error: string, moved = false) =>
+    finished(hub, node, a.attemptId, {
+      leaseToken: a.leaseToken,
+      outcome: "failed",
+      error,
+      ...(moved && { moved, publication: "kept", headSha: C }),
+      summary: null,
+      lastSeq: 0,
+      usage: null,
+      pushed: null,
+    });
   /** Runs what the hub would do on the host by itself. */
   const settle = async (ids: string[]) => {
     for (const id of ids) await syncChange(hub, org.organizationId, id);
@@ -121,6 +132,7 @@ async function setup(kind: "github" | "gitlab" = "github", policy: Partial<Proje
     ask,
     run,
     finish,
+    fail,
     settle,
     jobs,
     said,
@@ -649,3 +661,89 @@ test("retiring messages keeps everyone who steered out of second-person approval
     kind: "conflict",
   });
 });
+
+const RED = [{ name: "unit", conclusion: "failure" as const }];
+const GREEN = [{ name: "unit", conclusion: "success" as const }];
+const labelled = { intake: { enabled: true, labels: ["shift"] } };
+const sha = (n: number) => n.toString(16).padStart(40, "0");
+
+test("a branch that moved meanwhile sends the agent back by itself, within the repairs per job", async () => {
+  const t = await setup("github", { ...labelled, maxFollowUps: 2 });
+  t.pull.labels = [{ name: "shift", by: "sam" }];
+  await t.poll();
+  const [row] = await t.jobs();
+  for (const n of [1, 2]) {
+    const a = await t.run();
+    t.branches.refunds = sha(n);
+    t.checks.set(sha(n), RED);
+    await t.fail(a, "refunds moved on the code host.", true);
+    await t.settle([row!.id]);
+    expect(await t.view(row!.id)).toMatchObject({ state: "queued", error: null });
+  }
+  const last = await t.run();
+  expect(last.job.prompt).toContain("moved on the code host");
+  await t.fail(last, "refunds moved on the code host.", true);
+  expect((await t.view(row!.id)).state).toBe("failed");
+});
+
+describe("a repair that failed", () => {
+  const failed = async () => {
+    const t = await setup("github", labelled);
+    t.pull.labels = [{ name: "shift", by: "sam" }];
+    await t.poll();
+    const [row] = await t.jobs();
+    await t.fail(await t.run(), "The agent stopped.");
+    await t.settle([row!.id]);
+    return { ...t, id: row!.id, state: async () => (await t.view(row!.id)).state };
+  };
+  test("goes on from a person's next commit once its checks are red", async () => {
+    const t = await failed();
+    expect(await t.state()).toBe("failed");
+    t.branches.refunds = B;
+    t.checks.set(B, [{ name: "unit", conclusion: "pending" }]);
+    await t.settle([t.id]);
+    expect(await t.state()).toBe("failed");
+    t.checks.set(B, RED);
+    await t.settle([t.id]);
+    expect(await t.state()).toBe("queued");
+  });
+  test("goes on when the label is set again, once", async () => {
+    const t = await failed();
+    t.pull.labels = [{ name: "shift", by: "sam", at: new Date(Date.now() + 200).toISOString() }];
+    await t.settle([t.id]);
+    expect(await t.state()).toBe("queued");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await t.fail(await t.run(), "The agent stopped.");
+    await t.settle([t.id]);
+    expect(await t.state()).toBe("failed");
+  });
+  test("stays as it is when a person canceled it", async () => {
+    const t = await failed();
+    await retryJob(hub, t.owner, t.id);
+    await cancelJob(hub, t.owner, t.id);
+    t.branches.refunds = B;
+    t.checks.set(B, RED);
+    await t.settle([t.id]);
+    expect(await t.state()).toBe("canceled");
+  });
+});
+
+test("each problem has its repairs, and a day has a limit", async () => {
+  const t = await setup("github", { maxFollowUps: 1 });
+  const { job: row } = await t.ask();
+  await t.finish(await t.run(), sha(1));
+  await t.settle([row.id]);
+  let rounds = 0;
+  for (let n = 1; ; n++) {
+    // The base moves on, and every repair works.
+    t.checks.set(sha(n), RED);
+    await t.settle([row.id]);
+    if ((await t.view(row.id)).state !== "queued") break;
+    rounds++;
+    await t.finish(await t.run(), sha(n + 1));
+    await t.settle([row.id]);
+    expect((await t.view(row.id)).change.checks).toBe("passed");
+  }
+  expect(rounds).toBe(10);
+  expect(t.pull.comments[0]!.body).toContain("needs a person");
+}, 30_000);

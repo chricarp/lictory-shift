@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Cause } from "@lictory/shift-contracts/causes";
 import { serviceVariables } from "@lictory/shift-contracts/environment";
+import { isCheck } from "@lictory/shift-contracts/evidence";
 import { storable } from "@lictory/shift-contracts/events";
 import { fileLinks } from "@lictory/shift-contracts/files";
 import {
@@ -32,12 +33,12 @@ import type { Secret } from "./leaks.ts";
 import { redactor } from "./redact.ts";
 import type { Needs, Sandbox, SandboxHost } from "./sandbox/sandbox.ts";
 import { DEV_CONTAINER, devContainerImage, servicesOf } from "./setup.ts";
-import { JobError, LeakError, Workspace, type Outcome } from "./workspace.ts";
+import { JobError, LeakError, MovedError, Workspace, type Outcome } from "./workspace.ts";
 
 /** How an attempt ends. `release` puts the job back in the queue: the cause is this machine, not the job. */
 type Verdict =
   | { kind: "completed" }
-  | { kind: "failed"; error: string; cause?: Cause }
+  | { kind: "failed"; error: string; cause?: Cause; moved?: true }
   /** `done`: the agent was, and only publishing is left. `parked`: a person has to speak first. */
   | { kind: "release"; reason: string; cause?: Cause; done?: true; parked?: true };
 
@@ -112,6 +113,11 @@ export class Attempt {
   #forgotten = false;
   /** What the agent asked and nobody answered yet. */
   readonly #asked = new Set<string>();
+  /** The files as a check left them, by its command. */
+  readonly #checked = new Map<string, string>();
+  #checking: Promise<void> = Promise.resolve();
+  /** Counts what the agent does, to tell whether it went on meanwhile. */
+  #acts = 0;
   /** Files of messages that are in the sandbox. */
   readonly #placed = new Set<string>();
   #parking: NodeJS.Timeout | null = null;
@@ -269,7 +275,12 @@ export class Attempt {
     if (error instanceof JobError) {
       if (error.cause instanceof Error)
         this.#outbox.add("error", { message: said, detail: error.cause.message.slice(-600) });
-      return { kind: "failed", error: said, cause: this.#engine ? "agent" : "setup" };
+      return {
+        kind: "failed",
+        error: said,
+        cause: this.#engine ? "agent" : "setup",
+        ...(error instanceof MovedError && { moved: true }),
+      };
     }
     if (error instanceof HubAway) return { kind: "release", reason: said, cause: "hub" };
     if (error instanceof HostError) return { kind: "release", reason: said, cause: "host" };
@@ -480,6 +491,9 @@ export class Attempt {
         )
           this.#unanswered.length = 0;
         const fits = this.#outbox.add(type, data);
+        if (["command", "tool", "file_change"].includes(type)) this.#acts++;
+        if (type === "command" && data.status !== "running" && isCheck(String(data.command)))
+          this.#check(workspace, String(data.itemId));
         if (type === "request" && fits) this.#ask(String(data.requestId), true);
         if (type === "request_withdrawn") this.#ask(String(data.requestId), false);
         return fits;
@@ -856,6 +870,32 @@ export class Attempt {
     };
   }
 
+  /** Notes which files a check was about, unless the agent goes on before that is known. */
+  #check(workspace: Workspace, itemId: string) {
+    const acts = this.#acts;
+    this.#checking = this.#checking
+      .then(async () => {
+        if (acts !== this.#acts || this.#in.assignment.job.readOnly) return;
+        const tree = await workspace.files();
+        if (acts === this.#acts) this.#checked.set(itemId, tree);
+      })
+      .catch(() => {});
+  }
+  /** Says which checks were about the files as they are at the end. */
+  async #compare(workspace: Workspace) {
+    await this.#checking;
+    if (!this.#checked.size) return;
+    const now = await workspace.files().catch(() => null);
+    if (!now) return;
+    const { same = [], changed = [] } = Object.groupBy([...this.#checked].slice(-500), ([, tree]) =>
+      tree === now ? "same" : "changed",
+    );
+    this.#outbox.add("checked", {
+      same: same.map(([id]) => id),
+      changed: changed.map(([id]) => id),
+    });
+  }
+
   #report() {
     const usage = this.#engine?.usage;
     if (usage) this.#outbox.usage(usage);
@@ -1040,6 +1080,7 @@ export class Attempt {
           summary: this.#summary(),
           error: ending.kind === "failed" ? this.#redact.text(ending.error).slice(0, 4000) : null,
           ...(ending.kind === "failed" && ending.cause && { cause: ending.cause }),
+          ...(ending.kind === "failed" && ending.moved && { moved: true }),
           pushed: outcome.pushed ?? null,
           ...(outcome.publication && { publication: outcome.publication }),
           headSha: outcome.headSha ?? null,
@@ -1065,6 +1106,7 @@ export class Attempt {
     workspace: Workspace,
   ): Promise<{ ending: Verdict; outcome: Partial<Outcome>; held: string | null }> {
     this.#outbox.add("status", { phase: "publishing" });
+    await this.#compare(workspace);
     let kept = false;
     let problem: unknown = null;
     /** This machine could not even take the work out of the sandbox. */
@@ -1143,7 +1185,16 @@ export class Attempt {
     // could do the same work for ever.
     if (unread) return { ending: { kind: "release", reason: why }, outcome: {}, held: null };
     if (!kept || problem instanceof JobError)
-      return { ending: { kind: "failed", error: why, cause: "agent" }, outcome, held: null };
+      return {
+        ending: {
+          kind: "failed",
+          error: why,
+          cause: "agent",
+          ...(problem instanceof MovedError && { moved: true }),
+        },
+        outcome,
+        held: null,
+      };
     if (kept && !(problem instanceof HostError && problem.refused))
       return {
         ending: {

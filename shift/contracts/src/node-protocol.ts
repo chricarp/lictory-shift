@@ -147,6 +147,8 @@ export const assignment = z.object({
       .string()
       .regex(/^[0-9a-f]{40,64}$/)
       .optional(),
+    /** Shift cannot push here: the hub keeps the work, and people take it as a patch. */
+    patchOnly: z.boolean().optional(),
     /** The branch belongs to people: it has to be there, and commits are only added to it. */
     shared: z.boolean().optional(),
     /** Start here instead of the base branch: what an earlier attempt left on the host. */
@@ -239,7 +241,9 @@ export const finishRequest = leased.extend({
   error: said(4000).nullable(),
   /** With `failed`. Absent: `agent`. */
   cause: z.enum(causes).optional(),
-  /** The branch the supervisor pushed. Null: the agent changed nothing. */
+  /** With `failed`: others pushed to the branch meanwhile. The work is saved beside it. */
+  moved: z.literal(true).optional(),
+  /** What the supervisor pushed, or left with the hub (`kept`). Null: the agent changed nothing. */
   pushed: z
     .object({
       branch: z.string().max(250),

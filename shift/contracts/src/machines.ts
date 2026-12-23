@@ -112,6 +112,13 @@ export const jobMachine = machine("job", jobStates, {
     to: ["queued"],
     refused: "Only a failed or canceled job can be retried.",
   },
+  // Something new came after it failed: the branch moved, a person's commit, the label once more.
+  revive: {
+    from: ["failed"],
+    to: ["queued"],
+    automatic: true,
+    refused: "This job did not fail.",
+  },
   // The agent is done, and its work goes to the host once more.
   publish: {
     from: ["completed", "failed"],

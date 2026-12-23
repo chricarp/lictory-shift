@@ -16,7 +16,7 @@ export type HostPull = {
   draft: boolean;
   fork: boolean;
   update: "clean" | "conflict" | "behind";
-  labels: { name: string; by: string }[];
+  labels: { name: string; by: string; at?: string }[];
   /** Who asks for changes, with what. */
   objections: { by: string; text: string }[];
   comments: { id: number; by: string; body: string }[];
@@ -164,11 +164,11 @@ export async function openCodeHost(
           ? say(pull, body.body)
           : pull.comments.map((c) => ({ ...c, user: who(c.by) }));
       if (rest === "events")
-        return pull.labels.map(({ name, by }) => ({
+        return pull.labels.map(({ name, by, at: set = at }) => ({
           event: "labeled",
           actor: who(by),
           label: { name },
-          created_at: at,
+          created_at: set,
         }));
       if (rest === "merge") return { merged: merge(pull, body.sha) };
     }
@@ -231,11 +231,11 @@ export async function openCodeHost(
         }));
       if (rest === "approvals") return { approved_by: [] };
       if (rest === "resource_label_events")
-        return pull.labels.map(({ name, by }) => ({
+        return pull.labels.map(({ name, by, at: set = at }) => ({
           action: "add",
           label: { name },
           user: who(by),
-          created_at: at,
+          created_at: set,
         }));
       const note = rest.match(/^notes(?:\/(\d+))?$/);
       if (note && method !== "GET") return say(pull, body.body, Number(note[1]));

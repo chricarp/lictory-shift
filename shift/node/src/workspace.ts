@@ -262,10 +262,22 @@ grep -vxFf "$known" "$mine.left" || true
 if [ -n "$2" ]; then git diff --name-only --diff-filter=M "$tree" "$all" | sed 's/^/setup: /' | head -n 20; fi
 `;
 
+const TREE = `${FILES}
+files_now
+`;
+
 /** Trying again would end the same way: a person has to change something. */
 export class JobError extends Error {}
 /** The work holds a secret. Only the agent can take it out. */
 export class LeakError extends JobError {}
+/** Others pushed to the branch while the agent worked. */
+export class MovedError extends JobError {
+  constructor(branch: string) {
+    super(
+      `${branch} moved on the code host, so Shift did not overwrite it. Retry, and the agent brings both together.`,
+    );
+  }
+}
 
 export type Start = {
   /** Null on the host: the job's branch does not exist yet. */
@@ -316,8 +328,6 @@ export type Keeper = {
 // Only a person's retry goes on from what a person did to the branch.
 const deleted = ({ branch, shared }: Assignment["repository"]) =>
   `${branch} was deleted on the code host, so Shift did not push to it. ${shared ? "Restore it there and retry." : "Retry to create it again with this work."}`;
-const moved = (branch: string) =>
-  `${branch} moved on the code host, so Shift did not overwrite it. Retry, and the agent brings both together.`;
 
 const few = (files: string[]) =>
   files.slice(0, 5).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
@@ -527,7 +537,7 @@ export class Workspace {
     this.#sent.push(start.base);
     if (start.branch) this.#sent.push(start.branch);
     if (this.#open) await this.#fill(await this.#open(), signal);
-    else if (start.earlier) throw new JobError(moved(branch));
+    else if (start.earlier) throw new MovedError(branch);
     return start;
   }
   /** What brings the work into the folder, as `CHECKOUT` and `WORK_ON_TOP` take it. */
@@ -1023,6 +1033,10 @@ export class Workspace {
     await this.#mirror.point(`${this.#ours}/${name}`, back);
     return back;
   }
+  /** The files as they are in the folder now. */
+  files(): Promise<string> {
+    return this.#inside(TREE, [], { timeoutMs: 30_000 });
+  }
   async tree(head: string | null): Promise<string> {
     return (await this.#mirror.commit(head ?? this.#start!.start)).tree;
   }
@@ -1054,7 +1068,7 @@ export class Workspace {
   }
   /** On the code host, or with the hub while the host does not take it, or never may. */
   async #save(sha: string): Promise<string> {
-    if (!this.#declined && !this.#work.job.readOnly)
+    if (!this.#declined && !this.#work.job.readOnly && !this.#work.repository.patchOnly)
       try {
         await this.#sendLargeFiles(sha);
         // A number is never used twice: the push before may have arrived without us knowing.
@@ -1112,7 +1126,7 @@ export class Workspace {
     return true;
   }
 
-  /** Brings the work to the job's branch, and only there. */
+  /** Brings the work to the job's branch, and only there. What Shift cannot push goes to the hub. */
   async publish(): Promise<Outcome> {
     const { base, branch } = this.#start!;
     const mirror = this.#mirror;
@@ -1139,6 +1153,18 @@ export class Workspace {
     const held = await this.#leaks(headSha);
     if (held.length) throw new LeakError(`Not pushed, because the work has ${this.#where(held)}.`);
     const none = { pushed: null, headSha };
+    const { patchOnly, resumeSha } = this.#work.repository;
+    if (patchOnly) {
+      // An earlier attempt may have left a change, which people must not take for this one.
+      if (!files.length && !resumeSha) return { publication: "none", ...none };
+      if (files.length && this.#sandbox) await this.#keep(headSha, "head");
+      await this.#sayNames(headSha);
+      return {
+        publication: files.length ? "kept" : "emptied",
+        headSha,
+        pushed: { branch: this.#work.repository.branch, headSha, files },
+      };
+    }
     if (!files.length) {
       const before = branch && (await mirror.mergeBase(base, branch));
       if (!before || !(await mirror.files(before, branch)).length)
@@ -1200,12 +1226,12 @@ export class Workspace {
       if (now && (await this.#mirror.contains(to, sha))) return;
       // An unchanged turn made no checkpoint. A person's retry still needs the deleted tip.
       if (!now && this.#sandbox) await this.#keep(sha, "head");
-      throw new JobError(now ? moved(name) : deleted(this.#work.repository));
+      throw now ? new MovedError(name) : new JobError(deleted(this.#work.repository));
     }
     if (name === defaultBranch)
       throw new JobError(`${name} became the default branch. Choose another branch for the job.`);
     if (!(await this.#mirror.push(host, sha, ref, branch, this.#patience)))
-      throw new JobError(branch && !now ? deleted(this.#work.repository) : moved(name));
+      throw branch && !now ? new JobError(deleted(this.#work.repository)) : new MovedError(name);
   }
   /** Has the hub keep the finished work, for a person or a later attempt to publish. */
   async keep(): Promise<void> {

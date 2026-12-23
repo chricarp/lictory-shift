@@ -46,6 +46,7 @@ export async function snapshot(host: Host, { p, j, c }: Known, number: number): 
     proof: [...checks, ...reviews],
     ...comparison,
     authorized,
+    ...(applied && { labeledAt: new Date(applied.at) }),
     ...(applied
       ? {
           authors: {

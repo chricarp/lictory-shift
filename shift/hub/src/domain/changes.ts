@@ -8,6 +8,7 @@ import {
   job,
   project,
   evidence,
+  jobEvent,
   jobInput,
   connection,
   federatedIdentity,
@@ -101,7 +102,9 @@ export async function recordPushed(
       current!.headSha !== pushed.headSha && { number: null }),
     headSha: pushed.headSha,
     // A follow-up which only read another person's commit did not publish it.
-    ...(publication !== "unchanged" && { publishedHeadSha: pushed.headSha }),
+    ...(publication !== "unchanged" && {
+      publishedHeadSha: publication === "kept" ? null : pushed.headSha,
+    }),
     ...(superseded && { baseSha: null }),
     mergeIssue: null,
     queuedHeadSha: null,
@@ -110,7 +113,7 @@ export async function recordPushed(
     observedAt: null,
   });
   // Lictory opens the pull request of its own work.
-  if (row.authority === "shift")
+  if (row.authority === "shift" && publication !== "kept")
     await w.enqueue("change.publish", `pushed:${row.id}:${row.generation}:${pushed.headSha}`, {
       jobId: row.id,
       headSha: pushed.headSha,
@@ -454,6 +457,8 @@ export type MergeOrder = { intent: string; headSha: string; version: number };
 export type Snapshot = {
   dequeued?: boolean;
   authorized?: boolean;
+  /** When a person set the label that asks for the repair. */
+  labeledAt?: Date;
   pull: Pull;
   proof: Proof[];
   files: string[];
@@ -463,6 +468,29 @@ export type Snapshot = {
 const DRAFT = "Mark the pull request ready for review on the host.";
 const conflictWith = (pull: Pull) =>
   pull.update === "conflict" ? "Conflicts with " + pull.base : null;
+/** Agents Shift sends back by itself to one change in a day, however often it passed meanwhile. */
+const DAILY_REPAIRS = 10;
+/** Why Shift does not send the agent back by itself any more. */
+export async function repairsSpent(w: Write, p: ProjectRow, j: JobRow): Promise<string | null> {
+  if (j.followUps >= p.policy.maxFollowUps)
+    return "Automatic follow-ups exhausted. Review the failures and send the job back manually.";
+  const [day] = await w.tx
+    .select({ n: sql<number>`count(*)::int` })
+    .from(jobEvent)
+    .where(
+      and(
+        eq(jobEvent.organizationId, w.organizationId),
+        eq(jobEvent.jobId, j.id),
+        eq(jobEvent.type, "state"),
+        sql`${jobEvent.data}->>'step' in ('followUp', 'revive')`,
+        sql`${jobEvent.data}->'by'->>'id' = ${system.id}`,
+        sql`${jobEvent.at} > now() - interval '1 day'`,
+      ),
+    );
+  return day!.n < DAILY_REPAIRS
+    ? null
+    : `Shift sent the agent back ${day!.n} times in a day. Look at it, or send the job back manually.`;
+}
 /** What is wrong with a commit and Shift can work on. `update`: why its base has to be merged. */
 function failuresOf(
   { p, j, c }: Context,
@@ -621,9 +649,15 @@ export async function applyObservation(
     requireStep(changeMachine, old.state, "open");
   if (old.pull && pull.base !== j.baseBranch)
     j = await saveJob(w, j, { baseBranch: pull.base, baseSha: null });
-  // A new head observed after the job finished starts another repair. Shift records
+  // A failed job of Shift's own waits for its person. On theirs something new starts it again.
+  const idle =
+    jobMachine.allows(j.state, "followUp") || (!!old.pull && jobMachine.allows(j.state, "revive"));
+  // Whoever sets the label again asks once more, also for what the agent could not repair.
+  const asked =
+    idle && !!snapshot.labeledAt && !!j.endedAt && snapshot.labeledAt.getTime() > +j.endedAt;
+  // A new head observed after the job ended starts another repair. Shift records
   // its own pushes before observing them, so they cannot replenish their own limit.
-  if (old.pull && old.headSha !== headSha && jobMachine.allows(j.state, "followUp") && j.followUps)
+  if (idle && j.followUps && (asked || (old.pull && old.headSha !== headSha)))
     j = await saveJob(w, j, { followUps: 0 });
   const draft = pull.draft ? DRAFT : null;
   // Keeping theirs up to date is their choice.
@@ -696,18 +730,17 @@ export async function applyObservation(
   if (c.pull && !failures.length && gate.checks === "passed") {
     const repairs = c.repairs.filter((key) => !key.startsWith(headSha + ":check:"));
     if (repairs.length !== c.repairs.length) await updateChange(w, j.id, { repairs });
+    // The next failure is another problem. What stays is the limit of a day.
+    if (idle && j.followUps) j = await saveJob(w, j, { followUps: 0 });
   }
   if (verdict?.conclusion === "neutral")
     await updateChange(w, j.id, {
       problem: "No valid verdict. Run the review again or override it with a reason.",
     });
-  if (failures.length && p.policy.maxFollowUps > 0 && jobMachine.allows(j.state, "followUp")) {
-    if (j.followUps >= p.policy.maxFollowUps)
-      await updateChange(w, j.id, {
-        problem:
-          "Automatic follow-ups exhausted. Review the failures and send the job back manually.",
-      });
-    else if (keys.some((k) => !c.repairs.includes(k))) {
+  if (failures.length && p.policy.maxFollowUps > 0 && idle) {
+    const spent = await repairsSpent(w, p, j);
+    if (spent) await updateChange(w, j.id, { problem: spent });
+    else if (asked || keys.some((k) => !c.repairs.includes(k))) {
       await updateChange(w, j.id, { repairs: [...new Set([...c.repairs, ...keys])] });
       const [first, ...rest] = repairMessages(failures, proof);
       await followUpLocked(w, j, first!, system, true);

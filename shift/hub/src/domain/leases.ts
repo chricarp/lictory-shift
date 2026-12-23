@@ -47,12 +47,13 @@ import { actor, loadPerson, requireProject } from "./access.ts";
 import { closeBreaker, hostKey, servicesUp, takeProbe } from "./breaker.ts";
 import { availability, eligibility, executing, queued } from "./eligibility.ts";
 import { budgetCheck } from "./budgets.ts";
-import { recordPushed } from "./changes.ts";
+import { recordPushed, repairsSpent } from "./changes.ts";
 import {
   hash,
   newId,
   newSecret,
   sameHash,
+  takesPush,
   write,
   type Actor,
   type Hub,
@@ -573,6 +574,7 @@ async function assign(
             : target.cloneUrl,
       baseBranch: row.baseBranch,
       branch: row.branch,
+      ...(row.authority === "shift" && !takesPush(hub, target) && { patchOnly: true }),
       ...(row.sourceKind === "pull"
         ? { shared: true }
         : !row.startedAt &&
@@ -1196,6 +1198,25 @@ export const finished = (
             reason: withoutChange(row, input.summary) ?? "No changes",
           }),
       });
+      if (input.moved && row.sourceKind === "pull" && jobMachine.allows(done.state, "revive")) {
+        // Its people go on while the agent works. From their newest commit, with its work beside it.
+        const [p] = await w.tx
+          .select()
+          .from(project)
+          .where(own(project, w.organizationId, row.projectId));
+        if (!(await repairsSpent(w, p!, done))) {
+          const set = { nextReason: "retry", handoff: input.error, error: null } as const;
+          await moveJob(
+            w,
+            done,
+            "revive",
+            "queued",
+            { ...set, followUps: done.followUps + 1 },
+            system,
+          );
+          return;
+        }
+      }
       if (unread.some((m) => m.workspaceAttempt !== held.id))
         await moveJob(w, done, "followUp", "queued", {
           nextReason: "follow_up",
@@ -1203,7 +1224,7 @@ export const finished = (
         });
       else if (
         row.authority === "shift" &&
-        (input.outcome === "completed" || row.sourceKind === "review")
+        (input.outcome === "completed" || ["review", "pull"].includes(row.sourceKind))
       )
         await w.enqueue("job.finished", `finished:${attemptId}`, { jobId: row.id });
     },

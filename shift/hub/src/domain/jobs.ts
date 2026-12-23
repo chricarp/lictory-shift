@@ -905,7 +905,8 @@ export async function followUpLocked(
   automatic: boolean,
 ): Promise<void> {
   requireOurs(row);
-  requireStep(jobMachine, row.state, "followUp");
+  const step = automatic && jobMachine.allows(row.state, "revive") ? "revive" : "followUp";
+  requireStep(jobMachine, row.state, step);
   const [current] = await w.tx
     .select()
     .from(change)
@@ -919,7 +920,7 @@ export async function followUpLocked(
   await moveJob(
     w,
     row,
-    "followUp",
+    step,
     "queued",
     {
       ...runBy(automatic ? null : by),
