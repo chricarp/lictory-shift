@@ -28,8 +28,8 @@ export type Gates = {
   failedChecks: string[];
   missingChecks: string[];
   warnings: string[];
-  /** The one of `blockers` that is only a person's decision. */
-  approval: string | null;
+  /** Those of `blockers` that only people can settle, whatever an agent does. */
+  theirs: string[];
   /** Empty: a person may merge. */
   blockers: string[];
   /** Empty: Shift may merge by itself. Always contains `blockers`. */
@@ -117,8 +117,9 @@ export function gates({ state, headSha, files, evidence, policy, setup = [] }: G
   if (unproven.length) blockers.push(`Not proved: ${unproven.join(", ")}.`);
   if (objections.length)
     blockers.push(`Changes requested by ${objections.map((r) => r.name).join(", ")}.`);
+  const theirs: string[] = [];
   if (waiting.length)
-    blockers.push(
+    theirs.push(
       `Changes requested on an earlier commit by ${waiting.map((r) => r.name).join(", ")}. Ask for another look.`,
     );
   const approval =
@@ -127,7 +128,8 @@ export function gates({ state, headSha, files, evidence, policy, setup = [] }: G
       : policy.mergeBy === "second"
         ? "Needs approval from someone who did not start or steer this job."
         : "Needs a person's approval.";
-  if (approval) blockers.push(approval);
+  if (approval) theirs.push(approval);
+  blockers.push(...theirs);
   if (policy.reviewAgentId && agent?.conclusion !== "success")
     blockers.push(
       agent?.conclusion === "failure"
@@ -167,7 +169,7 @@ export function gates({ state, headSha, files, evidence, policy, setup = [] }: G
     failedChecks,
     missingChecks: missing,
     warnings,
-    approval,
+    theirs,
     blockers,
     automaticBlockers,
   };

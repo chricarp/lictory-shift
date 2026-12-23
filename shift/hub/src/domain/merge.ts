@@ -21,6 +21,7 @@ import { guardedSetups } from "./setup-paths.ts";
 import { unpublished } from "./work.ts";
 
 type Fact = typeof evidence.$inferSelect;
+export const DRAFT = "Mark the pull request ready for review on the host.";
 
 // One batch per page. A decision takes the same snapshot under the project and job locks.
 export async function mergeFacts(db: Executor, org: string, rows: Context[], lock = false) {
@@ -196,6 +197,7 @@ export function mergeReadiness(
   if (c.mergeIssue) reasons.push(c.mergeIssue);
   const blocker = facts.unpublished.get(j.id);
   if (blocker) reasons.push(blocker);
+  const theirs = [...result.theirs, unknown, DRAFT];
   result.blockers.unshift(...reasons);
   result.automaticBlockers.unshift(...reasons);
   if (evidence.some((e) => e.feedbackId && !c.repairs.includes(e.feedbackId))) {
@@ -230,6 +232,8 @@ export function mergeReadiness(
   }
   return {
     ...result,
+    /** What the agent could not do for a pull request of people. Merging it is up to them. */
+    left: c.problem ? [c.problem] : result.blockers.filter((b) => !theirs.includes(b)),
     decisions,
     mergeBy: p.policy.mergeBy,
     publishedHeadSha: c.publishedHeadSha,

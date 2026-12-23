@@ -117,8 +117,8 @@ export type Host = {
   /** Who changed the text since then, bots included. */
   editors(on: Ref, since: string): Promise<string[]>;
   canWrite(user: string): Promise<boolean>;
-  /** The one comment of a job, made or changed. */
-  comment(on: Ref, jobId: string, body: string): Promise<void>;
+  /** The one comment of a job, made or changed. `alert`: made anew at the end, so that people hear of it. */
+  comment(on: Ref, jobId: string, body: string, alert?: boolean): Promise<void>;
 };
 export const FAILURES = 5;
 const MARK = "<!-- shift:";
@@ -129,6 +129,30 @@ export const mentions = (text: string, slug?: string) =>
   [...text.matchAll(/(?:^|\s)@([a-z0-9-]+)/gi)].some(([, name]) =>
     ["shift", "lictory-shift", slug?.toLowerCase()].includes(name!.toLowerCase()),
   );
+/** Keeps one comment with this mark. Deletes only what the account that now wrote the new one made. */
+export async function oneComment(
+  body: string,
+  mark: string,
+  alert: boolean,
+  {
+    all,
+    make,
+    change,
+    remove,
+  }: {
+    all: { id: number; by: number | undefined; body: string }[];
+    make(): Promise<number | undefined>;
+    change(id: number): Promise<unknown>;
+    remove(id: number): Promise<unknown>;
+  },
+) {
+  const mine = all.filter((c) => c.body.trimEnd().endsWith(mark));
+  const last = mine.at(-1);
+  if (last?.body === body) return;
+  if (last && !alert) return void (await change(last.id));
+  const by = await make();
+  for (const c of mine) if (by && c.by === by) await remove(c.id);
+}
 /** What a pull request's commits say about who made them. */
 export const people = (accounts: unknown[], emails: (string | null | undefined)[]): Authors => ({
   accounts: [...new Set(accounts.filter(Boolean).map(String))],

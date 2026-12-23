@@ -90,7 +90,12 @@ export async function openCodeHost(
     const known = pull.comments.find((c) => c.id === id);
     if (known) known.body = body;
     else pull.comments.push({ id: 100 + state.said, by: "token", body });
-    return { id: 1 };
+    const me = { id: user("token").id, login: "token", type: "User", username: "token" };
+    return { id: 1, user: me, author: me };
+  };
+  const unsay = (pull: HostPull, id: number) => {
+    pull.comments = pull.comments.filter((c) => c.id !== id);
+    return {};
   };
 
   type Call = { method: string; path: string; query: URLSearchParams; body: any };
@@ -119,7 +124,7 @@ export async function openCodeHost(
     const [, kind, id = "", rest] = path.match(/^\/(pulls|issues)\/(\w+)(?:\/(.+))?$/) ?? [];
     if (kind === "issues" && id === "comments") {
       const pull = state.pulls.find((p) => p.comments.some((c) => c.id === Number(rest)))!;
-      return say(pull, body.body, Number(rest));
+      return method === "DELETE" ? unsay(pull, Number(rest)) : say(pull, body.body, Number(rest));
     }
     const pull = kind && state.pulls.find((p) => p.number === Number(id));
     if (pull) {
@@ -238,6 +243,7 @@ export async function openCodeHost(
           created_at: set,
         }));
       const note = rest.match(/^notes(?:\/(\d+))?$/);
+      if (note && method === "DELETE") return unsay(pull, Number(note[1]));
       if (note && method !== "GET") return say(pull, body.body, Number(note[1]));
       if (note)
         return pull.comments.map((c) => ({

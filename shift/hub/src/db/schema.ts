@@ -1,4 +1,4 @@
-import type { Method, Preferences } from "@lictory/shift-contracts/notifications";
+import type { Method, Preferences, Seen } from "@lictory/shift-contracts/notifications";
 import type {
   AttemptState,
   BranchRun,
@@ -236,6 +236,26 @@ export const node = pgTable(
     createdAt: created(),
   },
   (t) => [index("machine_org").on(t.organizationId)],
+);
+
+/** When a machine in service was silent. The worker notes it, so it is right to a few seconds. */
+export const machineOutage = pgTable(
+  "machine_outage",
+  {
+    organizationId: org(),
+    nodeId: text("machine_id")
+      .notNull()
+      .references(() => node.id, { onDelete: "cascade" }),
+    from: at("from").notNull(),
+    /** Null: it still is. */
+    to: at("to"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.nodeId, t.from] }),
+    uniqueIndex("machine_outage_open")
+      .on(t.nodeId)
+      .where(sql`${t.to} is null`),
+  ],
 );
 
 // ----------------------------------------------------------------- models
@@ -896,6 +916,8 @@ export const change = pgTable(
     pull: jsonb("pull").$type<{
       authors: string[];
       said: string | null;
+      /** It needs somebody, so it is a new comment: nobody is told of an edited one. */
+      alert?: boolean;
       unknown?: { accounts: string[]; emails: string[] } | null;
     }>(),
     baseSha: text("base_sha"),
@@ -972,7 +994,8 @@ export const outbox = pgTable(
     key: text("key").notNull().unique(),
     payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
     state: text("state")
-      .$type<"queued" | "running" | "done" | "failed">()
+      /** `dismissed`: it failed, and a person decided that it stays undone. */
+      .$type<"queued" | "running" | "done" | "failed" | "dismissed">()
       .notNull()
       .default("queued"),
     attempts: integer("attempts").notNull().default(0),
@@ -1094,7 +1117,7 @@ export const notification = pgTable(
       .notNull()
       .references(() => secret.id),
     preferences: jsonb("preferences").$type<Preferences>().notNull(),
-    seen: jsonb("seen").$type<string[]>().notNull().default([]),
+    seen: jsonb("seen").$type<Seen>().notNull().default({ keys: [], open: {} }),
     since: at("since").notNull().defaultNow(),
     reportDay: text("report_day"),
     deliveredAt: at("delivered_at"),

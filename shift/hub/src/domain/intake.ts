@@ -9,7 +9,7 @@ import { type ProjectRow } from "./access.ts";
 import { jobOn, look, NothingToRepair } from "./adopt.ts";
 import { newId, ShiftError, write, type Actor, type Hub, type Write } from "./core.ts";
 import { createJob, moveJob } from "./jobs.ts";
-import { repairDefault } from "./repairs.ts";
+import { repairDefault, watched } from "./repairs.ts";
 
 const by: Actor = { id: "issue", name: "Issue intake", kind: "system" };
 const projectWhere = (org: string, id: string) =>
@@ -29,7 +29,7 @@ export async function pollIssues(hub: Hub, org: string, id: string) {
     });
   const results = await Promise.allSettled([
     poll(hub, org, p),
-    p.policy.repairDefaultBranch && !p.pausedAt && repairDefault(hub, org, p),
+    watched(p) && !p.pausedAt && repairDefault(hub, org, p),
   ]);
   const failed = results.find((result) => result.status === "rejected");
   if (failed) {
@@ -304,6 +304,7 @@ export const intakeEffects: Effects = {
       { number: row.c.number, pull: true },
       row.c.jobId,
       row.c.pull.said + "\n\n" + link,
+      row.c.pull.alert,
     );
   },
   "pull.refuse": async (hub, e) => {

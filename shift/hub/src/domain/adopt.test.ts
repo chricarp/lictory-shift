@@ -12,6 +12,7 @@ import { openCodeHost, type HostCheck } from "../test/code-host.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
 import type { Person } from "./access.ts";
 import { start } from "./adopt.ts";
+import { attention, dismissJob } from "./attention.ts";
 import { decideChange } from "./changes.ts";
 import { saveConnection } from "./connections.ts";
 import { pollIssues } from "./intake.ts";
@@ -747,3 +748,65 @@ test("each problem has its repairs, and a day has a limit", async () => {
   expect(rounds).toBe(10);
   expect(t.pull.comments[0]!.body).toContain("needs a person");
 }, 30_000);
+
+test("a failed repair nobody asked for by hand is shown to all who can retry it", async () => {
+  const t = await setup("github", labelled);
+  t.pull.labels = [{ name: "shift", by: "sam" }];
+  await t.poll();
+  const [row] = await t.jobs();
+  await t.fail(await t.run(), "refunds moved.", true);
+  await t.fail(await t.run(), "The agent stopped.");
+  await t.settle([row!.id]);
+  const colleague = await addMember(hub, t.organizationId, "member");
+  const viewer = await addMember(hub, t.organizationId, "viewer");
+  for (const person of [t.owner, colleague])
+    expect((await attention(hub, person)).items).toMatchObject([
+      { kind: "failed", action: "retry", mine: false, reason: "The agent stopped." },
+    ]);
+  expect((await attention(hub, viewer)).total).toBe(0);
+  const { generation } = (await t.jobs())[0]!;
+  await dismissJob(hub, colleague, row!.id, generation, true);
+  expect((await attention(hub, t.owner)).total).toBe(0);
+});
+
+test("only a repair that needs help is on the list, since it needs it", async () => {
+  const t = await setup("github", { maxFollowUps: 1 });
+  const { job: row } = await t.ask();
+  t.pull.draft = true;
+  await t.finish(await t.run(), B);
+  await t.settle([row.id]);
+  expect((await attention(hub, t.owner)).items).toEqual([]);
+  t.checks.set(B, RED);
+  await t.settle([row.id]);
+  await t.finish(await t.run(), B, false);
+  await t.settle([row.id]);
+  const [item] = (await attention(hub, t.owner)).items;
+  expect(item).toMatchObject({ kind: "change_blocked", action: "send_back" });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await t.settle([row.id]);
+  expect((await attention(hub, t.owner)).items[0]!.since).toBe(item!.since);
+});
+
+test.each(["github", "gitlab"] as const)(
+  "Shift says in a new comment on %s that it needs a person, and edits it for the rest",
+  async (kind) => {
+    const t = await setup(kind);
+    const { job: row } = await t.ask();
+    await t.settle([row.id]);
+    const working = t.pull.comments[0]!.id;
+    // Somebody quotes it, mark and all.
+    t.pull.comments.push({ id: 90, by: "sam", body: "> " + t.pull.comments[0]!.body });
+    await t.fail(await t.run(), "The agent stopped.");
+    await t.settle([row.id]);
+    await t.settle([row.id]);
+    expect(t.pull.comments).toHaveLength(2);
+    const [quoted, stopped] = t.pull.comments;
+    expect(quoted!.id).toBe(90);
+    expect(stopped!.id).not.toBe(working);
+    expect(stopped!.body).toContain("The agent stopped.");
+    await retryJob(hub, t.owner, row.id);
+    await t.finish(await t.run(), B);
+    await t.settle([row.id]);
+    expect(t.pull.comments.map((c) => c.id)).toEqual([90, stopped!.id]);
+  },
+);

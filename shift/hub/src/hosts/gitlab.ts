@@ -20,6 +20,7 @@ import {
   isOurs,
   marker,
   mentions,
+  oneComment,
   people,
   FAILURES,
   type Failed,
@@ -699,18 +700,21 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
         throw e;
       }
     },
-    async comment(on, jobId, text) {
+    async comment(on, jobId, text, alert = false) {
       const url = at(on) + "/notes";
       const mark = marker(jobId);
       const body = text + "\n\n" + mark;
-      const mine = (
-        await pages(
-          url + "?sort=asc&order_by=created_at",
-          z.array(z.object({ id: z.int(), body: z.string() })),
-        )
-      ).find((c) => c.body.includes(mark));
-      if (!mine) await api(url, z.unknown(), "POST", { body });
-      else if (mine.body !== body) await api(url + "/" + mine.id, z.unknown(), "PUT", { body });
+      const by = z.object({ id: z.int() }).nullish();
+      const rows = await pages(
+        url + "?sort=asc&order_by=created_at",
+        z.array(z.object({ id: z.int(), body: z.string(), author: by })),
+      );
+      await oneComment(body, mark, alert, {
+        all: rows.map((c) => ({ ...c, by: c.author?.id })),
+        make: async () => (await api(url, z.object({ author: by }), "POST", { body })).author?.id,
+        change: (id) => api(url + "/" + id, z.unknown(), "PUT", { body }),
+        remove: (id) => optionalDetail(() => api(url + "/" + id, z.unknown(), "DELETE")),
+      });
     },
   };
 }

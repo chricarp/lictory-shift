@@ -1,8 +1,6 @@
 import {
-  ONLINE_SECONDS,
   changeMachine,
   jobMachine,
-  nodeReaches,
   type Attention,
   type AttentionItem,
   type Summary,
@@ -10,9 +8,6 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   change,
-  connection,
-  modelConnection,
-  node,
   job,
   jobRequest,
   project,
@@ -22,19 +17,17 @@ import {
 } from "../db/schema.ts";
 import {
   actor,
-  can,
   projectCapabilitiesOf,
   readableProjects,
   refresh,
   requireProject,
   type Principal,
 } from "./access.ts";
-import { openBreakers } from "./breaker.ts";
-import { notFound, own, write, type Hub } from "./core.ts";
+import { notFound, own, takesPush, write, type Hub } from "./core.ts";
 import { jobName, lockJob } from "./jobs.ts";
-import { branchTroubles } from "./repairs.ts";
-import { hubTrouble, hubWasAway } from "./recovery.ts";
+import { outages, othersFailed } from "./outages.ts";
 import { listRequests, load } from "./views.ts";
+import { publishable } from "./work.ts";
 
 type Filter = { projectId?: string; mine?: boolean };
 const scope = (p: Principal, f: Filter) =>
@@ -97,6 +90,8 @@ export async function attention(
   // Restrict before computing gates. Never page the organization and then discard other projects.
   const mineColumn =
     p.kind === "service" ? sql`requested_by_token=${p.token.id}` : sql`requested_by=${user}`;
+  // A label or an event started it: whoever may steer the project looks after it.
+  const ownerless = sql`(requested_by is null and requested_by_token is null and source_kind <> 'review')`;
   const candidates = actionable.length
     ? await hub.db
         .select({ id: job.id })
@@ -109,7 +104,7 @@ export async function attention(
             sql`${job.id} in (
  select job_id from job_request where organization_id=${org} and state='open'
  union all select id from job where organization_id=${org} and state='waiting'
- union all select id from job where organization_id=${org} and state='failed' and ${mineColumn} and dismissed_generation is distinct from generation
+ union all select id from job where organization_id=${org} and state='failed' and (${mineColumn} or ${ownerless}) and dismissed_generation is distinct from generation
  union all select j.id from job j join change c on c.organization_id=j.organization_id and c.job_id=j.id
    join project p on p.organization_id=j.organization_id and p.id=j.project_id
    where j.organization_id=${org} and j.state='completed' and j.${mineColumn} and c.state='pushed'
@@ -119,7 +114,10 @@ export async function attention(
     where e.organization_id=c.organization_id and e.job_id=c.job_id and e.head_sha=c.head_sha
     and (e.conclusion='failure' or (e.conclusion='pending' and e.kind='review'))))
  union all select job_id from change where organization_id=${org} and problem is not null
- union all select job_id from attempt where organization_id=${org} and publication='kept'
+ union all select a.job_id from attempt a join job j on j.organization_id=a.organization_id and j.id=a.job_id
+   join project p on p.organization_id=j.organization_id and p.id=j.project_id
+   where a.organization_id=${org} and a.publication='kept'
+   and (p.connection_id is not null or ${hub.config.SHIFT_LOCAL_REPOSITORIES})
  )`,
           ),
         )
@@ -148,7 +146,7 @@ export async function attention(
         .orderBy(jobRequest.jobId, jobRequest.createdAt, jobRequest.id),
     ]);
     const byJob = new Map(requests.map((r) => [r.jobId, r]));
-    for (const { row, view } of rows) {
+    for (const { row, view, gate: facts } of rows) {
       const { job: j, change: c, connection } = row;
       const may = permissions.get(j.projectId)!;
       const mine = p.kind === "person" ? j.requestedBy === user : j.requestedByToken === p.token.id;
@@ -193,7 +191,7 @@ export async function attention(
       if (jobMachine.allows(j.state, "cancel") || row.project.archivedAt) continue;
       if (
         j.state === "failed" &&
-        mine &&
+        (mine || isOwnerless(j)) &&
         steer &&
         j.dismissedGeneration !== j.generation &&
         jobMachine.allows(j.state, "retry")
@@ -201,17 +199,48 @@ export async function attention(
         add("failed", "retry", j.endedAt ?? j.stateSince, j.error, j.cause ?? "agent");
         continue;
       }
-      const kept = row.publication === "kept";
-      const problem = c.problem ?? (kept ? "The code host did not take this change." : null);
-      if (kept && may.includes("steerJob") && jobMachine.allows(j.state, "publish")) {
-        add("change_blocked", "publish", c.updatedAt, problem, "host");
+      const kept = row.publication === "kept" && takesPush(hub, row.project);
+      const problem = c.problem ?? (kept ? "The code host does not have this change." : null);
+      // Since the newest of what makes it so.
+      const since = new Date(
+        Math.max(
+          c.updatedAt.getTime(),
+          j.endedAt?.getTime() ?? 0,
+          ...facts.evidence.flatMap((e) => (e.required ? [Date.parse(e.at)] : [])),
+        ),
+      );
+      if (
+        kept &&
+        publishable({ publication: row.publication, state: row.attemptState }) &&
+        may.includes("steerJob") &&
+        jobMachine.allows(j.state, "publish")
+      ) {
+        add("change_blocked", "publish", since, problem, "host");
+        continue;
+      }
+      if (c.pull) {
+        // Merging it is up to its people. Only what the agent could not repair is here.
+        if (
+          facts.left.length &&
+          (c.problem || !facts.waiting) &&
+          steer &&
+          changeMachine.allows(c.state, "requestMerge") &&
+          jobMachine.allows(j.state, "followUp")
+        )
+          add(
+            "change_blocked",
+            "send_back",
+            since,
+            facts.left.join(" "),
+            c.problem ? "host" : "checks",
+          );
         continue;
       }
       const again = row.publication === "unchanged" && j.generation > 1 ? "No new commit" : null;
       // No code host can merge it, so its requester takes it from here.
       if (toTake(j, c, row.project)) {
         if (mine && steer && !problem && j.dismissedGeneration !== j.generation)
-          add("change_ready", "take", c.updatedAt, again);
+          add("change_ready", "take", since, again);
         continue;
       }
       const gate = view.change;
@@ -224,13 +253,13 @@ export async function attention(
         !problem &&
         (gate.decisions?.includes("merge") || (channelReview && !gate.blockers.length))
       ) {
-        add("change_ready", "review", c.updatedAt, again);
+        add("change_ready", "review", since, again);
         continue;
       }
       const red = gate.checks === "failed" || gate.review === "changes_requested" || c.mergeIssue;
       if (!problem && (c.state !== "open" || (!red && gate.checks === "pending"))) continue;
       if (!red && !problem && (gate.decisions?.includes("approve") || channelReview)) {
-        add("change_blocked", "review", c.updatedAt, gate.blockers.join(" "));
+        add("change_blocked", "review", since, gate.blockers.join(" "));
         continue;
       }
       if (
@@ -242,7 +271,7 @@ export async function attention(
         add(
           "change_blocked",
           "send_back",
-          c.updatedAt,
+          since,
           problem ?? gate.blockers.join(" "),
           problem ? "host" : red ? "checks" : null,
         );
@@ -276,7 +305,10 @@ export async function attention(
     ...(!f.cursor &&
       !f.notifications &&
       p.kind === "person" &&
-      !p.token && { outages: await outages(hub, p, rights) }),
+      !p.token && {
+        outages: await outages(hub, p, rights),
+        ...(!f.mine && { others: await othersFailed(hub, p, f.projectId) }),
+      }),
     items: page,
     total: items.length,
     counts,
@@ -285,130 +317,18 @@ export async function attention(
   };
 }
 
-const UNTRIED_MS = 10 * 60_000;
-/** The same problems as Settings and Machines, including services with no job in the list. */
-async function outages(
-  hub: Hub,
-  p: Extract<Principal, { kind: "person" }>,
-  projects: { id: string; name: string; connectionId: string | null }[],
-) {
-  const org = p.organizationId;
-  const shared = can(p, "manageConnections");
-  const lines: NonNullable<Attention["outages"]> = [];
-  if (can(p, "manageOrganization"))
-    for (const line of await hubTrouble(hub)) lines.push({ kind: "hub", ...line });
-  const down = await openBreakers(hub.db, org);
-  for (const kind of ["model", "host"] as const) {
-    if (kind === "host" && !shared) continue;
-    const table = kind === "model" ? modelConnection : connection;
-    const rows = await hub.db
-      .select({ id: table.id, name: table.name, problem: table.problem })
-      .from(table)
-      .where(
-        and(
-          eq(table.organizationId, org),
-          kind === "model"
-            ? and(
-                eq(modelConnection.enabled, true),
-                sql`${modelConnection.removedAt} is null`,
-                shared ? undefined : eq(modelConnection.ownerUserId, p.userId),
-              )
-            : sql`${connection.kind} <> 'lictory' and ${connection.secretId} is not null`,
-        ),
-      );
-    for (const row of rows) {
-      const wait =
-        kind === "model" ? down(row.id, null) : down(null, { id: row.id, connectionId: row.id });
-      const text = row.problem ?? wait?.text;
-      if (text)
-        lines.push({
-          kind,
-          id: row.id,
-          name: row.name,
-          text,
-          ...(wait?.until && { until: wait.until }),
-        });
-    }
-  }
-  for (const row of projects) {
-    if (row.connectionId) continue;
-    const wait = down(null, { id: row.id, connectionId: null });
-    // Only a job can try it again. Long untried, none needs it, and nobody knows whether it is down.
-    if (wait && Date.parse(wait.until!) > Date.now() - UNTRIED_MS)
-      lines.push({
-        kind: "repository",
-        id: row.id,
-        name: row.name,
-        text: wait.text,
-        ...(wait.until && { until: wait.until }),
-      });
-  }
-  const seen = new Set<string>();
-  if (projects.length)
-    for (const { project: row, text } of await branchTroubles(
-      hub.db,
-      and(
-        eq(project.organizationId, org),
-        inArray(
-          project.id,
-          projects.map((r) => r.id),
-        ),
-      ),
-    )) {
-      if (!seen.has(row.id)) lines.push({ kind: "branch", id: row.id, name: row.name, text });
-      seen.add(row.id);
-    }
-  if (can(p, "readFleet")) {
-    const offline = sql<boolean>`${node.lastSeenAt} <= now() - make_interval(secs => ${ONLINE_SECONDS})`;
-    const machines = await hub.db
-      .select({
-        id: node.id,
-        name: node.name,
-        poolId: node.poolId,
-        reach: node.reach,
-        machine: node.machine,
-        refusing: node.refusing,
-        running: sql<number>`(select count(*)::int from attempt a where a.organization_id=${org} and a.machine_id="machine"."id" and a.state in ('assigned','running','waiting'))`,
-        offline,
-      })
-      .from(node)
-      .where(and(eq(node.organizationId, org), eq(node.state, "active")));
-    type Machine = (typeof machines)[number];
-    const tools = (m: Machine) => m.machine.harnesses.map((h) => h.id);
-    /** Whether every job of one machine may run on the other. */
-    const covers = (other: Machine, m: Machine) =>
-      !other.offline &&
-      !other.refusing &&
-      !other.machine.updating &&
-      other.running < other.machine.slots &&
-      other.poolId === m.poolId &&
-      nodeReaches.indexOf(other.reach) >= nodeReaches.indexOf(m.reach) &&
-      tools(m).every((t) => tools(other).includes(t));
-    // Right after a restart no machine had the time to say that it is here.
-    const early = machines.some((m) => m.offline) && (await hubWasAway(hub));
-    for (const m of machines)
-      if (m.offline ? !early : m.refusing && !m.machine.updating)
-        lines.push({
-          kind: "machine",
-          id: m.id,
-          name: m.name,
-          text: !m.offline
-            ? "Refusing new jobs."
-            : machines.some((other) => covers(other, m))
-              ? "Offline. Another machine can take its jobs."
-              : "Offline.",
-        });
-  }
-  return lines;
-}
+const isOwnerless = (
+  j: Pick<typeof job.$inferSelect, "requestedBy" | "requestedByToken" | "sourceKind">,
+) => !j.requestedBy && !j.requestedByToken && j.sourceKind !== "review";
 
-const toTake = (
+/** Finished work no code host can merge: its requester takes it, and says so by dismissing it. */
+export const toTake = (
   j: Pick<typeof job.$inferSelect, "state">,
-  c: Pick<typeof change.$inferSelect, "state">,
+  c: Pick<typeof change.$inferSelect, "state" | "files">,
   p: Pick<typeof project.$inferSelect, "connectionId">,
-) => j.state === "completed" && c.state === "pushed" && !p.connectionId;
+) => j.state === "completed" && c.state === "pushed" && c.files.length > 0 && !p.connectionId;
 
-/** Clears a failure, or a change nobody but its requester can take, off the requester's list. */
+/** Clears a failure, or a change nobody but its requester can take, off the list it is on. */
 export async function dismissJob(
   hub: Hub,
   p: Principal,
@@ -421,12 +341,12 @@ export async function dismissJob(
     const j = await lockJob(w.tx, w.organizationId, id);
     const target = await requireProject(w.tx, now, j.projectId, "steerJob");
     const [c] = await w.tx
-      .select({ state: change.state })
+      .select({ state: change.state, files: change.files })
       .from(change)
       .where(and(eq(change.organizationId, w.organizationId), eq(change.jobId, id)));
     if (
       now.kind !== "person" ||
-      j.requestedBy !== now.userId ||
+      !(j.requestedBy === now.userId || isOwnerless(j)) ||
       j.generation !== generation ||
       !(j.state === "failed" || (c && toTake(j, c, target)))
     )

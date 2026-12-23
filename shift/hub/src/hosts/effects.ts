@@ -15,7 +15,7 @@ import {
 } from "../domain/changes.ts";
 import { databaseNow, newId, ShiftError, write, type Hub } from "../domain/core.ts";
 import { intakeEffects } from "../domain/intake.ts";
-import { branchRuns, repairFinished } from "../domain/repairs.ts";
+import { branchRuns, repairFinished, watched } from "../domain/repairs.ts";
 import type { Effects } from "../worker/outbox.ts";
 import { codeHost, pauseHost } from "./credentials.ts";
 import { deleteCheckpoints } from "./git.ts";
@@ -115,7 +115,7 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
               and(
                 eq(outbox.organizationId, org),
                 eq(outbox.key, current.c.mergeIntent),
-                eq(outbox.state, "failed"),
+                inArray(outbox.state, ["failed", "dismissed"]),
               ),
             );
           if (failed) {
@@ -175,6 +175,9 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
     const receipt = await host.read(number, j.branch, c.pull ? null : j.baseBranch);
     if (receipt.state !== "merged") throw new HostError(405);
     await save({ pull: receipt, proof: [], files: [], diff: null });
+    // What it was made to mend is asked for now, not with the next round.
+    if (watched(p))
+      await write(hub, org, (w) => w.enqueue("issue.poll", "merged:" + id, { projectId: p.id }));
   } catch (error) {
     const failure = safe(error);
     if (error instanceof HostError) pause = error.retryAfter;
@@ -190,7 +193,8 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
       if (order && current.mergeIntent === order.intent && (!retry || failure.kind === "conflict"))
         await refuse(w, current, failure.message);
       // It moved while we looked. The next look, in seconds, tells.
-      else if (failure.kind !== "conflict") await updateChange(w, id, { problem: failure.message });
+      else if (failure.kind !== "conflict" && current.problem !== failure.message)
+        await updateChange(w, id, { problem: failure.message });
     });
     if (retry) throw failure;
   } finally {
@@ -271,7 +275,7 @@ export async function pollHosts(
           !branchRuns(p).some((run) => run.state === "rerunning");
         const round = quiet ? "quarter" + Math.floor(Number(bucket) / 8) : bucket;
         const pipeline =
-          p.policy.repairDefaultBranch &&
+          watched(p) &&
           !p.pausedAt &&
           !hint?.number &&
           !hint?.issues &&

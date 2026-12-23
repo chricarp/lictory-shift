@@ -12,7 +12,7 @@ import { user } from "../db/auth-schema.ts";
 import { attempt, job, jobChange, jobWork, project, type agent } from "../db/schema.ts";
 import { readableProjects, type Principal } from "./access.ts";
 import { updateChange } from "./changes.ts";
-import { notFound, own, ShiftError, type Hub, type Write } from "./core.ts";
+import { notFound, own, ShiftError, takesPush, type Hub, type Write } from "./core.ts";
 import {
   jobName,
   moveJob,
@@ -261,6 +261,7 @@ export async function unpublished(
     .selectDistinctOn([attempt.jobId], {
       jobId: attempt.jobId,
       publication: attempt.publication,
+      state: attempt.state,
     })
     .from(attempt)
     .where(
@@ -272,16 +273,19 @@ export async function unpublished(
     )
     .orderBy(attempt.jobId, desc(attempt.generation));
   return new Map(
-    rows.flatMap(({ jobId, publication }) => {
+    rows.flatMap(({ jobId, publication, state }) => {
       const blocker = isPublished(publication)
         ? null
         : publication === "emptied"
           ? "The agent took this change back. There is nothing to merge."
-          : "The code host does not have the newest work. Publish it again first.";
+          : `The code host does not have the newest work. ${publishable({ publication, state }) ? "Publish it again" : "Retry the job"} first.`;
       return blocker ? [[jobId, blocker] as const] : [];
     }),
   );
 }
+/** A failed capture may leave only an older checkpoint. It must go back to the agent. */
+export const publishable = (last?: { publication: string | null; state: string | null }): boolean =>
+  last?.publication === "kept" && last.state === "completed";
 /** Whether publishing again could bring the host something it does not have. */
 export async function mayPublish(db: Executor, organizationId: string, jobId: string) {
   const [latest] = await db
@@ -296,8 +300,7 @@ export async function mayPublish(db: Executor, organizationId: string, jobId: st
     )
     .orderBy(desc(attempt.generation))
     .limit(1);
-  // A failed capture may leave only an older checkpoint. It must go back to the agent.
-  return latest?.publication === "kept" && latest.state === "completed";
+  return publishable(latest);
 }
 
 /** Brings saved work to the host again, without the agent. */
@@ -307,7 +310,7 @@ export const publishJob = (hub: Hub, principal: Principal, jobId: string) =>
     await requireOpenPull(w, row);
     if (
       jobMachine.allows(row.state, "publish") &&
-      !(await mayPublish(w.tx, w.organizationId, jobId))
+      !(takesPush(hub, target) && (await mayPublish(w.tx, w.organizationId, jobId)))
     )
       throw new ShiftError("conflict", jobMachine.steps.publish.refused);
     await moveJob(

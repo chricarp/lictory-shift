@@ -21,6 +21,7 @@ import {
   isOurs,
   marker,
   mentions,
+  oneComment,
   people,
   FAILURES,
   type Failed,
@@ -929,16 +930,19 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
         throw e;
       }
     },
-    async comment({ number }, jobId, text) {
+    async comment({ number }, jobId, text, alert = false) {
       const url = path + "/issues/" + number + "/comments";
+      const at = path + "/issues/comments/";
       const mark = marker(jobId);
       const body = text + "\n\n" + mark;
-      const mine = (await pages(url, z.array(z.object({ id: z.int(), body: z.string() })))).find(
-        (c) => c.body.includes(mark),
-      );
-      if (!mine) await api(url, z.unknown(), "POST", { body });
-      else if (mine.body !== body)
-        await api(path + "/issues/comments/" + mine.id, z.unknown(), "PATCH", { body });
+      const by = z.object({ id: z.int().optional() }).nullish();
+      const rows = await pages(url, z.array(z.object({ id: z.int(), body: z.string(), user: by })));
+      await oneComment(body, mark, alert, {
+        all: rows.map((c) => ({ ...c, by: c.user?.id })),
+        make: async () => (await api(url, z.object({ user: by }), "POST", { body })).user?.id,
+        change: (id) => api(at + id, z.unknown(), "PATCH", { body }),
+        remove: (id) => optionalDetail(() => api(at + id, z.unknown(), "DELETE")),
+      });
     },
   };
 }

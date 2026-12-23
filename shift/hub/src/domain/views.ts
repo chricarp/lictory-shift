@@ -30,7 +30,8 @@ import {
   projectMember,
 } from "../db/schema.ts";
 import { actor, projectCapabilitiesOf, readableProjects, type Principal } from "./access.ts";
-import { notFound, type Hub, own } from "./core.ts";
+import { notFound, type Hub, own, takesPush } from "./core.ts";
+import { toTake } from "./attention.ts";
 import { mergeFacts, mergeReadiness, reviewState } from "./merge.ts";
 import { availability } from "./eligibility.ts";
 import { mayInstruct } from "./model-access.ts";
@@ -78,6 +79,7 @@ export async function load(
       node: { id: node.id, name: node.name },
       connection: modelConnection,
       publication: attempt.publication,
+      attemptState: attempt.state,
       trouble: attempt.trouble,
     })
     .from(page)
@@ -184,7 +186,7 @@ export async function load(
       endedAt: iso(j.endedAt),
       updatedAt: iso(j.updatedAt)!,
     };
-    return { view, row };
+    return { view, row, gate };
   });
 }
 export type JobFilter = {
@@ -347,7 +349,10 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
   const offered = new Set<string>(may.includes("steerJob") ? jobMachine.available(j.state) : []);
   if (p.archivedAt)
     for (const step of ["retry", "resume", "followUp", "publish"]) offered.delete(step);
-  if (offered.has("publish") && !(await mayPublish(hub.db, principal.organizationId, id)))
+  if (
+    offered.has("publish") &&
+    !(takesPush(hub, p) && (await mayPublish(hub.db, principal.organizationId, id)))
+  )
     offered.delete("publish");
   if (!changeMachine.allows(found.row.change.state, "push")) offered.delete("followUp");
   if (!mayInstruct(found.row.connection, actor(principal))) offered.delete("message");
@@ -393,6 +398,13 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
     baseBranch: j.baseBranch,
     summary: j.summary,
     error: j.error,
+    settled:
+      may.includes("steerJob") &&
+      principal.kind === "person" &&
+      principal.userId === j.requestedBy &&
+      toTake(j, found.row.change, p)
+        ? j.dismissedGeneration === j.generation
+        : null,
     attempts: attempts.map(({ attempt: a, node: name }) => ({
       id: a.id,
       generation: a.generation,

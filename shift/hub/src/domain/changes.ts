@@ -45,7 +45,7 @@ import {
   saveJob,
   type JobRow,
 } from "./jobs.ts";
-import { mergeFacts, mergeReadiness } from "./merge.ts";
+import { DRAFT, mergeFacts, mergeReadiness } from "./merge.ts";
 
 export type Pushed = { branch: string; headSha: string; files: string[] };
 export type Change = typeof change.$inferSelect;
@@ -465,7 +465,6 @@ export type Snapshot = {
   diff: string | null;
   authors?: Authors;
 };
-const DRAFT = "Mark the pull request ready for review on the host.";
 const conflictWith = (pull: Pull) =>
   pull.update === "conflict" ? "Conflicts with " + pull.base : null;
 /** Agents Shift sends back by itself to one change in a day, however often it passed meanwhile. */
@@ -542,10 +541,10 @@ function repairMessages(failures: Proof[], proof: Proof[]): string[] {
   return [...messages, text];
 }
 
-/** Has Shift's one comment on a pull request of people say something else. */
-async function say(w: Write, { j, c }: Context, said: string) {
+/** Has Shift's one comment on a pull request of people say something else. `alert`: they should hear of it. */
+async function say(w: Write, { j, c }: Context, said: string, alert = false) {
   if (!c.pull || c.pull.said === said) return;
-  await updateChange(w, j.id, { pull: { ...c.pull, said } });
+  await updateChange(w, j.id, { pull: { ...c.pull, said, alert } });
   await w.enqueue("pull.comment", newId("comment"), { jobId: j.id });
 }
 const WORKING = "Shift is working on this pull request.";
@@ -554,8 +553,7 @@ export async function report(w: Write, ctx: Context) {
   const { j, c } = ctx;
   if (!c.pull) return;
   const gate = await readiness(w, ctx);
-  // Whether to approve and merge is theirs to decide, not something left to repair.
-  const left = c.problem ?? gate.blockers.filter((b) => b !== gate.approval).join(" ");
+  const left = gate.left.join(" ");
   const text = jobMachine.allows(j.state, "proceed")
     ? "Shift needs a person to go on."
     : jobMachine.allows(j.state, "cancel")
@@ -577,6 +575,7 @@ export async function report(w: Write, ctx: Context) {
     w,
     ctx,
     summary ? text + "\n\n" + redact(summary).slice(0, 1500).replace(/^/gm, "> ") : text,
+    /^Shift (?:needs|stopped)/.test(text),
   );
 }
 /** A new job on a pull request people made gets what is wrong with it. False: nothing is, so far. */
@@ -613,6 +612,19 @@ export async function applyObservation(
   snapshot: Snapshot,
   order?: MergeOrder,
 ) {
+  const permitted = await judge(w, ctx, snapshot, order);
+  // Looking again is no news. The list of what needs a person says since when it is so.
+  const { c } = ctx;
+  const same = (["state", "headSha", "problem", "mergeIssue", "mergeIntent"] as const).map(
+    (key) => sql`${change[key]} is not distinct from ${c[key]}`,
+  );
+  await w.tx
+    .update(change)
+    .set({ updatedAt: c.updatedAt })
+    .where(and(where(w, ctx.j.id), ...same));
+  return permitted;
+}
+async function judge(w: Write, ctx: Context, snapshot: Snapshot, order?: MergeOrder) {
   const { p, c: old } = ctx;
   let { j } = ctx;
   const { pull, proof, files, diff } = snapshot;
