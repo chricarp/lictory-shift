@@ -3,8 +3,8 @@ import { projectPolicy } from "@lictory/shift-contracts/projects";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Boxes, Lock, Plus } from "lucide-react";
-import { useState, type FormEvent } from "react";
-import { api, messageOf, read } from "../lib/api.ts";
+import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { api, Failure, messageOf, read } from "../lib/api.ts";
 import { client, queries, type Project } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { Page } from "../shell/page.tsx";
@@ -14,13 +14,17 @@ import { Button } from "../ui/button.tsx";
 import { Dialog, DialogActions } from "../ui/dialog.tsx";
 import { Field, TextInput } from "../ui/form.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
-import { keyFrom, nameFrom } from "./form.ts";
+import { fullNameFrom, keyFrom, leave, leftAt, nameFrom } from "./form.ts";
 import { AgentField, RepositoryFields } from "./repository-fields.tsx";
+
+const EditHost = lazy(() =>
+  import("../settings/code-hosts.tsx").then((m) => ({ default: m.EditHost })),
+);
 
 export function ProjectsPage() {
   const { can } = useMe();
   const [archived, setArchived] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(() => leftAt() !== null);
   const { data, error, refetch } = useQuery(queries.projects(archived));
   const create = can("createProject") && (
     <Button variant="primary" onClick={() => setCreating(true)}>
@@ -94,10 +98,10 @@ function ProjectRow({ project: p }: { project: Project }) {
   );
 }
 
-const fresh = (): Omit<ProjectInput, "visibility"> => ({
+const fresh = (cloneUrl = leftAt() ?? ""): Omit<ProjectInput, "visibility"> => ({
   name: "",
   key: "",
-  repository: { connectionId: null, fullName: "", cloneUrl: "" },
+  repository: { connectionId: null, fullName: fullNameFrom(cloneUrl), cloneUrl },
   defaultAgentId: null,
   instructions: "",
   setupCommand: null,
@@ -106,13 +110,25 @@ const fresh = (): Omit<ProjectInput, "visibility"> => ({
 /** A repository agents work in. Choosing it fills in the rest. */
 export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: () => void }) {
   const navigate = useNavigate();
-  const [draft, setDraft] = useState(fresh);
+  const { can } = useMe();
+  const [draft, setDraft] = useState(() => fresh());
+  const [connecting, setConnecting] = useState(false);
+  const connect = (open: boolean) => {
+    leave(open ? draft.repository.cloneUrl : null);
+    setConnecting(open);
+  };
+  useEffect(() => leave(null), []);
   // What a person typed stays, whichever repository they choose afterwards.
   const [ownName, setOwnName] = useState<string | null>(null);
   const [ownKey, setOwnKey] = useState<string | null>(null);
   const [ownAgent, setOwnAgent] = useState<string | null | undefined>(undefined);
   const { data: agents = [] } = useQuery(queries.agents(false));
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<unknown>(null);
+  // Taken names aside, what stands in the way of an address is mostly that nobody may read it.
+  const unread =
+    problem !== null &&
+    draft.repository.connectionId === null &&
+    !(problem instanceof Failure && problem.kind === "conflict");
   const [busy, setBusy] = useState(false);
   const name = ownName ?? nameFrom(draft.repository.fullName);
   const key = ownKey ?? keyFrom(name);
@@ -133,7 +149,7 @@ export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: 
       if (onMade) return onMade();
       void navigate({ to: "/projects/$projectId", params: { projectId: project.id } });
     } catch (error) {
-      setProblem(messageOf(error));
+      setProblem(error);
       setBusy(false);
     }
   };
@@ -172,13 +188,30 @@ export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: 
           </Field>
         </div>
         <AgentField label="Agent" none="None" value={defaultAgentId} onChange={setOwnAgent} />
-        <DialogActions problem={problem}>
+        <DialogActions problem={problem === null ? null : messageOf(problem)}>
+          {unread && can("manageConnections") && (
+            <Button className="mr-auto" onClick={() => connect(true)}>
+              Connect a code host
+            </Button>
+          )}
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" busy={busy}>
             Create project
           </Button>
         </DialogActions>
       </form>
+      {/* Outside the form: what it submits must not submit this one. */}
+      <Suspense>
+        {connecting && (
+          <EditHost
+            host={null}
+            onClose={() => {
+              connect(false);
+              setProblem(null);
+            }}
+          />
+        )}
+      </Suspense>
     </Dialog>
   );
 }

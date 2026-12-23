@@ -7,6 +7,7 @@ import { cn } from "../lib/cn.ts";
 import { nodeStateLabel } from "../lib/labels.ts";
 import { queries, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
+import { leftAt } from "../projects/form.ts";
 import type { Host } from "../settings/code-hosts.tsx";
 import type { Connection } from "../settings/models.tsx";
 import { newJob } from "../shell/new-job-state.ts";
@@ -49,7 +50,9 @@ type Open =
 /** From nothing to the first job, in any order. A step is done when the other side answered. */
 export function FirstRun({ started }: { started: boolean }) {
   const navigate = useNavigate();
-  const [open, setOpen] = useState<Open | null>(null);
+  const [open, setOpen] = useState<Open | null>(() =>
+    leftAt() === null ? null : { form: "project" },
+  );
   const close = () => setOpen(null);
   const models = useQuery(queries.models());
   const hosts = useQuery(queries.connections());

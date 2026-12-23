@@ -1,10 +1,12 @@
 import type { hostInput } from "@lictory/shift-contracts/hosts";
 import { useQuery } from "@tanstack/react-query";
+import { Navigate } from "@tanstack/react-router";
 import { ArrowUpRight, Ellipsis, FolderGit2, Pencil, Plus, PlugZap, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { api, Failure, read } from "../lib/api.ts";
 import { queries, refreshSettings } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
+import { leftAt } from "../projects/form.ts";
 import { Chip, Time } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
@@ -28,6 +30,8 @@ type HostInput = (typeof hostInput)["_input"];
 export default function CodeHosts() {
   const { can } = useMe();
   const query = useQuery(queries.connections());
+  // GitHub leads back here, also those who came from a new project.
+  const [left] = useState(() => leftAt() !== null);
   const [editing, setEditing] = useState<Host | "new" | null>(null);
   const [removing, setRemoving] = useState<Host | null>(null);
   const add = (
@@ -42,6 +46,7 @@ export default function CodeHosts() {
       await refreshSettings();
       if (!problem) toast(`${host.name} works`);
     });
+  if (left) return <Navigate to="/projects" replace />;
   return (
     <>
       {query.data && query.data.length > 0 && <SettingsActions>{add}</SettingsActions>}

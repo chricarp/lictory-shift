@@ -1,5 +1,6 @@
 import type { ProjectInput } from "@lictory/shift-contracts";
 import type { Project } from "../lib/queries.ts";
+import { storage } from "../lib/store.ts";
 
 /** A project as the API takes it back: every save sends the whole of it. */
 export const inputOf = ({
@@ -55,3 +56,9 @@ export function nameFrom(fullName: string): string {
     .join(" ");
   return (words.charAt(0).toUpperCase() + words.slice(1)).slice(0, 80);
 }
+
+// Making a GitHub app leaves the console. What a new project was for waits in the tab until then.
+const LEFT = "new-project";
+export const leave = (address: string | null) => storage.write(LEFT, address, "session");
+/** The address somebody typed before they went to connect its host. Null: nobody did. */
+export const leftAt = () => storage.read<string | null>(LEFT, null, "session");
