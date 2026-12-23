@@ -436,6 +436,7 @@ async function observe(r: Run, proof: Proof[], files: string[], state: "open" | 
       state,
       mergedSha: state === "merged" ? sha(url) : null,
       draft: false,
+      base: ctx.j.baseBranch,
     };
     await applyObservation(w, ctx, { pull, proof, files, diff: null });
   });

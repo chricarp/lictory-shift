@@ -21,7 +21,10 @@ const Fact = ({ name, children }: { name: string; children: ReactNode }) => (
 export function Details({ job }: { job: JobDetail }) {
   const project = useProjects().byId(job.projectId);
   const { usage, source } = job;
-  const from = source.label ?? sourceLabel[source.kind];
+  const from =
+    source.kind === "pull"
+      ? `${sourceLabel.pull} #${job.change.number}`
+      : (source.label ?? sourceLabel[source.kind]);
   return (
     <>
       <dl>
@@ -72,6 +75,9 @@ export function Details({ job }: { job: JobDetail }) {
               </a>
             ) : (
               visibleText(from)
+            )}
+            {source.kind === "pull" && (
+              <span className="shrink-0 text-muted-foreground">made by people</span>
             )}
           </Fact>
         )}

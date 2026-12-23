@@ -7,6 +7,8 @@ import { storage } from "../lib/store.ts";
 export type Draft = Attached & {
   task: string;
   branch: string;
+  /** The number of a pull request to repair, instead of a base branch. */
+  pull: string;
   interactive: boolean;
   /** What was sent, and its key: sent again, also after a reload, it never makes a second job. */
   sent?: { body: string; key: string };
@@ -20,10 +22,12 @@ export type Drafts = {
 export const blank: Draft = {
   task: "",
   branch: "",
+  pull: "",
   interactive: false,
   files: [],
 };
-const written = (draft: Draft | undefined) => Boolean(draft?.task || draft?.files?.length);
+const written = (draft: Draft | undefined) =>
+  Boolean(draft?.task || draft?.pull || draft?.files?.length);
 
 export const draftFor = ({ by }: Drafts, projectId: string | null): Draft => ({
   ...blank,
@@ -40,7 +44,7 @@ export const kept = ({ last, by }: Drafts): Drafts => ({
 /** The words move along to another project, unless a draft waits there already. */
 export function move(all: Drafts, from: string | null, to: string): Drafts {
   if (written(all.by[to])) return { ...all, last: to };
-  const { branch: _, sent: __, ...draft } = draftFor(all, from);
+  const { branch: _, pull: __, sent: ___, ...draft } = draftFor(all, from);
   return write(write(all, from, blank), to, { ...blank, ...draft });
 }
 

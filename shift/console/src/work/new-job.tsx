@@ -74,7 +74,7 @@ export default function NewJob() {
     return task && empty ? write(all, projectId, { ...blank, task }) : all;
   });
   const draft = draftFor(drafts, projectId);
-  const { files } = draft;
+  const { files, pull } = draft;
   useEffect(() => storeDrafts(key, drafts), [key, drafts]);
   const update = (patch: Partial<Draft>) =>
     setDrafts((all) => write(all, projectId, { ...draftFor(all, projectId), ...patch }));
@@ -108,7 +108,7 @@ export default function NewJob() {
     event.preventDefault();
     if (busy) return;
     const form = event.currentTarget;
-    if (!draft.task.trim()) {
+    if (!draft.task.trim() && !pull) {
       setProblem("Say what the agent should do.");
       task.current?.focus();
       return;
@@ -121,7 +121,7 @@ export default function NewJob() {
       title: titleFrom(draft.task),
       task: draft.task.trim(),
       agentId: agent.id,
-      baseBranch: draft.branch.trim() || null,
+      ...(pull ? { pull: Number(pull) } : { baseBranch: draft.branch.trim() || null }),
       interactive: draft.interactive,
     };
     const body = JSON.stringify([json, files.map((f) => [f.name, f.size, f.lastModified])]);
@@ -187,8 +187,8 @@ export default function NewJob() {
           value={draft.task}
           onChange={(e) => update({ task: e.target.value })}
           aria-label="Task"
-          aria-invalid={problem && !draft.task.trim() ? true : undefined}
-          placeholder="What should the agent do?"
+          aria-invalid={problem && !draft.task.trim() && !pull ? true : undefined}
+          placeholder={pull ? "Repair it, or say what to do" : "What should the agent do?"}
           className="block field-sizing-content max-h-[46dvh] min-h-36 w-full resize-none bg-transparent px-5 pt-5 pb-3 text-[0.9375rem] leading-6 outline-none! touch:text-base"
         />
         {(files.length > 0 || Boolean(draft.missing?.length)) && (
@@ -222,9 +222,13 @@ export default function NewJob() {
             {project && (
               <>
                 {" from "}
-                <span className="font-mono text-xs wrap-anywhere">
-                  {draft.branch.trim() || project.repository.defaultBranch}
-                </span>
+                {pull ? (
+                  <strong className="font-medium">pull request #{pull}</strong>
+                ) : (
+                  <span className="font-mono text-xs wrap-anywhere">
+                    {draft.branch.trim() || project.repository.defaultBranch}
+                  </span>
+                )}
                 {" by "}
                 {agents?.length === 1 && agent ? (
                   <strong className="font-medium">{agent.name}</strong>
@@ -267,13 +271,29 @@ export default function NewJob() {
                   <TextInput
                     wiring={{ id, invalid: false }}
                     readOnly={busy}
-                    value={draft.branch}
+                    disabled={Boolean(pull)}
+                    value={pull ? "" : draft.branch}
                     onChange={(e) => update({ branch: e.target.value })}
                     placeholder={project?.repository.defaultBranch ?? "main"}
                     maxLength={250}
                     spellCheck={false}
                     autoCapitalize="off"
                     className="font-mono"
+                  />
+                )}
+              </Option>
+              <Option label="Pull request">
+                {(id) => (
+                  <TextInput
+                    wiring={{ id, invalid: false }}
+                    readOnly={busy}
+                    value={pull}
+                    onChange={(e) =>
+                      update({ pull: e.target.value.replace(/^\D*0*|\D/g, "").slice(0, 9) })
+                    }
+                    placeholder="Number, to repair it on its own branch"
+                    inputMode="numeric"
+                    autoComplete="off"
                   />
                 )}
               </Option>
