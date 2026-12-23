@@ -9,7 +9,7 @@ import { Attempt } from "./attempt.ts";
 import { readConfig } from "./config.ts";
 import { State } from "./state.ts";
 import { Supervisor } from "./supervisor.ts";
-import { engine as fakeEngine, folder, git, repository } from "./test/host.ts";
+import { docker, engine as fakeEngine, folder, git, repository } from "./test/host.ts";
 
 type Call = { path: string; body: Record<string, unknown> };
 async function node(
@@ -75,6 +75,34 @@ test("a machine short of disk takes no work and says why", async () => {
     message: expect.stringContaining("disk"),
   });
 });
+
+test("a machine whose Docker is away says so, not that its disk is full, and is soon back", async () => {
+  const { path, away } = docker();
+  vi.stubEnv("PATH", `${path}:${process.env.PATH}`);
+  onTestFinished(() => void vi.unstubAllEnvs());
+  const measure = vi.spyOn(State.prototype, "measure");
+  onTestFinished(() => measure.mockRestore());
+  const { supervisor, calls } = await node({ SHIFT_NODE_ISOLATION: "container" }, fine);
+  const over = supervisor.run();
+  await expect.poll(() => count(calls, "claim")).toBeGreaterThan(0);
+  const beat = () => calls.findLast((c) => c.path === "heartbeat")!.body;
+  expect(beat()).toMatchObject({ refusing: false, lastError: null });
+  writeFileSync(away, "");
+  // It looks again every half minute. This is that time over.
+  await (measure.mock.contexts[0] as State).measure(measure.mock.calls[0]![0]);
+  await expect.poll(beat, { timeout: 5000 }).toMatchObject({
+    refusing: true,
+    lastError: { message: expect.stringContaining("Docker daemon") },
+  });
+  const before = count(calls, "claim");
+  await sleep(1500);
+  expect(count(calls, "claim")).toBe(before);
+  rmSync(away);
+  await vi.waitUntil(() => count(calls, "claim") > before, { timeout: 10_000 });
+  await expect.poll(beat, { timeout: 5000 }).toMatchObject({ refusing: false, lastError: null });
+  supervisor.drain();
+  await over;
+}, 40_000);
 
 test("a full disk loses what nobody came for, also while no job ends here", async () => {
   const over = { SHIFT_NODE_MIN_DISK_MB: String(2 ** 40) };

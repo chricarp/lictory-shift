@@ -183,30 +183,32 @@ export class State {
     return found;
   }
 
-  #volumeMb: number | null = Infinity;
+  #volumeMb: number | null = null;
   #sampleAfter = 0;
-  /** Probe a throwaway volume, never the job's own tools or output. Refresh off the heartbeat path. */
+  /** Why nobody knows what is free where the jobs are. That is not the same as nothing. */
+  unmeasured: string | null = null;
+  /** Looks into a throwaway volume, never at the job's own tools or output. */
+  async measure(host: Pick<SandboxHost, "probe">): Promise<void> {
+    this.#sampleAfter = Infinity;
+    const { code, stdout, stderr } = await host
+      .probe(["df", "-Pk", "/shift"])
+      .catch((error: Error) => ({ code: 1, stdout: "", stderr: error.message }));
+    const kb = code === 0 ? Number(stdout.trim().split("\n").at(-1)?.split(/\s+/)[3]) : NaN;
+    const known = Number.isFinite(kb) && kb >= 0;
+    this.#volumeMb = known ? Math.floor(kb / 1024) : null;
+    this.unmeasured = known ? null : (stderr || stdout).trim().slice(0, 300) || "df says nothing.";
+    this.#sampleAfter = performance.now() + (known ? 30_000 : 5000);
+  }
+  /** The least that is known to be free. The volume is measured beside the heartbeat, not in its way. */
   async freeDiskMb(host?: Pick<SandboxHost, "isolation" | "probe">): Promise<number> {
     if (host?.isolation === "container" && performance.now() >= this.#sampleAfter) {
-      this.#sampleAfter = Infinity;
-      const sample = host
-        .probe(["df", "-Pk", "/shift"])
-        .then(({ code, stdout }) => {
-          const kb = Number(stdout.trim().split("\n").at(-1)?.split(/\s+/)[3]);
-          this.#volumeMb =
-            code === 0 && Number.isFinite(kb) && kb >= 0 ? Math.floor(kb / 1024) : null;
-        })
-        .catch(() => {
-          this.#volumeMb = null;
-        })
-        .finally(() => {
-          this.#sampleAfter = performance.now() + 30_000;
-        });
-      if (this.#volumeMb === Infinity) await sample;
+      const first = this.#sampleAfter === 0;
+      const sample = this.measure(host);
+      if (first) await sample;
     }
     const { bavail, bsize } = await statfs(this.dir);
     const local = Math.floor((bavail * bsize) / 2 ** 20);
-    return host ? Math.min(local, this.#volumeMb ?? 0) : local;
+    return host ? Math.min(local, this.volumeMb) : local;
   }
   get volumeMb() {
     return this.#volumeMb ?? Infinity;

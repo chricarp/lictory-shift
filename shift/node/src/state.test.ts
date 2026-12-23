@@ -14,6 +14,10 @@ test("admission uses the smaller of the node and volume filesystems", async () =
   };
   expect(await state.freeDiskMb(host)).toBe(1);
   expect(await state.freeDiskMb()).toBeGreaterThan(1);
+  // One that cannot be measured is not full.
+  await state.measure({ probe: () => Promise.reject(new Error("Docker is away.")) });
+  expect(state.unmeasured).toBe("Docker is away.");
+  expect(await state.freeDiskMb(host)).toBeGreaterThan(1);
 });
 
 test("one folder holds one node, and a killed node's lock holds nobody back", async () => {

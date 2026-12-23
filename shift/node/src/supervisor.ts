@@ -382,6 +382,8 @@ export class Supervisor {
         this.#freeDisk = await this.#state.freeDiskMb(this.#host);
         const running = [...this.#attempts.values()].map((a) => a.attempt);
         for (const { problem } of running) if (problem) this.#failed(problem);
+        const { unmeasured } = this.#state;
+        if (unmeasured && !this.#lastError) this.#failed(`Jobs cannot run here: ${unmeasured}`);
         const answer = await this.#hub.heartbeat(
           {
             machine: {
@@ -394,7 +396,10 @@ export class Supervisor {
             },
             attempts: running.map((a) => ({ attemptId: a.id, leaseToken: a.leaseToken })),
             refusing:
-              this.#freeDisk < this.#config.SHIFT_NODE_MIN_DISK_MB || this.#doubt || this.#waiting,
+              this.#freeDisk < this.#config.SHIFT_NODE_MIN_DISK_MB ||
+              !!unmeasured ||
+              this.#doubt ||
+              this.#waiting,
             lastError:
               this.#lastError ??
               (running.some((a) => a.rescue)
@@ -403,7 +408,7 @@ export class Supervisor {
           },
           { timeoutMs: Math.max(2000, this.#leaseMs / 6) },
         );
-        if (!this.#doubt && this.#freeDisk >= this.#config.SHIFT_NODE_MIN_DISK_MB)
+        if (!this.#doubt && !unmeasured && this.#freeDisk >= this.#config.SHIFT_NODE_MIN_DISK_MB)
           this.#lastError = null;
         if (this.#accepts !== answer.acceptsWork)
           info(answer.acceptsWork ? "Taking work" : "Paused by the hub");
@@ -480,10 +485,12 @@ export class Supervisor {
   }
   /** Removes what an attempt could not, and looks whether jobs can run here after one that did not. */
   async #fit(): Promise<boolean> {
-    if (!this.#doubt && !this.#left.size) return true;
+    if (!this.#doubt && !this.#left.size && !this.#state.unmeasured) return true;
     if (performance.now() < this.#notBefore) return false;
     try {
       await this.#host.check();
+      if (this.#state.unmeasured) await this.#state.measure(this.#host);
+      if (this.#state.unmeasured) throw new Error(this.#state.unmeasured);
       for (const [id, attempt] of this.#left) {
         await attempt.discard(++attempt.tries > TRIES);
         this.#left.delete(id);
@@ -492,7 +499,9 @@ export class Supervisor {
       this.#doubt = false;
       return true;
     } catch (error) {
-      this.#setback();
+      // No job is at risk by looking, and what was only restarted is soon back.
+      this.#doubt = true;
+      this.#notBefore = performance.now() + 5000;
       this.#failed(`Jobs cannot run here: ${reason(error)}`);
       warn("Jobs cannot run here", { error: reason(error) });
       return false;

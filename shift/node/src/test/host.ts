@@ -44,6 +44,23 @@ export function engine(dir = folder(), fits = true): string {
   return join(dir, "engine.mjs");
 }
 
+/** A `docker` that says what Docker would, or that nobody is there while the file `away` exists. */
+export function docker(): { path: string; away: string } {
+  const path = folder();
+  const away = join(path, "away");
+  const script = `#!/bin/sh
+if [ -e '${away}' ]; then echo "Cannot connect to the Docker daemon." >&2; exit 1; fi
+case "$*" in
+  version*) echo 29.0.0 ;;
+  *" df "*) echo "/dev/disk 999999999 1 999999998 1% /shift" ;;
+  *" id "*) echo 1000 ;;
+  *" --version") echo 1.0.0 ;;
+esac
+`;
+  writeFileSync(join(path, "docker"), script, { mode: 0o755 });
+  return { path, away };
+}
+
 /** A bare repository with one commit on `main`, and a clone to add more from. */
 export function repository(dir = folder()) {
   const seed = join(dir, "seed");
