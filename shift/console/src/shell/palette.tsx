@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Boxes,
+  CirclePause,
   CornerDownLeft,
   LayoutList,
   LogOut,
@@ -20,8 +21,9 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { StateIcon } from "../job/state-icon.tsx";
 import { takeStep, type PlainStep } from "../job/steps.ts";
 import { openWorkspace } from "../job/workspace.ts";
+import { api, read } from "../lib/api.ts";
 import { visibleText } from "../lib/format.ts";
-import { queries, useProjects } from "../lib/queries.ts";
+import { client, queries, useProjects } from "../lib/queries.ts";
 import { signOut, useMe } from "../lib/session.ts";
 import { theme } from "../lib/theme.ts";
 import { act } from "../ui/toast.tsx";
@@ -73,6 +75,7 @@ export default function Palette() {
   const answered = searched === term.trim() && !isPlaceholderData && !isFetching;
   const settings = useSettingsPages();
   const { data: stopped } = useQuery(queries.stop());
+  const { data: fleet } = useQuery({ ...queries.fleet(), enabled: can("readFleet") });
 
   const close = () => palette.set(false);
   const commands = useMemo((): Command[] => {
@@ -219,6 +222,29 @@ export default function Palette() {
         icon: <KeyTile name={p.key} />,
         run: () => navigate({ to: "/projects/$projectId", params: { projectId: p.id } }),
       }));
+    const machines = (fleet?.machines ?? []).flatMap((n): Command[] => {
+      const icon = <Server aria-hidden />;
+      const open = {
+        id: n.id,
+        group: "Machines",
+        label: n.name,
+        icon,
+        run: () => navigate({ to: "/machines/$nodeId", params: { nodeId: n.id } }),
+      };
+      const drain = {
+        id: `drain ${n.id}`,
+        group: "Machines",
+        label: `Drain ${n.name}`,
+        icon: <CirclePause aria-hidden />,
+        run: () =>
+          act(async () => {
+            const param = { id: n.id };
+            await read(api.machines[":id"].steps.$post({ param, json: { step: "drain" } }));
+            await client.invalidateQueries(queries.fleet());
+          }, `${n.name} finishes its jobs and takes no more`),
+      };
+      return can("manageFleet") && n.steps.includes("drain") ? [open, drain] : [open];
+    });
     const known = [
       ...[...here, ...actions, ...pages].filter((c) => matches(`${c.label} ${c.group}`)),
       // "settings" alone means the page, not everything in it.
@@ -230,10 +256,11 @@ export default function Palette() {
       ? [
           ...known,
           ...projectCommands,
+          ...machines.filter((c) => matches(`${c.label} machine`)),
           ...jobs.filter((j) => answered || matches(`${j.hint} ${j.label}`)),
         ]
       : [...here, ...actions.slice(0, 1), ...jobs.slice(0, 5), ...pages, ...projectCommands];
-  }, [term, answered, job, projects.list, found, navigate, can, settings, stopped]);
+  }, [term, answered, job, projects.list, found, navigate, can, settings, stopped, fleet]);
 
   const chosen = Math.min(index, commands.length - 1);
   useEffect(() => {
@@ -261,7 +288,7 @@ export default function Palette() {
             <Search className="size-4 text-muted-foreground" aria-hidden />
             <input
               role="combobox"
-              aria-label="Search jobs, projects and commands"
+              aria-label="Search jobs, projects, machines and commands"
               aria-expanded
               aria-controls={id}
               aria-activedescendant={commands[chosen] ? `${id}-${chosen}` : undefined}

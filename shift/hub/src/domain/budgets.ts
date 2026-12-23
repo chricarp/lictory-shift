@@ -4,7 +4,7 @@ import type { BudgetView } from "@lictory/shift-contracts/usage";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
-import { budget, modelCall, modelConnection, profile, project, usageTotal } from "../db/schema.ts";
+import { budget, modelCall, modelConnection, agent, project, usageTotal } from "../db/schema.ts";
 import {
   actor,
   can,
@@ -18,7 +18,7 @@ import { newId, notFound, ShiftError, write, type Hub, type Write, own } from ".
 
 type Budget = typeof budget.$inferSelect;
 type Chosen = {
-  profile: typeof profile.$inferSelect;
+  agent: typeof agent.$inferSelect;
   connection: typeof modelConnection.$inferSelect | null;
 };
 type Spend = {
@@ -110,9 +110,9 @@ function spentText({ budget: b, tokens }: Spend): string {
   return `The ${b.period === "day" ? "daily" : "monthly"} budget of ${limit} for ${b.projectId ? "this project" : "the organization"} is spent. Work goes on ${b.period === "day" ? "at 00:00 UTC" : "on the first of the month (UTC)"}, or when an administrator raises it.`;
 }
 
-/** Why nobody can say what this profile's work costs, or null. */
-export function priceProblem({ profile: p, connection }: Chosen): string | null {
-  if (!connection || connection.provider === "harness-login")
+/** Why nobody can say what this agent's work costs, or null. */
+export function priceProblem({ agent: p, connection }: Chosen): string | null {
+  if (!connection || connection.provider === "coding-tool-login")
     return `${p.name} uses the agent's own sign-in, so its cost is unknown.`;
   if (p.model !== null && !priceOf(connection, p.model))
     return `The price of ${p.model} is unknown. Set it on ${connection.name}.`;
@@ -209,20 +209,20 @@ export const releaseHold = (tx: Executor, id: string) =>
 
 // ---------------------------------------------------------- configuration
 
-/** Budgets, prices and profiles must fit each other, so one organization changes them one at a time. */
+/** Budgets, prices and agents must fit each other, so one organization changes them one at a time. */
 export const lockModelSettings = (w: Write) =>
   w.tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`models:${w.organizationId}`}))`);
 
 const inUse = async (tx: Executor, organizationId: string): Promise<Chosen[]> =>
   tx
-    .select({ profile, connection: modelConnection })
-    .from(profile)
-    .leftJoin(modelConnection, eq(modelConnection.id, profile.connectionId))
-    .where(and(eq(profile.organizationId, organizationId), isNull(profile.archivedAt)))
-    .orderBy(asc(profile.name));
+    .select({ agent, connection: modelConnection })
+    .from(agent)
+    .leftJoin(modelConnection, eq(modelConnection.id, agent.connectionId))
+    .where(and(eq(agent.organizationId, organizationId), isNull(agent.archivedAt)))
+    .orderBy(asc(agent.name));
 const isShared = (c: Chosen) => c.connection?.credentialKind !== "person";
 
-/** Refuses a change that would leave a shared profile without a price under the organization's cost budget. */
+/** Refuses a change that would leave a shared agent without a price under the organization's cost budget. */
 export async function requirePrices(w: Write): Promise<void> {
   const [limited] = await w.tx
     .select({ id: budget.id })
@@ -237,8 +237,8 @@ export async function requirePrices(w: Write): Promise<void> {
     .limit(1);
   if (limited) refuseUnpriced((await inUse(w.tx, w.organizationId)).filter(isShared));
 }
-function refuseUnpriced(profiles: Chosen[]): void {
-  const problem = profiles.map(priceProblem).find((p) => p !== null);
+function refuseUnpriced(agents: Chosen[]): void {
+  const problem = agents.map(priceProblem).find((p) => p !== null);
   if (problem)
     throw new ShiftError(
       "invalid",
@@ -257,13 +257,13 @@ async function checkBudget(
     ? await requireProject(w.tx, principal, input.projectId, "readProject")
     : null;
   if (input.limitMicroUsd === null) return;
-  const profiles = (await inUse(w.tx, w.organizationId)).filter(isShared);
+  const agents = (await inUse(w.tx, w.organizationId)).filter(isShared);
   refuseUnpriced(
     target
-      ? profiles.filter((c) =>
-          [target.defaultProfileId, target.policy.reviewProfileId].includes(c.profile.id),
+      ? agents.filter((c) =>
+          [target.defaultAgentId, target.policy.reviewAgentId].includes(c.agent.id),
         )
-      : profiles,
+      : agents,
   );
 }
 
@@ -349,7 +349,7 @@ export const removeBudget = (hub: Hub, principal: Principal, id: string): Promis
 
 export async function listBudgets(hub: Hub, principal: Principal): Promise<BudgetView[]> {
   if (!can(principal, "manageBudgets")) requireCan(principal, "readUsage");
-  const [all, profiles, readable] = await Promise.all([
+  const [all, agents, readable] = await Promise.all([
     spending(hub.db, eq(budget.organizationId, principal.organizationId)),
     inUse(hub.db, principal.organizationId),
     hub.db
@@ -357,7 +357,7 @@ export async function listBudgets(hub: Hub, principal: Principal): Promise<Budge
       .from(project)
       .where(readableProjects(principal)),
   ]);
-  const unpriced = profiles.filter((c) => priceProblem(c) !== null).map((c) => c.profile.name);
+  const unpriced = agents.filter((c) => priceProblem(c) !== null).map((c) => c.agent.name);
   return all.map((s) => ({
     id: s.budget.id,
     ...limits(s.budget),
@@ -371,6 +371,6 @@ export async function listBudgets(hub: Hub, principal: Principal): Promise<Budge
     spentTokens: s.tokens,
     spent: reached(s),
     resetsAt: resetsAt(s.budget.period),
-    unpricedProfiles: s.budget.limitMicroUsd === null ? [] : unpriced,
+    unpricedAgents: s.budget.limitMicroUsd === null ? [] : unpriced,
   }));
 }
