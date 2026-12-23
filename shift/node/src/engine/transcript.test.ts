@@ -187,6 +187,8 @@ test("an answer from the console is not reported as withdrawn", () => {
       }),
     ]),
   );
+  // Claude Code names no options for a command, and still takes a grant for its session.
+  expect(log[0]!.data.options).toContainEqual(expect.objectContaining({ id: "acceptForSession" }));
   transcript.answered("req-3");
   transcript.read(
     event("runtime-request.updated", { id: "req-3", kind: "command", status: "resolved" }),

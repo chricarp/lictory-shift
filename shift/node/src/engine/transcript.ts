@@ -57,6 +57,13 @@ export type TranscriptPort = {
   workspace: string;
 };
 
+/** What a request without options offers. The engine leaves them to who shows it, as for Claude Code's commands. */
+const usual = [
+  { decision: "accept", label: "Approve" },
+  { decision: "acceptForSession", label: "Always allow this session" },
+  { decision: "decline", label: "Decline" },
+];
+
 /** Reads an engine's thread and writes the job's log. The same input twice writes nothing twice. */
 export class Transcript {
   readonly #port: TranscriptPort;
@@ -395,7 +402,7 @@ export class Transcript {
     if (ended.has(item.status) || this.#open.has(id) || !this.#waits(item.requestId)) return;
     const what =
       item.prompt?.trim() || item.title?.trim() || item.requestKind.replaceAll(/[-_]/g, " ");
-    const options = (item.options ?? []).slice(0, 20);
+    const options = (item.options ?? usual).slice(0, 20);
     const [first = what] = what.split("\n");
     const open: OpenRequest = {
       kind: "permission",
