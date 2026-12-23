@@ -22,10 +22,8 @@ import {
   steer,
   type JobRow,
 } from "./jobs.ts";
-import { matchesPath } from "./gates.ts";
 import { ProtocolError, withLease, type NodeRow } from "./leases.ts";
-import { policyOf } from "./settings.ts";
-import { guardedSetups } from "./setup-paths.ts";
+import { guardedFiles } from "./setup-paths.ts";
 
 // The change an agent made: what people read of it, and its commits while the code host does not take them.
 
@@ -104,25 +102,14 @@ export async function readDiff(hub: Hub, principal: Principal, id: string): Prom
       truncated: false,
       protected: [],
     };
-  const [policy, setups] = await Promise.all([
-    policyOf(hub.db, target),
-    guardedSetups(hub.db, target.organizationId, [
-      { id: target.projectId, setupCommand: target.setupCommand },
-    ]),
-  ]);
-  const protectedPaths = [...policy.protectedPaths, ...(setups.get(target.projectId) ?? [])];
   return {
     ...found,
-    protected: found.files
-      .filter(
-        (f) =>
-          // What people changed in their own pull request is theirs to know.
-          (target.source !== "pull" || f.byAgent) &&
-          protectedPaths.some(
-            (p) => matchesPath(p, f.path) || (f.previousPath && matchesPath(p, f.previousPath)),
-          ),
-      )
-      .map((f) => f.path),
+    protected: await guardedFiles(
+      hub.db,
+      { ...target, id: target.projectId },
+      // What people changed in their own pull request is theirs to know.
+      found.files.filter((f) => target.source !== "pull" || f.byAgent),
+    ),
   };
 }
 

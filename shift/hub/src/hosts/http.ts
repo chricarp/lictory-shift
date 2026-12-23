@@ -154,8 +154,14 @@ export async function boundedText(res: Awaited<ReturnType<typeof send>>, limit =
  * never stale, and GitHub does not count "not modified" against the hourly limit.
  */
 const remembered = new Map<string, { etag: string; text: string; link: string }>();
-const MAX_REMEMBERED = 400;
-const MAX_REMEMBERED_BYTES = 100_000;
+/** Room for the ten answers of each of several hundred open pull requests. */
+const MAX_REMEMBERED = 40_000_000;
+const MAX_REMEMBERED_ONE = 100_000;
+let size = 0;
+function forget(key: string) {
+  size -= remembered.get(key)?.text.length ?? 0;
+  remembered.delete(key);
+}
 
 export function client(base: string, headers: Record<string, string>) {
   const credential = JSON.stringify(headers);
@@ -177,10 +183,11 @@ export function client(base: string, headers: Record<string, string>) {
     const text = same ? same.text : answer;
     const next = same ? same.link : (res.headers.get("link") ?? "");
     const etag = res.headers.get("etag") ?? (same ? same.etag : null);
-    remembered.delete(key);
-    if (method === "GET" && etag && text.length <= MAX_REMEMBERED_BYTES) {
+    forget(key);
+    if (method === "GET" && etag && text.length <= MAX_REMEMBERED_ONE) {
       remembered.set(key, { etag, text, link: next });
-      if (remembered.size > MAX_REMEMBERED) remembered.delete(remembered.keys().next().value!);
+      size += text.length;
+      while (size > MAX_REMEMBERED) forget(remembered.keys().next().value!);
     }
     let data: unknown;
     try {

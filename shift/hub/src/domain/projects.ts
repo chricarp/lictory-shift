@@ -433,6 +433,7 @@ export async function readProject(hub: Hub, principal: Principal, id: string) {
       : {
           ...effectivePolicy,
           intake: { ...effectivePolicy.intake, enabled: false },
+          repairLabel: null,
           repairDefaultBranch: false,
           maxFollowUps: 0,
           reviewAgentId: null,

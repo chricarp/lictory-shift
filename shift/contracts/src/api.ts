@@ -246,6 +246,8 @@ export const apiErrorKinds = [
   "not_found",
   "invalid",
   "conflict",
+  /** The request is fine, and there is no work in it. */
+  "nothing_to_do",
   "rate_limited",
   "unavailable",
 ] as const;

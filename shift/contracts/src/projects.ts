@@ -50,6 +50,8 @@ export const projectPolicy = z.object({
       labels: z.array(z.string().min(1).max(100)).max(20).default([]),
     })
     .default({ enabled: false, labels: [] }),
+  /** Pull requests carrying this label, under the same rule, are repaired. Null: none is. */
+  repairLabel: z.string().trim().min(1).max(100).nullable().default(null),
 });
 export type ProjectPolicy = z.infer<typeof projectPolicy>;
 

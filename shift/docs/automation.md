@@ -30,11 +30,11 @@ Substitute the returned name. Checkout creates a local branch from the published
 
 With `--json`, start prints a `receipt` with the job’s `name` and `jobId` before watching. Watch retries interruptions. Every JSON line carries `type` and `jobId`. Read log entries from `event` records, open questions and permissions from `request` records, and the final job from `result`. The same `requestId` works with `lictory-shift answer JOB REQUEST_ID ANSWER`. A service can use `attention --json` to find `needs_person` items. Only people can answer them.
 
-Use `--timeout` and `--exit-on-request` with `watch` or `start --watch`. An unsupported flag stops the command before any write. Exit codes are 0 for success, 1 for failed work, 2 for cancellation, 3 with `--exit-on-request`, 4 for timeout in seconds, 5 for unavailable, 6 for refusal and 64 for usage. A timeout leaves the job running.
+Use `--timeout` and `--exit-on-request` with `watch` or `start --watch`. An unsupported flag stops the command before any write. Exit codes are 0 for success, 1 for failed work, 2 for cancellation, 3 with `--exit-on-request`, 4 for timeout in seconds, 5 for unavailable, 6 for refusal, 7 for nothing to do and 64 for usage. A timeout leaves the job running.
 
 Use `lictory-shift watch PAY-1 --until ready --timeout 3600` to wait through publication, checks and repairs. Read `change.readiness` alongside `change.headSha` in the HTTP response, JSON result or MCP `read_job`. Watch continues for `waiting` and `repairing`. It exits 0 for `ready`, 3 for `needs_person` with a reason, or 6 for `unsupported` (for example, no host). Failed and canceled work still exits 1 and 2. Readiness follows project policy. It never approves or merges.
 
-Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Changed input returns 409. Replaying a start returns the job even after failure. Use `retry JOB` to rerun it. `report --since DATE -p PAY` (`GET /jobs?since=`) lists every visible job that changed state or merged since then. `attention` stays personal. For pages use `next` as `--cursor` (`before` over HTTP).
+Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Changed input returns 409. Replaying a start returns the job even after failure. Use `retry JOB` to rerun it. `report --since DATE -p PAY` (`GET /jobs?since=`) lists every visible job that changed state or merged since then. `attention` stays personal. `usage --since DATE --by project` (`GET /usage`) reads the spend, of everyone with the scope `usage:read`. For pages use `next` as `--cursor` (`before` over HTTP).
 
 ## Queue several jobs
 
@@ -54,15 +54,21 @@ Give Shift an open pull or merge request of the project’s own repository. The 
 lictory-shift start --pull 123 -p PAY
 ```
 
-The same field is `pull` in `POST /jobs` and in MCP `start_job`. In **New job → Options**, enter the number beside the base branch. A label that starts issues works on an open pull request too, under the same rule about who may set it. Without a task the agent repairs failing checks, conflicts and requested changes. With nothing to repair, no job starts.
+The same field is `pull` in `POST /jobs` and in MCP `start_job`. In **New job → Options**, enter the number beside the base branch. Without a task the agent repairs failing checks, conflicts and requested changes. With nothing to repair no job starts: `start` exits 7, and the API answers 409 with the kind `nothing_to_do`. The message says whether checks still run, or only checks fail that the project does not require.
 
-Use the job name it prints with `lictory-shift watch PAY-1 --until ready` to wait for checks and repairs. Run `start --pull` again for a new failure. Shift continues the same job from the current branch. Removing the label stops new automatic repairs on labelled jobs.
+**With a label.** Turn on **Repair labeled pull requests** in **Automation** and name the label. It counts when a person with write access sets it, and nobody without write access edited the title or description afterwards. Shift answers once on a pull request whose label does not count. A bot’s label starts nothing: in a workflow run `start --pull` with a service token.
 
-The pull request stays with its authors. Shift only adds commits, never force-pushes, and never closes, renames or merges it by itself. Its author, its committers and whoever set the label cannot be the second person. If Shift cannot identify them by linked account or commit email, it cannot verify a second person. The job follows a new base branch and stops when the request is merged or closed. Progress is in one comment. On GitLab a plain comment reaches the agent when it mentions `@shift`. Shift refuses pull requests from forks.
+Use the job name it prints with `lictory-shift watch PAY-1 --until ready` to wait for checks and repairs. A new failure sends the agent back to the same job, and so does `start --pull` or setting the label again. If the branch moves while the agent works, Shift starts again from the new tip. The limit of repairs counts anew once the checks pass or people push, up to 10 repairs a day. Removing the label stops new automatic repairs on labelled jobs.
+
+**What reviewers write.** The agent goes back when a reviewer requests changes, with all comments of that review, or when a comment mentions `@shift`. Anything else people discuss stays theirs. On GitLab too, the reviewer’s **Request changes** decides, not an open thread. If the project there merges only with all threads resolved, people resolve them.
+
+The pull request stays with its authors. Shift only adds commits, never force-pushes, and never closes, renames or merges it by itself. The job follows a new base branch and stops when the request is merged or closed. Progress is in one comment, with the files the agent changed. When a person is needed, a new comment replaces it, so its people are notified. Shift refuses pull requests from forks.
+
+Without a webhook Shift asks every two minutes with one list per 50 pull requests, and looks closely only at what changed. For 60 idle pull requests that is under 800 requests an hour to the host. A [webhook](networks.md) shortens the wait.
 
 ## Start jobs automatically
 
-Without a code host, issue starts, repairs and agent reviews stay inactive. Check `hostProblem` and `effectivePolicy` after saving. Select labels in Automation. They start issues and [open pull requests](#repair-a-pull-request). Labels can override the default agent.
+Without a code host, issue starts, repairs and agent reviews stay inactive. Check `hostProblem` and `effectivePolicy` after saving. Select issue labels in Automation. Each can have its own agent.
 
 ### When the default branch breaks
 
@@ -83,7 +89,7 @@ The rerun needs **Actions: write** on GitHub. An app connected with read access 
 
 Create a schedule with an `Idempotency-Key` to replay it safely. Turn off starts from issues to keep your labels for later. Repairs are on by default for up to three rounds. Set the limit to zero through the API or turn off repairs in Automation. Send more instructions with `say` whether the job is running or finished. Use **Run next** on a queued job to move it ahead of ordinary work.
 
-In **Rules → Who merges?**, choose a person, a second person who never started or steered the job, or Shift. The organization’s minimum applies to every merge in Shift. Work that Lictory gave is merged in Lictory, [by these rules](lictory.md#who-merges). Shift needs a required check and all required evidence for the current commit. Protected paths still need a person’s approval.
+In **Rules → Who merges?**, choose a person, a second person who never started or steered the job, or Shift. The organization’s minimum applies to every merge in Shift. On a pull request people made, its author, its committers and whoever set the label cannot be the second person. If Shift cannot identify them by linked account or commit email, it cannot verify one. Work that Lictory gave is merged in Lictory, [by these rules](lictory.md#who-merges). Shift needs a required check and all required evidence for the current commit. Protected paths still need a person’s approval.
 
 A project runs on any admitted machine allowed by its pool, with the right coding tool and access to the project. Pools allow all projects by default. List the choices with `lictory-shift agents -p PAY` and `lictory-shift machines` (requires `machines:read`).
 A service account with `machines:write` can run `lictory-shift machines drain <id>` and `lictory-shift machines resume <id>`
@@ -120,3 +126,6 @@ can result in a retry. The body includes `kind`, `title`, `link` and `items`. Ea
 `name` and `link`. Job items carry `projectId` and `jobId`, plus `requestId` for questions
 or permissions and `cause` for grouped failures. See [event kinds](../contracts/src/notifications.ts)
 and allow for `test` and `report`.
+
+What lasts until somebody ends it, such as a lost machine, carries `incident` with a `key` and a `state`. A later notice
+with the same `key` and `state: "resolved"` says that it is over, so an on-call tool can close what it opened.

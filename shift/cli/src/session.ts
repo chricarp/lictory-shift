@@ -57,10 +57,13 @@ export async function read<T>(
     throw new UserError(`Cannot reach the server${cause ? `: ${cause}` : "."}`, 5);
   });
   const body = (await response.json().catch(() => null)) as T | ApiError | null;
-  if (!response.ok || body === null)
+  if (!response.ok || body === null) {
+    const { kind, message } = (body as ApiError | null)?.error ?? {};
+    const away = body === null || response.status >= 500 || response.status === 429;
     throw new UserError(
-      (body as ApiError | null)?.error?.message ?? `The server answered ${response.status}.`,
-      body === null || response.status >= 500 || response.status === 429 ? 5 : 6,
+      message ?? `The server answered ${response.status}.`,
+      away ? 5 : kind === "nothing_to_do" ? 7 : 6,
     );
+  }
   return body as Exclude<T, ApiError>;
 }

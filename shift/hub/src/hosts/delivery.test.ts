@@ -479,7 +479,7 @@ async function fake() {
     if (path === "/collaborators/sam/permission")
       return reply({ permission: state.write ? "write" : "read" });
     if (path === "/issues/9/comments") {
-      if (body.body) state.comments.push(body.body);
+      if (body.body) return reply({ id: state.comments.push(body.body) });
       return reply(state.comments.map((body, id) => ({ id, body })));
     }
     return reply({}, 404);
@@ -1246,7 +1246,7 @@ test("a host that calls is asked every quarter hour, a silent one every two minu
     const [row] = await hub.db
       .select()
       .from(outbox)
-      .where(and(eq(outbox.organizationId, t.org), eq(outbox.kind, "change.refresh")));
+      .where(and(eq(outbox.organizationId, t.org), eq(outbox.kind, "change.glance")));
     return row!.key;
   };
   expect(await asked()).not.toContain("quarter");

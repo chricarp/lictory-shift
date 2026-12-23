@@ -28,8 +28,7 @@ export async function snapshot(host: Host, { p, j, c }: Known, number: number): 
   const on = { number, pull: true };
   const applied =
     label &&
-    p.policy.intake.enabled &&
-    p.policy.intake.labels.includes(label) &&
+    p.policy.repairLabel === label &&
     (await host.openLabels(on)).includes(label) &&
     (await host.labeler(on, label));
   const authorized = !label || (!!applied && (await host.canWrite(applied.user)));

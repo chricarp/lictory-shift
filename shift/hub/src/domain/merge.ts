@@ -21,6 +21,7 @@ import { guardedSetups } from "./setup-paths.ts";
 import { unpublished } from "./work.ts";
 
 type Fact = typeof evidence.$inferSelect;
+export const CHECKING = "The host is checking for conflicts.";
 export const DRAFT = "Mark the pull request ready for review on the host.";
 
 // One batch per page. A decision takes the same snapshot under the project and job locks.
@@ -232,6 +233,7 @@ export function mergeReadiness(
   }
   return {
     ...result,
+    waiting: result.waiting || c.mergeIssue === CHECKING,
     /** What the agent could not do for a pull request of people. Merging it is up to them. */
     left: c.problem ? [c.problem] : result.blockers.filter((b) => !theirs.includes(b)),
     decisions,

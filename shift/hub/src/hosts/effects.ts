@@ -13,15 +13,20 @@ import {
   type MergeOrder,
   type Snapshot,
 } from "../domain/changes.ts";
-import { databaseNow, newId, ShiftError, write, type Hub } from "../domain/core.ts";
+import { databaseNow, newId, ShiftError, write, type Hub, type Write } from "../domain/core.ts";
 import { intakeEffects } from "../domain/intake.ts";
+import { CHECKING } from "../domain/merge.ts";
 import { branchRuns, repairFinished, watched } from "../domain/repairs.ts";
 import type { Effects } from "../worker/outbox.ts";
 import { codeHost, pauseHost } from "./credentials.ts";
 import { deleteCheckpoints } from "./git.ts";
 import { HostError } from "./http.ts";
+import { due, looked } from "./looked.ts";
+import type { Glance } from "./port.ts";
 import { snapshot } from "./snapshot.ts";
 
+/** CI reports in bursts. */
+const BURST_MS = 20_000;
 const safe = (error: unknown) =>
   error instanceof ShiftError
     ? error
@@ -29,7 +34,12 @@ const safe = (error: unknown) =>
 
 // Serialize polling, webhook and outbox workers without holding a transaction during HTTP.
 // Every result is fenced again after I/O, including an old worker waking after lease expiry.
-export async function syncChange(hub: Hub, org: string, id: string, order?: MergeOrder) {
+export async function syncChange(
+  hub: Hub,
+  org: string,
+  id: string,
+  order?: MergeOrder,
+): Promise<false | void> {
   const lease = newId("host");
   const mine = and(
     eq(change.organizationId, org),
@@ -67,7 +77,7 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
     }
     return ctx;
   });
-  if (!ctx) return;
+  if (!ctx) return false;
   const { p, j, c } = ctx;
   let pause = 0;
   try {
@@ -206,6 +216,86 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
   }
 }
 
+/** Changes a host is asked about. */
+const stillOpen = (org: string, projectId: string) =>
+  and(
+    eq(change.organizationId, org),
+    eq(change.projectId, projectId),
+    inArray(change.state, [...changeMachine.steps.merged.from]),
+    // A closed pull may be reopened, but is not asked about forever.
+    or(ne(change.state, "closed"), gt(change.updatedAt, sql`now()-interval '30 days'`)),
+  );
+/** One waiting refresh reads the truth for every delivery that came before it. */
+async function waitingFor(w: Write) {
+  const rows = await w.tx
+    .select({ payload: outbox.payload })
+    .from(outbox)
+    .where(
+      and(
+        eq(outbox.organizationId, w.organizationId),
+        eq(outbox.state, "queued"),
+        inArray(outbox.kind, ["issue.poll", "change.refresh"]),
+      ),
+    );
+  return new Set(rows.map(({ payload }) => payload.jobId ?? payload.projectId));
+}
+const refreshLater = (
+  w: Write,
+  row: { id: string; observedAt: Date | null },
+  round: string,
+  mark?: string,
+) =>
+  w.enqueue(
+    "change.refresh",
+    "poll:" + row.id + ":" + round,
+    { jobId: row.id, ...(mark && { mark }) },
+    // CI reports in bursts, and one refresh costs several of the host's limited requests.
+    new Date(Math.max(Date.now(), (row.observedAt?.getTime() ?? 0) + 20000)),
+  );
+/** Asks once about all open changes of a project, and has those looked at in which something changed. */
+async function glanceAt(hub: Hub, org: string, projectId: string, round: string) {
+  const rows = await hub.db
+    .select({
+      id: change.jobId,
+      number: change.number,
+      observedAt: change.observedAt,
+      theirs: sql<boolean>`${change.pull} is not null`,
+      // The list does not show how these go on.
+      open: sql<boolean>`${change.mergeIntent} is not null or ${change.queuedHeadSha} is not null
+        or ${change.mergeIssue} is not distinct from ${CHECKING}`,
+      state: sql<string>`concat_ws(' ', ${job.state}, ${job.generation}, ${project.policyVersion}, ${project.pausedAt})`,
+      p: project,
+    })
+    .from(change)
+    .innerJoin(job, and(eq(job.organizationId, org), eq(job.id, change.jobId)))
+    .innerJoin(project, and(eq(project.organizationId, org), eq(project.id, change.projectId)))
+    .where(and(stillOpen(org, projectId), eq(job.authority, "shift")));
+  const [first] = rows;
+  if (!first?.p.connectionId) return;
+  const list = new Map<number, Glance>();
+  try {
+    const host = await codeHost(hub, first.p, "observe");
+    const numbers = rows.flatMap((r) => r.number ?? []);
+    for (const g of await host.glance({ numbers })) list.set(g.number, g);
+  } catch (error) {
+    if (error instanceof HostError && error.retryAfter) {
+      await pauseHost(hub, org, first.p.connectionId, error);
+      throw error;
+    }
+    // A host that does not answer this is asked about each.
+  }
+  await write(hub, org, async (w) => {
+    const waiting = await waitingFor(w);
+    for (const row of rows) {
+      if (waiting.has(row.id)) continue;
+      const g = row.number && list.get(row.number);
+      const mark = g ? [row.state, g.mark, !row.theirs && g.base].join(" ") : undefined;
+      if (!mark || !row.observedAt || row.open || due(row.id, mark) !== null)
+        await refreshLater(w, row, round, mark);
+    }
+  });
+}
+
 export async function pollHosts(
   hub: Hub,
   scope?: { org: string; connectionId: string; delivery: string; hint?: Record<string, unknown> },
@@ -222,7 +312,7 @@ export async function pollHosts(
           .where(
             and(
               eq(outbox.organizationId, org),
-              inArray(outbox.kind, ["host.poll", "issue.poll", "change.refresh"]),
+              inArray(outbox.kind, ["host.poll", "issue.poll", "change.glance", "change.refresh"]),
               inArray(outbox.state, ["done", "failed"]),
               lt(outbox.createdAt, sql`now()-interval '1 day'`),
             ),
@@ -239,21 +329,7 @@ export async function pollHosts(
             scope ? eq(project.connectionId, scope.connectionId) : isNotNull(project.connectionId),
           ),
         );
-      // One waiting refresh reads the truth for every delivery that came before it.
-      const waiting = new Set(
-        (
-          await w.tx
-            .select({ payload: outbox.payload })
-            .from(outbox)
-            .where(
-              and(
-                eq(outbox.organizationId, org),
-                eq(outbox.state, "queued"),
-                inArray(outbox.kind, ["issue.poll", "change.refresh"]),
-              ),
-            )
-        ).map(({ payload }) => payload.jobId ?? payload.projectId),
-      );
+      const waiting = await waitingFor(w);
       const heard = new Set(
         (
           await w.tx
@@ -288,6 +364,7 @@ export async function pollHosts(
               !hint?.head &&
               !hint?.branch &&
               ((p.policy.intake.enabled && p.policy.intake.labels.length) ||
+                p.policy.repairLabel ||
                 (
                   await w.tx
                     .select({ id: job.id })
@@ -314,27 +391,31 @@ export async function pollHosts(
           )
           .where(
             and(
-              eq(change.organizationId, org),
-              eq(change.projectId, p.id),
+              stillOpen(org, p.id),
               typeof hint?.number === "number" ? eq(change.number, hint.number) : undefined,
               typeof hint?.head === "string" ? eq(change.headSha, hint.head) : undefined,
               typeof hint?.branch === "string"
                 ? or(eq(change.branch, hint.branch), eq(job.baseBranch, hint.branch))
                 : undefined,
-              inArray(change.state, [...changeMachine.steps.merged.from]),
-              // A closed pull may be reopened, but is not asked about forever.
-              or(ne(change.state, "closed"), gt(change.updatedAt, sql`now()-interval '30 days'`)),
             ),
           );
-        for (const row of rows)
-          if (!waiting.has(row.id))
-            await w.enqueue(
-              "change.refresh",
-              "poll:" + row.id + ":" + round,
-              { jobId: row.id },
-              // CI reports in bursts, and one refresh costs several of the host's limited requests.
-              new Date(Math.max(Date.now(), (row.observedAt?.getTime() ?? 0) + 20000)),
-            );
+        if (!scope) {
+          if (rows.length)
+            await w.enqueue("change.glance", "glance:" + p.id + ":" + round, {
+              projectId: p.id,
+              round: String(round),
+            });
+          continue;
+        }
+        for (const row of rows) if (!waiting.has(row.id)) await refreshLater(w, row, String(round));
+        // It may be about a labelled pull request that had nothing to repair so far.
+        if (hint && p.policy.repairLabel && !p.pausedAt && !rows.length && !waiting.has(p.id))
+          await w.enqueue(
+            "issue.poll",
+            "issues:" + p.id + ":" + round,
+            { projectId: p.id },
+            new Date(Date.now() + (hint.labeled ? 0 : BURST_MS)),
+          );
       }
     });
 }
@@ -359,7 +440,7 @@ export async function collectCheckpoints(hub: Hub) {
         });
     });
 }
-const refresh: Effects[string] = (hub, e) =>
+const refresh = (hub: Hub, e: Parameters<Effects[string]>[1]) =>
   syncChange(hub, e.organizationId, String(e.payload.jobId));
 export const hostEffects: Effects = {
   ...intakeEffects,
@@ -370,14 +451,19 @@ export const hostEffects: Effects = {
       delivery: e.id,
       hint: e.payload,
     }),
-  "change.publish": refresh,
-  "change.refresh": refresh,
-  "change.merge": (hub, e) =>
-    syncChange(hub, e.organizationId, String(e.payload.jobId), {
+  "change.publish": async (hub, e) => void (await refresh(hub, e)),
+  "change.refresh": async (hub, e) => {
+    if ((await refresh(hub, e)) !== false && e.payload.mark)
+      looked(String(e.payload.jobId), String(e.payload.mark));
+  },
+  "change.glance": (hub, e) =>
+    glanceAt(hub, e.organizationId, String(e.payload.projectId), String(e.payload.round)),
+  "change.merge": async (hub, e) =>
+    void (await syncChange(hub, e.organizationId, String(e.payload.jobId), {
       intent: e.key,
       version: Number(e.payload.version),
       headSha: String(e.payload.headSha),
-    }),
+    })),
   "job.finished": async (hub, e) => {
     const [row] = await hub.db
       .select()

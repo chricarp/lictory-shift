@@ -24,6 +24,7 @@ import {
   people,
   FAILURES,
   type Failed,
+  type Glance,
   type Host,
   type Proof,
   type Ref,
@@ -63,6 +64,28 @@ export async function gitlabRepositories({ pages }: Client) {
       ) >= 30,
   }));
 }
+const GLANCE =
+  "{iid state draft updatedAt diffHeadSha targetBranch conflicts detailedMergeStatus headPipeline{status updatedAt}approvedBy{nodes{id}}reviewers{nodes{id mergeRequestInteraction{reviewState}}}}";
+const glanced = z.object({
+  iid: z.string(),
+  state: z.string(),
+  draft: z.boolean(),
+  updatedAt: z.string(),
+  diffHeadSha: z.string().nullable(),
+  targetBranch: z.string(),
+  conflicts: z.boolean(),
+  detailedMergeStatus: z.string().nullable(),
+  headPipeline: z.object({ status: z.string(), updatedAt: z.string().nullable() }).nullable(),
+  approvedBy: z.object({ nodes: z.array(z.object({ id: z.string() })) }).nullable(),
+  reviewers: z.object({
+    nodes: z.array(
+      z.object({
+        id: z.string(),
+        mergeRequestInteraction: z.object({ reviewState: z.string().nullable() }).nullable(),
+      }),
+    ),
+  }),
+});
 /**
  * Failures GitLab puts down to itself or its runners. What may also be the job's own fault, such as
  * its time limit or its configuration, is not among them.
@@ -101,6 +124,10 @@ const identity = z.object({
   state: z.enum(["opened", "merged", "closed", "locked"]),
   sha: sha.nullable(),
 });
+const once = <T>(read: () => Promise<T>) => {
+  let answer: Promise<T> | undefined;
+  return () => (answer ??= read());
+};
 export function gitlab({ api, pages, log }: Client, repo: string): Host {
   const path = "/projects/" + encode(repo);
   const pulls = path + "/merge_requests";
@@ -472,6 +499,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
                 author: person,
                 body: z.string(),
                 system: z.boolean(),
+                created_at: z.iso.datetime({ offset: true }).optional(),
                 resolvable: z.boolean().optional(),
                 resolved: z.boolean().nullish(),
                 position: z
@@ -496,11 +524,25 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       const objections = reviewers.filter((r) =>
         ["requested_changes", "changes_requested"].includes(r.state),
       );
+      const versions = once(() =>
+        pages(
+          mr + "/versions",
+          z.array(z.object({ head_commit_sha: sha, created_at: z.iso.datetime({ offset: true }) })),
+        ),
+      );
       for (const { user } of objections) {
+        // The state outlives a push, and then it is about an earlier commit.
+        const asked = discussions
+          .flatMap((d) => d.notes)
+          .findLast((n) => n.system && n.author.id === user.id && n.body === "requested changes");
+        const [latest] = asked?.created_at ? await versions() : [];
+        const earlier =
+          latest?.head_commit_sha === head &&
+          Date.parse(latest.created_at) > Date.parse(asked!.created_at!);
         proof.push({
           kind: "review",
           name: user.username,
-          conclusion: (await allowed(user)) ? "failure" : "pending",
+          conclusion: !earlier && (await allowed(user)) ? "failure" : "pending",
           url: null,
           detail: null,
         });
@@ -517,10 +559,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
         ),
       );
       if (approvals?.approved_by.length) {
-        const [latest] = await pages(
-          mr + "/versions",
-          z.array(z.object({ head_commit_sha: sha, created_at: z.iso.datetime({ offset: true }) })),
-        );
+        const [latest] = await versions();
         for (const { user, approved_at } of approvals.approved_by) {
           if (objections.some((r) => r.user.id === user.id) || !(await allowed(user))) continue;
           const current =
@@ -555,7 +594,9 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
             proof.push({
               kind: "review",
               name: n.author.username + " · " + id,
-              feedbackId: id,
+              ...((!theirs ||
+                mentions(n.body) ||
+                objections.some((r) => r.user.id === n.author.id)) && { feedbackId: id }),
               conclusion: "neutral",
               detail,
               url: null,
@@ -623,29 +664,81 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       return row.state === "opened" ? row.labels : [];
     },
     async issues(label) {
-      const list = async (pull: boolean) =>
-        (
-          await pages(
-            (pull ? pulls : path + "/issues") + "?state=opened&scope=all&labels=" + encode(label),
-            z.array(
-              z.object({
-                iid: z.int().positive(),
-                web_url: link,
-                title: z.string(),
-                description: z.string().nullable(),
-                labels: z.array(z.string()),
+      const rows = await pages(
+        path + "/issues?state=opened&scope=all&labels=" + encode(label),
+        z.array(
+          z.object({
+            iid: z.int().positive(),
+            web_url: link,
+            title: z.string(),
+            description: z.string().nullable(),
+            labels: z.array(z.string()),
+          }),
+        ),
+      );
+      return rows.map((r) => ({
+        number: r.iid,
+        pull: false,
+        url: r.web_url,
+        title: r.title,
+        body: r.description ?? "",
+        labels: r.labels,
+      }));
+    },
+    async glance(of) {
+      const found: z.infer<typeof glanced>[] = [];
+      const ask = async (filter: string, variables: object) => {
+        let cursor: string | null = null;
+        for (let page = 0; page < 20; page++) {
+          const shape = z.object({
+            data: z.object({
+              project: z.object({
+                mergeRequests: z.object({
+                  nodes: z.array(glanced),
+                  pageInfo: z.object({
+                    hasNextPage: z.boolean(),
+                    endCursor: z.string().nullable(),
+                  }),
+                }),
               }),
+            }),
+            errors: z.never().optional(),
+          });
+          const answer: z.infer<typeof shape> = await api("/../graphql", shape, "POST", {
+            query: `query($path:ID!,$of:[String!],$cursor:String){project(fullPath:$path){mergeRequests(${filter},first:50,after:$cursor){nodes${GLANCE} pageInfo{hasNextPage endCursor}}}}`,
+            variables: { path: repo, cursor, ...variables },
+          });
+          const { nodes, pageInfo } = answer.data.project.mergeRequests;
+          found.push(...nodes);
+          if (!pageInfo.hasNextPage) return;
+          cursor = pageInfo.endCursor;
+        }
+        throw invalidResponse();
+      };
+      if ("label" in of) await ask("state:opened,labels:$of", { of: [of.label] });
+      else
+        for (let i = 0; i < of.numbers.length; i += 50)
+          await ask("iids:$of", { of: of.numbers.slice(i, i + 50).map(String) });
+      // A merge request does not say how far the branch it merges into is by now.
+      const heads = new Map<string, string | null>();
+      if ("numbers" in of)
+        for (const { state, targetBranch: to } of found)
+          if (state === "opened" && !heads.has(to))
+            heads.set(to, await optionalDetail(() => head(to)));
+      return found.map((r): Glance => {
+        const { iid, detailedMergeStatus: status, ...rest } = r;
+        return {
+          number: Number(iid),
+          mark: JSON.stringify(rest),
+          base: JSON.stringify([status, heads.get(r.targetBranch)]),
+          broken:
+            r.conflicts ||
+            r.headPipeline?.status === "FAILED" ||
+            r.reviewers.nodes.some(
+              (u) => u.mergeRequestInteraction?.reviewState === "REQUESTED_CHANGES",
             ),
-          )
-        ).map((r) => ({
-          number: r.iid,
-          pull,
-          url: r.web_url,
-          title: r.title,
-          body: r.description ?? "",
-          labels: r.labels,
-        }));
-      return [...(await list(false)), ...(await list(true))];
+        };
+      });
     },
     async labeler(on, label) {
       const rows = await pages(

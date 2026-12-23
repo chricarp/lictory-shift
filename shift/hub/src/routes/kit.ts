@@ -20,6 +20,7 @@ export const statuses: Record<ApiErrorKind | ProtocolErrorKind, ContentfulStatus
   not_found: 404,
   invalid: 400,
   conflict: 409,
+  nothing_to_do: 409,
   lease_lost: 409,
   sequence_gap: 409,
   rate_limited: 429,

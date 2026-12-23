@@ -1,5 +1,5 @@
 import { startJobInput } from "@lictory/shift-contracts/api";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
 import { change, job, project } from "../db/schema.ts";
@@ -16,11 +16,8 @@ import { checkKey, isBranch, jobName, startJob, type JobRow, type OnPull } from 
 // checks pass, and never merges, closes, renames or deletes anything of it.
 
 export class NothingToRepair extends ShiftError {
-  constructor(number: number) {
-    super(
-      "conflict",
-      `Nothing is wrong with pull request #${number} so far. Say in a task what to do.`,
-    );
+  constructor(why: string) {
+    super("nothing_to_do", why + " Say in a task what to do.");
   }
 }
 /** Why Shift cannot work on it, whoever asks. */
@@ -34,7 +31,10 @@ function refusal(p: ProjectRow, { fork, branch, base }: Theirs): string | null {
   return null;
 }
 /** The job a pull request already has, in this project or another one of the same repository. */
-async function taken(db: Executor, p: ProjectRow, number: number) {
+export async function jobFor(db: Executor, p: ProjectRow, number: number) {
+  // Two projects of one repository do not wait for each other's lock.
+  const pull = [p.organizationId, p.connectionId, p.repository, number].join(":");
+  await db.execute(sql`select pg_advisory_xact_lock(hashtextextended(${pull}, 0))`);
   const rows = await db
     .select({ job, key: project.key })
     .from(change)
@@ -54,7 +54,7 @@ async function taken(db: Executor, p: ProjectRow, number: number) {
   return rows.find((r) => r.job.projectId === p.id) ?? rows[0];
 }
 async function again(db: Executor, p: ProjectRow, number: number) {
-  const found = await taken(db, p, number);
+  const found = await jobFor(db, p, number);
   if (!found) return null;
   if (found.job.projectId === p.id && found.job.sourceKind === "pull") return found.job;
   throw new ShiftError(
@@ -110,7 +110,8 @@ export function jobOn(
       pull: { authors: [], said: null },
     },
     async begin(w: Write, row: JobRow) {
-      if (!(await adopt(w, row.id, seen)) && !task) throw new NothingToRepair(number);
+      const nothing = await adopt(w, row.id, seen);
+      if (nothing && !task) throw new NothingToRepair(nothing);
     },
   };
 }

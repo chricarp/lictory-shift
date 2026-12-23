@@ -27,6 +27,15 @@ export type Pull = {
 /** Numbers of issues and pull requests overlap on GitLab. */
 export type Ref = { number: number; pull: boolean };
 export type Issue = Ref & { url: string; title: string; body: string; labels: string[] };
+/** One pull request in a list of many. What Shift looks at in it changed if its mark did. */
+export type Glance = {
+  number: number;
+  mark: string;
+  /** The same for the branch it merges into, which matters where Shift keeps it up to date. */
+  base: string;
+  /** A check failed, it conflicts, or somebody asks for changes. */
+  broken: boolean;
+};
 /** An open pull request as its people made it. `fork`: its branch is in another repository. */
 export type Theirs = {
   title: string;
@@ -96,7 +105,10 @@ export type Host = {
   /** The commit a branch is on. A host tells its pull request a few seconds later. */
   head(branch: string): Promise<string>;
   checks(head: string): Promise<Proof[]>;
-  /** `theirs`: between people a plain comment is talk, so it counts only when it names Shift. */
+  /**
+   * `theirs`: people talk to each other there. Only what somebody who asks for changes says, or what
+   * names Shift, is for the agent. The rest is context.
+   */
   reviews(number: number, head: string, theirs?: boolean): Promise<Proof[]>;
   compare(
     number: number,
@@ -106,8 +118,10 @@ export type Host = {
   inQueue?(): Promise<boolean>;
   merge(number: number, head: string, method: Method): Promise<void | "queued">;
   status(head: string, passed: boolean, url: string): Promise<void>;
-  /** Open issues and pull requests with this label. */
+  /** Open issues with this label. */
   issues(label: string): Promise<Issue[]>;
+  /** The open pull requests with a label, or some by number, in a few requests for all of them. */
+  glance(of: { label: string } | { numbers: number[] }): Promise<Glance[]>;
   openLabels(on: Ref): Promise<string[]>;
   /** The person who applied the label that is there now. Null for a bot. */
   labeler(

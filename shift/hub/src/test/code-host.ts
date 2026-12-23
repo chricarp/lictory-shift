@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -18,8 +19,10 @@ export type HostPull = {
   update: "clean" | "conflict" | "behind";
   labels: { name: string; by: string; at?: string }[];
   /** Who asks for changes, with what. */
-  objections: { by: string; text: string }[];
+  objections: { by: string; text: string; on?: string }[];
   comments: { id: number; by: string; body: string }[];
+  /** Comments on a line. `review`: the objection it belongs to, counted from one. */
+  inline: { id: number; by: string; body: string; reply?: number; review?: number }[];
 };
 /** What git knows. */
 export type HostGit = {
@@ -65,6 +68,8 @@ export async function openCodeHost(
   const at = "2026-01-02T00:00:00.000Z";
   const state = {
     calls: 0,
+    /** Without those answered with "not modified", which a host does not count. */
+    counted: 0,
     lookups: 0,
     branchTip: null as string | null,
     users: [
@@ -78,6 +83,8 @@ export async function openCodeHost(
     /** How often a comment was made or changed. */
     said: 0,
   };
+  const labelled = (label: string) =>
+    state.pulls.filter((p) => p.state === "open" && p.labels.some((l) => l.name === label));
   const user = (login: string) => state.users.find((u) => u.login === login)!;
   const hashOf = (pull: HostPull) => git.head(pull.branch)!;
   const merge = (pull: HostPull, sha: string) => {
@@ -100,7 +107,11 @@ export async function openCodeHost(
 
   type Call = { method: string; path: string; query: URLSearchParams; body: any };
   function github({ method, path, query, body }: Call): unknown {
-    const who = (login: string) => ({ id: user(login).id, login, type: "User" });
+    const who = (login: string) => ({
+      id: user(login).id,
+      login,
+      type: login.endsWith("[bot]") ? "Bot" : "User",
+    });
     const url = (p: HostPull) => `${baseUrl}/${repository}/pull/${p.number}`;
     if (path === "/graphql") {
       if (body.query.includes("reviewThreads"))
@@ -108,19 +119,79 @@ export async function openCodeHost(
           data: {
             repository: {
               pullRequest: {
-                reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+                reviewThreads: {
+                  nodes: state.pulls
+                    .find((p) => p.number === body.variables.number)!
+                    .inline.filter((c) => !c.reply)
+                    .map((c) => ({
+                      isResolved: false,
+                      comments: { nodes: [{ databaseId: c.id }] },
+                    })),
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
               },
             },
           },
         };
+      if (body.query.includes("statusCheckRollup")) {
+        const shown = (p: HostPull) => {
+          const states = git.checks(hashOf(p)).map((c) => c.conclusion.toUpperCase());
+          return {
+            number: p.number,
+            state: p.state.toUpperCase(),
+            isDraft: p.draft,
+            updatedAt: JSON.stringify([p.labels, p.objections, p.comments, p.inline]),
+            headRefOid: hashOf(p),
+            baseRefName: p.base,
+            baseRefOid: git.head(p.base),
+            mergeable: p.update === "conflict" ? "CONFLICTING" : "MERGEABLE",
+            mergeStateStatus: p.update === "conflict" ? "DIRTY" : p.update.toUpperCase(),
+            reviewDecision: p.objections.length ? "CHANGES_REQUESTED" : null,
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      state: ["FAILURE", "PENDING"].find((s) => states.includes(s)) ?? "SUCCESS",
+                      contexts: {
+                        checkRunCountsByState: ["FAILURE", "PENDING", "SUCCESS"].map((state) => ({
+                          state,
+                          count: states.filter((s) => s === state).length,
+                        })),
+                        statusContextCountsByState: [],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          };
+        };
+        const { label } = body.variables;
+        const pageInfo = { hasNextPage: false, endCursor: null };
+        const numbers = [...body.query.matchAll(/pullRequest\(number:(\d+)\)/g)].map((m) => +m[1]);
+        return {
+          data: {
+            repository: label
+              ? { pullRequests: { nodes: labelled(label).map(shown), pageInfo } }
+              : Object.fromEntries(
+                  state.pulls
+                    .filter((p) => numbers.includes(p.number))
+                    .map((p) => ["p" + p.number, shown(p)]),
+                ),
+          },
+        };
+      }
       if (body.query.includes("isInMergeQueue"))
         return { data: { node: { isInMergeQueue: false, isMergeQueueEnabled: false } } };
       return { data: { repository: { issue: { lastEditedAt: null, editor: null } } } };
     }
     if (path === "/issues")
-      return state.pulls
-        .filter((p) => p.state === "open" && p.labels.some((l) => l.name === query.get("labels")))
-        .map((p) => ({ ...p, html_url: url(p), pull_request: {} }));
+      return labelled(query.get("labels")!).map((p) => ({
+        ...p,
+        html_url: url(p),
+        pull_request: {},
+      }));
     const [, kind, id = "", rest] = path.match(/^\/(pulls|issues)\/(\w+)(?:\/(.+))?$/) ?? [];
     if (kind === "issues" && id === "comments") {
       const pull = state.pulls.find((p) => p.comments.some((c) => c.id === Number(rest)))!;
@@ -156,14 +227,24 @@ export async function openCodeHost(
         }));
       if (rest === "files") return git.files(pull).map((filename) => ({ filename, patch: "+1" }));
       if (rest === "reviews")
-        return pull.objections.map(({ by, text }, i) => ({
+        return pull.objections.map(({ by, text, on = sha }, i) => ({
           id: i + 1,
           user: who(by),
           state: "CHANGES_REQUESTED",
-          commit_id: sha,
+          commit_id: on,
           body: text,
         }));
-      if (rest === "comments" && kind === "pulls") return [];
+      if (rest === "comments" && kind === "pulls")
+        return pull.inline.map(({ id, by, body, reply, review }) => ({
+          id,
+          ...(reply && { in_reply_to_id: reply }),
+          pull_request_review_id: review ?? 1000 + id,
+          path: "src/refund.ts",
+          line: 3,
+          diff_hunk: "@@ +1",
+          body,
+          user: who(by),
+        }));
       if (rest === "comments")
         return method === "POST"
           ? say(pull, body.body)
@@ -213,10 +294,43 @@ export async function openCodeHost(
   function gitlab({ method, path, query, body }: Call): unknown {
     const who = (login: string) => ({ id: user(login).id, username: login });
     if (path === "/issues") return [];
-    if (path === "/merge_requests")
-      return state.pulls
-        .filter((p) => p.state === "open" && p.labels.some((l) => l.name === query.get("labels")))
-        .map((p) => shown(p));
+    if (path === "/graphql") {
+      const { of } = body.variables;
+      const pulls = body.query.includes("iids:")
+        ? state.pulls.filter((p) => of.includes(String(p.number)))
+        : labelled(of[0]);
+      return {
+        data: {
+          project: {
+            mergeRequests: {
+              nodes: pulls.map((p) => {
+                const checks = git.checks(hashOf(p)).map((c) => c.conclusion);
+                const red = checks.includes("failure");
+                return {
+                  iid: String(p.number),
+                  state: p.state === "open" ? "opened" : p.state,
+                  draft: p.draft,
+                  updatedAt: JSON.stringify([p.labels, p.objections, p.comments, p.inline]),
+                  diffHeadSha: hashOf(p),
+                  targetBranch: p.base,
+                  conflicts: p.update === "conflict",
+                  detailedMergeStatus: p.update === "conflict" ? "CONFLICT" : "MERGEABLE",
+                  headPipeline: { status: red ? "FAILED" : "SUCCESS", updatedAt: checks.join() },
+                  approvedBy: { nodes: [] },
+                  reviewers: {
+                    nodes: p.objections.map(({ by }) => ({
+                      id: by,
+                      mergeRequestInteraction: { reviewState: "REQUESTED_CHANGES" },
+                    })),
+                  },
+                };
+              }),
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      };
+    }
     const [, id, rest] = path.match(/^\/merge_requests\/(\d+)(?:\/(.+))?$/) ?? [];
     const pull = id && state.pulls.find((p) => p.number === Number(id));
     if (pull) {
@@ -231,9 +345,30 @@ export async function openCodeHost(
         return [
           ...pull.objections.map(({ by, text }, i) => ({ id: i + 1, by, body: text })),
           ...pull.comments,
-        ].map((c) => ({
-          notes: [{ ...c, author: who(c.by), system: false, resolvable: false, resolved: false }],
-        }));
+        ]
+          .map((c) => ({
+            notes: [{ ...c, author: who(c.by), system: false, resolvable: false, resolved: false }],
+          }))
+          .concat(
+            pull.objections.map(({ by, on = hashOf(pull) }) => ({
+              notes: [
+                {
+                  id: 800,
+                  body: "requested changes",
+                  author: who(by),
+                  system: true,
+                  created_at: on === hashOf(pull) ? "2026-01-04T00:00:00Z" : at,
+                },
+              ],
+            })) as never[],
+            pull.inline.map((c) => ({
+              notes: [
+                { ...c, author: who(c.by), system: false, resolvable: true, resolved: false },
+              ],
+            })),
+          );
+      if (rest === "versions")
+        return [{ head_commit_sha: hashOf(pull), created_at: "2026-01-03T00:00:00Z" }];
       if (rest === "approvals") return { approved_by: [] };
       if (rest === "resource_label_events")
         return pull.labels.map(({ name, by, at: set = at }) => ({
@@ -330,8 +465,16 @@ export async function openCodeHost(
     if (call.method !== "GET" && !/graphql|comments|notes/.test(path))
       state.writes.push(`${call.method} ${path}`);
     const answer = (kind === "github" ? github : gitlab)(call);
-    res.writeHead(answer === null ? 404 : 200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify(answer ?? {}));
+    const text = JSON.stringify(answer ?? {});
+    const etag = `"${createHash("sha256").update(text).digest("hex")}"`;
+    if (req.method === "GET" && req.headers["if-none-match"] === etag)
+      return void res.writeHead(304, { ETag: etag }).end();
+    state.counted++;
+    res.writeHead(answer === null ? 404 : 200, {
+      "Content-Type": "application/json",
+      ...(req.method === "GET" && { ETag: etag }),
+    });
+    res.end(text);
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -356,6 +499,7 @@ export async function openCodeHost(
         labels: [],
         objections: [],
         comments: [],
+        inline: [],
         ...over,
       };
       state.pulls.push(pull);

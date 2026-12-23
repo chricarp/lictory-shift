@@ -2,6 +2,8 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
 import { projectSecret } from "../db/schema.ts";
 import type { ProjectRow } from "./access.ts";
+import { matchesPath } from "./gates.ts";
+import { policyOf } from "./settings.ts";
 
 /** What package managers and build tools take their orders from. */
 const MANIFESTS = [
@@ -99,4 +101,22 @@ export async function guardedSetups(
       ),
     );
   return new Map(found.map(({ id }) => [id, setupPaths(commands.get(id)!)]));
+}
+
+/** Which of these files always need a person. */
+export async function guardedFiles(
+  db: Executor,
+  p: Pick<ProjectRow, "id" | "organizationId" | "policy" | "setupCommand">,
+  files: readonly { path: string; previousPath?: string | undefined }[],
+): Promise<string[]> {
+  const [policy, setups] = await Promise.all([
+    policyOf(db, p),
+    guardedSetups(db, p.organizationId, [p]),
+  ]);
+  const patterns = [...policy.protectedPaths, ...(setups.get(p.id) ?? [])];
+  return files
+    .filter(({ path, previousPath }) =>
+      patterns.some((one) => matchesPath(one, path) || matchesPath(one, previousPath ?? path)),
+    )
+    .map((f) => f.path);
 }

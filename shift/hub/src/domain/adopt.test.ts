@@ -8,9 +8,11 @@ import { account, user } from "../db/auth-schema.ts";
 import { agent, change, job, jobInput, outbox } from "../db/schema.ts";
 import { gitTicket, serveGit } from "../hosts/git.ts";
 import { pollHosts, hostEffects, syncChange } from "../hosts/effects.ts";
+import { drainOutbox } from "../worker/outbox.ts";
 import { openCodeHost, type HostCheck } from "../test/code-host.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
 import type { Person } from "./access.ts";
+import type { ShiftError } from "./core.ts";
 import { start } from "./adopt.ts";
 import { attention, dismissJob } from "./attention.ts";
 import { decideChange } from "./changes.ts";
@@ -20,6 +22,7 @@ import { cancelJob, holdJob, messageJob, resumeJob, retryJob } from "./jobs.ts";
 import { claim, finished, readInputs, started } from "./leases.ts";
 import { createProject, updateProject } from "./projects.ts";
 import { readJob } from "./views.ts";
+import { saveDiff } from "./work.ts";
 
 const { hub } = await openWorld();
 const [A, B, C, MAIN] = ["a", "b", "c", "d"].map((c) => c.repeat(40)) as [
@@ -191,7 +194,7 @@ describe.each(["github", "gitlab"] as const)("a red pull request on %s", (kind) 
   });
 
   test("a label starts it once, under the rule for issues, and its withdrawal holds it", async () => {
-    const t = await setup(kind, { intake: { enabled: true, labels: ["shift"] } });
+    const t = await setup(kind, { repairLabel: "shift" });
     t.pull.labels = [{ name: "shift", by: "guest" }];
     await t.poll();
     expect(await t.jobs()).toHaveLength(0);
@@ -207,11 +210,11 @@ describe.each(["github", "gitlab"] as const)("a red pull request on %s", (kind) 
   });
 
   test("with nothing wrong it costs no agent, until something is", async () => {
-    const t = await setup(kind, { intake: { enabled: true, labels: ["shift"] } });
+    const t = await setup(kind, { repairLabel: "shift" });
     t.pull.labels = [{ name: "shift", by: "sam" }];
     t.checks.set(A, [{ name: "unit", conclusion: "success" }]);
     await t.poll();
-    await expect(t.ask()).rejects.toMatchObject({ kind: "conflict" });
+    await expect(t.ask()).rejects.toMatchObject({ kind: "nothing_to_do" });
     expect(await t.jobs()).toHaveLength(0);
     t.pull.objections = [{ by: "sam", text: "Refund the tax as well." }];
     await t.poll();
@@ -220,7 +223,7 @@ describe.each(["github", "gitlab"] as const)("a red pull request on %s", (kind) 
   });
 
   test("one from a fork is refused, on the host with one comment", async () => {
-    const t = await setup(kind, { intake: { enabled: true, labels: ["shift"] } });
+    const t = await setup(kind, { repairLabel: "shift" });
     t.pull.fork = true;
     t.pull.labels = [{ name: "shift", by: "sam" }];
     await expect(t.ask()).rejects.toMatchObject({ kind: "invalid" });
@@ -236,7 +239,7 @@ describe.each(["github", "gitlab"] as const)("a red pull request on %s", (kind) 
     const t = await setup(kind);
     t.checks.set(A, [{ name: "unit", conclusion: "success" }]);
     Object.assign(t.pull, { update: "behind", draft: true });
-    await expect(t.ask()).rejects.toMatchObject({ kind: "conflict" });
+    await expect(t.ask()).rejects.toMatchObject({ kind: "nothing_to_do" });
     t.pull.update = "conflict";
     const { job: row } = await t.ask();
     expect(await t.said(row.id)).toContain("Conflicts with main");
@@ -255,7 +258,7 @@ describe.each(["github", "gitlab"] as const)("a red pull request on %s", (kind) 
   test("its author, committers and labeler are never the second person", async () => {
     const t = await setup(kind, {
       mergeBy: "second",
-      intake: { enabled: true, labels: ["shift"] },
+      repairLabel: "shift",
     });
     const person = async (name: string) => addMember(hub, t.organizationId, "admin", name);
     const [author, committer, labeler, other] = [
@@ -337,6 +340,39 @@ describe.each(["github", "gitlab"] as const)("a red pull request on %s", (kind) 
     await t.settle([row.id]);
     expect((await t.view(row.id)).baseBranch).toBe("next");
     expect((await t.run()).repository.baseBranch).toBe("next");
+  });
+
+  test("what people discuss on a line is theirs, until one asks for changes or names Shift", async () => {
+    const t = await setup(kind, { repairLabel: "shift" });
+    t.state.users.push({ id: 6, login: "kim", email: "kim@example.test", write: true });
+    t.pull.labels = [{ name: "shift", by: "sam" }];
+    t.checks.set(A, GREEN);
+    t.pull.inline.push({ id: 70, by: "kim", body: "Is this name final?" });
+    await t.poll();
+    expect(await t.jobs()).toHaveLength(0);
+    t.pull.inline.push({ id: 71, by: "sam", body: "@shift rename it to credit", reply: 70 });
+    await t.poll();
+    const [row] = await t.jobs();
+    // The question is there to read.
+    expect(await t.said(row!.id)).toMatch(/rename it to credit[^]*Is this name final/);
+    await t.finish(await t.run(), B);
+    await t.settle([row!.id]);
+    t.pull.inline.push({ id: 72, by: "sam", body: "On purpose, leave it.", reply: 70 });
+    await t.settle([row!.id]);
+    expect((await t.view(row!.id)).state).toBe("completed");
+    t.pull.objections = [{ by: "kim", text: "" }];
+    t.pull.inline.push({ id: 73, by: "kim", body: "Handle zero.", review: 1 });
+    await t.settle([row!.id]);
+    expect(await t.said(row!.id)).toContain("Handle zero.");
+    // Answered once. Whether it is enough is for the reviewer to say.
+    t.pull.objections[0]!.on = B;
+    await t.finish(await t.run(), C);
+    await t.settle([row!.id]);
+    expect((await t.view(row!.id)).state).toBe("completed");
+    expect(t.pull.comments.at(-1)!.body).toContain("Nothing is left");
+    t.pull.inline.push({ id: 74, by: "sam", body: "Thanks!", reply: 73 });
+    await t.settle([row!.id]);
+    expect((await t.view(row!.id)).state).toBe("completed");
   });
 
   test("Shift's own comment is no feedback, and people talking to each other are not either", async () => {
@@ -457,14 +493,15 @@ test("a message sends the agent back, and a held or canceled job can go on", asy
 });
 
 test("polling asks for labelled pull requests and refreshes the jobs on them", async () => {
-  const t = await setup("github", { intake: { enabled: true, labels: ["shift"] } });
+  const t = await setup("github", { repairLabel: "shift" });
   const { job: row } = await t.ask();
   await pollHosts(hub);
   const kinds = (
     await hub.db.select().from(outbox).where(eq(outbox.organizationId, t.organizationId))
   ).map((e) => [e.kind, e.payload.jobId ?? e.payload.projectId]);
-  expect(kinds).toContainEqual(["change.refresh", row.id]);
+  expect(kinds).toContainEqual(["change.glance", t.project.id]);
   expect(kinds).toContainEqual(["issue.poll", t.project.id]);
+  expect(row.state).toBe("queued");
 });
 test("an explicit new repair continues the same job from the current head", async () => {
   const t = await setup("github", { maxFollowUps: 0 });
@@ -481,7 +518,7 @@ test("an explicit new repair continues the same job from the current head", asyn
 test("a person pushing after the last repair gets a fresh repair budget", async () => {
   const t = await setup("github", {
     maxFollowUps: 1,
-    intake: { enabled: true, labels: ["shift"] },
+    repairLabel: "shift",
   });
   t.pull.labels = [{ name: "shift", by: "sam" }];
   await t.poll();
@@ -527,19 +564,160 @@ test("an unknown host author cannot be assumed independent of a Shift approver",
   });
 });
 
-test("a large green backlog rotates through bounded polls and catches a later red check", async () => {
-  const t = await setup("github", { intake: { enabled: true, labels: ["shift"] } });
-  t.checks.set(A, [{ name: "unit", conclusion: "success" }]);
-  const labels = [{ name: "shift", by: "sam" }];
-  t.pull.labels = labels;
-  for (let i = 1; i < 200; i++) t.host.open({ number: 12 + i, labels });
-  await t.poll();
-  expect(t.state.calls).toBeLessThan(150);
+/** Rounds of the clock, and all that comes of them at once. */
+async function rounds(t: Awaited<ReturnType<typeof setup>>, n = 1) {
+  const mine = eq(outbox.organizationId, t.organizationId);
+  for (let i = 0; i < n; i++) {
+    await hub.db.delete(outbox).where(mine);
+    await pollHosts(hub);
+    do
+      await hub.db
+        .update(outbox)
+        .set({ runAt: new Date(0) })
+        .where(mine);
+    while (await drainOutbox(hub, hostEffects, 20));
+  }
+}
+const many = (t: Awaited<ReturnType<typeof setup>>, n: number) => {
+  t.pull.state = "closed";
+  for (let i = 1; i <= n; i++) {
+    t.branches["b" + i] = sha(i);
+    t.checks.set(sha(i), GREEN);
+    t.host.open({ number: 100 + i, branch: "b" + i, labels: [{ name: "shift", by: "sam" }] });
+  }
+};
+
+test("among many green ones a red pull request is taken in the next round, and rounds cost little", async () => {
+  const t = await setup("github", labelled);
+  many(t, 60);
+  await rounds(t, 11);
   expect(await t.jobs()).toHaveLength(0);
-  t.checks.set(A, [{ name: "unit", conclusion: "failure" }]);
-  await t.poll();
-  expect((await t.jobs())[0]!.sourceKey).not.toBe("12");
-}, 60000);
+  const before = t.state.counted;
+  await rounds(t, 5);
+  // Thirty rounds an hour, and each request once more: 1,000 at most.
+  expect(t.state.counted - before).toBeLessThanOrEqual(5 * 6);
+  t.checks.set(sha(47), RED);
+  await rounds(t);
+  expect((await t.jobs()).map((j) => j.sourceKey)).toEqual(["147"]);
+}, 60_000);
+
+test("all that are red at once are taken without waiting for more rounds", async () => {
+  const t = await setup("github", labelled);
+  many(t, 15);
+  for (let i = 1; i <= 15; i++) t.checks.set(sha(i), RED);
+  await rounds(t);
+  expect(await t.jobs()).toHaveLength(15);
+  await rounds(t, 2);
+  const before = t.state.counted;
+  await rounds(t);
+  expect(t.state.counted - before).toBeLessThanOrEqual(6);
+  // Closing one is noticed.
+  t.state.pulls.at(-1)!.state = "closed";
+  await rounds(t);
+  expect((await t.jobs()).filter((j) => j.state === "canceled")).toHaveLength(1);
+}, 60_000);
+
+test.each([{ number: 12 }, { head: A }, { branch: "main" }])(
+  "a call about %o has a labelled green pull request looked at",
+  async (hint) => {
+    const t = await setup("github", labelled);
+    t.pull.labels = [{ name: "shift", by: "sam" }];
+    t.checks.set(A, GREEN);
+    await t.poll();
+    t.checks.set(A, RED);
+    const mine = eq(outbox.organizationId, t.organizationId);
+    await hub.db.delete(outbox).where(mine);
+    for (const delivery of ["one", "two"])
+      await pollHosts(hub, {
+        org: t.organizationId,
+        connectionId: t.connection.id,
+        delivery: delivery + t.organizationId,
+        hint: { repo: "acme/demo", ...hint },
+      });
+    const queued = await hub.db.select().from(outbox).where(mine);
+    expect(queued.map((e) => e.kind)).toEqual(["issue.poll"]);
+    expect(+queued[0]!.runAt).toBeLessThan(Date.now() + 30_000);
+    await hostEffects["issue.poll"]!(hub, queued[0]!);
+    expect(await t.jobs()).toHaveLength(1);
+  },
+);
+
+test("without work it says whether checks still run, or which one the project does not count", async () => {
+  const t = await setup();
+  const why = async () => {
+    const error: ShiftError = await t.ask().then(
+      () => expect.unreachable(),
+      (e: ShiftError) => e,
+    );
+    expect(error.kind).toBe("nothing_to_do");
+    return error.message;
+  };
+  t.checks.set(A, GREEN);
+  const green = await why();
+  t.checks.set(A, [{ name: "unit", conclusion: "pending" }]);
+  const running = await why();
+  t.checks.set(A, []);
+  expect(await why()).toBe(running);
+  expect(running).not.toBe(green);
+  t.checks.set(A, [...GREEN, { name: "lint", conclusion: "failure" }]);
+  expect(await why()).toContain("lint");
+});
+
+test("the comment names what the agent changed, and the protected files among it", async () => {
+  const t = await setup("github", { protectedPaths: ["db/**"] });
+  const { job: row } = await t.ask();
+  const a = await t.run();
+  const file = (path: string, byAgent?: true) => ({
+    path,
+    status: "modified" as const,
+    additions: 1,
+    deletions: 0,
+    patch: "",
+    ...(byAgent && { byAgent }),
+  });
+  await saveDiff(hub, t.node, a.attemptId, {
+    leaseToken: a.leaseToken,
+    base: MAIN,
+    head: B,
+    files: [file("db/theirs.sql"), file("db/`own`.sql", true), file("src/own.ts", true)],
+    truncated: false,
+    patch: null,
+  });
+  await t.finish(a, B);
+  await t.settle([row.id]);
+  const { body } = t.pull.comments.at(-1)!;
+  expect(body).not.toContain("theirs.sql");
+  expect(body.match(/`db\/\?own\?\.sql`/g)).toHaveLength(2);
+  expect(body.match(/`src\/own\.ts`/g)).toHaveLength(1);
+});
+
+test("a label that starts nothing is answered once", async () => {
+  const t = await setup("github", labelled);
+  t.state.users.push({ id: 9, login: "ci[bot]", email: "ci@example.test", write: true });
+  for (const by of ["guest", "ci[bot]"]) {
+    t.pull.labels = [{ name: "shift", by }];
+    await t.poll();
+    await t.settle([]);
+  }
+  expect(await t.jobs()).toHaveLength(0);
+  expect(t.pull.comments).toHaveLength(1);
+  expect(t.pull.comments[0]!.body).toContain("start --pull");
+});
+
+test("two projects of one repository share its labelled pull requests", async () => {
+  const t = await setup("github", labelled);
+  const second = await createProject(hub, t.owner, {
+    name: "Second",
+    key: "SEC",
+    defaultAgentId: t.agentId,
+    repository: { connectionId: t.connection.id, ...t.host.repository, defaultBranch: "main" },
+    policy: labelled,
+  });
+  t.pull.labels = [{ name: "shift", by: "sam" }];
+  await Promise.all([t.poll(), pollIssues(hub, t.organizationId, second.id)]);
+  await Promise.all([t.poll(), pollIssues(hub, t.organizationId, second.id)]);
+  expect(await t.jobs()).toHaveLength(1);
+});
 
 test("a keyed restart replays even if the request has since closed", async () => {
   const t = await setup();
@@ -575,7 +753,7 @@ test("a retry after a force push remembers which tip the work started from", asy
 });
 
 test("removing the label stops new repairs, putting it back lets them continue", async () => {
-  const t = await setup("github", { intake: { enabled: true, labels: ["shift"] } });
+  const t = await setup("github", { repairLabel: "shift" });
   const labels = [{ name: "shift", by: "sam" }];
   t.pull.labels = labels;
   await t.poll();
@@ -665,7 +843,7 @@ test("retiring messages keeps everyone who steered out of second-person approval
 
 const RED = [{ name: "unit", conclusion: "failure" as const }];
 const GREEN = [{ name: "unit", conclusion: "success" as const }];
-const labelled = { intake: { enabled: true, labels: ["shift"] } };
+const labelled = { repairLabel: "shift" };
 const sha = (n: number) => n.toString(16).padStart(40, "0");
 
 test("a branch that moved meanwhile sends the agent back by itself, within the repairs per job", async () => {

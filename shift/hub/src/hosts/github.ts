@@ -25,6 +25,7 @@ import {
   people,
   FAILURES,
   type Failed,
+  type Glance,
   type Host,
   type Proof,
   type Run,
@@ -190,6 +191,44 @@ const identity = z.object({
   base: z.object({ ref: z.string(), sha: sha.optional() }),
 });
 const user = z.object({ id: z.int().optional(), login: z.string().min(1), type: z.string() });
+const GLANCE =
+  "{number state isDraft updatedAt headRefOid baseRefName baseRefOid mergeable mergeStateStatus reviewDecision commits(last:1){nodes{commit{statusCheckRollup{state contexts{checkRunCountsByState{state count}statusContextCountsByState{state count}}}}}}}";
+const glanced = z.object({
+  number: z.int().positive(),
+  state: z.string(),
+  isDraft: z.boolean(),
+  updatedAt: z.string(),
+  headRefOid: sha,
+  baseRefName: z.string(),
+  baseRefOid: sha,
+  mergeable: z.string(),
+  mergeStateStatus: z.string(),
+  reviewDecision: z.string().nullable(),
+  commits: z.object({
+    nodes: z.array(
+      z.object({
+        commit: z.object({
+          statusCheckRollup: z
+            .object({ state: z.string(), contexts: z.record(z.string(), z.unknown()) })
+            .nullable(),
+        }),
+      }),
+    ),
+  }),
+});
+const glanceOf = (p: z.infer<typeof glanced>): Glance => {
+  const { number, baseRefOid, mergeable, mergeStateStatus, ...rest } = p;
+  // Only a conflict matters to all. The rest of it changes with each push to the base branch.
+  const conflict = mergeable === "CONFLICTING";
+  const checks = p.commits.nodes[0]?.commit.statusCheckRollup?.state ?? "";
+  return {
+    number,
+    mark: JSON.stringify([rest, conflict]),
+    base: JSON.stringify([baseRefOid, mergeable, mergeStateStatus]),
+    broken:
+      conflict || ["FAILURE", "ERROR"].includes(checks) || p.reviewDecision === "CHANGES_REQUESTED",
+  };
+};
 /** Conclusions that say the host, not a step, ended it. */
 const OUTSIDE = ["startup_failure", "timed_out"];
 const checkName = z.string().min(1).max(500);
@@ -619,7 +658,7 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
       }
       return combineChecks(checks);
     },
-    async reviews(number, head) {
+    async reviews(number, head, theirs = false) {
       const reviews = await pages(
         pulls + "/" + number + "/reviews",
         z.array(
@@ -640,6 +679,7 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
           z.object({
             id: z.int(),
             in_reply_to_id: z.int().optional(),
+            pull_request_review_id: z.int().nullish(),
             path: z.string(),
             line: z.int().nullish(),
             original_line: z.int().nullish(),
@@ -722,7 +762,9 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
             conclusion: "neutral",
             detail: excerpt(r.body),
             url: r.html_url ?? null,
-            ...(r.id && r.commit_id === head && { feedbackId: id }),
+            ...(r.id &&
+              r.commit_id === head &&
+              (!theirs || mentions(r.body, slug)) && { feedbackId: id }),
           });
         }
       }
@@ -740,6 +782,13 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
           ...(r.user?.id && { accountId: String(r.user.id) }),
         });
       }
+      const objections = new Set(
+        reviews.flatMap((r) =>
+          r.state === "CHANGES_REQUESTED" && r.user && latest.get(r.user.login)?.state === r.state
+            ? r.id
+            : [],
+        ),
+      );
       for (const c of inline) {
         if (!unresolved.has(c.in_reply_to_id ?? c.id) || !(await allowed(c.user))) continue;
         const id = "thread:" + c.id;
@@ -748,7 +797,11 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
           name: c.user!.login + " · " + id,
           conclusion: "neutral",
           url: c.html_url ?? null,
-          feedbackId: id,
+          ...((!theirs ||
+            mentions(c.body, slug) ||
+            objections.has(c.pull_request_review_id ?? 0)) && {
+            feedbackId: id,
+          }),
           detail: redact(
             c.path +
               ":" +
@@ -849,6 +902,62 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
       );
       return row.state === "open" ? row.labels.map((l) => l.name) : [];
     },
+    async glance(of) {
+      const [owner, name] = repo.split("/");
+      const ask = async <T>(
+        signature: string,
+        body: string,
+        variables: object,
+        shape: z.ZodType<T>,
+      ) =>
+        (
+          await api(
+            "/../graphql",
+            z.object({
+              data: z.object({ repository: shape }),
+              errors: z.never().optional(),
+            }),
+            "POST",
+            {
+              query: `query($owner:String!,$name:String!${signature}){repository(owner:$owner,name:$name){${body}}}`,
+              variables: { owner, name, ...variables },
+            },
+          )
+        ).data.repository;
+      const found: Glance[] = [];
+      if ("numbers" in of) {
+        for (let i = 0; i < of.numbers.length; i += 50) {
+          const some = of.numbers.slice(i, i + 50);
+          const rows = await ask(
+            "",
+            some.map((n) => `p${n}:pullRequest(number:${n})${GLANCE}`).join(" "),
+            {},
+            z.record(z.string(), glanced),
+          );
+          found.push(...Object.values(rows).map(glanceOf));
+        }
+        return found;
+      }
+      let cursor: string | null = null;
+      for (let page = 0; page < 20; page++) {
+        const shape = z.object({
+          pullRequests: z.object({
+            nodes: z.array(glanced),
+            pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }),
+          }),
+        });
+        const { pullRequests: list }: z.infer<typeof shape> = await ask(
+          ",$label:String!,$cursor:String",
+          `pullRequests(states:OPEN,labels:[$label],first:50,after:$cursor){nodes${GLANCE} pageInfo{hasNextPage endCursor}}`,
+          { label: of.label, cursor },
+          shape,
+        );
+        found.push(...list.nodes.map(glanceOf));
+        if (!list.pageInfo.hasNextPage) return found;
+        cursor = list.pageInfo.endCursor;
+      }
+      throw invalidResponse();
+    },
     async issues(label) {
       const rows = await pages(
         path + "/issues?state=open&labels=" + encode(label),
@@ -863,14 +972,20 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
           }),
         ),
       );
-      return rows.map((r) => ({
-        number: r.number,
-        pull: !!r.pull_request,
-        url: r.html_url,
-        title: r.title,
-        body: r.body ?? "",
-        labels: r.labels.map((l) => l.name),
-      }));
+      return rows.flatMap((r) =>
+        r.pull_request
+          ? []
+          : [
+              {
+                number: r.number,
+                pull: false,
+                url: r.html_url,
+                title: r.title,
+                body: r.body ?? "",
+                labels: r.labels.map((l) => l.name),
+              },
+            ],
+      );
     },
     async labeler({ number }, label) {
       const last = (await events(number)).findLast(
