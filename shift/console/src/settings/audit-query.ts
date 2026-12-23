@@ -3,6 +3,8 @@ export type AuditFilter = {
   action?: string | undefined;
   target?: string | undefined;
   outcome?: "refused" | "failed" | undefined;
+  /** Whether what somebody only looked at is listed too. */
+  reads?: boolean | undefined;
   /** Days as the person means them, `2026-12-22` in their own time zone, both included. */
   from?: string | undefined;
   to?: string | undefined;
@@ -24,6 +26,8 @@ export function auditQuery(filter: AuditFilter): Record<string, string> {
     action: filter.action?.trim(),
     target: filter.target,
     outcome: filter.outcome,
+    // An action asked for by its name is shown, whatever it is.
+    reads: filter.reads || filter.action?.trim() ? undefined : "false",
     from: day(filter.from, false),
     to: day(filter.to, true),
   };

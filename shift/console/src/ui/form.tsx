@@ -1,9 +1,11 @@
 import { Switch as Base } from "@base-ui/react/switch";
+import { useBlocker } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { useId, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
 import { messageOf } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { Button } from "./button.tsx";
+import { Confirm } from "./dialog.tsx";
 import { Problem } from "./states.tsx";
 import { toast } from "./toast.tsx";
 
@@ -220,6 +222,23 @@ export function Panel({
   );
 }
 
+/** Asks before a page with unsaved changes is left. */
+function Leaving() {
+  const { status, proceed, reset } = useBlocker({
+    shouldBlockFn: ({ current, next }) => current.pathname !== next.pathname,
+    withResolver: true,
+  });
+  return (
+    <Confirm
+      open={status === "blocked"}
+      onClose={() => reset?.()}
+      title="Discard your changes?"
+      action="Discard"
+      run={async () => proceed?.()}
+    />
+  );
+}
+
 /**
  * A form over one value: edits stay until saved or undone, and a refused save keeps them and says
  * why. A newer value from the server replaces the form only while nothing was edited.
@@ -261,10 +280,11 @@ export function SettingsForm<T>({
         {children(now, (patch) => setDraft({ ...now, ...patch }))}
       </fieldset>
       {problem && <Problem>{problem}</Problem>}
+      {dirty && <Leaving />}
       {dirty && (
         <div
           data-unsaved
-          className="appear sticky bottom-3 z-10 flex items-center gap-2 rounded-xl bg-popover py-1.5 pr-1.5 pl-4 shadow-panel max-md:bottom-16"
+          className="appear sticky bottom-0 z-10 flex items-center gap-2 rounded-t-xl bg-popover py-1.5 pr-1.5 pl-4 shadow-panel max-md:bottom-16 max-md:rounded-xl"
         >
           <span className="min-w-0 flex-1 truncate text-muted-foreground">Unsaved changes</span>
           <Button

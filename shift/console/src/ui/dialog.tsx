@@ -9,7 +9,7 @@ import { Problem } from "./states.tsx";
 
 /** What had the focus, newest last. */
 const trail: HTMLElement[] = [];
-document.addEventListener("focusin", ({ target }) => {
+globalThis.document?.addEventListener("focusin", ({ target }) => {
   if (target instanceof HTMLElement && trail.push(target) > 30) trail.shift();
 });
 /** Closing gives focus back to where it came from, also when the caller stops rendering the dialog. */

@@ -81,6 +81,19 @@ test("the export streams only the requested organization and filter, and is reco
   expect(exported).toMatchObject({ actor: { id: owner.userId, name: "Olivia Owner" } });
 });
 
+test("what somebody only read can be left out, and is there unless it is", async () => {
+  await example(organizationId, 1);
+  await write(hub, organizationId, (w) =>
+    w.audit({ id: "one", name: "Example", kind: "system" }, "diff.read", { kind: "job", id: "t" }),
+  );
+  const actions = async (reads?: "false") =>
+    (await listAudit(hub, owner, { ...all, ...(reads && { reads }) })).entries.map((e) => e.action);
+  expect(await actions()).toEqual(expect.arrayContaining(["diff.read", "example.action"]));
+  const rest = await actions("false");
+  expect(rest).toContain("example.action");
+  expect(rest).not.toContain("diff.read");
+});
+
 test("sign-ins, refusals and reads of a transcript are in the log, once per window", async () => {
   const { email, cookie, userId } = await join("Mia", "member");
   expect((await login(email, "not the password")).status).toBe(401);

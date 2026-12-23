@@ -92,10 +92,15 @@ test("the scale always reaches the highest value in at most four steps", () => {
 
 test("a day filter covers the whole day of the person's own time zone", () => {
   const { from, to, ...rest } = auditQuery({ from: "2026-12-22", to: "2026-12-22", action: " " });
-  expect(rest).toEqual({});
+  expect(rest).toEqual({ reads: "false" });
   expect(new Date(from!).getHours()).toBe(0);
   expect(Date.parse(to!) - Date.parse(from!)).toBe(86_400_000 - 1);
-  expect(auditQuery({ from: "not a day" })).toEqual({});
+  expect(auditQuery({ from: "not a day", reads: true })).toEqual({});
+});
+test("the audit log leaves out reads until somebody asks for them", () => {
+  expect(auditQuery({})).toEqual({ reads: "false" });
+  expect(auditQuery({ reads: true })).toEqual({});
+  expect(auditQuery({ action: "diff.read" })).toEqual({ action: "diff.read" });
 });
 test("a schedule nobody has words for is shown as it is", () => {
   for (const cron of ["*/15 * * * *", "0 9 * 1 1", "61 9 * * *", "0 9 1,15 * *"])

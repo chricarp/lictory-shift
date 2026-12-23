@@ -91,10 +91,10 @@ export function useAnswer<T extends HTMLElement>(request: RequestView) {
   return { send, busy, missed, steady };
 }
 export const Moved = () => (
-  // Over what follows: beside the buttons it would move them once more.
+  // Over what is above: beside the buttons it would move them once more, and below the card cuts it off.
   <span
     role="status"
-    className="popup pointer-events-none absolute top-full right-0 mt-1 px-2.5 py-1 text-xs whitespace-nowrap"
+    className="popup pointer-events-none absolute right-0 bottom-full mb-1 px-2.5 py-1 text-xs whitespace-nowrap"
   >
     It just moved. Press again.
   </span>

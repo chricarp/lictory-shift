@@ -10,7 +10,7 @@ import { Chip, Time } from "../ui/bits.tsx";
 import { Button, buttonClass, IconButton } from "../ui/button.tsx";
 import { Confirm, Dialog } from "../ui/dialog.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
-import { Field, Panel, TextInput } from "../ui/form.tsx";
+import { Field, Panel, TextInput, Toggle } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
 import { Failed, Problem, RowsLoading } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
@@ -55,7 +55,7 @@ export default function Audit() {
     getNextPageParam: (page) => page.cursor,
   });
   const entries = query.data?.pages.flatMap((p) => p.entries) ?? [];
-  const filtered = Object.keys(auditQuery(filter)).length > 0;
+  const filtered = Object.keys(auditQuery({ ...filter, reads: true })).length > 0;
   const actorName =
     filter.actor &&
     (members.find((m) => m.id === filter.actor)?.name ??
@@ -150,10 +150,17 @@ export default function Audit() {
           </span>
         )}
         {filtered && (
-          <Button variant="ghost" size="sm" onClick={() => setFilter({})}>
+          <Button variant="ghost" size="sm" onClick={() => setFilter({ reads: filter.reads })}>
             Clear
           </Button>
         )}
+        <div className="ml-auto w-24">
+          <Toggle
+            label="Reads"
+            checked={Boolean(filter.reads)}
+            onChange={(reads) => change({ reads })}
+          />
+        </div>
       </div>
       {!query.data ? (
         query.error ? (

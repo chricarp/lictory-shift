@@ -8,7 +8,8 @@ import { queries } from "../lib/queries.ts";
 import { Column } from "../shell/page.tsx";
 import { Avatar } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
-import { Panel } from "../ui/form.tsx";
+import { Confirm } from "../ui/dialog.tsx";
+import { Panel, SettingsForm } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
 import { act } from "../ui/toast.tsx";
 import { inputOf } from "./form.ts";
@@ -24,6 +25,7 @@ export function ProjectAccess() {
   const { data: people = [] } = useQuery({ ...queries.candidates(project.id), enabled: managed });
   const [person, setPerson] = useState<string | null>(null);
   const [role, setRole] = useState<ProjectRole>("developer");
+  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
   const set = (userId: string, next: ProjectRole | null, done: string) =>
     act(async () => {
       await read(
@@ -37,32 +39,33 @@ export function ProjectAccess() {
   const candidates = people.filter((p) => !project.members.some((m) => m.id === p.id));
   return (
     <Column>
-      <Panel title="Who sees it">
-        <div className="p-4">
-          <Select
-            label="Who sees it"
-            disabled={!managed}
-            value={project.visibility}
-            onChange={(visibility) =>
-              void act(
-                () => save({ ...inputOf(project), visibility }),
-                visibility === "private"
-                  ? "Only members and owners see it now"
-                  : "Everyone in the organization sees it now",
-              )
-            }
-            options={[
-              { value: "organization", label: "Everyone in the organization" },
-              { value: "private", label: "Its members and the organization's owners" },
-            ]}
-          />
-          {project.visibility === "organization" && (
-            <p className="mt-2 text-xs text-muted-foreground">
-              Whoever is not a member below has the access of their role.
-            </p>
-          )}
-        </div>
-      </Panel>
+      <SettingsForm
+        value={{ visibility: project.visibility }}
+        readOnly={!managed}
+        save={(draft) => save({ ...inputOf(project), ...draft })}
+      >
+        {({ visibility }, change) => (
+          <Panel title="Who sees it">
+            <div className="p-4">
+              <Select
+                label="Who sees it"
+                disabled={!managed}
+                value={visibility}
+                onChange={(next) => change({ visibility: next })}
+                options={[
+                  { value: "organization", label: "Everyone in the organization" },
+                  { value: "private", label: "Its members and the organization's owners" },
+                ]}
+              />
+              {visibility === "organization" && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Whoever is not a member below has the access of their role.
+                </p>
+              )}
+            </div>
+          </Panel>
+        )}
+      </SettingsForm>
       <Panel title="Members">
         {managed && candidates.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
@@ -107,7 +110,7 @@ export function ProjectAccess() {
                     onChange={(next) => void set(m.id, next, "Role changed")}
                     options={roles}
                   />
-                  <IconButton label={`Remove ${m.name}`} onClick={() => set(m.id, null, "Removed")}>
+                  <IconButton label={`Remove ${m.name}`} onClick={() => setRemoving(m)}>
                     <X aria-hidden />
                   </IconButton>
                 </>
@@ -121,6 +124,15 @@ export function ProjectAccess() {
           )}
         </ul>
       </Panel>
+      {removing && (
+        <Confirm
+          open
+          onClose={() => setRemoving(null)}
+          title={`Remove ${removing.name}?`}
+          action="Remove"
+          run={() => set(removing.id, null, "Removed")}
+        />
+      )}
     </Column>
   );
 }

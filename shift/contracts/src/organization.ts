@@ -29,6 +29,8 @@ export const auditFilter = z.object({
   action: name.optional(),
   target: name.optional(),
   outcome: z.enum(["done", "refused", "failed"]).optional(),
+  /** "false" leaves out what somebody only looked at. */
+  reads: z.enum(["true", "false"]).optional(),
   from: z.iso.datetime().optional(),
   to: z.iso.datetime().optional(),
   cursor: z.coerce.number().int().positive().optional(),
