@@ -67,8 +67,12 @@ export async function attention(
   const groups = new Map<string, number>();
   const items: AttentionItem[] = [];
   const actionable = rights
-    .filter((r) =>
-      permissions.get(r.id)!.some((c) => ["answerRequest", "steerJob", "mergeChange"].includes(c)),
+    .filter(
+      (r) =>
+        p.kind === "service" ||
+        permissions
+          .get(r.id)!
+          .some((c) => ["answerRequest", "steerJob", "mergeChange"].includes(c)),
     )
     .map((r) => r.id);
   const review = actionable.filter((id) => permissions.get(id)!.includes("mergeChange"));
@@ -76,6 +80,8 @@ export async function attention(
   // alone needs a reviewer. Recheck all evidence against the exact head below.
   const relevant = review.length ? sql`c.project_id in ${review} or` : sql``;
   // Restrict before computing gates. Never page the organization and then discard other projects.
+  const mineColumn =
+    p.kind === "service" ? sql`requested_by_token=${p.token.id}` : sql`requested_by=${user}`;
   const candidates = actionable.length
     ? await hub.db
         .select({ id: job.id })
@@ -88,10 +94,10 @@ export async function attention(
             sql`${job.id} in (
  select job_id from job_request where organization_id=${org} and state='open'
  union all select id from job where organization_id=${org} and state='waiting'
- union all select id from job where organization_id=${org} and state='failed' and requested_by=${user} and dismissed_generation is distinct from generation
+ union all select id from job where organization_id=${org} and state='failed' and ${mineColumn} and dismissed_generation is distinct from generation
  union all select j.id from job j join change c on c.organization_id=j.organization_id and c.job_id=j.id
    join project p on p.organization_id=j.organization_id and p.id=j.project_id
-   where j.organization_id=${org} and j.state='completed' and j.requested_by=${user} and c.state='pushed'
+   where j.organization_id=${org} and j.state='completed' and j.${mineColumn} and c.state='pushed'
    and p.connection_id is null and j.dismissed_generation is distinct from j.generation
  union all select c.job_id from change c where c.organization_id=${org} and c.state='open' and
    (${relevant} c.merge_issue is not null or exists(select 1 from evidence e
@@ -161,6 +167,8 @@ export async function attention(
       if (req) {
         if (own && may.includes("answerRequest"))
           add(req.kind, "answer", req.at, req.title, null, req.id);
+        else if (p.kind === "service")
+          add(req.kind, "needs_person", req.at, req.title, null, req.id);
         continue;
       }
       if (j.state === "waiting" && steer && jobMachine.allows(j.state, "message")) {

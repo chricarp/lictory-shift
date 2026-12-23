@@ -57,6 +57,16 @@ function cli(args: string[], env: Record<string, string> = {}, input?: string) {
   );
 }
 
+test("refuses misplaced flags before starting or contacting the hub", async () => {
+  for (const args of [
+    ["start", "x", "--mine"],
+    ["start", "x", "--exit-on-request"],
+    ["cancel", "x", "--once", "k"],
+    ["start", "x", "--timeout", "2"],
+    ["projects", "--all"],
+  ])
+    expect((await cli(args, { SHIFT_URL: "http://127.0.0.1:1" })).code).toBe(64);
+});
 test("starts a job, follows it, answers it and ends with its result", async () => {
   const following = cli(
     ["start", "Fix the rounding", "-", "--once", "k", "--watch"],
@@ -86,7 +96,17 @@ test("starts a job, follows it, answers it and ends with its result", async () =
   const [request] = JSON.parse((await cli(["answer", "pay-1", "--json"])).out);
   const stopped = await cli(["watch", "PAY-1", "--exit-on-request", "--json"]);
   expect(stopped.code).toBe(3);
-  expect(stopped.err).toContain(request.id);
+  const stream = stopped.out
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(stream).toContainEqual(
+    expect.objectContaining({ type: "request", requestId: request.id, jobId: given.job.id }),
+  );
+  expect(
+    stream.find((e) => e.type === "event" && e.event.type === "request").event.data.requestId,
+  ).toBe(request.id);
+  expect(stream.at(-1)).toMatchObject({ type: "result", jobId: given.job.id });
   expect((await cli(["answer", "pay-1", "stale", "yes"])).code).toBe(6);
   expect(await cli(["answer", "pay-1", request.id, "yes"])).toMatchObject({ code: 0 });
   await finished(hub, node, given.attemptId, {
@@ -128,6 +148,18 @@ test("a shell loop does not feed the next task to this one, and failed input is 
   expect(start.code).toBe(0);
   const job = JSON.parse(start.out);
   expect(job.task).toBe("Loop");
+  const timeout = await cli([
+    "start",
+    "Loop",
+    "--once",
+    "loop",
+    "--json",
+    "--watch",
+    "--timeout",
+    "0.1",
+  ]);
+  expect(timeout.code).toBe(4);
+  expect(JSON.parse(timeout.out.split("\n")[0]!)).toMatchObject({ type: "receipt", jobId: job.id });
   expect((await cli(["start", "Loop", "other", "--once", "loop"])).code).toBe(6);
   expect((await cli(["start", "Loop", "-"], {}, "x".repeat(50001))).code).toBe(64);
   expect((await cli(["watch", job.name, "--timeout", "0.1"])).code).toBe(4);
@@ -139,7 +171,7 @@ test("a shell loop does not feed the next task to this one, and failed input is 
     .split("\n")
     .map((line) => JSON.parse(line));
   expect(lines.at(-1)).toMatchObject({ id: job.id, state: "canceled" });
-  expect(lines[0]).toMatchObject({ seq: 1 });
+  expect(lines[0]).toMatchObject({ type: "event", jobId: job.id, event: { seq: 1 } });
 });
 
 test("watch recovers from an unavailable hub and collects its final result", async () => {

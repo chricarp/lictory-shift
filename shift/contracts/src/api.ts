@@ -159,9 +159,8 @@ export const requestView = z.object({
   jobName: z.string(),
   jobTitle: z.string(),
   projectId: z.string(),
-  /** Together they name the `request` event in the job's log. */
+  /** The generation of the request in the job log. */
   generation: z.number().int(),
-  externalId: z.string(),
   kind: z.enum(["permission", "question"]),
   title: z.string(),
   detail: z.string().nullable(),
@@ -218,7 +217,15 @@ export type AttentionItem = {
   request?: RequestView;
   since: string;
   mine: boolean;
-  action: "answer" | "retry" | "send_back" | "review" | "message" | "publish" | "take";
+  action:
+    | "needs_person"
+    | "answer"
+    | "retry"
+    | "send_back"
+    | "review"
+    | "message"
+    | "publish"
+    | "take";
   reason: string | null;
   cause: string | null;
 };

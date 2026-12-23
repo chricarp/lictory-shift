@@ -10,7 +10,7 @@ import { gitTicket, proxyGit } from "../hosts/git.ts";
 import { addNode, addOrganization, openWorld } from "../test/world.ts";
 import { locked, readiness } from "./changes.ts";
 import { write } from "./core.ts";
-import { followUpJob, messageJob, startJob } from "./jobs.ts";
+import { messageJob, startJob } from "./jobs.ts";
 import { claim } from "./leases.ts";
 import { readJob } from "./views.ts";
 import { publishJob, readDiff, readPatch } from "./work.ts";
@@ -90,7 +90,7 @@ test("a follow-up that takes the change back leaves nothing to merge", async () 
   await finish(await take(), "updated");
   await observed(row.id);
   const before = (await gate(row.id)).blockers;
-  await followUpJob(hub, org.owner, row.id, "Take it back.");
+  await messageJob(hub, org.owner, row.id, "Take it back.");
   await finish(await take(), "emptied", { head: B, files: [] });
   // Whatever the host still says about the old commit or the new one.
   for (const head of [A, B]) {
@@ -105,7 +105,7 @@ test("a follow-up that takes the change back leaves nothing to merge", async () 
     headSha: B,
   });
   // New work makes it a change again.
-  await followUpJob(hub, org.owner, row.id, "Do it after all.");
+  await messageJob(hub, org.owner, row.id, "Do it after all.");
   await finish(await take(), "updated");
   await observed(row.id);
   expect((await gate(row.id)).blockers).toEqual(before);
@@ -131,7 +131,7 @@ test("work the host refuses is kept, and published later without a model or a bu
   expect(second).toMatchObject({
     job: { publishOnly: true },
     repository: { resumeRef: null, resumeSha: A },
-    agent: { gateway: null, environment: {} },
+    profile: { gateway: null, environment: {} },
   });
   const read = await call(second, "work/read", {});
   expect(read.body.toString()).toBe("bundle \0 one");
@@ -270,7 +270,7 @@ test("a rejected follow-up blocks both merge paths even without a diff", async (
   await finish(await take(), "updated");
   await observed(row.id);
   const before = await gate(row.id);
-  await followUpJob(hub, org.owner, row.id, "Add CI.");
+  await messageJob(hub, org.owner, row.id, "Add CI.");
   const a = await take();
   await keep(a, B, "whole");
   await finish(a, "kept", { pushed: null, head: B, held: "No workflows." });

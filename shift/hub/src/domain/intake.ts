@@ -35,7 +35,7 @@ export async function pollIssues(hub: Hub, org: string, id: string) {
 async function poll(hub: Hub, org: string, p: ProjectRow) {
   const { id } = p;
   const where = projectWhere(org, id);
-  const labels = p.policy.intake.labels;
+  const labels = p.policy.intake.enabled ? p.policy.intake.labels : [];
   const queued = and(
     eq(job.organizationId, org),
     eq(job.projectId, id),

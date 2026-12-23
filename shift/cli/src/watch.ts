@@ -72,7 +72,9 @@ export function watch({ api }: Client, id: string, flags: WatchOptions) {
         ),
       );
       for (const event of events) {
-        const text = flags.json ? JSON.stringify(event) : eventText(event);
+        const text = flags.json
+          ? JSON.stringify({ type: "event", jobId: id, event })
+          : eventText(event);
         if (text !== null) console.log(text);
         after = event.seq;
       }
@@ -84,17 +86,21 @@ export function watch({ api }: Client, id: string, flags: WatchOptions) {
       );
       for (const request of requests)
         if (!seen.has(request.id)) {
-          console.error(question(request));
+          if (flags.json)
+            console.log(
+              JSON.stringify({ type: "request", jobId: id, requestId: request.id, request }),
+            );
+          else console.error(question(request));
           seen.add(request.id);
         }
       if (requests.length && flags["exit-on-request"]) {
-        if (flags.json) console.log(JSON.stringify(job));
+        if (flags.json) console.log(JSON.stringify({ type: "result", jobId: id, ...job }));
         return 3;
       }
     }
     const exit = exits[job.state];
     if (exit !== undefined) {
-      if (flags.json) console.log(JSON.stringify(job));
+      if (flags.json) console.log(JSON.stringify({ type: "result", jobId: id, ...job }));
       else if (job.error) console.error(plain(job.error));
     }
     return exit;

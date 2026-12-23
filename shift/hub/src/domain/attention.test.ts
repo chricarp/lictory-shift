@@ -1,3 +1,4 @@
+import { createToken } from "../auth/tokens.ts";
 import { eq } from "drizzle-orm";
 import { expect, test } from "vitest";
 import { addMember, addOrganization, addNode, openWorld } from "../test/world.ts";
@@ -68,6 +69,18 @@ test("attention counts each job once before paging and only the requester can di
       title: "Which?",
       options: [],
     });
+  const service = {
+    kind: "service",
+    name: "CI",
+    organizationId,
+    token: { id: "ci", scopes: ["jobs:read"], projectIds: [project.id] },
+  } as const;
+  expect((await attention(hub, service)).items).toMatchObject([
+    { action: "needs_person", request: { jobId: c.id } },
+  ]);
+  expect(
+    (await attention(hub, { ...service, token: { ...service.token, projectIds: [] } })).total,
+  ).toBe(0);
   const first = await attention(hub, owner, { limit: 1 });
   expect(first).toMatchObject({
     total: 3,
@@ -175,4 +188,29 @@ test("without a code host, a finished change waits for its requester until they 
   await dismissJob(hub, owner, made.id, 1, true);
   await sql`update job set generation=2 where id=${made.id}`;
   expect((await attention(hub, owner)).total).toBe(1);
+});
+
+test("a service sees its own failed job in attention", async () => {
+  const { owner, organizationId, project } = await addOrganization(hub);
+  const { id, scopes, projectIds } = await createToken(hub, owner, {
+    service: true,
+    scopes: ["jobs:write"],
+    projectIds: [project.id],
+    name: "CI",
+  });
+  const service = {
+    kind: "service",
+    name: "CI",
+    organizationId,
+    token: { id, scopes, projectIds },
+  } as const;
+  const { job: started } = await startJob(hub, service, {
+    projectId: project.id,
+    title: "CI",
+    task: "Test",
+  });
+  await sql`update job set state='failed',cause='setup',generation=1 where id=${started.id}`;
+  expect((await attention(hub, service, { mine: true })).items).toMatchObject([
+    { action: "retry", job: { id: started.id } },
+  ]);
 });

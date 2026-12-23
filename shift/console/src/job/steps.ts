@@ -40,11 +40,9 @@ export const retry = (id: string, json: Retry) =>
   read(api.jobs[":id"].retry.$post({ param: { id }, json }));
 /** Says something to the agent, whatever that does to the job now. */
 export const say = (id: string, mode: Mode, message: string, agentId: string | null = null) =>
-  mode === "back"
-    ? read(api.jobs[":id"]["follow-ups"].$post({ param: { id }, json: { text: message } }))
-    : mode === "retry"
-      ? retry(id, { message, agentId })
-      : read(api.jobs[":id"].messages.$post({ param: { id }, json: { text: message } }));
+  mode === "retry"
+    ? retry(id, { message, agentId })
+    : read(api.jobs[":id"].messages.$post({ param: { id }, json: { text: message } }));
 export const sayAgain = (id: string, mode: Mode, message: string) =>
   tell(id, () => say(id, mode, message), "Sent again");
 

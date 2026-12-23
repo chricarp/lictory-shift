@@ -10,7 +10,7 @@ import { attempt, job, project } from "../db/schema.ts";
 import { addShop, recordsOf, type Shop, addModel } from "../gateway/test/attempt.ts";
 import { addMember, openWorld } from "../test/world.ts";
 import { createBudget } from "./budgets.ts";
-import { runNext, answerRequest, followUpJob, messageJob, startJob } from "./jobs.ts";
+import { runNext, answerRequest, messageJob, startJob } from "./jobs.ts";
 import {
   appendEvents,
   claim,
@@ -107,7 +107,7 @@ test("a delayed cumulative usage report cannot refund a newer report", async () 
 test("a follow-up survives losing the machine", async () => {
   const a = await run();
   await finish(a);
-  await followUpJob(hub, shop.owner, a.job.id, "Include exchange rates");
+  await messageJob(hub, shop.owner, a.job.id, "Include exchange rates");
   const b = await take();
   await released(hub, shop.node, b.attemptId, {
     leaseToken: b.leaseToken,

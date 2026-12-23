@@ -52,9 +52,8 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
   );
   const ctx = await write(hub, org, async (w) => {
     const ctx = await locked(w, id);
-    const { p, j, c } = ctx;
+    const { p, c } = ctx;
     if (
-      // Several agents did this task, and nobody has kept this one's result.
       !p.connectionId ||
       !c.headSha ||
       !changeMachine.allows(c.state, "merged") ||
@@ -285,7 +284,7 @@ export async function pollHosts(
           !hint?.branch &&
           !waiting.has(p.id) &&
           !p.lictoryConnectionId &&
-          (p.policy.intake.labels.length ||
+          ((p.policy.intake.enabled && p.policy.intake.labels.length) ||
             (
               await w.tx
                 .select({ id: job.id })

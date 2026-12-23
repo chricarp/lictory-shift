@@ -369,8 +369,18 @@ export async function readJobEvents(
   const limit = Math.min(range.limit ?? 200, 500);
   const newest = range.after === undefined;
   const rows = await hub.db
-    .select()
+    .select({ event: jobEvent, requestId: jobRequest.id })
     .from(jobEvent)
+    .leftJoin(
+      jobRequest,
+      and(
+        inArray(jobEvent.type, ["request", "request_withdrawn"]),
+        eq(jobRequest.organizationId, jobEvent.organizationId),
+        eq(jobRequest.jobId, jobEvent.jobId),
+        eq(jobRequest.generation, jobEvent.generation),
+        eq(jobRequest.externalId, sql`${jobEvent.data}->>'requestId'`),
+      ),
+    )
     .where(
       and(
         eq(jobEvent.organizationId, principal.organizationId),
@@ -381,12 +391,13 @@ export async function readJobEvents(
     )
     .orderBy(newest ? desc(jobEvent.seq) : asc(jobEvent.seq))
     .limit(limit);
-  return (newest ? rows.toReversed() : rows).map((e) => ({
+  return (newest ? rows.toReversed() : rows).map(({ event: e, requestId }) => ({
     seq: e.seq,
     generation: e.generation,
     type: e.type,
     at: e.at.toISOString(),
-    data: e.data,
+    data:
+      e.type === "request" || e.type === "request_withdrawn" ? { ...e.data, requestId } : e.data,
   }));
 }
 
@@ -419,7 +430,6 @@ export async function listRequests(
     jobTitle: j.title,
     projectId: j.projectId,
     generation: r.generation,
-    externalId: r.externalId,
     kind: r.kind,
     title: r.title,
     detail: r.detail,

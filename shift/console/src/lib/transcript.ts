@@ -71,7 +71,7 @@ const stepKinds = new Set<Entry["kind"]>([
   "said",
 ]);
 export const isStep = (entry: Entry): entry is Step => stepKinds.has(entry.kind);
-export const requestKey = (generation: number, externalId: string) => `${generation}:${externalId}`;
+export const requestKey = (generation: number, requestId: string) => `${generation}:${requestId}`;
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 const who = (data: Record<string, unknown>) => {
@@ -317,7 +317,7 @@ export function createReader(task: string) {
           if (isStep(entry) && entry.status === "running") entries[i] = { ...entry, status: over };
         });
       if (event.type === "request_answered") {
-        const key = requestKey(Number(event.data.generation), text(event.data.externalId));
+        const key = requestKey(Number(event.data.generation), text(event.data.requestId));
         const index = entries.findLastIndex((e) => e.kind === "request" && e.requestKey === key);
         const asked = entries[index];
         if (asked?.kind === "request") {

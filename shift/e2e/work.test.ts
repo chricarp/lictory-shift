@@ -1,7 +1,7 @@
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { project } from "@lictory/shift-hub/db/schema";
-import { followUpJob } from "@lictory/shift-hub/domain/jobs";
+import { messageJob } from "@lictory/shift-hub/domain/jobs";
 import { publishJob, readDiff, readPatch } from "@lictory/shift-hub/domain/work";
 import { eq } from "drizzle-orm";
 import { expect, test } from "vitest";
@@ -133,7 +133,7 @@ test("a host that takes nothing leaves a patch, and publishing later needs no ag
 test("a follow-up that takes everything back empties the branch and the change", async () => {
   const { id } = await factory.start([{ write: "wrong.txt", text: "no\n" }]);
   const first = await completed(factory, id);
-  await followUpJob(hub, org.owner, id, script([{ git: ["rm", "--quiet", "wrong.txt"] }]));
+  await messageJob(hub, org.owner, id, script([{ git: ["rm", "--quiet", "wrong.txt"] }]));
   const job = await completed(factory, id);
   expect(job.attempts.map((a) => a.publication)).toEqual(["updated", "emptied"]);
   expect(job.change.headSha).not.toBe(first.change.headSha);

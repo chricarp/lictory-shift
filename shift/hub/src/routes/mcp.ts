@@ -5,7 +5,7 @@ import { auditOnce } from "../auth/audit.ts";
 import { principalOf } from "../auth/principal.ts";
 import type { Principal } from "../domain/access.ts";
 import { ShiftError, type Hub } from "../domain/core.ts";
-import { cancelJob, followUpJob, messageJob, startJob } from "../domain/jobs.ts";
+import { cancelJob, messageJob, startJob } from "../domain/jobs.ts";
 import { listProjects } from "../domain/projects.ts";
 import { listAgents } from "../domain/models.ts";
 import { readDiff } from "../domain/work.ts";
@@ -123,7 +123,7 @@ const tools: Record<string, Tool> = {
     },
   ),
   read_job: tool(
-    "A job's state, result and pull request, with its latest messages.",
+    "A job's result, publication state, review, checks, merge blockers and latest messages.",
     jobId,
     true,
     async (hub, by, { jobId: id }) => {
@@ -131,6 +131,7 @@ const tools: Record<string, Tool> = {
       const events = await readJobEvents(hub, by, job.id, { limit: 100 });
       return {
         ...brief(job),
+        change: job.change,
         requests: await listRequests(hub, by, { jobId: job.id, open: true }),
         latest: events
           .filter((e) => !e.data.partial)
@@ -146,13 +147,7 @@ const tools: Record<string, Tool> = {
     false,
     async (hub, by, { jobId: id, text, idempotencyKey }) => {
       const job = await readJob(hub, by, id);
-      await (job.steps.includes("followUp") ? followUpJob : messageJob)(
-        hub,
-        by,
-        job.id,
-        text,
-        idempotencyKey,
-      );
+      await messageJob(hub, by, job.id, text, idempotencyKey);
       return { sent: true };
     },
   ),

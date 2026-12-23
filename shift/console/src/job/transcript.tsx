@@ -77,10 +77,7 @@ export function Transcript({
     [entries, live, toggled, seen],
   );
 
-  const open = useMemo(
-    () => new Set(asked.map((r) => requestKey(r.generation, r.externalId))),
-    [asked],
-  );
+  const open = useMemo(() => new Set(asked.map((r) => requestKey(r.generation, r.id))), [asked]);
 
   const scroller = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);

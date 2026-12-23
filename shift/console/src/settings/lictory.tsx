@@ -219,7 +219,9 @@ function HandOver({
   const stops = [
     schedules?.length && plural(schedules.length, "schedule"),
     triggers?.length && plural(triggers.length, "trigger"),
-    intake?.labels.length && `jobs from issues labeled ${intake.labels.join(", ")}`,
+    intake?.enabled &&
+      intake.labels.length &&
+      `jobs from issues labeled ${intake.labels.join(", ")}`,
     mergeBy === "shift" && "automatic merges for new work",
   ].filter((one) => !!one);
   return (

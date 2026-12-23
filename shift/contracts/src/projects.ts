@@ -11,7 +11,7 @@ export const projectPolicy = z.object({
   maxConcurrentJobs: z.number().int().min(1).max(100).default(3),
   /** Check names that must report success on the head commit. */
   requiredChecks: z.array(z.string().min(1).max(200)).max(50).default([]),
-  /** A second agent reviews each head commit with this agent. */
+  /** Which agent reviews each head commit. */
   reviewAgentId: z.string().nullable().default(null),
   mergeMethod: z.enum(["merge", "squash", "rebase"]).default("merge"),
   /** How often red checks or requested changes send the agent back by itself. */
@@ -35,7 +35,7 @@ export const projectPolicy = z.object({
       ".mcp.json",
       "opencode.json",
     ]),
-  /** Hosts jobs may reach besides the hub, within what their node allows. Null: all the node allows. */
+  /** Hosts jobs may reach besides the hub, within what their machine allows. Null: all the machine allows. */
   allowedHosts: z.array(hostRule).max(200).nullable().default(null),
   /** The only model connections this project's code may go to. Null: every one of the organization. */
   modelConnections: z.array(z.string().max(128)).max(200).nullable().default(null),
@@ -43,11 +43,12 @@ export const projectPolicy = z.object({
   personalConnections: z.boolean().default(false),
   intake: z
     .object({
+      enabled: z.boolean().default(false),
       /** Issues carrying one of these labels, applied by someone on the host with write access. */
       agents: z.record(z.string().max(100), z.string().max(128)).optional(),
       labels: z.array(z.string().min(1).max(100)).max(20).default([]),
     })
-    .default({ labels: [] }),
+    .default({ enabled: false, labels: [] }),
 });
 export type ProjectPolicy = z.infer<typeof projectPolicy>;
 

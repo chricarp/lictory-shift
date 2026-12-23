@@ -59,6 +59,29 @@ test("the public reference describes validated requests and the job result", asy
       },
     },
   });
+  expect(spec.paths["/audit"]).toBeUndefined();
+  expect(spec.paths["/jobs/{id}/follow-ups"]).toBeUndefined();
+  expect(spec.paths["/triggers/{org}/{id}"]).toMatchObject({
+    post: { security: [{ trigger: [] }], requestBody: { required: true } },
+  });
+  for (const route of [
+    "/projects",
+    "/schedules",
+    "/tokens",
+    "/requests/{id}/answer",
+    "/projects/{id}/triggers",
+    "/jobs/{id}/messages",
+  ])
+    expect(spec.paths[route]).toBeDefined();
+  for (const path of Object.values(spec.paths))
+    for (const method of Object.values(path as object))
+      expect(method).toMatchObject({
+        description: expect.any(String),
+        responses: {
+          "2XX": { content: { "application/json": { schema: expect.anything() } } },
+          default: { content: expect.anything() },
+        },
+      });
   expect((await app.request("/api")).status).toBe(200);
 });
 test("start and steer keys bind the input, even across a lost response and a state change", async () => {
@@ -78,7 +101,7 @@ test("start and steer keys bind the input, even across a lost response and a sta
   const path = "/jobs/" + id;
   const message = { text: "fix it" };
   expect((await request(path + "/messages", message, "m")).status).toBe(200);
-  expect((await request(path + "/follow-ups", message, "m")).status).toBe(200);
+  expect((await request(path + "/messages", message, "m")).status).toBe(200);
   expect((await request(path + "/messages", { text: "other" }, "m")).status).toBe(409);
   expect(
     await hub.db

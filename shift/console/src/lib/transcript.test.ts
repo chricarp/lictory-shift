@@ -50,8 +50,8 @@ test("what did not change is the same object, so its row does not render again",
 });
 test("answers go to the requests they answer, whatever their titles", () => {
   const ask = (requestId: string) => event("request", { requestId, title: "Run a command" });
-  const reply = (externalId: string, decision: string) =>
-    event("request_answered", { externalId, generation: 1, decision, by: { name: "Priya" } });
+  const reply = (requestId: string, decision: string) =>
+    event("request_answered", { requestId, generation: 1, decision, by: { name: "Priya" } });
   const entries = createReader("")([
     ask("1"),
     ask("2"),
@@ -126,7 +126,7 @@ test("an answered request keeps the whole action, the decision, the words and th
       action: { kind: "command", request: long },
     }),
     event("request_answered", {
-      externalId: "1",
+      requestId: "1",
       generation: 1,
       decision: "deny",
       text: "Never force.",
@@ -146,7 +146,7 @@ test("an answered request keeps the whole action, the decision, the words and th
       options: [{ id: "0", label: "90 days" }],
     }),
     event("request_answered", {
-      externalId: "2",
+      requestId: "2",
       generation: 1,
       decision: "answer",
       optionId: "0",

@@ -79,7 +79,11 @@ test("the orchestrator can use names, resume a listing and inspect the change", 
     task: "Check totals",
   });
   expect(job.branch).toBeTruthy();
-  expect(await call("read_job", { jobId: job.name })).toMatchObject({ id: job.id, requests: [] });
+  expect(await call("read_job", { jobId: job.name })).toMatchObject({
+    id: job.id,
+    requests: [],
+    change: { state: expect.any(String), review: "none", blockers: expect.any(Array) },
+  });
   expect(await call("diff_job", { jobId: job.name })).toMatchObject({ files: [] });
   const listing = await call("list_jobs", { running: false, projectId: "PAY", cursor: job.id });
   expect(listing.jobs.map((j: { id: string }) => j.id)).not.toContain(job.id);

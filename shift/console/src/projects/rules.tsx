@@ -27,6 +27,7 @@ type Draft = Omit<Policy, "requiredChecks" | "protectedPaths" | "intake" | "allo
   checks: string;
   paths: string;
   /** Which label starts a job, and for which agent. Null: the project's own. */
+  issues: boolean;
   labels: { name: string; agent: string | null }[];
   instructions: string;
   defaultAgentId: string | null;
@@ -43,6 +44,7 @@ const draftOf = ({
   defaultAgentId,
   checks: requiredChecks.join("\n"),
   paths: protectedPaths.join("\n"),
+  issues: intake.enabled,
   labels: intake.labels.map((name) => ({ name, agent: intake.agents?.[name] ?? null })),
   hosts: allowedHosts && allowedHosts.join("\n"),
 });
@@ -60,6 +62,7 @@ const inputFrom = ({
   policy: policyOf({ checks, paths, labels, hosts, ...rest }),
 });
 const policyOf = ({
+  issues,
   checks,
   paths,
   labels,
@@ -70,6 +73,7 @@ const policyOf = ({
   requiredChecks: lines(checks),
   protectedPaths: lines(paths),
   intake: {
+    enabled: issues,
     labels: [...new Set(labels.map((l) => l.name.trim()).filter(Boolean))],
     agents: Object.fromEntries(
       labels.flatMap((l) => (l.name.trim() && l.agent ? [[l.name.trim(), l.agent]] : [])),
@@ -104,6 +108,8 @@ export function ProjectRules() {
         value={draftOf(project)}
         save={async (draft) => {
           const problem = draft.hosts && hostProblem(draft.hosts);
+          if (draft.issues && !draft.labels.some((l) => l.name.trim()))
+            throw new Failure("invalid", "Add an issue label or turn off starts from issues.");
           if (problem) throw new Failure("invalid", problem);
           await save({ ...inputOf(project), ...inputFrom(draft) });
         }}
@@ -140,20 +146,39 @@ export function ProjectRules() {
                 <Panel title="Automatic starts">
                   <div className="space-y-4 p-4">
                     {project.repository.connectionId ? (
-                      <Labels
-                        projectId={project.id}
-                        value={draft.labels}
-                        onChange={(labels) => change({ labels })}
-                      />
+                      <>
+                        <Toggle
+                          label="Start jobs from labeled issues"
+                          checked={draft.issues}
+                          onChange={(issues) =>
+                            change({
+                              issues,
+                              labels:
+                                issues && !draft.labels.length
+                                  ? [{ name: "", agent: null }]
+                                  : draft.labels,
+                            })
+                          }
+                        />
+                        {draft.issues && (
+                          <Labels
+                            projectId={project.id}
+                            value={draft.labels}
+                            onChange={(labels) => change({ labels })}
+                          />
+                        )}
+                      </>
                     ) : (
                       <p>Connect a code host to start jobs from issue labels.</p>
                     )}
-                    <Toggle
-                      label="Repair the change when checks fail or a reviewer asks for changes"
-                      checked={draft.maxFollowUps > 0}
-                      onChange={(on) => change({ maxFollowUps: on ? 3 : 0 })}
-                    />
-                    {draft.maxFollowUps > 0 && (
+                    {project.repository.connectionId && (
+                      <Toggle
+                        label="Repair the change when checks fail or a reviewer asks for changes"
+                        checked={draft.maxFollowUps > 0}
+                        onChange={(on) => change({ maxFollowUps: on ? 3 : 0 })}
+                      />
+                    )}
+                    {project.repository.connectionId && draft.maxFollowUps > 0 && (
                       <Field label="Repairs per job">
                         {(wiring) => (
                           <NumberInput

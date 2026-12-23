@@ -16,15 +16,7 @@ import {
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
 import { newId } from "./core.ts";
 import { setNode } from "./fleet.ts";
-import {
-  answerRequest,
-  cancelJob,
-  followUpJob,
-  holdJob,
-  messageJob,
-  retryJob,
-  startJob,
-} from "./jobs.ts";
+import { answerRequest, cancelJob, holdJob, messageJob, retryJob, startJob } from "./jobs.ts";
 import {
   appendEvents,
   claim,
@@ -435,12 +427,12 @@ describe("after the end", () => {
   test("a finished job can be sent back until its change merged", async () => {
     const row = await start();
     await finish(await run(row.id));
-    await followUpJob(hub, org.owner, row.id, "Use banker's rounding.");
+    await messageJob(hub, org.owner, row.id, "Use banker's rounding.");
     const given = await run(row.id);
     expect(given.job.prompt).toContain("banker's rounding");
     await finish(given);
     await hub.db.update(change).set({ state: "merged" }).where(eq(change.jobId, row.id));
-    await expect(followUpJob(hub, org.owner, row.id, "More")).rejects.toMatchObject({
+    await expect(messageJob(hub, org.owner, row.id, "More")).rejects.toMatchObject({
       kind: "conflict",
     });
   });

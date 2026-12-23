@@ -22,7 +22,7 @@ export function Pinned({
   if (first && first.id !== last?.id) setLast(first);
   const shown = first ?? last;
   if (!shown) return null;
-  const key = requestKey(shown.generation, shown.externalId);
+  const key = requestKey(shown.generation, shown.id);
   const entry = entries.find((e) => e.kind === "request" && e.requestKey === key);
   const asked = entry?.kind === "request" ? entry : null;
   const answer = asked?.answer;

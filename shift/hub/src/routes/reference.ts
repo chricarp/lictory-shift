@@ -1,5 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
 import { jobDetail, jobEventView, jobView, requestView } from "@lictory/shift-contracts/api";
+import {
+  projectInput,
+  projectPolicy,
+  projectCapabilities,
+  projectRole,
+  scheduleInput,
+  tokenScopes,
+  agentInput,
+  waitView,
+} from "@lictory/shift-contracts";
+import { triggerInput } from "@lictory/shift-contracts/automation";
 import { jobDiff } from "@lictory/shift-contracts/work";
 import { html } from "hono/html";
 import { z } from "zod";
@@ -10,14 +21,181 @@ import { ShiftError } from "../domain/core.ts";
 import { requireSession } from "../domain/organizations.ts";
 import { inputs, router } from "./kit.ts";
 
-const output: Record<string, z.ZodType> = {
-  "GET /jobs": z.object({ jobs: z.array(jobView), next: z.string().nullable() }),
-  "POST /jobs": jobDetail,
-  "GET /jobs/{id}": jobDetail,
-  "GET /jobs/{id}/events": z.object({ events: z.array(jobEventView) }),
-  "GET /jobs/{id}/diff": jobDiff,
-  "GET /requests": z.object({ requests: z.array(requestView) }),
+const id = z.string(),
+  time = z.iso.datetime(),
+  ok = z.object({ ok: z.literal(true) });
+const named = z.object({ id, name: z.string() });
+const project = projectInput.extend({
+  id,
+  visibility: z.enum(["organization", "private"]),
+  repository: projectInput.shape.repository.required(),
+  policyVersion: z.int(),
+  managedBy: z.enum(["shift", "lictory"]),
+  paused: z.boolean(),
+  archived: z.boolean(),
+  capabilities: z.array(z.enum(projectCapabilities)),
+});
+const details = project.extend({
+  effectivePolicy: projectPolicy,
+  modelConnections: z.array(named),
+  members: z.array(named.extend({ role: projectRole })),
+});
+const schedule = scheduleInput.extend({
+  id,
+  organizationId: id,
+  ownerUserId: id,
+  nextRunAt: time.nullable(),
+  lastRunAt: time.nullable(),
+  lastJobId: id.nullable(),
+  problem: z.string().nullable(),
+  skipped: z.int(),
+  createdAt: time,
+});
+const token = named.extend({
+  userId: id.nullable(),
+  scopes: z.array(z.enum(tokenScopes)),
+  projectIds: z.array(id).nullable(),
+  createdAt: time,
+  expiresAt: time.nullable(),
+  revokedAt: time.nullable(),
+  lastUsedAt: time.nullable(),
+});
+const agent = agentInput.extend({
+  id,
+  connection: named.nullable(),
+  owner: named.nullable(),
+  archived: z.boolean(),
+  problem: z.string().nullable(),
+  wait: waitView.nullable(),
+  steps: z.array(z.enum(["update", "archive", "restore"])),
+});
+const address = z.string().describe("Path from the hub origin, including /api/v1.");
+const read = "jobs:read or jobs:write",
+  write = "jobs:write",
+  manage = "Signed-in project maintainer",
+  session = "Signed-in person";
+const delivery = "Trigger secret";
+const supported: Record<string, [z.ZodType, string, string]> = {
+  "GET /projects": [
+    z.object({ projects: z.array(project) }),
+    read,
+    "List visible projects. Use their IDs in requests.",
+  ],
+  "GET /projects/{id}": [details, read, "Read project rules and effective organization minimums."],
+  "POST /projects": [
+    details,
+    "Signed-in project creator",
+    "Create a project and verify its repository.",
+  ],
+  "PUT /projects/{id}": [details, manage, "Replace project settings."],
+  "GET /agents": [
+    z.object({ agents: z.array(agent) }),
+    write,
+    "Use projectId to check agent availability for a start.",
+  ],
+  "GET /jobs": [
+    z.object({ jobs: z.array(jobView), next: id.nullable() }),
+    read,
+    "Pass next as before with unchanged filters until null. Separate states or changes with commas.",
+  ],
+  "POST /jobs": [
+    jobDetail,
+    write,
+    "Queue a job using project and agent IDs. Returns 201 on creation or 200 on replay.",
+  ],
+  "GET /jobs/{id}": [
+    jobDetail,
+    read,
+    "Accepts an ID or a job name such as PAY-1. Completion and merge are separate. Use the returned ID on other routes.",
+  ],
+  "GET /jobs/{id}/events": [
+    z.object({ events: z.array(jobEventView) }),
+    read,
+    "Ascending sequence. Omit after for the latest page or start at after=0. Both bounds are exclusive. Use the last seq as after.",
+  ],
+  "GET /jobs/{id}/diff": [
+    jobDiff,
+    read,
+    "Read the job change. Check truncated before treating it as complete.",
+  ],
+  "POST /jobs/{id}/messages": [
+    ok,
+    write,
+    "Steer a live job or continue a completed one. With a pending question this answers it. With a permission this denies it.",
+  ],
+  "POST /jobs/{id}/steps": [ok, write, "Choose an action returned by the job in steps."],
+  "POST /jobs/{id}/retry": [ok, write, "Retry a failed or canceled job."],
+  "PUT /jobs/{id}/run-next": [
+    ok,
+    write,
+    "Run a queued job ahead of ordinary work. Send false to undo.",
+  ],
+  "PUT /jobs/{id}/keep-open": [ok, write, "Wait for more messages after each turn."],
+  "GET /requests": [
+    z.object({ requests: z.array(requestView) }),
+    read,
+    "Up to 200 requests, oldest first. Use jobId and open=true for outstanding requests.",
+  ],
+  "POST /requests/{id}/answer": [
+    ok,
+    "Personal token with jobs:write",
+    "Use the request ID. Answer questions with text or optionId. Approve or deny permissions.",
+  ],
+  "GET /schedules": [
+    z.object({ schedules: z.array(schedule) }),
+    read,
+    "List visible schedules. Filter by project ID.",
+  ],
+  "GET /schedules/{id}": [schedule, read, "Read the next run and the last result."],
+  "POST /schedules": [
+    schedule,
+    manage,
+    "Create a schedule using five cron fields and an IANA time zone.",
+  ],
+  "PUT /schedules/{id}": [
+    schedule,
+    manage,
+    "Replace the schedule as its owner. Disable with enabled=false.",
+  ],
+  "DELETE /schedules/{id}": [ok, manage, "Remove a schedule."],
+  "POST /schedules/{id}/run": [
+    z.object({ jobId: id }),
+    manage,
+    "Start an extra run as the schedule owner.",
+  ],
+  "GET /projects/{id}/triggers": [
+    z.object({ triggers: z.array(triggerInput.extend({ address })) }),
+    manage,
+    "List triggers without secrets.",
+  ],
+  "PUT /projects/{id}/triggers": [
+    z.object({ address }),
+    manage,
+    "Save by name. Supply a secret on creation or rotation. Omit it to keep the current secret.",
+  ],
+  "DELETE /projects/{id}/triggers/{name}": [
+    ok,
+    manage,
+    "Revoke the address. URL-encode the trigger name.",
+  ],
+  "POST /triggers/{org}/{id}": [
+    z.object({ id, created: z.boolean() }),
+    delivery,
+    "Send JSON to the saved address. Up to 41,000 serialized characters. Without a key, identical payloads replay the same job. Returns 202 with its ID.",
+  ],
+  "GET /tokens": [
+    z.object({ maxDays: z.int(), tokens: z.array(token.extend({ owner: z.string().nullable() })) }),
+    session,
+    "List your tokens. Administrators can see all tokens.",
+  ],
+  "POST /tokens": [
+    token.extend({ token: z.string() }),
+    session,
+    "Create a token. Save its value now. Only administrators can create service tokens.",
+  ],
+  "DELETE /tokens/{id}": [ok, session, "Revoke a token by ID."],
 };
+const error = z.object({ error: z.object({ kind: z.string(), message: z.string() }) });
 const content = (schema: unknown) => ({ "application/json": { schema } });
 type Route = { method: string; path: string; handler: object };
 function document(routes: Route[]) {
@@ -25,6 +203,9 @@ function document(routes: Route[]) {
   for (const { method, path, handler } of routes) {
     if (method === "ALL" || path.includes("*")) continue;
     const name = path.replace(/^\/api\/v1/, "").replace(/:(\w+)/g, "{$1}");
+    const route = supported[method + " " + name];
+    if (!route) continue;
+    const [response, access, description] = route;
     const actions = (paths[name] ??= {});
     if (actions[method.toLowerCase()]) continue;
     const input = inputs.get(handler);
@@ -43,24 +224,39 @@ function document(routes: Route[]) {
           required: schema?.required?.includes(field) ?? false,
           schema: type,
         });
-    if (method === "POST" && /^\/jobs(?:\/\{id\}\/(messages|follow-ups))?$/.test(name))
+    if (
+      access === delivery ||
+      (method === "POST" && (name === "/jobs" || name === "/jobs/{id}/messages"))
+    )
       parameters.push({
         name: "Idempotency-Key",
+        description: "Reuse a key with identical input to retry safely. Changed input returns 409.",
         in: "header",
         schema: { type: "string", minLength: 1, maxLength: 200 },
       });
-    const response = output[method + " " + name];
     actions[method.toLowerCase()] = {
+      description: access + ". " + description,
+      security:
+        access === delivery
+          ? [{ trigger: [] }]
+          : access.startsWith("Signed-in")
+            ? [{ session: [] }]
+            : [{ token: [] }, { session: [] }],
       parameters,
+      ...(access === delivery && { requestBody: { required: true, content: content({}) } }),
       ...(input?.target === "json" && {
         requestBody: { required: true, content: content(schema) },
       }),
       responses: {
         "2XX": {
           description: "Success",
-          ...(response && { content: content(z.toJSONSchema(response)) }),
+          content: content(z.toJSONSchema(response)),
         },
-        default: { description: "Error with error.kind and error.message" },
+        default: {
+          description:
+            "400 invalid input, 401 sign-in required, 403 forbidden, 404 missing or hidden, 409 conflict, 429 rate limited, 503 unavailable.",
+          content: content(z.toJSONSchema(error)),
+        },
       },
     };
   }
@@ -68,7 +264,22 @@ function document(routes: Route[]) {
     openapi: "3.1.0",
     info: { title: "Lictory Shift", version: "1" },
     servers: [{ url: "/api/v1" }],
-    components: { securitySchemes: { token: { type: "http", scheme: "bearer" } } },
+    components: {
+      securitySchemes: {
+        token: { type: "http", scheme: "bearer" },
+        trigger: {
+          type: "http",
+          scheme: "bearer",
+          description: "The secret for this trigger address only.",
+        },
+        session: {
+          type: "apiKey",
+          in: "cookie",
+          name: "__Secure-better-auth.session_token",
+          description: "Sign in to the hub in a browser. Use the same origin for writes.",
+        },
+      },
+    },
     security: [{ token: [] }],
     paths,
   };

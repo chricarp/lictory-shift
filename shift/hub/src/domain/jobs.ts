@@ -479,8 +479,14 @@ export const messageJob = (
   text: string,
   key?: string,
 ) =>
-  steer(hub, principal, jobId, async (w, row, by, _, now) => {
+  steer(hub, principal, jobId, async (w, row, by, target, now) => {
     if (await repeated(w, row, by, text, key)) return;
+    if (jobMachine.allows(row.state, "followUp")) {
+      requireStartable(target);
+      const taken = await takeOver(w, row, target, by);
+      const mine = taken.requestedBy ? await saveJob(w, row, taken) : row;
+      return followUpLocked(w, mine, text, by, false);
+    }
     requireStep(jobMachine, row.state, "message");
     await requireOwnCredential(w.tx, row, by);
     const open = await openRequests(w, row);
@@ -713,22 +719,6 @@ export async function followUpLocked(
   );
   await w.audit(by, "job.follow_up", { kind: "job", id: row.id }, { automatic });
 }
-export const followUpJob = (
-  hub: Hub,
-  principal: Principal,
-  jobId: string,
-  text: string,
-  key?: string,
-) =>
-  steer(hub, principal, jobId, async (w, row, by, target) => {
-    if (await repeated(w, row, by, text, key)) return;
-    requireStartable(target);
-    requireStep(jobMachine, row.state, "followUp");
-    const taken = await takeOver(w, row, target, by);
-    const mine = taken.requestedBy ? await saveJob(w, row, taken) : row;
-    await followUpLocked(w, mine, text, by, false);
-  });
-
 /** Runs a failed or canceled job again from what it saved: with more to go by, another agent or another base branch. */
 export const retryJob = (
   hub: Hub,
@@ -867,7 +857,6 @@ export async function answerLocked(
       type: "request_answered",
       data: {
         requestId,
-        externalId: request.externalId,
         generation: request.generation,
         title: request.title,
         ...input,

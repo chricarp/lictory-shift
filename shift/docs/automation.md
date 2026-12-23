@@ -28,7 +28,9 @@ lictory-shift report --since 2026-12-01
 
 Substitute the returned name. Checkout creates a local branch from the published change. Handoff pushes a fast-forward from that branch and sends the completed job back to the agent.
 
-Watch retries interruptions. JSON lines contain events followed by the job. Questions and exact answer commands go to stderr. Use the displayed request ID. Exit codes are 0 for success, 1 for failed work, 2 for cancellation, 3 with `--exit-on-request`, 4 for timeout in seconds, 5 for unavailable, 6 for refusal and 64 for usage. A timeout leaves the job running.
+With `--json`, start prints a `receipt` with the job’s `name` and `jobId` before watching. Watch retries interruptions. Every JSON line carries `type` and `jobId`. Read log entries from `event` records, open questions and permissions from `request` records, and the final job from `result`. The same `requestId` works with `lictory-shift answer JOB REQUEST_ID ANSWER`. A service can use `attention --json` to find `needs_person` items. Only people can answer them.
+
+Use `--timeout` and `--exit-on-request` with `watch` or `start --watch`. An unsupported flag stops the command before any write. Exit codes are 0 for success, 1 for failed work, 2 for cancellation, 3 with `--exit-on-request`, 4 for timeout in seconds, 5 for unavailable, 6 for refusal and 64 for usage. A timeout leaves the job running.
 
 Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Keep the same input on retry. Changed input returns 409. Repeating a failed CLI start retries the job. For pages, pass the returned `next` to `--cursor`.
 
@@ -46,6 +48,12 @@ done
 
 For a project with a code host, enable issue starts in its rules and select the issue label. The project’s agent runs unless another label maps to a different shared agent. For a failing check on a Shift pull request, use automatic repairs on the existing job.
 
+Schedules, triggers and issue labels run independently. Turn off starts from issues to keep your labels for later. Repairs are on by default for up to three rounds. Set the limit to zero through the API or turn off repairs in Rules. Send more instructions with `say` whether the job is running or finished. Use **Run next** on a queued job to move it ahead of ordinary work.
+
+In **Rules → Who merges?**, choose a person, a second person who never started or steered the job, or Shift. The organization’s minimum always applies. Shift needs a required check and all required evidence for the current commit. Protected paths still need a person’s approval.
+
+A project runs on any admitted machine allowed by its pool, with the right coding tool and access to the project. Pools allow all projects by default. List the choices with `lictory-shift agents -p PAY` and `lictory-shift machines` (requires `machines:read`).
+
 For independent events, create a trigger in the project. Set a task and choose a shared agent. Save the secret as `SHIFT_TRIGGER_CI` and the address as `target`. Turn the trigger off to pause it or delete it to revoke its address. Send one JSON object per event. The following examples represent red CI, Sentry, Jira and Linear. Give each integration its own template and secret. For a provider that signs requests, verify its signature in your relay before forwarding selected fields. Never forward credentials. Payloads are untrusted task data. Identical bodies deduplicate unless you supply distinct delivery keys.
 
 ```sh
@@ -54,7 +62,7 @@ for payload in '{"build":27,"failed":"ledger.test.ts"}' '{"event_id":"e42","exce
 done
 ```
 
-Open `/api` for the HTTP reference or `/openapi.json` for tools. MCP clients POST to `/mcp` with a bearer token. Use `list_projects`, `list_agents`, `start_job`, `list_jobs` with its cursor, `read_job`, `diff_job`, `message_job` and `cancel_job`. Reviews and merges stay with people.
+Open `/api` for the HTTP reference or `/openapi.json` for tools. MCP clients POST to `/mcp` with a bearer token. Use `list_projects`, `list_agents`, `start_job`, `list_jobs` with its cursor, `read_job`, `diff_job`, `message_job` and `cancel_job`. Use `read_job` to check `change.state`, `change.review` and the evidence for the head commit. A finished job can have a pushed branch waiting for review. MCP cannot approve or merge.
 
 ## Notifications
 

@@ -308,6 +308,7 @@ function Failure({
 }
 
 const reviewLabel: Partial<Record<AttentionItem["action"], string>> = {
+  needs_person: "Needs a person",
   send_back: "Send back",
   message: "Reply",
   review: "Review",

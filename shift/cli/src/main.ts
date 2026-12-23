@@ -106,7 +106,7 @@ async function main() {
   };
   const show = (body: unknown, text: string) =>
     console.log(f.json ? JSON.stringify(body) : plain(text));
-  if (f.version) {
+  if (f.version && !cmd) {
     const version = createHash("sha256")
       .update(readFileSync(process.argv[1]!))
       .digest("hex")
@@ -118,6 +118,32 @@ async function main() {
     console.log(help);
     return f.help ? 0 : 64;
   }
+  const list = ["mine", "project", "limit", "cursor"];
+  const watching = ["timeout", "exit-on-request"];
+  const flags: Record<string, string[]> = {
+    agents: ["project"],
+    jobs: [...list, "all", "search"],
+    attention: list,
+    report: ["mine", "project", "since"],
+    start: [
+      "project",
+      "agent",
+      "base",
+      "interactive",
+      "watch",
+      "once",
+      ...(f.watch ? watching : []),
+    ],
+    watch: watching,
+    say: ["once"],
+    handoff: ["once"],
+  };
+  for (const key of Object.keys(f))
+    if (key !== "json" && !flags[cmd]?.includes(key))
+      throw new UserError(
+        `--${key} does not apply to ${cmd}.${cmd === "start" && watching.includes(key) ? " Add --watch." : ""}`,
+        64,
+      );
   if (cmd === "login") {
     const file = await login(need(args[0], "hub URL"));
     show({ file }, "Signed in. Saved to " + file);
@@ -293,7 +319,7 @@ async function main() {
         await read(api.jobs[":id"].retry.$post({ param, json: {} }));
         job = await read(api.jobs[":id"].$get({ param }));
       }
-      if (!f.watch || !f.json) show(job, `${job.name}  ${client.url}/jobs/${job.id}`);
+      show({ type: "receipt", jobId: job.id, ...job }, `${job.name}  ${client.url}/jobs/${job.id}`);
       if (f.watch) return watch(client, job.id, f);
       break;
     }
@@ -348,16 +374,14 @@ async function main() {
         }
         text = "Continue from my commits through " + value + ". " + text;
         try {
-          await read(api.jobs[":id"]["follow-ups"].$post({ param, json: { text } }, once));
+          await read(api.jobs[":id"].messages.$post({ param, json: { text } }, once));
         } catch (error) {
           throw new UserError(
             `Pushed ${value}. Could not confirm continuation. Check ${job.name} before retrying. ${(error as Error).message}`,
           );
         }
       } else {
-        const to = job.steps.includes("followUp")
-          ? api.jobs[":id"]["follow-ups"]
-          : api.jobs[":id"].messages;
+        const to = api.jobs[":id"].messages;
         await read(to.$post({ param, json: { text: need(text, "message") } }, once));
       }
       show({ ok: true, id: job.id }, job.name);

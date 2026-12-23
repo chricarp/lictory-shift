@@ -32,7 +32,7 @@ import { bodies, json, openProvider } from "../gateway/test/provider.ts";
 import { addMember, openWorld } from "../test/world.ts";
 import type { Person } from "./access.ts";
 import { hash, newId } from "./core.ts";
-import { cancelJob, followUpJob, messageJob, retryJob, startJob } from "./jobs.ts";
+import { cancelJob, messageJob, retryJob, startJob } from "./jobs.ts";
 import { claim, released } from "./leases.ts";
 import { createBudget } from "./budgets.ts";
 import { createAgent, removeConnection } from "./models.ts";
@@ -340,7 +340,7 @@ describe("a person's own connection", () => {
     expect(await claim(hub, shop.node)).toBeNull();
     expect(await readJob(hub, member, started.id)).toMatchObject({ state: "held" });
     await hub.db.update(job).set({ state: "completed" }).where(eq(job.id, started.id));
-    await followUpJob(hub, admin, started.id, "Now this");
+    await messageJob(hub, admin, started.id, "Now this");
     expect(await claim(hub, shop.node)).toBeNull();
     // Back in its owner's hands it runs again.
     await hub.db.update(job).set({ state: "failed" }).where(eq(job.id, started.id));

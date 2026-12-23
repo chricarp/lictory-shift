@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { answerRequest, followUpJob } from "@lictory/shift-hub/domain/jobs";
+import { answerRequest, messageJob } from "@lictory/shift-hub/domain/jobs";
 import { newId } from "@lictory/shift-hub/domain/core";
 import { seal } from "@lictory/shift-hub/domain/secrets";
 import { listRequests } from "@lictory/shift-hub/domain/views";
@@ -111,7 +111,7 @@ test("a job that is taken up again goes on in the agent's own conversation", asy
   // What the agents saw is in there, and the database shows none of it.
   expect(kept[0]!.archive.includes("statev2")).toBe(false);
 
-  await followUpJob(
+  await messageJob(
     hub,
     org.owner,
     id,
@@ -133,7 +133,7 @@ test("a job that is taken up again goes on in the agent's own conversation", asy
     .update(jobSession)
     .set({ archive: seal(hub.config, org.organizationId, id, "job.session", theirs) })
     .where(eq(jobSession.jobId, id));
-  await followUpJob(
+  await messageJob(
     hub,
     org.owner,
     id,

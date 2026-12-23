@@ -119,7 +119,7 @@ test("a request arrives whole or not at all, and its answer says which it was", 
     name: "Reviewer",
   });
   expect(events.find((e) => e.type === "request_answered")!.data).toMatchObject({
-    externalId: "r1",
+    requestId: request!.id,
     generation: 1,
   });
 });

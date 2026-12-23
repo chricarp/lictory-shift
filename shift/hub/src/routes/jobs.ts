@@ -9,7 +9,6 @@ import {
   answerRequest,
   cancelJob,
   finishJob,
-  followUpJob,
   holdJob,
   interruptJob,
   keepJobOpen,
@@ -157,16 +156,6 @@ export const jobs = router()
   })
   .post("/jobs/:id/messages", body(messageInput), async (c) => {
     await messageJob(
-      c.var.hub,
-      c.var.principal,
-      c.req.param("id"),
-      c.req.valid("json").text,
-      c.req.header("idempotency-key"),
-    );
-    return c.json(done);
-  })
-  .post("/jobs/:id/follow-ups", body(messageInput), async (c) => {
-    await followUpJob(
       c.var.hub,
       c.var.principal,
       c.req.param("id"),
