@@ -945,6 +945,14 @@ export class Attempt {
     if (verdict.kind === "completed" && !assignment.job.readOnly && this.#workspace)
       ({ ending, outcome, held } = await this.#publish(this.#workspace));
     else if (this.#engine) {
+      if (this.#killed && this.#worked) {
+        const sandbox = await this.#sandbox;
+        await sandbox
+          ?.recover?.()
+          .catch((error) =>
+            warn("Could not reopen the job's volume", { attempt: this.id, error: reason(error) }),
+          );
+      }
       const saved = await this.#save();
       if (ending.kind === "failed") {
         const kept = this.#saved ? "Its work is saved; retry to continue." : "";

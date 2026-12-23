@@ -210,7 +210,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       SHIFT_CONTAINER: "1",
       ...(authorities && trusting("/shift/ca.pem")),
     };
-    const command = [
+    const command = (recover = false) => [
       runtime,
       "run",
       "--interactive",
@@ -218,16 +218,16 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       `--name=${name}`,
       ...confined,
       ...labels(attemptId),
-      `--network=${network}`,
+      `--network=${recover ? "none" : network}`,
       `--mount=type=volume,src=${name},dst=/shift`,
       ...Object.entries(inside).map(([k, v]) => `--env=${k}=${v}`),
       // By name only: a proxy address may hold a password.
-      ...Object.keys(way).map((k) => `--env=${k}`),
+      ...(recover ? ["--pull=never"] : Object.keys(way).map((k) => `--env=${k}`)),
       ...image.mounts,
       image.name,
       ...leashCommand(image.node),
     ];
-    const leash = new Leash(command, { ...env, ...way }, (stream) =>
+    let leash = new Leash(command(), { ...env, ...way }, (stream) =>
       egress ? egress.accept(stream) : stream.destroy(),
     );
     await leash.ready;
@@ -326,6 +326,15 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
         return /^oom_kill [1-9]/m.test(events?.stdout ?? "");
       },
       stop: () => leash.stop(),
+      async recover() {
+        // An engine alone can die, leaving its sandbox usable. If both died, mount the
+        // existing volume with the same limits, without the agent or a way out.
+        if (leash.child.exitCode === null && leash.child.signalCode === null) return;
+        if (!(await list(["volume", "ls"], ofAttempt(attemptId))).includes(name))
+          throw new Error("The job's volume is gone.");
+        leash = new Leash(command(true), env);
+        await leash.ready;
+      },
       async destroy() {
         door.close();
         await leash.drop();

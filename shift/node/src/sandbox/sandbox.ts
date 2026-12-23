@@ -48,6 +48,8 @@ export type Sandbox = {
   starved(): Promise<boolean>;
   /** Ends everything that runs in here, and tells how much that was. Files stay and `run` works. */
   stop(): Promise<number>;
+  /** Reopen a dead sandbox for the last checkpoint only. */
+  recover?(): Promise<void>;
   /** Ends everything and removes the files. */
   destroy(): Promise<void>;
 };

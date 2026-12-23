@@ -301,3 +301,22 @@ test.skipIf(!image)(
   },
   60_000,
 );
+
+test.skipIf(!image)(
+  "a killed container's files can still be checkpointed without starting the agent",
+  async () => {
+    const attemptId = id();
+    const sandbox = await host.open(attemptId);
+    try {
+      expect((await sandbox.run(["sh", "-c", "echo kept > work"])).code).toBe(0);
+      execFileSync("docker", ["kill", `lictory-shift-${attemptId}`]);
+      await sandbox.ended;
+      await sandbox.recover?.();
+      expect((await sandbox.run(["cat", "work"])).stdout).toBe("kept\n");
+      expect((await sandbox.run(["ls", "/sys/class/net"])).stdout.trim()).toBe("lo");
+    } finally {
+      await sandbox.destroy();
+    }
+  },
+  60_000,
+);

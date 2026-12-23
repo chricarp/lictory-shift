@@ -29,9 +29,13 @@ every write names it, so a node that lost its lease can change nothing. Executio
 effects are deduplicated by key.
 
 **Work survives its machine.** The node pushes checkpoints to `refs/lictory-shift/<job>/<generation>/<n>`
-on the code host: after the first edits, after an approved command ends, and every three minutes (`SHIFT_NODE_CHECKPOINT_SECONDS`). A number is never used
-twice, so an answer that got lost stops nothing. The next attempt starts from the newest, checked by its commit; when
-it is gone, the job says so. While the host takes no checkpoints, they go to the hub as a git bundle (`job_work`).
+on the code host after the first edits, after an approved command ends, and every three minutes
+(`SHIFT_NODE_CHECKPOINT_SECONDS`). If only the container dies, the node reopens its volume offline for
+a final checkpoint. If the node dies, edits since the last checkpoint can be lost. The next attempt
+gets recent command results from the hub's log so it can check before repeating them.
+A number is never used twice, so an answer that got lost stops nothing. The next attempt starts from
+the newest checkpoint, checked by its commit. If it is gone, the job says so. While the host takes
+no checkpoints, they go to the hub as a git bundle (`job_work`).
 
 **The agent's work is what differs from setup.** The node notes the files right before and right after the setup
 command. Those that are still as setup left them are never saved or published, whatever folder they are in, even when
