@@ -141,8 +141,9 @@ async function discover(hub: Hub, settings: OidcSettings, secret?: string) {
       ),
     );
     return client;
-  } catch {
-    throw connectionError();
+  } catch (error) {
+    const cause = rootCause(error);
+    throw cause instanceof ShiftError ? cause : connectionError();
   }
 }
 

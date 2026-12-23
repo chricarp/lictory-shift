@@ -5,6 +5,7 @@ import { BlockList, isIP } from "node:net";
 import { Agent, fetch, type RequestInit, type Response } from "undici";
 import { z } from "zod";
 import { ShiftError } from "../domain/core.ts";
+import { addressesOf, proxyAgent, proxyOf } from "../outbound.ts";
 
 const blocked = new BlockList();
 blocked.addSubnet("169.254.0.0", 16);
@@ -40,7 +41,7 @@ export function webBase(value: string) {
   return url.href.replace(/\/+$/, "");
 }
 // Validate at connection time, including on reconnect. No second DNS lookup after validation.
-const dispatcher = new Agent({
+const direct = new Agent({
   connect: {
     autoSelectFamily: false,
     lookup(name, _, callback) {
@@ -51,6 +52,15 @@ const dispatcher = new Agent({
     },
   },
 });
+/** What the hub looks up itself is checked, also when a proxy connects. */
+async function dispatcherFor(address: string) {
+  const url = new URL(address);
+  webBase(url.origin);
+  const proxy = proxyOf(url);
+  if (!proxy) return direct;
+  if ((await addressesOf(url)).some(denied)) throw badAddress();
+  return proxyAgent.fetch(proxy);
+}
 export class HostError extends ShiftError {
   readonly status: number;
   /** Seconds the host asked us to stay away. */
@@ -90,7 +100,7 @@ async function refusal(response: Response) {
   return new HostError(429, Math.ceil(Math.min(3600, Math.max(1, seconds))));
 }
 export async function send(url: string, options: RequestInit = {}) {
-  webBase(new URL(url).origin);
+  const dispatcher = await dispatcherFor(url);
   try {
     const response = await fetch(url, {
       signal: AbortSignal.timeout(20000),
@@ -108,7 +118,7 @@ export async function send(url: string, options: RequestInit = {}) {
 export async function download(url: string, options: RequestInit): Promise<Response> {
   let [address, headers] = [url, options.headers];
   for (let hops = 0; ; hops++) {
-    webBase(new URL(address).origin);
+    const dispatcher = await dispatcherFor(address);
     const { signal } = options;
     const response = await fetch(address, {
       ...(signal && { signal }),

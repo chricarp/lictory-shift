@@ -5,6 +5,7 @@ import http, { type IncomingMessage, type RequestOptions } from "node:http";
 import https from "node:https";
 import { BlockList, isIP, type LookupFunction } from "node:net";
 import { ShiftError } from "../domain/core.ts";
+import { addressesOf, proxyAgent, proxyOf } from "../outbound.ts";
 
 // Requests to addresses people typed. A self-hosted model normally has a private address, so an
 // administrator may use one. Nobody may reach link-local or metadata addresses, where a cloud machine
@@ -94,6 +95,18 @@ const agents = [false, true].map((publicOnly) => {
   return { http: new http.Agent(options), https: new https.Agent(options) };
 });
 
+/** Behind a proxy the hub does not connect itself, so what it knows of the name is checked before. */
+async function checkProxied(url: URL, publicOnly: boolean) {
+  const addresses = await addressesOf(url);
+  const problem = addresses.map((a) => addressProblem(a, publicOnly)).find(Boolean);
+  if (problem) throw new ShiftError("invalid", problem);
+  if (publicOnly && (url.protocol !== "https:" || !addresses.length))
+    throw new ShiftError(
+      "invalid",
+      "The hub cannot tell whether this address is public. Ask an administrator to connect it.",
+    );
+}
+
 export const upstreamTimes = {
   connectMs: 15_000,
   /** A model may think this long without a byte. */
@@ -126,7 +139,11 @@ export async function send(
   const problem = isIP(hostOf(url)) ? addressProblem(hostOf(url), target.publicOnly) : null;
   if (problem) throw new ShiftError("invalid", problem);
   const { request: open } = url.protocol === "https:" ? https : http;
-  const agent = agents[Number(target.publicOnly)]![url.protocol === "https:" ? "https" : "http"];
+  const proxy = proxyOf(url);
+  if (proxy) await checkProxied(url, target.publicOnly);
+  const agent = proxy
+    ? proxyAgent[url.protocol as "https:" | "http:"](proxy)
+    : agents[Number(target.publicOnly)]![url.protocol === "https:" ? "https" : "http"];
   const options: RequestOptions = {
     method: request.method,
     agent,

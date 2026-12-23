@@ -1,0 +1,53 @@
+import { lookup } from "node:dns/promises";
+import { Agent as SecureAgent } from "node:https";
+import { Agent as PlainAgent } from "node:http";
+import { ProxyAgent } from "undici";
+
+// The company's proxy, for whatever the hub asks of others: `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`.
+// Without one, every caller connects to the address it checked. A proxy looks the name up itself and
+// filters by it, so it gets the name. Over HTTPS a second answer of the name server leads nowhere:
+// whoever answers has to prove the name.
+
+const env = (name: string) => process.env[name.toLowerCase()] || process.env[name];
+/** The proxy between this hub and an address, or null. */
+export function proxyOf(url: URL): string | null {
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  // This machine itself.
+  if (/^(localhost|127\..*|::1)$/.test(host) || host === env("SHIFT_LOCALHOST")) return null;
+  const skip = (env("NO_PROXY") ?? "").split(",").map((s) =>
+    s
+      .trim()
+      .toLowerCase()
+      .replace(/^\*?\./, ""),
+  );
+  if (skip.some((s) => s && (s === "*" || host === s || host.endsWith(`.${s}`)))) return null;
+  const found = env(url.protocol === "https:" ? "HTTPS_PROXY" : "HTTP_PROXY");
+  return found ? (found.includes("://") ? found : `http://${found}`) : null;
+}
+
+/** What a name means here. A closed network may know no names of the internet: then nothing. */
+export const addressesOf = (url: URL): Promise<string[]> =>
+  lookup(url.hostname.replace(/^\[|\]$/g, ""), { all: true }).then(
+    (found) => found.map((a) => a.address),
+    () => [],
+  );
+
+/** One of each kind for a proxy, kept so that connections are used again. */
+const kept = <T>(make: (proxy: string) => T) => {
+  const all = new Map<string, T>();
+  return (proxy: string) => {
+    if (!all.has(proxy)) all.set(proxy, make(proxy));
+    return all.get(proxy)!;
+  };
+};
+const options = (proxy: string) => ({
+  keepAlive: true,
+  keepAliveMsecs: 30_000,
+  proxyEnv: { HTTPS_PROXY: proxy, HTTP_PROXY: proxy },
+});
+export const proxyAgent = {
+  "https:": kept((proxy) => new SecureAgent(options(proxy))),
+  "http:": kept((proxy) => new PlainAgent(options(proxy))),
+  /** For `fetch` of undici. */
+  fetch: kept((proxy) => new ProxyAgent(proxy)),
+};
