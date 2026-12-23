@@ -40,6 +40,7 @@ export function Facts({ job }: { job: JobDetail }) {
         <>
           {" · "}
           <HostLink href={url}>#{change.number}</HostLink>
+          {job.source.kind === "pull" && " made by people"}
         </>
       )}
     </p>

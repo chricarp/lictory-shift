@@ -76,9 +76,6 @@ export function Details({ job }: { job: JobDetail }) {
             ) : (
               visibleText(from)
             )}
-            {source.kind === "pull" && (
-              <span className="shrink-0 text-muted-foreground">made by people</span>
-            )}
           </Fact>
         )}
         <Fact name="Created">
