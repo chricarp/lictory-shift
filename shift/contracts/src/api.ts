@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { changeStates, jobStates, requestStates } from "./machines.ts";
-import { localView } from "./evidence.ts";
+import { agentRun } from "./evidence.ts";
 import { usage } from "./events.ts";
 import { causes, waitView } from "./causes.ts";
 import { mergePolicy } from "./projects.ts";
@@ -81,7 +81,8 @@ export const changeView = z.object({
     state: z.enum(["waiting", "repairing", "ready", "needs_person", "unsupported"]),
     reason: z.string().nullable(),
   }),
-  local: localView.optional(),
+  /** Checks the agent ran itself on what became this commit. */
+  agentRuns: z.array(agentRun).optional(),
   warnings: z.array(z.string()).optional(),
   decisions: z.array(changeDecision).optional(),
   publishedHeadSha: z.string().nullable().optional(),

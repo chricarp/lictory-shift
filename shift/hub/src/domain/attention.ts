@@ -33,7 +33,7 @@ import { openBreakers } from "./breaker.ts";
 import { notFound, own, write, type Hub } from "./core.ts";
 import { jobName, lockJob } from "./jobs.ts";
 import { hubWasAway } from "./recovery.ts";
-import { addLocalEvidence, listRequests, load } from "./views.ts";
+import { listRequests, load } from "./views.ts";
 
 type Filter = { projectId?: string; mine?: boolean };
 const scope = (p: Principal, f: Filter) =>
@@ -123,7 +123,6 @@ export async function attention(
           ),
         )
     : [];
-  const loaded: Awaited<ReturnType<typeof load>> = [];
   for (let offset = 0; offset < candidates.length; offset += 500) {
     const ids = candidates.slice(offset, offset + 500).map((r) => r.id);
     const keys = sql`(select jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb))`;
@@ -215,7 +214,6 @@ export async function attention(
       }
       const gate = view.change;
       if (!problem && gate.decisions?.includes("merge")) {
-        if (!f.notifications) loaded.push({ row, view });
         add("change_ready", "review", c.updatedAt, null);
         continue;
       }
@@ -258,16 +256,6 @@ export async function attention(
   );
   const start = f.cursor ? items.findIndex((i) => i.job.id === f.cursor) + 1 : 0;
   const page = f.notifications ? items : items.slice(start, start + Math.min(f.limit ?? 50, 100));
-  if (!f.notifications) {
-    const reviews = new Set(
-      page.filter((i) => i.kind === "change_ready" && i.action === "review").map((i) => i.job.id),
-    );
-    await addLocalEvidence(
-      hub,
-      p,
-      loaded.filter(({ view }) => reviews.has(view.id)),
-    );
-  }
   const requestIds = page.flatMap((i) => (i.requestId ? [i.requestId] : []));
   if (!f.notifications && requestIds.length) {
     const requests = await listRequests(hub, p, { ids: requestIds, open: true });

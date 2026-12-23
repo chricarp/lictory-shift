@@ -1452,7 +1452,7 @@ test("the view and the command discount a former maintainer and forbid self-appr
     .where(and(eq(member.organizationId, t.org), eq(member.userId, other.userId)));
   expect(await view()).toMatchObject({
     review: "none",
-    warnings: [expect.any(String)],
+    warnings: [],
     decisions: [],
   });
   await expect(decideChange(hub, t.owner, t.id, A, "merge")).rejects.toMatchObject({
@@ -1569,7 +1569,7 @@ test.each(["cancelled", "stale"])(
     expect((await jobRow(t)).followUps).toBe(0);
     expect((await readJob(hub, t.owner, t.id)).change).toMatchObject({
       checks: "pending",
-      warnings: [expect.stringContaining("lint"), expect.any(String)],
+      warnings: [expect.stringContaining("lint")],
     });
     await decideChange(hub, t.owner, t.id, A, "approve");
     t.state.check = "success";

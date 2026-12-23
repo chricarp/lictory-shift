@@ -110,6 +110,34 @@ test("a follow-up that takes the change back leaves nothing to merge", async () 
   expect((await gate(row.id)).blockers).toEqual(before);
 });
 
+test("the agent's checks stay with the commit: after a question, and after the merge", async () => {
+  const { job: row } = await start();
+  const checked = async (a: Assignment, command: string, exitCode: number) => {
+    const data = { itemId: command, command, exitCode, status: exitCode ? "failed" : "completed" };
+    const events = [{ seq: 1, at: new Date().toISOString(), type: "command", data }];
+    expect((await call(a, "events", { events })).status).toBe(200);
+  };
+  const runs = async () => (await view(row.id)).change.agentRuns?.map((r) => [r.command, r.result]);
+  const first = await take();
+  await checked(first, "npm test", 0);
+  await finish(first, "updated", { lastSeq: 1 });
+  await observed(row.id);
+  expect(await runs()).toEqual([["npm test", "passed"]]);
+  await messageJob(hub, org.owner, row.id, "Why this way?");
+  await finish(await take(A), "unchanged");
+  expect(await runs()).toEqual([["npm test", "passed"]]);
+  await hub.db.update(change).set({ state: "merged" }).where(eq(change.jobId, row.id));
+  expect(await runs()).toEqual([["npm test", "passed"]]);
+  // They say nothing about a commit they did not end on.
+  await observed(row.id);
+  await messageJob(hub, org.owner, row.id, "Shorter.");
+  const third = await take(A);
+  await checked(third, "npm run lint", 1);
+  await finish(third, "updated", { head: B, lastSeq: 1 });
+  await observed(row.id, B);
+  expect(await runs()).toEqual([["npm run lint", "failed"]]);
+});
+
 test("work the host refuses is kept, and published later without a model or a budget", async () => {
   const { job: row } = await start();
   const first = await take();

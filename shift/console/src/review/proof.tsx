@@ -20,7 +20,7 @@ import { IconButton } from "../ui/button.tsx";
 import { ApproveButton, Facts, HostLink, MergeButton, MoreDecisions } from "./decide.tsx";
 import { unusualFile } from "./diff.ts";
 import type { Draft, Quote } from "./draft.ts";
-import type { Ran } from "@lictory/shift-contracts/evidence";
+import type { AgentRun } from "@lictory/shift-contracts/evidence";
 import { openOf, type Action } from "./standing.ts";
 
 type Evidence = NonNullable<JobDetail["change"]["evidence"]>[number];
@@ -33,7 +33,6 @@ const icons = {
 const outcome = {
   passed: icons.success,
   failed: icons.failure,
-  running: icons.pending,
   unclear: icons.neutral,
   denied: icons.neutral,
   not_run: icons.neutral,
@@ -160,22 +159,23 @@ export function Proof({
   children: ReactNode;
 }) {
   const { change } = job;
-  const { local } = change;
   const settled = change.state === "merged" || change.state === "closed";
   const all = change.evidence ?? [];
   const checks = all.filter((e) => e.kind === "check");
   const reviews = all.filter((e) => e.kind !== "check");
   const passed = checks.filter((e) => e.conclusion === "success");
   const good = (e: Evidence) => e.conclusion === "success" && !e.discounted;
-  const ran = local && local.headSha === change.headSha ? local.after : [];
+  const ran = change.agentRuns ?? [];
   const others = [...checks, ...reviews]
     .filter((e) => !good(e))
     .toSorted((a, b) => weight[a.conclusion] - weight[b.conclusion]);
   // What a row below says with its excerpt is not said twice.
-  const open = openOf(job).filter(
-    (one) => !others.some((e) => e.discounted === one || one.includes(e.name)),
-  );
-  const look = (diff?.files ?? []).flatMap((file) => {
+  const open = settled
+    ? []
+    : openOf(job).filter(
+        (one) => !others.some((e) => e.discounted === one || one.includes(e.name)),
+      );
+  const look = ((!settled && diff?.files) || []).flatMap((file) => {
     const why = diff!.protected.includes(file.path) ? "Protected" : unusualFile(file);
     return why ? [[file, why] as const] : [];
   });
@@ -211,20 +211,18 @@ export function Proof({
       {...(e.conclusion === "failure" && { quote: quoteOf(e), draft })}
     />
   );
-  const command = (r: Ran) => (
+  const command = (r: AgentRun) => (
     <Item
       key={r.command}
       icon={outcome[r.result]}
       title={<span className="font-mono text-xs">{visibleText(r.command.split("\n")[0]!)}</span>}
       note={
-        "By the agent" +
         {
-          passed: "",
-          failed: ", failed",
-          running: ", running",
-          denied: ", not allowed",
-          not_run: ", not run",
-          unclear: ", result unclear",
+          passed: null,
+          failed: null,
+          denied: "Not allowed",
+          not_run: "Not run",
+          unclear: "Result unclear",
         }[r.result]
       }
       detail={["failed", "unclear"].includes(r.result) ? (r.output?.slice(-1500) ?? null) : null}
@@ -247,12 +245,10 @@ export function Proof({
           </Folded>,
         ]
       : passed.map(item)),
-    ...ran.filter((r) => r.result === "passed").map(command),
     ...reviews.filter(good).map(item),
   ];
   const missing = [
     ...others.map(item),
-    ...ran.filter((r) => r.result !== "passed").map(command),
     ...open.map((one) => (
       <Item
         key={one}
@@ -285,13 +281,14 @@ export function Proof({
       </li>
     ),
   ].filter(Boolean);
+  const weighed = change.state !== "none" && (!settled || proven.length + missing.length > 0);
   const decides = shown.includes("merge") || shown.includes("approve");
   return (
     <section
       aria-label="Evidence and decision"
       className="overflow-hidden border-b bg-card max-md:border-t md:rounded-xl md:border-0 md:shadow-edge"
     >
-      {!settled && change.state !== "none" && (
+      {weighed && (
         <div className="grid divide-border max-md:divide-y md:grid-cols-2 md:divide-x">
           <Side title="For">
             {proven.length ? (
@@ -305,10 +302,15 @@ export function Proof({
           </Side>
         </div>
       )}
+      {ran.length > 0 && (
+        <div className={cn(weighed && "border-t")}>
+          <Side title="Run by the agent">{ran.map(command)}</Side>
+        </div>
+      )}
       <div
         className={cn(
           "flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 md:px-5",
-          !settled && change.state !== "none" && "border-t",
+          (weighed || ran.length > 0) && "border-t",
           decides && "lamplit",
         )}
       >
