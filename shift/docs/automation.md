@@ -34,11 +34,11 @@ Use `--timeout` and `--exit-on-request` with `watch` or `start --watch`. An unsu
 
 Use `lictory-shift watch PAY-1 --until ready --timeout 3600` to wait through publication, checks and repairs. Read `change.readiness` alongside `change.headSha` in the HTTP response, JSON result or MCP `read_job`. Watch continues for `waiting` and `repairing`. It exits 0 for `ready`, 3 for `needs_person` with a reason, or 6 for `unsupported` (for example, no host). Failed and canceled work still exits 1 and 2. Readiness follows project policy. It never approves or merges.
 
-Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Changed input returns 409. Replaying a start returns the job even after failure. Use `retry JOB` to rerun it. `report --since DATE -p PAY` (`GET /summary`) lists failures and waiting work across producers. `attention` stays personal. For report pages use `next` as `--cursor` (`before` over HTTP).
+Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Changed input returns 409. Replaying a start returns the job even after failure. Use `retry JOB` to rerun it. `report --since DATE -p PAY` (`GET /jobs?since=`) lists every visible job that changed state or merged since then. `attention` stays personal. For pages use `next` as `--cursor` (`before` over HTTP).
 
 ## Queue several jobs
 
-Service tokens share start keys per project across rotation. Prefix keys by service. Personal keys stay separate. Rerun interrupted loops safely.
+Service tokens share keys within a project, so a new token replays what the old one started. Prefix keys by service. Personal keys stay separate. Rerun interrupted loops safely.
 
 ```sh
 for area in ledger webhooks; do
@@ -52,7 +52,7 @@ Without a code host, issue starts, repairs and agent reviews stay inactive. Chec
 
 In **Automation**, turn on default branch repairs to watch GitHub Actions or GitLab pipelines. Each failing workflow starts one job with the commit, run link and available failed checks. More failures join the same incident until a newer passing run stops the job. A finished change stays available for review. The switch is off by default. Choose a shared project agent first.
 
-Creating the same schedule twice returns the original. Unkeyed requests match by owner and input. Use distinct `Idempotency-Key` values for separate schedules. Turn off starts from issues to keep your labels for later. Repairs are on by default for up to three rounds. Set the limit to zero through the API or turn off repairs in Automation. Send more instructions with `say` whether the job is running or finished. Use **Run next** on a queued job to move it ahead of ordinary work.
+Create a schedule with an `Idempotency-Key` to replay it safely. Turn off starts from issues to keep your labels for later. Repairs are on by default for up to three rounds. Set the limit to zero through the API or turn off repairs in Automation. Send more instructions with `say` whether the job is running or finished. Use **Run next** on a queued job to move it ahead of ordinary work.
 
 In **Rules → Who merges?**, choose a person, a second person who never started or steered the job, or Shift. The organization’s minimum always applies. Shift needs a required check and all required evidence for the current commit. Protected paths still need a person’s approval.
 

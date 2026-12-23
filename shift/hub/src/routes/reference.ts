@@ -160,7 +160,7 @@ const supported: Record<string, [z.ZodType, string, string]> = {
   "POST /schedules": [
     schedule,
     manage,
-    "Use five cron fields and an IANA time zone. Returns 201 on creation or 200 on replay. Without a key, requests match by owner and input.",
+    "Use five cron fields and an IANA time zone. Returns 201 on creation or 200 on replay with the same key.",
   ],
   "PUT /schedules/{id}": [
     schedule,

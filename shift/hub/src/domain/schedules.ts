@@ -16,6 +16,7 @@ import {
   databaseNow,
   logError,
   hash,
+  newId,
   notFound,
   ShiftError,
   write,
@@ -104,10 +105,10 @@ export function saveSchedule(
     const p = await lockProject(w, input.projectId);
     await requireProject(w.tx, now, p.id, "manageProject");
     const by = actor(now);
-    const scheduleId = id ?? "sch" + hash(JSON.stringify([p.id, checkKey(key) ?? [by.id, input]]));
+    const scheduleId = checkKey(key) ? "sch" + hash(JSON.stringify([p.id, key])) : newId("sch");
     if (id) {
       if ((await find(w, id)).projectId !== p.id) throw notFound("schedule");
-    } else {
+    } else if (key) {
       const [existing] = await w.tx
         .select()
         .from(schedule)

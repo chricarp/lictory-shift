@@ -340,6 +340,8 @@ export async function createJob(
 
 const keyConflict = () =>
   new ShiftError("conflict", "This idempotency key was used with different input. Use a new key.");
+/** Services share their keys, so that a new token does not repeat what the old one did. */
+const keyOwner = (by: Actor) => (by.kind === "service" ? "service" : by.id);
 export function checkKey(key?: string) {
   if (key !== undefined && (!key.trim() || key.length > 200))
     throw new ShiftError("invalid", "Use an idempotency key of 1 to 200 characters.");
@@ -366,9 +368,7 @@ export function startJob(
       }),
       source: {
         kind,
-        key: idempotencyKey
-          ? `${now.kind === "service" ? "service" : by.id}:${idempotencyKey}`
-          : null,
+        key: idempotencyKey ? `${keyOwner(by)}:${idempotencyKey}` : null,
       },
       requestedBy: now.kind === "person" ? now.userId : null,
       requestedByToken: now.token?.id ?? null,
@@ -475,7 +475,7 @@ async function repeated(w: Write, row: JobRow, by: Actor, text: string, key?: st
   const receipt = {
     organizationId: w.organizationId,
     jobId: row.id,
-    key: hash(JSON.stringify([by.id, key])),
+    key: hash(JSON.stringify([keyOwner(by), key])),
     digest: hash(text),
   };
   const [found] = await w.tx

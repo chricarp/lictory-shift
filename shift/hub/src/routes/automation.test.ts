@@ -111,6 +111,10 @@ test("project automation keys survive replacing a service token and stay separat
   expect(await (await start("ci/42", next)).json()).toMatchObject({ id });
   expect((await start("other/42", next)).status).toBe(201);
   expect((await start("ci/42")).status).toBe(201);
+  const say = (token: string) =>
+    request(`/jobs/${id}/messages`, { text: "Go" }, "m", "POST", token);
+  expect([(await say(first)).status, (await say(next)).status]).toEqual([200, 200]);
+  expect(await hub.db.select().from(jobInput).where(eq(jobInput.jobId, id))).toHaveLength(1);
 });
 test("every advertised step is accepted by the steps endpoint", async () => {
   const { projectId, request } = await setup();
@@ -215,8 +219,7 @@ test("a lost schedule response can be replayed without duplicating future runs",
   expect([first.status, again.status].toSorted()).toEqual([200, 201]);
   const { id } = (await first.json()) as { id: string };
   expect(await again.json()).toMatchObject({ id });
-  const plain = (await (await post("")).json()) as { id: string };
-  expect(await (await post("")).json()).toMatchObject({ id: plain.id });
+  expect([(await post("")).status, (await post("")).status]).toEqual([201, 201]);
   expect((await post("pair-1", "Changed")).status).toBe(409);
   expect(await (await post("pair-2")).json()).not.toMatchObject({ id });
 });
