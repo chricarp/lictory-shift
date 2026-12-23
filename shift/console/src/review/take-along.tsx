@@ -1,6 +1,7 @@
 import { API, type JobDetail } from "@lictory/shift-contracts/api";
 import { Download, SquareArrowOutUpRight, Terminal } from "lucide-react";
 import { useState } from "react";
+import { useProjects } from "../lib/queries.ts";
 import { webLink } from "../lib/format.ts";
 import { Button, buttonClass } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
@@ -11,8 +12,12 @@ const quoted = (name: string) =>
   /^[\w./-]+$/.test(name) ? name : `'${name.replaceAll("'", "'\\''")}'`;
 
 /** Whether there is something of this job to have on a machine of one's own. */
-export const canCheckOut = ({ change }: JobDetail) =>
-  Boolean(change.branch) && change.state !== "none" && change.publishedHeadSha !== null;
+export const canCheckOut = ({ change }: JobDetail, origin: string | undefined) =>
+  !!origin &&
+  origin !== "http://localhost:4801/sample/greet.git" &&
+  Boolean(change.branch) &&
+  change.state !== "none" &&
+  change.publishedHeadSha !== null;
 
 /** The change on the person's own machine, and the way back to the agent. */
 export function CheckOut({ job, onClose }: { job: JobDetail; onClose: () => void }) {
@@ -57,7 +62,7 @@ const Command = ({ does, children }: { does: string; children: string }) => (
 
 export function TakeAlong({ job, main = false }: { job: JobDetail; main?: boolean }) {
   const [open, setOpen] = useState(false);
-  if (!canCheckOut(job)) return null;
+  if (!canCheckOut(job, useProjects().byId(job.projectId)?.repository.cloneUrl)) return null;
   return (
     <>
       <Button

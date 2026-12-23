@@ -31,6 +31,7 @@ import {
 } from "./core.ts";
 import { lockJob, moveJob, saveJob, stopAttempt } from "./jobs.ts";
 import { ProtocolError, type NodeRow } from "./leases.ts";
+import { trialMachine } from "./trial.ts";
 import { bundleIn } from "./releases.ts";
 
 const manage = <T>(
@@ -382,6 +383,7 @@ export async function readFleet(hub: Hub, principal: Principal) {
     .where(and(eq(node.organizationId, principal.organizationId), ne(node.state, "removed")))
     .orderBy(asc(node.name));
   return {
+    trialMachine: nodes.length ? null : await trialMachine(hub, principal.organizationId),
     /** The version this hub gives to nodes. Null: it was started without one. */
     release: bundleIn(hub.config.SHIFT_NODE_BUNDLE)?.version ?? null,
     pools: pools.map(({ id, name, isDefault, projectIds }) => ({

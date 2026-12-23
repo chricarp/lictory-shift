@@ -457,6 +457,7 @@ function JobMenu({ job, offered }: { job: JobDetail; offered: readonly Action[] 
   const [asking, setAsking] = useState(false);
   const [details, setDetails] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
+  const origin = useProjects().byId(job.projectId)?.repository.cloneUrl;
   const has = (step: JobDetail["steps"][number]) => job.steps.includes(step);
   const active = has("cancel");
   const steps = [
@@ -480,7 +481,7 @@ function JobMenu({ job, offered }: { job: JobDetail; offered: readonly Action[] 
         <MenuItem icon={<Link2 aria-hidden />} onSelect={() => copy(location.href, "Link copied")}>
           Copy link
         </MenuItem>
-        {canCheckOut(job) && (
+        {canCheckOut(job, origin) && (
           <MenuItem icon={<Terminal aria-hidden />} onSelect={() => setCheckingOut(true)}>
             Check out…
           </MenuItem>

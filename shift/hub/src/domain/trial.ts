@@ -38,3 +38,14 @@ export async function prepareTrial(hub: Hub, owner: Person): Promise<void> {
       repository: { connectionId: null, fullName: sample.fullName, cloneUrl },
     });
 }
+
+export async function trialMachine(hub: Hub, org: string) {
+  const token = hub.config.SHIFT_SETUP_MACHINE_TOKEN;
+  if (!token) return null;
+  const [invite] = await hub.db
+    .select({ createdAt: enrollmentToken.createdAt, usedAt: enrollmentToken.usedAt })
+    .from(enrollmentToken)
+    .where(and(eq(enrollmentToken.organizationId, org), eq(enrollmentToken.hash, hash(token))));
+  if (!invite || invite.usedAt) return null;
+  return Date.now() - invite.createdAt.getTime() < 60000 ? "starting" : "late";
+}

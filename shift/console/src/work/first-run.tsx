@@ -84,6 +84,7 @@ export function FirstRun({ started }: { started: boolean }) {
   const [away] = fleet.data.machines.filter((n) => !online.includes(n));
   const pool = fleet.data.pools.find((p) => p.isDefault);
 
+  const trial = fleet.data.trialMachine;
   const steps: Step[] = [
     {
       title: "Connect a model",
@@ -126,32 +127,45 @@ export function FirstRun({ started }: { started: boolean }) {
                 : { label: "Connect", run: () => setOpen({ form: "host", host: null }) },
           ],
     },
-    {
-      title: "Add a machine",
-      meta: machine ? machine.name : "Linux with Docker. Agents run on it, each in a container.",
-      done: machine !== undefined,
-      problem:
-        machine || !(online.length || away)
-          ? null
-          : online.length
-            ? (agent?.wait?.text ?? `${online[0]!.name} takes no work.`)
-            : `${away!.name} is ${away!.online ? nodeStateLabel[away!.state].toLowerCase() : "offline"}.`,
-      actions: [
-        { label: "Add", run: () => setOpen({ form: "machine" }) },
-        ...(online[0] || away
-          ? [
-              {
-                label: "Fix",
-                run: () =>
-                  navigate({
-                    to: "/machines/$nodeId",
-                    params: { nodeId: (online[0] ?? away)!.id },
-                  }),
-              },
-            ]
-          : []),
-      ],
-    },
+    trial
+      ? {
+          title: "This computer",
+          meta: "Starting the trial machine…",
+          done: false,
+          problem:
+            trial === "late"
+              ? "Still waiting. Run docker compose --project-directory ~/.lictory-shift-try logs machine"
+              : null,
+          actions: [],
+        }
+      : {
+          title: "Add a machine",
+          meta: machine
+            ? machine.name
+            : "Linux with Docker. Agents run on it, each in a container.",
+          done: machine !== undefined,
+          problem:
+            machine || !(online.length || away)
+              ? null
+              : online.length
+                ? (agent?.wait?.text ?? `${online[0]!.name} takes no work.`)
+                : `${away!.name} is ${away!.online ? nodeStateLabel[away!.state].toLowerCase() : "offline"}.`,
+          actions: [
+            { label: "Add", run: () => setOpen({ form: "machine" }) },
+            ...(online[0] || away
+              ? [
+                  {
+                    label: "Fix",
+                    run: () =>
+                      navigate({
+                        to: "/machines/$nodeId",
+                        params: { nodeId: (online[0] ?? away)!.id },
+                      }),
+                  },
+                ]
+              : []),
+          ],
+        },
     {
       title: "Start the first job",
       meta: (online.length > 0 && agent?.wait?.text) || "Say what an agent should do",
