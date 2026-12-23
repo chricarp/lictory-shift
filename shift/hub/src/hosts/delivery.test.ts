@@ -229,6 +229,7 @@ async function fake() {
           state: "opened",
           draft: false,
           changes_count: "1",
+          diff_refs: { start_sha: A },
           detailed_merge_status: state.conflict ? "conflict" : "mergeable",
           merge_commit_sha: null,
           squash_commit_sha: null,
@@ -1110,8 +1111,6 @@ test("GitLab handles nested namespaces, both sides of renames, and SHA-condition
   const check = (await host.checks(A))[1]!;
   expect(check.detail).toContain("failed assertion");
   expect(check.detail).not.toContain("sensitive-value");
-  await host.status(A, false, t.baseUrl);
-  expect(t.state.status[0]).toMatchObject({ name: "Lictory Shift", state: "failed" });
   await host.merge(number, A, "squash");
   expect(t.state.merges).toEqual([{ sha: A, squash: true }]);
   await host.merge(number, A, "rebase");

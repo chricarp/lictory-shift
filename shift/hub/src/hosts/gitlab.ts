@@ -160,8 +160,17 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
         }),
       ),
     );
+  /** The end of what a job said, without the time and the folding marks a runner puts into it. */
+  const trace = async (id: number) =>
+    (await optionalDetail(() => log(path + "/jobs/" + id + "/trace")))
+      ?.replace(/\n[\dT:.-]+Z \d\d[OE]\+/g, "")
+      .replace(/^[\dT:.-]+Z \d\d[OE] ?/gm, "")
+      .replace(/section_(?:start|end):\d+:\S*\r/g, "")
+      .slice(-5000) ?? null;
   let changed: string | null = null;
-  let ownStatus: string | undefined;
+  /** The pipeline people see on the merge request, and what Shift said in each. */
+  let pipeline: number | null = null;
+  const said = new Map<number | null, string>();
   const person = z.object({
     id: z.int().positive(),
     username: z.string(),
@@ -223,13 +232,18 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
           squash_commit_sha: sha.nullable(),
           has_conflicts: z.boolean().optional(),
           detailed_merge_status: z.string().optional(),
-          diff_refs: z.object({ start_sha: sha }).nullish(),
-          changes_count: z.string().nullish(),
+          diff_refs: z.object({ start_sha: sha }).nullable(),
+          changes_count: z.string().nullable(),
+          head_pipeline: z.object({ id: z.int().positive(), sha }).nullish(),
         }),
       );
       if (!same(p, branch, base) || p.iid !== number || p.state === "locked")
         throw invalidResponse();
-      changed = p.changes_count ?? null;
+      // For some seconds after it was opened. Without changes there is no count either.
+      if (p.state === "opened" && !p.diff_refs)
+        throw new ShiftError("conflict", "The code host is still preparing the merge request.");
+      changed = p.changes_count ?? "0";
+      pipeline = p.head_pipeline?.sha === p.sha ? p.head_pipeline.id : null;
       const target = p.diff_refs && p.state === "opened" ? await head(p.target_branch) : null;
       return {
         number,
@@ -371,8 +385,6 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
             .map((t) => redact([t.classname, t.name].filter(Boolean).join(" › ")).slice(0, 200)),
         ]),
       );
-      const trace = async (id: number) =>
-        (await optionalDetail(() => log(path + "/jobs/" + id + "/trace")))?.slice(-5000) ?? null;
       const failed: Failed[] = [];
       const outside = (reason?: string | null) => (OUTSIDE.includes(reason ?? "") ? reason! : null);
       const first = [...jobs, ...bridges].toSorted(
@@ -431,6 +443,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
             allow_failure: z.boolean().nullish(),
             description: z.string().nullish(),
             failure_reason: z.string().nullish(),
+            pipeline_id: z.int().nullish(),
           }),
         ),
       );
@@ -468,7 +481,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       );
       for (const r of latest) {
         if (r.name === "Lictory Shift") {
-          ownStatus = r.status;
+          said.set(r.pipeline_id ?? null, r.status);
           continue;
         }
         const conclusion =
@@ -480,10 +493,6 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
               : r.status === "failed"
                 ? "failure"
                 : "pending";
-        const trace =
-          r.id && r.status === "failed"
-            ? await optionalDetail(() => log(path + "/jobs/" + r.id + "/trace"))
-            : null;
         proof.push({
           kind: "check",
           name: r.name,
@@ -491,7 +500,10 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
           conclusion,
           url: r.target_url ?? null,
           detail:
-            [excerpt(r.description || r.failure_reason), trace?.slice(-5000)]
+            [
+              excerpt(r.description || r.failure_reason),
+              r.id && r.status === "failed" ? await trace(r.id) : null,
+            ]
               .filter(Boolean)
               .join("\n") || null,
         });
@@ -650,12 +662,16 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       );
     },
     async status(head, passed, url) {
-      const state = passed ? "success" : "failed";
-      if (ownStatus !== state)
+      // It joins the pipeline and can turn it red, which says to people and their inboxes that tests
+      // failed. So Shift says when a change may merge, and takes that back, but not that it waits.
+      const before = said.get(pipeline);
+      const state = passed ? "success" : before === "success" ? "failed" : before;
+      if (state && state !== before)
         await api(path + "/statuses/" + head, z.unknown(), "POST", {
           name: "Lictory Shift",
           state,
           target_url: url,
+          ...(pipeline && { pipeline_id: pipeline }),
         });
     },
     async merge(number, head, method) {

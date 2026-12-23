@@ -17,6 +17,8 @@ export type HostPull = {
   draft: boolean;
   fork: boolean;
   update: "clean" | "conflict" | "behind";
+  /** GitLab just opened it: there is no diff yet. */
+  preparing?: boolean;
   labels: { name: string; by: string; at?: string }[];
   /** Who asks for changes, with what. */
   objections: { by: string; text: string; on?: string }[];
@@ -37,6 +39,8 @@ export type HostCheck = {
   name: string;
   conclusion: "success" | "failure" | "pending";
   text?: string;
+  /** What the job wrote, as the host sends it. */
+  log?: string;
   id?: number;
   run?: number;
   workflow?: number;
@@ -84,6 +88,8 @@ export async function openCodeHost(
     said: 0,
     /** Pull requests with more files than the host lists. */
     unlisted: null as ((pull: HostPull) => boolean) | null,
+    /** What Shift said about commits on GitLab, and in which pipeline. Null: one of its own. */
+    statuses: [] as { sha: string; name: string; state: string; pipeline: number | null }[],
     /** GraphQL over its limit, which GitHub says with status 200. */
     listLimit: false,
   };
@@ -398,15 +404,45 @@ export async function openCodeHost(
     }
     const branch = path.match(/^\/repository\/branches\/(.+)$/)?.[1];
     if (branch) return { commit: { id: git.head(decodeURIComponent(branch)) } };
+    const about = path.match(/^\/statuses\/(\w+)$/)?.[1];
+    if (about) {
+      const pipeline = body.pipeline_id ?? null;
+      state.statuses = state.statuses.filter((s) => s.sha !== about || s.pipeline !== pipeline);
+      state.statuses.push({ sha: about, name: body.name, state: body.state, pipeline });
+      return {};
+    }
     const sha = path.match(/^\/repository\/commits\/(\w+)\/statuses$/)?.[1];
     if (sha)
-      return git.checks(sha).map(({ name, conclusion, text, id }) => ({
-        id,
-        name,
-        sha,
-        status: conclusion === "failure" ? "failed" : conclusion,
-        description: text ?? null,
-      }));
+      return [
+        ...git.checks(sha).map(({ name, conclusion, text, id, run = 1 }) => ({
+          id,
+          name,
+          sha,
+          status: conclusion === "failure" ? "failed" : conclusion,
+          target_url: null,
+          description: text ?? null,
+          allow_failure: false,
+          pipeline_id: run,
+        })),
+        ...state.statuses
+          .filter((s) => s.sha === sha)
+          .map(({ name, state: status, pipeline }, i) => ({
+            id: 9000 + i,
+            name,
+            sha,
+            status,
+            target_url: baseUrl,
+            description: null,
+            allow_failure: false,
+            pipeline_id: pipeline ?? 9000,
+          })),
+      ];
+    const job = path.match(/^\/jobs\/(\d+)\/trace$/)?.[1];
+    if (job)
+      return (
+        state.pulls.flatMap((p) => git.checks(hashOf(p))).find((c) => c.id === Number(job))?.log ??
+        null
+      );
     const member = path.match(/^\/members\/all\/(\d+)$/)?.[1];
     if (member && state.users.find((u) => u.id === Number(member))?.write)
       return { access_level: 30, state: "active" };
@@ -444,11 +480,20 @@ export async function openCodeHost(
     sha: hashOf(p),
     state: p.state === "open" ? "opened" : p.state,
     draft: p.draft,
-    changes_count: String(git.files(p).length),
-    detailed_merge_status: p.update === "conflict" ? "conflict" : "mergeable",
+    changes_count: p.preparing || !git.files(p).length ? null : String(git.files(p).length),
+    detailed_merge_status: p.preparing
+      ? "preparing"
+      : p.update === "conflict"
+        ? "conflict"
+        : "mergeable",
     merge_commit_sha: p.state === "merged" ? "f".repeat(40) : null,
     squash_commit_sha: null,
-    diff_refs: { start_sha: git.head(p.update === "behind" ? p.branch : p.base) },
+    diff_refs: p.preparing
+      ? null
+      : { start_sha: git.head(p.update === "behind" ? p.branch : p.base) },
+    head_pipeline: git.checks(hashOf(p)).length
+      ? { id: Math.max(...git.checks(hashOf(p)).map((c) => c.run ?? 1)), sha: hashOf(p) }
+      : null,
   });
 
   const root = {
@@ -472,7 +517,7 @@ export async function openCodeHost(
     if (call.method !== "GET" && !/graphql|comments|notes/.test(path))
       state.writes.push(`${call.method} ${path}`);
     const answer = (kind === "github" ? github : gitlab)(call);
-    const text = JSON.stringify(answer ?? {});
+    const text = typeof answer === "string" ? answer : JSON.stringify(answer ?? {});
     const etag = `"${createHash("sha256").update(text).digest("hex")}"`;
     if (req.method === "GET" && req.headers["if-none-match"] === etag)
       return void res.writeHead(304, { ETag: etag }).end();
