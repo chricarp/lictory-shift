@@ -7,7 +7,7 @@ import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts
 import { admitNode, readFleet } from "./fleet.ts";
 import { startJob } from "./jobs.ts";
 import { claim } from "./leases.ts";
-import { readProject } from "./projects.ts";
+import { createProject, readProject } from "./projects.ts";
 import { readSettings, updateSettings } from "./settings.ts";
 import { readJob } from "./views.ts";
 
@@ -50,6 +50,26 @@ test("only administrators change the rules, each change is checked, and what is 
       },
     }),
   ).rejects.toMatchObject({ kind: "not_found" });
+});
+
+test("a new project is private where the organization says so, unless whoever creates it does", async () => {
+  const add = async (key: string, over: object = {}) =>
+    (
+      await createProject(hub, shop.owner, {
+        name: key,
+        key,
+        repository: {
+          connectionId: null,
+          fullName: `acme/${key}`,
+          cloneUrl: `https://git.example.test/acme/${key}.git`,
+        },
+        ...over,
+      })
+    ).visibility;
+  expect(await add("ONE")).toBe("organization");
+  await updateSettings(hub, shop.owner, { privateProjects: true });
+  expect(await add("TWO")).toBe("private");
+  expect(await add("THREE", { visibility: "organization" })).toBe("organization");
 });
 
 test("work starts and runs only on connections the project and the organization allow", async () => {

@@ -18,6 +18,7 @@ export type Rules = OrganizationSettings & {
   /** Only owners may still sign in with a password. */
   enforced: boolean;
   floor: PolicyFloor & { personalConnections: boolean };
+  privateProjects: boolean;
 };
 
 /** The organization's settings with every default filled in. */
@@ -34,7 +35,13 @@ export async function organizationRules(tx: Executor, organizationId: string): P
   const settings = organizationSettings.parse(row?.settings ?? {});
   const enforced = row?.enforced ?? false;
   const personalConnections = settings.floor.personalConnections ?? !enforced;
-  return { ...settings, enforced, floor: { ...settings.floor, personalConnections } };
+  const privateProjects = settings.privateProjects ?? enforced;
+  return {
+    ...settings,
+    enforced,
+    privateProjects,
+    floor: { ...settings.floor, personalConnections },
+  };
 }
 
 /** The model connections that belong to the organization and not to one person. */

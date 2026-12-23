@@ -41,6 +41,8 @@ import {
   type Hub,
   type Write,
 } from "./core.ts";
+import { names, secretsMadeBy, settleSecrets } from "./leaving.ts";
+import { dropOwnConnections } from "./models.ts";
 import { ownerLeft } from "./schedules.ts";
 import { prepareTrial } from "./trial.ts";
 import { bundleIn } from "./releases.ts";
@@ -215,6 +217,7 @@ const memberQuery = (db: Executor) =>
       joinedAt: member.createdAt,
       signedInAt: member.signedInAt,
       secondFactor: sql<boolean>`coalesce(${user.twoFactorEnabled}, false)`,
+      readsAudit: member.readsAudit,
       membershipId: member.id,
       organizationId: member.organizationId,
     })
@@ -222,7 +225,13 @@ const memberQuery = (db: Executor) =>
     .innerJoin(user, eq(user.id, member.userId));
 export async function members(hub: Hub, p: Principal) {
   requireCan(p, "manageMembers");
-  return memberQuery(hub.db).where(eq(member.organizationId, p.organizationId)).orderBy(user.name);
+  const rows = await memberQuery(hub.db)
+    .where(eq(member.organizationId, p.organizationId))
+    .orderBy(user.name);
+  const ids = rows.map((r) => r.id);
+  const made = await secretsMadeBy(hub.db, p.organizationId, ids);
+  /** `made`: secrets that go on working without them. */
+  return rows.map((row) => ({ ...row, made: made.get(row.id) ?? [] }));
 }
 async function target(w: Write, userId: string, by: Principal) {
   const [person] = await memberQuery(w.tx)
@@ -264,12 +273,14 @@ export function changeMember(
   p: Principal,
   userId: string,
   role: OrganizationRole | null,
+  keepSecrets = false,
 ) {
   return write(hub, p.organizationId, async (w) => {
     const by = await manager(w, p, role ?? undefined);
     const person = await target(w, userId, by);
     if (person.role === role) return;
-    if (role === null) return removeMember(w, person, actor(by));
+    if (role === null)
+      return removeMember(w, person, actor(by), { keptBy: keepSecrets ? by.userId : null });
     if (ownerRole(person.role)) await keepOwner(w, userId);
     await dropLinks(w, person);
     await w.tx.update(member).set({ role }).where(membership(w.organizationId, userId));
@@ -286,14 +297,34 @@ export function changeMember(
     await w.notify("settings", userId);
   });
 }
+/** Lets somebody read the audit log who runs nothing here, such as an auditor. */
+export function setAuditReader(hub: Hub, p: Principal, userId: string, readsAudit: boolean) {
+  return write(hub, p.organizationId, async (w) => {
+    const by = await manager(w, p);
+    const person = await target(w, userId, by);
+    if (person.readsAudit === readsAudit) return;
+    await w.tx.update(member).set({ readsAudit }).where(membership(w.organizationId, userId));
+    await w.audit(
+      actor(by),
+      "member.audit",
+      { kind: "person", id: userId, name: person.name },
+      { readsAudit },
+    );
+    await w.notify("settings", userId);
+  });
+}
 const identity = (organizationId: string, userId: string) =>
   and(eq(federatedIdentity.organizationId, organizationId), eq(federatedIdentity.userId, userId));
 
-/** Ends everything somebody holds here. The caller locked the organization and decided. */
+/**
+ * Ends everything somebody holds here. The caller locked the organization and decided. `secrets`: what
+ * becomes of those they made for others. A directory cannot say, so they stay until a person does.
+ */
 export async function removeMember(
   w: Write,
   person: { id: string; name: string; email: string; role: OrganizationRole },
   by: Actor,
+  secrets: { keptBy: string | null } | "undecided",
 ): Promise<void> {
   const { tx, organizationId: org } = w;
   const userId = person.id;
@@ -304,6 +335,12 @@ export async function removeMember(
     .where(and(eq(notification.organizationId, org), eq(notification.userId, userId)))
     .returning({ id: notification.secretId });
   for (const { id } of removed) await deleteSecret(tx, org, id);
+  await dropOwnConnections(w, by, userId);
+  const made =
+    secrets === "undecided"
+      ? names((await secretsMadeBy(tx, org, [userId])).get(userId) ?? [])
+      : await settleSecrets(w, userId, secrets.keptBy);
+  const fate = secrets === "undecided" ? "undecided" : secrets.keptBy ? "kept" : "ended";
   await tx.delete(member).where(membership(org, userId));
   await tx
     .insert(federatedIdentity)
@@ -355,9 +392,33 @@ export async function removeMember(
     by,
     "member.remove",
     { kind: "person", id: userId, name: person.name },
-    { previous: person.role },
+    {
+      previous: person.role,
+      ...(made.length && { [fate]: made }),
+    },
   );
   await w.notify("settings", userId);
+}
+/** Decides about what somebody left behind whom the directory took away. */
+export function settleFormer(hub: Hub, p: Principal, userId: string, keep: boolean) {
+  return write(hub, p.organizationId, async (w) => {
+    const by = await manager(w, p);
+    const [person] = await w.tx
+      .select({ name: user.name })
+      .from(federatedIdentity)
+      .innerJoin(user, eq(user.id, federatedIdentity.userId))
+      .where(and(identity(w.organizationId, userId), eq(federatedIdentity.blocked, true)));
+    if (!person) throw notFound("former member");
+    const made = await settleSecrets(w, userId, keep ? by.userId : null);
+    if (!made.length) return;
+    await w.audit(
+      actor(by),
+      "member.secrets",
+      { kind: "person", id: userId, name: person.name },
+      { [keep ? "kept" : "ended"]: made },
+    );
+    await w.notify("settings", userId);
+  });
 }
 
 /** Lets somebody who lost their phone and their codes sign in with the password alone, once more. */

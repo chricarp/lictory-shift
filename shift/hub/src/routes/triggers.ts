@@ -46,10 +46,14 @@ export const triggers = router()
           .select()
           .from(trigger)
           .where(and(mine(w.organizationId, row.id), eq(trigger.name, data.name)));
-        if (!secret && (!old || old.secretEnv !== data.secretEnv))
+        if (!secret && (!old?.secretHash || old.secretEnv !== data.secretEnv))
           throw new ShiftError("invalid", `Supply ${data.secretEnv} to configure this trigger.`);
         const id = old?.id ?? newId("trg");
-        const values = { ...data, secretHash: secret ? hash(secret) : old!.secretHash };
+        const values = {
+          ...data,
+          secretHash: secret ? hash(secret) : old!.secretHash,
+          secretBy: secret ? by.id : old!.secretBy,
+        };
         if (old)
           await w.tx
             .update(trigger)

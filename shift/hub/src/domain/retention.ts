@@ -49,6 +49,7 @@ import {
 import { liveAttemptStates } from "@lictory/shift-contracts";
 import { actor, refresh, requireCan, type Principal } from "./access.ts";
 import { notFound, ShiftError, write, type Actor, type Hub } from "./core.ts";
+import { secretsMadeBy } from "./leaving.ts";
 import { lockOrganization } from "./organizations.ts";
 import { manageProject } from "./projects.ts";
 import { organizationRules } from "./settings.ts";
@@ -176,7 +177,7 @@ export const deleteProject = (hub: Hub, principal: Principal, id: string) =>
     requireCan(await refresh(tx, principal), "manageOrganization");
     if (!row.archivedAt) throw new ShiftError("conflict", "Archive this project first.");
     if (row.lictoryConnectionId)
-      throw new ShiftError("conflict", "Take this project back from Lictory in Settings first.");
+      throw new ShiftError("conflict", "Take its repository off Lictory's list in Settings first.");
     const jobs = await tx
       .select({ id: job.id, endedAt: job.endedAt })
       .from(job)
@@ -249,12 +250,15 @@ const left = (organizationId: string, userId?: string) =>
 /** People who were removed and whose name is still here. */
 export async function formerMembers(hub: Hub, p: Principal) {
   requireCan(p, "manageMembers");
-  return hub.db
+  const rows = await hub.db
     .select({ id: user.id, name: user.name, email: user.email })
     .from(federatedIdentity)
     .innerJoin(user, eq(user.id, federatedIdentity.userId))
     .where(left(p.organizationId))
     .orderBy(user.name);
+  const ids = rows.map((r) => r.id);
+  const made = await secretsMadeBy(hub.db, p.organizationId, ids);
+  return rows.map((row) => ({ ...row, made: made.get(row.id) ?? [] }));
 }
 export const ERASED = "Former member";
 /** Takes the name and address of somebody who left out of everything Shift keeps. */
@@ -271,6 +275,8 @@ export const erasePerson = (hub: Hub, p: Principal, userId: string): Promise<voi
       .where(left(organizationId, userId))
       .for("update", { of: user });
     if (!person) throw notFound("former member");
+    if ((await secretsMadeBy(tx, organizationId, [userId])).size)
+      throw new ShiftError("conflict", "Decide first about the tokens and triggers they left.");
     await tx
       .update(user)
       .set({

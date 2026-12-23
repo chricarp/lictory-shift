@@ -472,6 +472,8 @@ export const projectMember = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
     role: text("role").$type<ProjectRole>().notNull(),
+    /** From a group of the directory. Whoever leaves that group loses it. */
+    managed: boolean("managed").notNull().default(false),
   },
   (t) => [primaryKey({ columns: [t.projectId, t.userId] })],
 );
@@ -527,6 +529,8 @@ export const trigger = pgTable(
       .references(() => profile.id),
     secretEnv: text("secret_env").notNull(),
     secretHash: text("secret_hash").notNull(),
+    /** Who made the secret, and so may know it. */
+    secretBy: text("secret_by").references(() => user.id, { onDelete: "set null" }),
     enabled: boolean("enabled").notNull(),
   },
   (t) => [uniqueIndex("trigger_name").on(t.projectId, t.name)],
@@ -578,6 +582,8 @@ export const job = pgTable(
     sourceLabel: text("source_label"),
     /** The person accountable for this job. */
     requestedBy: text("requested_by").references(() => user.id, { onDelete: "set null" }),
+    /** Who asked for it in Lictory. It is only read: it allows nothing here. */
+    requester: jsonb("requester").$type<{ id: string; name: string } | null>(),
     /** Whoever last asked for it to run: by starting, resuming, retrying or sending it back. Null: Shift itself. */
     runBy: text("run_by").references(() => user.id, { onDelete: "set null" }),
     requestedByToken: text("requested_by_token").references(() => apiToken.id, {

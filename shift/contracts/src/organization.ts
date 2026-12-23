@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { organizationRole, tokenScopes } from "./access.ts";
+import { organizationRole, projectRole, tokenScopes } from "./access.ts";
 import { policyFloor } from "./floor.ts";
 
 const name = z.string().trim().min(1).max(120);
@@ -71,6 +71,11 @@ const settings = {
   requireSecondFactor: z.boolean(),
   /** How long transcripts, instructions, diffs and single model calls are kept after a job ended. */
   retentionDays: z.number().int().min(1).max(3650),
+  /**
+   * New projects are private unless whoever creates one says otherwise. Null: when single sign-on is
+   * required, because then everybody in the directory may come in.
+   */
+  privateProjects: z.boolean().nullable(),
   floor: policyFloor,
 };
 export const organizationSettings = z.object({
@@ -79,6 +84,7 @@ export const organizationSettings = z.object({
   signOnDays: settings.signOnDays.default(14),
   requireSecondFactor: settings.requireSecondFactor.default(false),
   retentionDays: settings.retentionDays.default(180),
+  privateProjects: settings.privateProjects.default(null),
   floor: settings.floor.default(policyFloor.parse({})),
 });
 /** What is left out stays as it is, so nothing here has a default. */
@@ -101,8 +107,15 @@ export const oidcInput = z.object({
     .max(20),
   defaultRole: assignedRole.default("viewer"),
   mappings: z
-    .array(z.object({ claim: name, value: name, role: assignedRole }))
-    .max(50)
+    .array(
+      z.union([
+        /** Whoever has it gets this role in one project, beside their role in the organization. */
+        z.object({ claim: name, value: name, projectId: name, role: projectRole }),
+        // Strict: a project somebody misspelled must not become a role everywhere.
+        z.strictObject({ claim: name, value: name, role: assignedRole }),
+      ]),
+    )
+    .max(200)
     .default([]),
   enforce: z.boolean().default(false),
 });

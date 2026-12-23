@@ -8,6 +8,11 @@ import type { Auth } from "./auth.ts";
 
 const signIn = () => new ShiftError("unauthenticated", "Sign in to continue.");
 const DAY = 86_400_000;
+/**
+ * The longest a sign-in through the directory counts. Roles come with it, so this is also how long
+ * somebody keeps a role after they left the group that gave it.
+ */
+export const SSO_HOURS = 12;
 
 /** Who makes this request, from their session or API token. */
 export async function principalOf(
@@ -52,7 +57,8 @@ export async function sessionPerson(hub: Hub, session: Session): Promise<Person>
   if (!person)
     throw new ShiftError("forbidden", "Ask an administrator to invite you to this organization.");
   const rules = await organizationRules(hub.db, person.organizationId);
-  if (session.createdAt.getTime() + rules.sessionHours * 3_600_000 < Date.now()) throw signIn();
+  const hours = bound ? Math.min(rules.sessionHours, SSO_HOURS) : rules.sessionHours;
+  if (session.createdAt.getTime() + hours * 3_600_000 < Date.now()) throw signIn();
   if (bound) return { ...person, federated: true };
   // The provider can be down or set up wrong, so owners keep a way in.
   if (rules.enforced && !can(person, "manageOwners"))

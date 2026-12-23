@@ -1,4 +1,9 @@
-import type { OidcSettings, OrganizationRole } from "@lictory/shift-contracts";
+import {
+  projectRoles,
+  type OidcSettings,
+  type OrganizationRole,
+  type ProjectRole,
+} from "@lictory/shift-contracts";
 import { z } from "zod";
 
 /** Why a sign-in was refused, for the organization's owners. */
@@ -15,6 +20,8 @@ export type Identity = {
   name: string | null;
   /** Null: the provider did not say what would decide it. */
   role: OrganizationRole | null;
+  /** Roles in single projects. Null: the provider did not say. */
+  projects: Map<string, ProjectRole> | null;
 };
 
 const identity = z.object({
@@ -26,7 +33,7 @@ const yes = (value: unknown) => value === true || value === 1 || value === "1" |
 const no = (value: unknown) => value === false || value === 0 || value === "0" || value === "false";
 
 // Entra ID says nothing about `email_verified`. An issuer of one tenant speaks for one company only,
-// and that company proved its domains to us by DNS. Accounts of private people share one tenant.
+// and its own owner listed the domains. Accounts of private people share one tenant.
 const consumers = "9188040d-6c67-4c5b-b112-36a304b66dad";
 const guid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 const tenants = [
@@ -75,17 +82,31 @@ export function readClaims(claims: Claims, settings: OidcSettings): Identity {
     );
   if (!settings.domains.includes(domain))
     throw new Refused(`${domain} is not one of the organization's domains.`);
+  const has = ({ claim, value }: OidcSettings["mappings"][number]) => {
+    const given = claims[claim];
+    return given === value || (Array.isArray(given) && given.includes(value));
+  };
   let role: OrganizationRole | null = settings.defaultRole;
   for (const mapping of settings.mappings) {
+    if ("projectId" in mapping) continue;
     if (leftOut(claims, mapping.claim)) {
       role = null;
       break;
     }
-    const value = claims[mapping.claim];
-    if (value === mapping.value || (Array.isArray(value) && value.includes(mapping.value))) {
+    if (has(mapping)) {
       role = mapping.role;
       break;
     }
   }
-  return { sub, email, name: name || null, role };
+  const inProjects = settings.mappings.filter((m) => "projectId" in m);
+  const projects = inProjects.some((m) => leftOut(claims, m.claim))
+    ? null
+    : new Map(
+        inProjects
+          .filter(has)
+          // The strongest last, so it is the one that counts.
+          .sort((a, b) => projectRoles.indexOf(b.role) - projectRoles.indexOf(a.role))
+          .map((m) => [m.projectId, m.role]),
+      );
+  return { sub, email, name: name || null, role, projects };
 }

@@ -227,7 +227,12 @@ async function update(w: Write, id: string, given: Attributes) {
     );
   }
   if (given.active === false && row.role)
-    await removeMember(w, { id, name, email, role: organizationRole.parse(row.role) }, directory);
+    await removeMember(
+      w,
+      { id, name, email, role: organizationRole.parse(row.role) },
+      directory,
+      "undecided",
+    );
   if (given.active === true && !row.role) await join(w, { id, name });
   return id;
 }

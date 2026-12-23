@@ -1,8 +1,11 @@
+import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet, useParams } from "@tanstack/react-router";
 import { ChevronRight } from "lucide-react";
 import { createContext, Suspense, use, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../lib/cn.ts";
+import { queries } from "../lib/queries.ts";
+import { useMe } from "../lib/session.ts";
 import { usePhone } from "../lib/media.ts";
 import { BackLink, Column, NotFound, Page, useTitle } from "../shell/page.tsx";
 import { Empty, RowsLoading } from "../ui/states.tsx";
@@ -20,6 +23,18 @@ export function SettingsPage() {
   const pages = useSettingsPages();
   const phone = usePhone();
   const { section } = useParams({ strict: false });
+  const { can } = useMe();
+  const former = useQuery({ ...queries.formerMembers(), enabled: can("manageMembers") });
+  /** People who left while secrets they made still work: somebody has to decide about those. */
+  const undecided = former.data?.filter((m) => m.made.length).length ?? 0;
+  const mark = (sections: readonly { id: string }[]) =>
+    undecided > 0 &&
+    sections.some((s) => s.id === "members") && (
+      <span className="ml-auto rounded-[4px] bg-brand px-1 text-[10px] leading-4 font-bold text-brand-foreground">
+        {undecided}
+        <span className="sr-only"> need you</span>
+      </span>
+    );
   const current = pages.find((p) =>
     section ? p.sections.some((s) => s.id === section) : p === pages[0],
   );
@@ -48,6 +63,7 @@ export function SettingsPage() {
                     <span className="block font-medium">{title}</span>
                     <span className="block text-xs text-muted-foreground">{about}</span>
                   </span>
+                  {mark(sections)}
                   <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                 </Link>
               </li>
@@ -79,6 +95,7 @@ export function SettingsPage() {
               >
                 <Icon aria-hidden />
                 {title}
+                {mark(sections)}
               </Link>
             );
           })}

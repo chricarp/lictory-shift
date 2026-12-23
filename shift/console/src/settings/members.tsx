@@ -1,6 +1,6 @@
-import type { OrganizationRole } from "@lictory/shift-contracts";
+import { organizationGrants, type OrganizationRole } from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
-import { Ellipsis, KeyRound, ShieldOff, UserMinus, UserPlus, X } from "lucide-react";
+import { Ellipsis, KeyRound, ScrollText, ShieldOff, UserMinus, UserPlus, X } from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
 import { since, fullTime } from "../lib/format.ts";
@@ -10,7 +10,7 @@ import { meQuery, useMe } from "../lib/session.ts";
 import { Avatar } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm, Dialog } from "../ui/dialog.tsx";
-import { Field, Panel, TextInput } from "../ui/form.tsx";
+import { Field, Panel, TextInput, Toggle } from "../ui/form.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
 import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { CopyText, Row, Rows } from "../ui/rows.tsx";
@@ -25,6 +25,7 @@ const meaning: Record<OrganizationRole, string> = {
   member: "Starts jobs, creates projects",
   viewer: "Reads projects and jobs",
 };
+type Made = { kind: "token" | "trigger"; id: string; name: string }[];
 type Link = { title: string; link: string; expiresAt: string };
 
 export default function Members() {
@@ -34,7 +35,9 @@ export default function Members() {
   const former = useQuery(queries.formerMembers());
   const [erasing, setErasing] = useState<{ id: string; name: string } | null>(null);
   const [inviting, setInviting] = useState(false);
-  const [removing, setRemoving] = useState<{ id: string; name: string } | null>(null);
+  const [removing, setRemoving] = useState<{ id: string; name: string; made: Made } | null>(null);
+  const [keep, setKeep] = useState(false);
+  const [settling, setSettling] = useState<{ id: string; name: string; made: Made } | null>(null);
   const [link, setLink] = useState<Link | null>(null);
   const owners = can("manageOwners");
   const roles = (Object.keys(meaning) as OrganizationRole[])
@@ -66,6 +69,7 @@ export default function Members() {
                     {m.email}
                     {m.signedInAt && ` · signed in ${since(m.signedInAt)}`}
                     {m.secondFactor && " · second factor"}
+                    {m.readsAudit && " · reads the audit log"}
                   </>
                 }
               >
@@ -130,11 +134,37 @@ export default function Members() {
                         Remove second factor
                       </MenuItem>
                     )}
+                    {!organizationGrants[role].includes("readAudit") && (
+                      <MenuItem
+                        icon={<ScrollText aria-hidden />}
+                        onSelect={() =>
+                          act(
+                            async () => {
+                              await read(
+                                api.members[":userId"].audit.$put({
+                                  param: { userId: m.id },
+                                  json: { reads: !m.readsAudit },
+                                }),
+                              );
+                              await refresh();
+                            },
+                            m.readsAudit
+                              ? `${m.name} no longer reads the audit log`
+                              : `${m.name} reads the audit log`,
+                          )
+                        }
+                      >
+                        {m.readsAudit ? "Take away the audit log" : "Let them read the audit log"}
+                      </MenuItem>
+                    )}
                     <MenuLine />
                     <MenuItem
                       danger
                       icon={<UserMinus aria-hidden />}
-                      onSelect={() => setRemoving(m)}
+                      onSelect={() => {
+                        setKeep(false);
+                        setRemoving(m);
+                      }}
                     >
                       Remove
                     </MenuItem>
@@ -174,7 +204,29 @@ export default function Members() {
         <Panel title="Former members">
           <Rows query={former} empty="">
             {(m) => (
-              <Row key={m.id} title={m.name} meta={m.email}>
+              <Row
+                key={m.id}
+                title={m.name}
+                meta={
+                  <>
+                    {m.email}
+                    {m.made.length > 0 && (
+                      <span className="text-warning"> · {listed(m.made)} still work</span>
+                    )}
+                  </>
+                }
+              >
+                {m.made.length > 0 && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setKeep(false);
+                      setSettling(m);
+                    }}
+                  >
+                    Decide
+                  </Button>
+                )}
                 <Button size="sm" onClick={() => setErasing(m)}>
                   Erase
                 </Button>
@@ -219,11 +271,37 @@ export default function Members() {
           title={`Remove ${removing.name}?`}
           action="Remove"
           run={async () => {
-            await read(api.members[":userId"].$delete({ param: { userId: removing.id } }));
+            await read(
+              api.members[":userId"].$delete({
+                param: { userId: removing.id },
+                query: { secrets: keep ? "keep" : "end" },
+              }),
+            );
             await refresh();
           }}
         >
-          Their access, API tokens and schedules stop now. Their jobs stay.
+          Their access, tokens, join commands, model credentials and schedules stop now. Their jobs
+          stay.
+          {removing.made.length > 0 && <Fate made={removing.made} keep={keep} onKeep={setKeep} />}
+        </Confirm>
+      )}
+      {settling && (
+        <Confirm
+          open
+          onClose={() => setSettling(null)}
+          title={`What ${settling.name} left behind`}
+          action={keep ? "Keep" : "Stop"}
+          run={async () => {
+            await read(
+              api["former-members"][":userId"].secrets.$delete({
+                param: { userId: settling.id },
+                query: { secrets: keep ? "keep" : "end" },
+              }),
+            );
+            await refresh();
+          }}
+        >
+          <Fate made={settling.made} keep={keep} onKeep={setKeep} />
         </Confirm>
       )}
       {erasing && (
@@ -241,6 +319,29 @@ export default function Members() {
         </Confirm>
       )}
     </>
+  );
+}
+
+const listed = (made: Made) => made.map(({ kind, name }) => `${kind} ${name}`).join(", ");
+
+/** Service tokens and triggers work for the organization, and whoever made them may have a copy. */
+function Fate(props: { made: Made; keep: boolean; onKeep: (keep: boolean) => void }) {
+  return (
+    <div className="mt-3 space-y-3 text-foreground">
+      <ul className="list-disc pl-4">
+        {props.made.map(({ kind, id, name }) => (
+          <li key={id} className="wrap-anywhere">
+            {kind === "token" ? "Service token" : "Trigger"} {name}
+          </li>
+        ))}
+      </ul>
+      <Toggle
+        label="Keep these working"
+        hint="In your name. They may still have a copy."
+        checked={props.keep}
+        onChange={props.onKeep}
+      />
+    </div>
   );
 }
 

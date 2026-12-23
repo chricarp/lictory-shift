@@ -15,17 +15,24 @@ const choices = (value: number, usual: Record<number, string>, unit: string) =>
 export default function Security() {
   const { data, error, refetch } = useQuery(queries.organizationSettings());
   if (!data) return error ? <Failed error={error} retry={refetch} /> : <RowsLoading rows={4} />;
-  const { floor: _, retentionDays: __, ...value } = data.settings;
+  const { floor: _, retentionDays: __, ...stored } = data.settings;
+  const value = { ...stored, privateProjects: stored.privateProjects ?? data.enforced };
   return (
     <SettingsForm<Omit<OrganizationSettings, "floor" | "retentionDays">>
       value={value}
-      save={saveOrganizationSettings}
+      save={({ privateProjects, ...draft }) =>
+        saveOrganizationSettings({
+          ...draft,
+          // Unchanged, it goes on following single sign-on.
+          ...(privateProjects !== value.privateProjects && { privateProjects }),
+        })
+      }
     >
       {(draft, change) => (
         <>
           <Panel title="Sign-in">
             <div className="space-y-4 p-4">
-              <Field label="Sign in again after">
+              <Field label="Sign in again after" hint="At most 12 hours with single sign-on">
                 {({ id }) => (
                   <Select
                     id={id}
@@ -44,6 +51,16 @@ export default function Security() {
                 hint="For sign-in with a password. Single sign-on brings its own."
                 checked={draft.requireSecondFactor}
                 onChange={(requireSecondFactor) => change({ requireSecondFactor })}
+              />
+            </div>
+          </Panel>
+          <Panel title="Projects">
+            <div className="p-4">
+              <Toggle
+                label="New projects are private"
+                hint="Only their members and owners see them."
+                checked={draft.privateProjects!}
+                onChange={(privateProjects) => change({ privateProjects })}
               />
             </div>
           </Panel>

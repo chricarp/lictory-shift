@@ -92,7 +92,7 @@ BEGIN
     IF sign=-1 THEN item := OLD; ELSE item := NEW; END IF;
     INSERT INTO usage_total AS t
     SELECT item.organization_id,item.project_id,(item.created_at AT TIME ZONE 'utc')::date,
-      j.profile_id,j.requested_by,item.model,sign*item.input_tokens,sign*item.cached_input_tokens,
+      j.profile_id,coalesce(j.requested_by,'lictory:'||(j.requester->>'id')),item.model,sign*item.input_tokens,sign*item.cached_input_tokens,
       sign*item.cache_write_tokens,sign*item.output_tokens,sign*coalesce(item.cost_micro_usd,0),
       sign,sign*(item.cost_micro_usd IS NULL)::int,sign*item.estimated::int
     FROM job j WHERE j.organization_id=item.organization_id AND j.id=item.job_id

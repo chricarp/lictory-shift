@@ -16,7 +16,7 @@ import {
   readWebhook,
   retryWebhook,
 } from "../auth/audit.ts";
-import { beginTest, configureSso, readSso, records, setScim, testSso } from "../auth/oidc.ts";
+import { beginTest, configureSso, readSso, setScim } from "../auth/oidc.ts";
 import { rememberFlow } from "../auth/public.ts";
 import { createToken, listTokens, revokeToken } from "../auth/tokens.ts";
 import {
@@ -28,20 +28,32 @@ import {
   me,
   members,
   requestReset,
+  setAuditReader,
+  settleFormer,
 } from "../domain/organizations.ts";
 import { erasePerson, formerMembers } from "../domain/retention.ts";
 import { readSettings, updateSettings } from "../domain/settings.ts";
 import { body, done, query, router } from "./kit.ts";
 
+/** What becomes of the service tokens and triggers of somebody who leaves. */
+const secretsOf = z.object({ secrets: z.enum(["end", "keep"]).default("end") });
+
 export const organization = router()
   .get("/me", async (c) => c.json(await me(c.var.hub, c.var.principal)))
   .get("/members", async (c) => c.json({ members: await members(c.var.hub, c.var.principal) }))
+  .put("/members/:userId/audit", body(z.object({ reads: z.boolean() })), async (c) => {
+    const { hub, principal } = c.var;
+    await setAuditReader(hub, principal, c.req.param("userId"), c.req.valid("json").reads);
+    return c.json(done);
+  })
   .put("/members/:userId", body(z.object({ role: organizationRole })), async (c) => {
     await changeMember(c.var.hub, c.var.principal, c.req.param("userId"), c.req.valid("json").role);
     return c.json(done);
   })
-  .delete("/members/:userId", async (c) => {
-    await changeMember(c.var.hub, c.var.principal, c.req.param("userId"), null);
+  .delete("/members/:userId", query(secretsOf), async (c) => {
+    const { hub, principal } = c.var;
+    const keep = c.req.valid("query").secrets === "keep";
+    await changeMember(hub, principal, c.req.param("userId"), null, keep);
     return c.json(done);
   })
   .post("/members/:userId/reset", async (c) =>
@@ -54,6 +66,12 @@ export const organization = router()
   .get("/former-members", async (c) =>
     c.json({ members: await formerMembers(c.var.hub, c.var.principal) }),
   )
+  .delete("/former-members/:userId/secrets", query(secretsOf), async (c) => {
+    const { hub, principal } = c.var;
+    const keep = c.req.valid("query").secrets === "keep";
+    await settleFormer(hub, principal, c.req.param("userId"), keep);
+    return c.json(done);
+  })
   .delete("/former-members/:userId", async (c) => {
     await erasePerson(c.var.hub, c.var.principal, c.req.param("userId"));
     return c.json(done);
@@ -111,14 +129,6 @@ export const organization = router()
     return c.json(done);
   })
   .get("/sso", async (c) => c.json(await readSso(c.var.hub, c.var.principal)))
-  .post(
-    "/sso/records",
-    body(oidcInput.pick({ issuer: true, clientId: true, domains: true })),
-    (c) => c.json({ records: records(c.var.hub, c.var.principal, c.req.valid("json")) }),
-  )
-  .post("/sso/check", body(oidcInput), async (c) =>
-    c.json(await testSso(c.var.hub, c.var.principal, c.req.valid("json"))),
-  )
   .put("/sso", body(oidcInput), async (c) => {
     await configureSso(c.var.hub, c.var.principal, c.req.valid("json"));
     return c.json(done);

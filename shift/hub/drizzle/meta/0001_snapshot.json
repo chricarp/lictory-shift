@@ -1,6 +1,6 @@
 {
-  "id": "3a74ce4c-46d3-437e-8fb9-c7f8d2e2147c",
-  "prevId": "336abf41-efc0-4b22-8324-44ac1dadd73b",
+  "id": "b38dac60-3c64-4bb0-8c1b-39313daa6407",
+  "prevId": "1aa6769a-3f9d-405f-8c3a-7cc467f1eae8",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -156,6 +156,13 @@
           "type": "timestamp",
           "primaryKey": false,
           "notNull": false
+        },
+        "reads_audit": {
+          "name": "reads_audit",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "created_at": {
           "name": "created_at",
@@ -2723,6 +2730,12 @@
         "requested_by": {
           "name": "requested_by",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "requester": {
+          "name": "requester",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -5384,6 +5397,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "managed": {
+          "name": "managed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {},
@@ -5874,6 +5894,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "secret_by": {
+          "name": "secret_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "enabled": {
           "name": "enabled",
           "type": "boolean",
@@ -5931,6 +5957,15 @@
           "columnsTo": ["id"],
           "onUpdate": "no action",
           "onDelete": "no action"
+        },
+        "trigger_secret_by_user_id_fk": {
+          "name": "trigger_secret_by_user_id_fk",
+          "tableFrom": "trigger",
+          "columnsFrom": ["secret_by"],
+          "tableTo": "user",
+          "columnsTo": ["id"],
+          "onUpdate": "no action",
+          "onDelete": "set null"
         }
       },
       "compositePrimaryKeys": {},

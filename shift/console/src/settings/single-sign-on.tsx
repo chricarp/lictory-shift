@@ -1,10 +1,10 @@
-import type { OidcSettings, OrganizationRole } from "@lictory/shift-contracts";
+import type { OidcSettings, OrganizationRole, ProjectRole } from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
 import { CircleCheck, CircleX, Plus, X } from "lucide-react";
 import { useState } from "react";
-import { api, Failure, read } from "../lib/api.ts";
-import { organizationRoleLabel } from "../lib/labels.ts";
-import { queries, refreshSettings } from "../lib/queries.ts";
+import { api, read } from "../lib/api.ts";
+import { organizationRoleLabel, projectRoleLabel } from "../lib/labels.ts";
+import { queries, refreshSettings, useProjects } from "../lib/queries.ts";
 import { Time } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
@@ -21,6 +21,12 @@ const roles = (["admin", "operator", "member", "viewer"] as const satisfies read
     label: organizationRoleLabel[value],
   }),
 );
+const projectRoles = (["maintainer", "developer", "viewer"] as const).map((value) => ({
+  value,
+  label: projectRoleLabel[value],
+}));
+const everywhere = "";
+type Mapping = OidcSettings["mappings"][number];
 type Draft = Omit<OidcSettings, "domains"> & { domains: string; clientSecret: string };
 const blank: Draft = {
   issuer: "",
@@ -38,42 +44,29 @@ const inputOf = ({ clientSecret, domains, ...rest }: Draft) => ({
   domains: lines(domains),
   ...(clientSecret && { clientSecret }),
 });
-type Checked = { verified: boolean; missing: { name: string; value: string }[] };
 type Sso = Awaited<ReturnType<NonNullable<ReturnType<typeof queries.sso>["queryFn"]>>>;
 
 export default function SingleSignOn() {
   const { data, error, refetch } = useQuery(queries.sso());
-  const [checked, setChecked] = useState<Checked | null>(null);
+  const { list: projects } = useProjects();
   const [removing, setRemoving] = useState(false);
   if (!data) return error ? <Failed error={error} retry={refetch} /> : <RowsLoading rows={4} />;
   const { settings } = data;
   const value: Draft = settings
     ? { ...settings, domains: settings.domains.join("\n"), clientSecret: "" }
     : blank;
-  const check = async (draft: Draft) => {
-    const result = await read(api.sso.check.$post({ json: inputOf(draft) }));
-    setChecked(result);
-    return result;
-  };
   return (
     <>
       <SettingsForm
         value={value}
         save={async (draft) => {
-          if (!(await check(draft)).verified)
-            throw new Failure("invalid", "Publish the DNS records above, then save again.");
           await read(api.sso.$put({ json: inputOf(draft) }));
-          setChecked(null);
           await refreshSettings();
         }}
       >
         {(draft, change) => {
-          const edit = (patch: Partial<Draft>) => {
-            setChecked(null);
-            change(patch);
-          };
-          const mapping = (i: number, patch: Partial<Draft["mappings"][number]>) =>
-            change({ mappings: draft.mappings.map((m, n) => (n === i ? { ...m, ...patch } : m)) });
+          const mapping = (i: number, next: Mapping) =>
+            change({ mappings: draft.mappings.map((m, n) => (n === i ? next : m)) });
           return (
             <>
               <Panel title="OpenID Connect provider">
@@ -91,7 +84,7 @@ export default function SingleSignOn() {
                         spellCheck={false}
                         placeholder="https://login.example.com"
                         value={draft.issuer}
-                        onChange={(e) => edit({ issuer: e.target.value })}
+                        onChange={(e) => change({ issuer: e.target.value })}
                       />
                     )}
                   </Field>
@@ -104,7 +97,7 @@ export default function SingleSignOn() {
                           spellCheck={false}
                           maxLength={120}
                           value={draft.clientId}
-                          onChange={(e) => edit({ clientId: e.target.value })}
+                          onChange={(e) => change({ clientId: e.target.value })}
                         />
                       )}
                     </Field>
@@ -121,7 +114,7 @@ export default function SingleSignOn() {
                           }
                           placeholder={settings ? "Stored" : ""}
                           value={draft.clientSecret}
-                          onChange={(e) => edit({ clientSecret: e.target.value })}
+                          onChange={(e) => change({ clientSecret: e.target.value })}
                         />
                       )}
                     </Field>
@@ -135,35 +128,10 @@ export default function SingleSignOn() {
                         spellCheck={false}
                         placeholder="example.com"
                         value={draft.domains}
-                        onChange={(e) => edit({ domains: e.target.value })}
+                        onChange={(e) => change({ domains: e.target.value })}
                       />
                     )}
                   </Field>
-                  <Button
-                    disabled={!draft.issuer || !draft.clientId || !lines(draft.domains).length}
-                    onClick={() => act(() => check(draft))}
-                  >
-                    Check
-                  </Button>
-                  <div aria-live="polite">
-                    {checked?.verified && (
-                      <p className="flex items-center gap-2">
-                        <CircleCheck className="size-4 text-success" aria-hidden />
-                        The provider answers and every domain is yours.
-                      </p>
-                    )}
-                    {checked && !checked.verified && (
-                      <div className="space-y-3">
-                        <p>Publish these TXT records to prove the domains are yours.</p>
-                        {checked.missing.map((record) => (
-                          <div key={record.name} className="space-y-1.5">
-                            <CopyText text={record.name} label="Copy record name" />
-                            <CopyText text={record.value} label="Copy record value" />
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
                 </div>
               </Panel>
               <Panel title="Access">
@@ -188,7 +156,7 @@ export default function SingleSignOn() {
                           placeholder="groups"
                           className="w-auto! min-w-28 flex-1"
                           value={m.claim}
-                          onChange={(e) => mapping(i, { claim: e.target.value })}
+                          onChange={(e) => mapping(i, { ...m, claim: e.target.value })}
                         />
                         <TextInput
                           required
@@ -196,15 +164,43 @@ export default function SingleSignOn() {
                           placeholder="engineering"
                           className="w-auto! min-w-28 flex-1"
                           value={m.value}
-                          onChange={(e) => mapping(i, { value: e.target.value })}
+                          onChange={(e) => mapping(i, { ...m, value: e.target.value })}
                         />
-                        <div className="w-32">
+                        <div className="w-36">
                           <Select
-                            label="Role"
-                            value={m.role}
-                            onChange={(role) => mapping(i, { role })}
-                            options={roles}
+                            label="Where"
+                            value={"projectId" in m ? m.projectId : everywhere}
+                            onChange={(projectId) => {
+                              const { claim, value } = m;
+                              mapping(
+                                i,
+                                projectId === everywhere
+                                  ? { claim, value, role: "member" }
+                                  : { claim, value, projectId, role: "developer" },
+                              );
+                            }}
+                            options={[
+                              { value: everywhere, label: "Organization" },
+                              ...projects.map((p) => ({ value: p.id, label: p.name })),
+                            ]}
                           />
+                        </div>
+                        <div className="w-32">
+                          {"projectId" in m ? (
+                            <Select<ProjectRole>
+                              label="Role"
+                              value={m.role}
+                              onChange={(role) => mapping(i, { ...m, role })}
+                              options={projectRoles}
+                            />
+                          ) : (
+                            <Select<Role>
+                              label="Role"
+                              value={m.role}
+                              onChange={(role) => mapping(i, { ...m, role })}
+                              options={roles}
+                            />
+                          )}
                         </div>
                         <IconButton
                           label="Remove this mapping"

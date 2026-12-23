@@ -1,14 +1,19 @@
-import { createHmac } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { resolveTxt } from "node:dns/promises";
-import type { oidcInput, OidcSettings } from "@lictory/shift-contracts";
+import type { oidcInput, OidcSettings, ProjectRole } from "@lictory/shift-contracts";
 import { makeSignature, symmetricDecrypt, symmetricEncrypt } from "better-auth/crypto";
-import { and, desc, eq, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import * as oidc from "openid-client";
 import { z } from "zod";
 import { member, session, user } from "../db/auth-schema.ts";
 import type { Executor } from "../db/client.ts";
-import { auditEntry, federatedIdentity, signInProvider, type SignInTest } from "../db/schema.ts";
+import {
+  auditEntry,
+  federatedIdentity,
+  project,
+  projectMember,
+  signInProvider,
+  type SignInTest,
+} from "../db/schema.ts";
 import { actor, loadPerson, refresh, requireCan, type Principal } from "../domain/access.ts";
 import {
   hash,
@@ -18,7 +23,9 @@ import {
   rootCause,
   ShiftError,
   write,
+  type Actor,
   type Hub,
+  type Write,
 } from "../domain/core.ts";
 import {
   consumeInvitation,
@@ -83,22 +90,6 @@ export async function readSso(hub: Hub, p: Principal) {
   };
 }
 
-export function records(
-  hub: Hub,
-  p: Principal,
-  input: Pick<Input, "domains" | "issuer" | "clientId">,
-) {
-  requireCan(p, "manageSignIn");
-  return input.domains.map((domain) => ({
-    name: `_lictory-shift.${domain}`,
-    value:
-      "shift-verification=" +
-      createHmac("sha256", hub.config.SHIFT_SECRET)
-        .update(JSON.stringify([p.organizationId, domain, input.issuer, input.clientId]))
-        .digest("base64url"),
-  }));
-}
-
 async function discover(hub: Hub, settings: OidcSettings, secret?: string) {
   const { hostname, pathname } = new URL(settings.issuer);
   if (
@@ -155,32 +146,22 @@ async function discover(hub: Hub, settings: OidcSettings, secret?: string) {
   }
 }
 
-export async function testSso(hub: Hub, p: Principal, input: Input) {
-  const checks = records(hub, p, input);
+/** Refuses a provider that does not answer as one. */
+async function checkProvider(hub: Hub, input: Input) {
   const client = await discover(hub, input);
   const keys = await guardedFetch(hub.config, new URL(client.serverMetadata().jwks_uri!))
     .then((res) => res.json())
     .catch(() => null);
   if (!z.object({ keys: z.array(z.object({ kty: z.string() })).min(1) }).safeParse(keys).success)
     throw connectionError();
-  const missing = (
-    await Promise.all(
-      checks.map(async (record) => {
-        const values = await resolveTxt(record.name).catch(() => []);
-        return values.some((chunks) => chunks.join("") === record.value) ? null : record;
-      }),
-    )
-  ).filter((record) => record !== null);
-  return { verified: !missing.length, missing, redirectUri: callback(hub, p.organizationId) };
 }
 
 export async function configureSso(hub: Hub, p: Principal, input: Input | null) {
   requireCan(p, "manageSignIn");
-  if (input && !(await testSso(hub, p, input)).verified)
-    throw new ShiftError(
-      "invalid",
-      "Publish the DNS records returned by the connection test and try again.",
-    );
+  // A provider that is down must not keep an owner from changing who gets which role.
+  const now = input && (await provider(hub.db, p.organizationId))?.settings;
+  if (input && (now?.issuer !== input.issuer || now.clientId !== input.clientId))
+    await checkProvider(hub, input);
   return write(hub, p.organizationId, async (w) => {
     await lockOrganization(w);
     const by = await refresh(w.tx, p);
@@ -412,6 +393,7 @@ async function provision(hub: Hub, row: Provider, found: Identity, invitation?: 
       );
       await w.notify("settings", person.id);
     }
+    if (found.projects) await joinProjects(w, by, person.id, found.projects);
     const now = new Date();
     await w.tx
       .update(member)
@@ -439,10 +421,52 @@ async function provision(hub: Hub, row: Provider, found: Identity, invitation?: 
       by,
       "sso.login",
       { kind: "person", id: person.id },
-      found.role ? {} : { reason: TOO_MANY },
+      found.role && found.projects ? {} : { reason: TOO_MANY },
     );
     return token;
   });
+}
+/** Gives and takes what groups say about single projects. What a person gave by hand stays. */
+async function joinProjects(
+  w: Write,
+  by: Actor,
+  userId: string,
+  wanted: ReadonlyMap<string, ProjectRole>,
+) {
+  const all = await w.tx
+    .select({ id: project.id, role: projectMember.role, managed: projectMember.managed })
+    .from(project)
+    .leftJoin(
+      projectMember,
+      and(eq(projectMember.projectId, project.id), eq(projectMember.userId, userId)),
+    )
+    .where(
+      and(
+        eq(project.organizationId, w.organizationId),
+        or(eq(projectMember.managed, true), inArray(project.id, ["", ...wanted.keys()])),
+      ),
+    );
+  const changed: Record<string, ProjectRole | null> = {};
+  for (const { id, role, managed } of all) {
+    const next = wanted.get(id) ?? null;
+    if (next === role || (role && !managed)) continue;
+    changed[id] = next;
+    if (next)
+      await w.tx
+        .insert(projectMember)
+        .values({ projectId: id, userId, role: next, managed: true })
+        .onConflictDoUpdate({
+          target: [projectMember.projectId, projectMember.userId],
+          set: { role: next },
+        });
+    else
+      await w.tx
+        .delete(projectMember)
+        .where(and(eq(projectMember.projectId, id), eq(projectMember.userId, userId)));
+    await w.notify("project", id, id);
+  }
+  if (Object.keys(changed).length)
+    await w.audit(by, "sso.projects", { kind: "person", id: userId }, { projects: changed });
 }
 const TOO_MANY =
   "The provider did not say which groups this person is in, so their role stayed as it was. Entra leaves groups out above 200: send only the groups assigned to the application.";
@@ -543,7 +567,7 @@ async function recordTest(
   const test: SignInTest = {
     at: new Date().toISOString(),
     ok: reason === null,
-    reason: reason ?? (found!.role ? null : TOO_MANY),
+    reason: reason ?? (found!.role && found!.projects ? null : TOO_MANY),
     email: found?.email ?? null,
     role: found?.role ?? settings?.defaultRole ?? null,
   };

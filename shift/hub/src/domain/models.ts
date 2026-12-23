@@ -34,7 +34,7 @@ import {
 import { availability } from "./eligibility.ts";
 import { closeBreaker } from "./breaker.ts";
 import { lockModelSettings, requirePrices } from "./budgets.ts";
-import { newId, notFound, ShiftError, write, type Hub, type Write } from "./core.ts";
+import { newId, notFound, ShiftError, write, type Actor, type Hub, type Write } from "./core.ts";
 import { checkHelpers } from "./helpers.ts";
 import { MODEL_SECRET, profileProblem } from "./model-access.ts";
 import { deleteSecret, storeSecret } from "./secrets.ts";
@@ -307,27 +307,44 @@ export const removeConnection = (hub: Hub, principal: Principal, id: string): Pr
         "conflict",
         `Used by ${used.map((p) => p.name).join(", ")}. Give those profiles another connection or archive them first.`,
       );
-    if (used.length)
-      await w.tx
-        .update(profile)
-        .set({ archivedAt: new Date() })
-        .where(
-          and(
-            eq(profile.connectionId, id),
-            eq(profile.organizationId, w.organizationId),
-            isNull(profile.archivedAt),
-          ),
-        );
-    await w.tx
-      .update(modelConnection)
-      .set({ removedAt: new Date(), enabled: false, secretId: null })
-      .where(eq(modelConnection.id, id));
-    if (row.secretId) await deleteSecret(w.tx, w.organizationId, row.secretId);
-    await w.audit(actor(now), "model_connection.remove", target(row), {
-      archivedProfiles: used.map((p) => p.name),
-    });
-    await changed(w, id);
+    await drop(w, actor(now), row, used);
   });
+async function drop(w: Write, by: Actor, row: Connection, used: { name: string }[]) {
+  if (used.length)
+    await w.tx
+      .update(profile)
+      .set({ archivedAt: new Date() })
+      .where(
+        and(
+          eq(profile.connectionId, row.id),
+          eq(profile.organizationId, w.organizationId),
+          isNull(profile.archivedAt),
+        ),
+      );
+  await w.tx
+    .update(modelConnection)
+    .set({ removedAt: new Date(), enabled: false, secretId: null })
+    .where(eq(modelConnection.id, row.id));
+  if (row.secretId) await deleteSecret(w.tx, w.organizationId, row.secretId);
+  await w.audit(by, "model_connection.remove", target(row), {
+    archivedProfiles: used.map((p) => p.name),
+  });
+  await changed(w, row.id);
+}
+/** Forgets the model credentials somebody brought along, for when they leave. */
+export async function dropOwnConnections(w: Write, by: Actor, userId: string): Promise<void> {
+  const rows = await w.tx
+    .select()
+    .from(modelConnection)
+    .where(
+      and(
+        eq(modelConnection.organizationId, w.organizationId),
+        eq(modelConnection.ownerUserId, userId),
+        isNull(modelConnection.removedAt),
+      ),
+    );
+  for (const row of rows) await drop(w, by, row, await profilesOf(w.tx, row));
+}
 
 export async function listConnections(
   hub: Hub,

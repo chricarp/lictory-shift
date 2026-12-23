@@ -1,4 +1,3 @@
-import { resolveTxt } from "node:dns/promises";
 import { oidcInput } from "@lictory/shift-contracts";
 import { and, desc, eq } from "drizzle-orm";
 import { beforeEach, expect, test, vi } from "vitest";
@@ -6,18 +5,22 @@ import { member, session, user } from "../db/auth-schema.ts";
 import { auditEntry, schedule, signInProvider } from "../db/schema.ts";
 import { loadPerson } from "../domain/access.ts";
 import { newId, newSecret } from "../domain/core.ts";
-import { acceptInvitation, changeMember, invite, setup } from "../domain/organizations.ts";
+import {
+  acceptInvitation,
+  changeMember,
+  invite,
+  settleFormer,
+  setup,
+} from "../domain/organizations.ts";
+import { createProject, setProjectMember } from "../domain/projects.ts";
+import { erasePerson, formerMembers } from "../domain/retention.ts";
 import { signOnProblem, updateSettings } from "../domain/settings.ts";
 import { identityProvider } from "../test/provider.ts";
 import { addOrganization, openWorld } from "../test/world.ts";
 import { guardedFetch } from "./network.ts";
-import { configureSso, readSso, records, setScim, testSso } from "./oidc.ts";
+import { configureSso, readSso, setScim } from "./oidc.ts";
 import { createToken } from "./tokens.ts";
 
-vi.mock(import("node:dns/promises"), async (original) => ({
-  ...(await original()),
-  resolveTxt: vi.fn(),
-}));
 vi.mock(import("./network.ts"), async (original) => ({
   ...(await original()),
   destination: vi.fn(),
@@ -71,15 +74,24 @@ const settings = (over: object = {}) =>
     mappings: [{ claim: "groups", value: "ops", role: "operator" }],
     ...over,
   });
-const proofs: string[][] = [];
-/** Saves settings whose domains are proven, for a provider that answers as told. */
+/** Saves settings for a provider that answers as told. */
 async function configure(over: object = {}) {
   const input = settings(over);
   provider = identityProvider(input.issuer, input.clientId);
-  proofs.push([records(hub, owner, input)[0]!.value]);
-  vi.mocked(resolveTxt).mockResolvedValue(proofs);
   await configureSso(hub, owner, input);
   return input;
+}
+/** Two projects of this company. */
+async function openProjects() {
+  const add = async (name: string, key: string) => {
+    const repository = {
+      connectionId: null,
+      fullName: `acme/${key}`,
+      cloneUrl: `https://git.example.test/acme/${key}.git`,
+    };
+    return (await createProject(hub, owner, { name, key, repository, defaultProfileId: null })).id;
+  };
+  return { id: await add("Payments", "PAY"), other: await add("Website", "WEB") };
 }
 type Answer = Parameters<typeof provider.answer>[1];
 async function signIn(answer: Answer, invitation?: string) {
@@ -117,10 +129,9 @@ beforeEach(() => {
 });
 
 test("a round trip binds the browser, the signature, the address and the account", async () => {
-  const input = settings();
-  vi.mocked(resolveTxt).mockResolvedValue([]);
-  expect((await testSso(hub, owner, input)).verified).toBe(false);
-  await expect(configureSso(hub, owner, input)).rejects.toMatchObject({ kind: "invalid" });
+  vi.mocked(guardedFetch).mockResolvedValue(new Response("down", { status: 503 }));
+  await expect(configureSso(hub, owner, settings())).rejects.toMatchObject({ kind: "invalid" });
+  vi.mocked(guardedFetch).mockImplementation((_, url) => provider.fetch(url));
 
   const localEmail = "local@company.test";
   const invitation = await invite(hub, owner, { email: localEmail, role: "viewer" });
@@ -177,6 +188,45 @@ test("a round trip binds the browser, the signature, the address and the account
   expect(await roleOf("someone@company.test")).toBe("viewer");
   await configureSso(hub, owner, null);
   expect((await call("me", cookieOf(linked))).status).toBe(401);
+});
+
+test("a group maps to a role in a project, and what a person gave there stays", async () => {
+  const { id, other } = await openProjects();
+  const inProject = { claim: "groups", value: "payments", projectId: id };
+  expect(
+    oidcInput.safeParse({ ...settings(), mappings: [{ ...inProject, role: "admin" }] }).success,
+  ).toBe(false);
+  await configure({
+    mappings: [
+      { ...inProject, role: "viewer" },
+      { ...inProject, value: "payments-leads", role: "maintainer" },
+      { ...inProject, value: "payments", projectId: "prj_of_somebody_else", role: "viewer" },
+    ],
+  });
+  const token = { sub: "grouped", email: "grouped@company.test", email_verified: true };
+  const roles = () =>
+    sql`select project_id, m.role from project_member m join "user" u on u.id = m.user_id
+        where u.email = ${token.email} order by project_id`;
+  const come = async (groups: string[] | undefined, more: object = {}) =>
+    expect((await signIn({ token: { ...token, groups, ...more } })).status).toBe(302);
+
+  await come(["payments", "payments-leads"]);
+  expect(await roles()).toEqual([{ project_id: id, role: "maintainer" }]);
+  expect(await roleOf(token.email)).toBe("viewer");
+  await come(["payments"]);
+  expect(await roles()).toEqual([{ project_id: id, role: "viewer" }]);
+  // Too many groups to say is not the same as none.
+  await come(undefined, { hasgroups: true });
+  expect(await roles()).toHaveLength(1);
+  await come([]);
+  expect(await roles()).toEqual([]);
+
+  const [person] = await sql`select id from "user" where email = ${token.email}`;
+  await setProjectMember(hub, owner, id, person!.id, "developer");
+  await setProjectMember(hub, owner, other, person!.id, "viewer");
+  await come(["payments-leads"]);
+  await come([]);
+  expect((await roles()).map((r) => r.role).toSorted()).toEqual(["developer", "viewer"]);
 });
 
 test("Okta's token without groups or a verified address is completed from userinfo", async () => {
@@ -292,11 +342,17 @@ test("a token and a schedule stop when their owner stops signing in, and a sessi
   await signIn({ token: someone({ sub: "leaver", email: "leaver@company.test" }) });
   expect((await bearer()).status).toBe(200);
 
+  const byPassword = cookieOf(await passwordLogin(email));
   await updateSettings(hub, owner, { sessionHours: 8 });
   expect((await call("me", cookie)).status).toBe(200);
   await sql`update session set created_at = now() - interval '9 hours' where user_id = ${person.id}`;
   expect((await call("me", cookie)).status).toBe(401);
   await updateSettings(hub, owner, { sessionHours: 168 });
+  // Roles come with the sign-in, so one through the directory counts for half a day at most.
+  expect((await call("me", cookie)).status).toBe(200);
+  await sql`update session set created_at = now() - interval '13 hours'`;
+  expect((await call("me", cookie)).status).toBe(401);
+  expect((await call("me", byPassword)).status).toBe(200);
 });
 
 // ---------------------------------------------------------------- directory
@@ -359,6 +415,17 @@ test("a directory adds people, takes everything they hold when they leave, and b
     timeZone: "UTC",
   });
 
+  // A directory cannot say what becomes of what they made for others, so a person has to.
+  await sql`update member set role = 'admin' where user_id = ${id}`;
+  const [shared] = await sql`select id from project where organization_id = ${organizationId}`;
+  const service = await createToken(
+    hub,
+    { ...person, role: "admin" },
+    { name: "Deploys", scopes: ["jobs:read"], service: true, projectIds: [shared!.id] },
+  );
+  const asService = () =>
+    app.request("/api/v1/jobs", { headers: { authorization: `Bearer ${service.token}` } });
+
   const off = await scim(token, `Users/${id}`, "PATCH", {
     Operations: [{ op: "Replace", path: "active", value: "False" }],
   });
@@ -371,6 +438,15 @@ test("a directory adds people, takes everything they hold when they leave, and b
   expect(
     (await signIn({ token: someone({ sub: "ada-sub", email: "ada@company.test" }) })).status,
   ).toBe(401);
+
+  expect((await asService()).status).toBe(200);
+  expect((await formerMembers(hub, owner)).find((m) => m.id === id)?.made).toMatchObject([
+    { kind: "token", name: "Deploys" },
+  ]);
+  await expect(erasePerson(hub, owner, id)).rejects.toMatchObject({ kind: "conflict" });
+  await settleFormer(hub, owner, id, false);
+  expect((await asService()).status).toBe(401);
+  expect((await formerMembers(hub, owner)).find((m) => m.id === id)?.made).toEqual([]);
 
   // Okta sends the whole value without a path.
   const on = await scim(token, `Users/${id}`, "PATCH", {

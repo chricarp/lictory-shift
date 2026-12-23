@@ -97,6 +97,8 @@ export const member = pgTable(
     role: text("role").default("member").notNull(),
     /** When they last signed in the way the organization asks for. */
     signedInAt: timestamp("signed_in_at"),
+    /** May read the audit log, whatever the role. */
+    readsAudit: boolean("reads_audit").notNull().default(false),
     createdAt: timestamp("created_at").notNull(),
   },
   (table) => [

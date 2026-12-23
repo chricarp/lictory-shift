@@ -21,7 +21,7 @@ import {
   type ProjectRow,
 } from "./access.ts";
 import { newId, notFound, ShiftError, write, type Hub, type Write, own } from "./core.ts";
-import { policyOf, requireShared, sharedConnections } from "./settings.ts";
+import { organizationRules, policyOf, requireShared, sharedConnections } from "./settings.ts";
 
 function checkRepository(hub: Hub, url: string): void {
   // Git runs other transports as commands, so only these ever reach a node.
@@ -106,10 +106,17 @@ export function createProject(
       requireCan(now, "manageConnections");
     await checkReferences(w, input);
     const by = actor(now);
+    const rules = await organizationRules(w.tx, w.organizationId);
     const id = newId("prj");
     const [row] = await w.tx
       .insert(project)
-      .values({ id, organizationId: w.organizationId, ...columns(input), policyChangedBy: by.id })
+      .values({
+        id,
+        organizationId: w.organizationId,
+        ...columns(input),
+        ...(!raw.visibility && rules.privateProjects && { visibility: "private" }),
+        policyChangedBy: by.id,
+      })
       .returning();
     // Whoever creates a project looks after it, also when their role alone would not let them.
     await w.tx.insert(projectMember).values({ projectId: id, userId: by.id, role: "maintainer" });
@@ -261,7 +268,7 @@ export const setProjectMember = (
         .values({ projectId: id, userId, role: projectRole.parse(role) })
         .onConflictDoUpdate({
           target: [projectMember.projectId, projectMember.userId],
-          set: { role },
+          set: { role, managed: false },
         });
     await w.audit(
       by,

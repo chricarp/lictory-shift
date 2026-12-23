@@ -28,6 +28,8 @@ export type Person = {
   name: string;
   role: OrganizationRole;
   token: TokenLimit | null;
+  /** Given by an administrator beside the role. */
+  readsAudit?: boolean;
   federated?: boolean;
 };
 export type Service = { kind: "service"; organizationId: string; name: string; token: TokenLimit };
@@ -64,7 +66,12 @@ export const actor = (p: Principal): Actor =>
 
 export function can(p: Principal, capability: OrganizationCapability): boolean {
   const byToken = !p.token || p.token.scopes.some((s) => scopeOrganization[s].includes(capability));
-  return byToken && (p.kind === "service" || organizationGrants[p.role].includes(capability));
+  return (
+    byToken &&
+    (p.kind === "service" ||
+      organizationGrants[p.role].includes(capability) ||
+      (capability === "readAudit" && p.readsAudit === true))
+  );
 }
 function requireScope<C extends string>(
   p: Principal,
@@ -175,7 +182,7 @@ export async function loadPerson(
   lock = false,
 ): Promise<Person | null> {
   const query = tx
-    .select({ role: member.role, name: user.name })
+    .select({ role: member.role, name: user.name, readsAudit: member.readsAudit })
     .from(member)
     .innerJoin(user, eq(user.id, member.userId))
     .where(and(eq(member.organizationId, organizationId), eq(member.userId, userId)));
@@ -187,6 +194,7 @@ export async function loadPerson(
         userId,
         name: row.name,
         role: row.role as OrganizationRole,
+        readsAudit: row.readsAudit,
         token: null,
       }
     : null;

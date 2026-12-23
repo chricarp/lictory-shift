@@ -1,5 +1,5 @@
 {
-  "id": "336abf41-efc0-4b22-8324-44ac1dadd73b",
+  "id": "1aa6769a-3f9d-405f-8c3a-7cc467f1eae8",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -156,6 +156,13 @@
           "type": "timestamp",
           "primaryKey": false,
           "notNull": false
+        },
+        "reads_audit": {
+          "name": "reads_audit",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "created_at": {
           "name": "created_at",
@@ -2723,6 +2730,12 @@
         "requested_by": {
           "name": "requested_by",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "requester": {
+          "name": "requester",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },
@@ -5384,6 +5397,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "managed": {
+          "name": "managed",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {},
@@ -5874,6 +5894,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "secret_by": {
+          "name": "secret_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "enabled": {
           "name": "enabled",
           "type": "boolean",
@@ -5930,6 +5956,15 @@
           "columnsFrom": ["profile_id"],
           "columnsTo": ["id"],
           "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "trigger_secret_by_user_id_fk": {
+          "name": "trigger_secret_by_user_id_fk",
+          "tableFrom": "trigger",
+          "tableTo": "user",
+          "columnsFrom": ["secret_by"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },

@@ -103,10 +103,9 @@ function ProjectRow({ project: p }: { project: Project }) {
   );
 }
 
-const fresh = (): ProjectInput => ({
+const fresh = (): Omit<ProjectInput, "visibility"> => ({
   name: "",
   key: "",
-  visibility: "organization",
   repository: { connectionId: null, fullName: "", cloneUrl: "", defaultBranch: "main" },
   defaultProfileId: null,
   instructions: "",

@@ -20,6 +20,7 @@ CREATE TABLE "member" (
 	"user_id" text NOT NULL,
 	"role" text DEFAULT 'member' NOT NULL,
 	"signed_in_at" timestamp,
+	"reads_audit" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp NOT NULL
 );
 --> statement-breakpoint
@@ -325,6 +326,7 @@ CREATE TABLE "job" (
 	"source_url" text,
 	"source_label" text,
 	"requested_by" text,
+	"requester" jsonb,
 	"run_by" text,
 	"requested_by_token" text,
 	"profile_id" text NOT NULL,
@@ -610,6 +612,7 @@ CREATE TABLE "project_member" (
 	"project_id" text NOT NULL,
 	"user_id" text NOT NULL,
 	"role" text NOT NULL,
+	"managed" boolean DEFAULT false NOT NULL,
 	CONSTRAINT "project_member_project_id_user_id_pk" PRIMARY KEY("project_id","user_id")
 );
 --> statement-breakpoint
@@ -674,6 +677,7 @@ CREATE TABLE "trigger" (
 	"profile_id" text NOT NULL,
 	"secret_env" text NOT NULL,
 	"secret_hash" text NOT NULL,
+	"secret_by" text,
 	"enabled" boolean NOT NULL
 );
 --> statement-breakpoint
@@ -836,6 +840,7 @@ ALTER TABLE "sign_in_provider" ADD CONSTRAINT "sign_in_provider_secret_id_secret
 ALTER TABLE "trigger" ADD CONSTRAINT "trigger_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "trigger" ADD CONSTRAINT "trigger_project_id_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "trigger" ADD CONSTRAINT "trigger_profile_id_profile_id_fk" FOREIGN KEY ("profile_id") REFERENCES "public"."profile"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "trigger" ADD CONSTRAINT "trigger_secret_by_user_id_fk" FOREIGN KEY ("secret_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "usage_day" ADD CONSTRAINT "usage_day_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "usage_record" ADD CONSTRAINT "usage_record_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "usage_total" ADD CONSTRAINT "usage_total_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
