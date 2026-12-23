@@ -115,7 +115,7 @@ export function Work() {
       }
       // Beside a wide page the sidebar holds the projects.
       toolbar={
-        projects.list.length > 1 && (
+        (!projects.ready || projects.list.length > 1) && (
           <div className="px-2 pb-2 md:hidden">
             <Select
               look="quiet"
@@ -220,7 +220,9 @@ function Overview({
         A project is a repository agents work in.
       </Empty>
     );
-  const outages = <Outages all={needs.data?.pages[0]?.outages ?? []} />;
+  // Everything appears together, so that nothing moves when one of them arrives.
+  const here = all.every((r) => r.data) && !(wide && band.isPending);
+  const outages = <Outages all={(here && needs.data?.pages[0]?.outages) || []} />;
   const frame = (counts: ReactNode, rest: ReactNode) => (
     <div className="pb-8">
       {since !== null && <Away since={since} close={close} {...filter} />}
@@ -239,9 +241,8 @@ function Overview({
       {rest}
     </div>
   );
-  const ran = band.data?.bars.length ? band.data : null;
-  // Together, so that nothing moves when one of them arrives.
-  if (!running.data || !waiting.data || !recent.data || !needs.data || (wide && band.isPending))
+  const ran = here && band.data?.bars.length ? band.data : null;
+  if (!running.data || !waiting.data || !recent.data || !needs.data || !here)
     return frame(null, <RowsLoading rows={9} label="Loading jobs" />);
   // A job stands in the first group it belongs to. The lists arrive one after another.
   const shown = new Set<string>();
