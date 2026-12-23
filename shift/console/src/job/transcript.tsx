@@ -493,7 +493,11 @@ const markerTone = {
   success: "text-success",
   warning: "text-foreground",
 };
-const decided = { approve: "Allowed", deny: "Denied" } as Record<string, string>;
+const decided = {
+  approve: "Allowed",
+  approveJob: "Allowed for this job",
+  deny: "Denied",
+} as Record<string, string>;
 function EntryView({
   entry,
   open,

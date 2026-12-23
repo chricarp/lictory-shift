@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { visibleText, webLink } from "../lib/format.ts";
 import type { RequestView } from "@lictory/shift-contracts/api";
-import { details, once } from "./request-card.tsx";
+import { details, offersJob, once } from "./request-card.tsx";
 test("what is asked is said once, and the whole of it", () => {
   const ask = (fields: Partial<RequestView>) =>
     details({
@@ -27,6 +27,8 @@ test("permission labels never authorize a persistent or unrecognized decision", 
   expect(once(options)).toBeUndefined();
   expect(once([...options, { id: "accept", label: "OK" }])).toBe("accept");
   expect(once([])).toBeNull();
+  expect(offersJob(options)).toBe(true);
+  expect(offersJob([{ id: "acceptAlways", label: "Allow for this job" }])).toBe(false);
 });
 test("identifiers expose hidden controls and preserve ordinary scripts", () => {
   const clean = "నమస్కారం 日本語 مرحبا\n";

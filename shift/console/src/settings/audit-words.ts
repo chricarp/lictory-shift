@@ -93,6 +93,8 @@ const deeds: Record<string, string> = {
   "project.secret_delete": "deleted a secret of *",
   "project.secret_set": "set a secret of *",
   "project.update": "changed the project *",
+  "pull.accept": "took the pull request of *",
+  "request.allow_job": "allowed * for the rest of its job",
   "request.answer": "answered *",
   "retention.expire": "deleted old transcripts",
   "schedule.create": "added the schedule *",

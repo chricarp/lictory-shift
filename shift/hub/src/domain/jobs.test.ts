@@ -299,6 +299,39 @@ describe("running", () => {
     const { inputs } = await readInputs(hub, runner, given.attemptId, given.leaseToken, 0);
     expect(inputs).toMatchObject([{ kind: "answer", requestId: "r1" }]);
   });
+  test("allowing for the whole job needs the engine's offer, and the audit log says so", async () => {
+    const row = await start();
+    const given = await run(row.id);
+    const ask = { kind: "permission", title: "npm test" };
+    const options = ["accept", "acceptForSession"].map((id) => ({ id, label: id }));
+    await appendEvents(hub, runner, given.attemptId, {
+      leaseToken: given.leaseToken,
+      events: [
+        event(1, "request", { requestId: "r1", ...ask, options: options.slice(0, 1) }),
+        event(2, "request", { requestId: "r2", ...ask, options }),
+      ],
+    });
+    const open = await listRequests(hub, org.owner, { open: true });
+    const [never, offered] = [1, 2].map((n) => open.find((r) => r.options.length === n)!.id);
+    const forJob = { decision: "approve", optionId: "acceptForSession" } as const;
+    await expect(answerRequest(hub, org.owner, never!, forJob)).rejects.toMatchObject({
+      kind: "invalid",
+    });
+    await answerRequest(hub, org.owner, offered!, forJob);
+    await answerRequest(hub, org.owner, never!, { decision: "approve", optionId: "accept" });
+    const said = await hub.db
+      .select({ action: auditEntry.action, target: auditEntry.target })
+      .from(auditEntry).where(sql`${auditEntry.target}->>'kind' = 'request' and
+        ${auditEntry.organizationId} = ${org.organizationId}`);
+    expect(new Map(said.map((e) => [e.target.id, e.action]))).toEqual(
+      new Map([
+        [never, "request.answer"],
+        [offered, "request.allow_job"],
+      ]),
+    );
+    const { inputs } = await readInputs(hub, runner, given.attemptId, given.leaseToken, 0);
+    expect(inputs[0]).toMatchObject({ requestId: "r2", optionId: "acceptForSession" });
+  });
   test("a request the agent takes back expires, and the job goes on", async () => {
     const row = await start();
     const given = await run(row.id);

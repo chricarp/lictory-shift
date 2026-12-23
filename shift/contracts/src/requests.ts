@@ -21,3 +21,6 @@ export function requestedAction(action: unknown): string | null {
   }
   return JSON.stringify(action, null, 2);
 }
+
+/** The engine's own name for allowing something until its session ends, which here is the job. */
+export const FOR_JOB = "acceptForSession";

@@ -1,6 +1,6 @@
 import { checkedWords, openOf } from "../review/standing.ts";
 import type { AttentionItem, RequestView } from "@lictory/shift-contracts/api";
-import { requestedAction } from "@lictory/shift-contracts/requests";
+import { FOR_JOB, requestedAction } from "@lictory/shift-contracts/requests";
 import { passes, type Cause } from "@lictory/shift-contracts/causes";
 import { Link } from "@tanstack/react-router";
 import { ChevronDown } from "lucide-react";
@@ -20,6 +20,7 @@ import {
   details,
   isLong,
   Moved,
+  offersJob,
   once,
   RequestAnswer,
   useAnswer,
@@ -61,9 +62,9 @@ export function decisionKeys(event: KeyboardEvent) {
   if (!resting()) button.click();
 }
 
-/** A button of a row, with the number that presses it once the row has the focus. */
 /** Which job a button is for, where only its place says so. */
 const Of = ({ job }: { job: AttentionItem["job"] }) => <span className="sr-only"> {job.name}</span>;
+/** A button of a row, with the number that presses it once the row has the focus. */
 const Act = ({ n, children, ...props }: ButtonProps & { n: number }) => (
   <Button size="sm" data-act {...props}>
     <Digit n={n} />
@@ -176,8 +177,8 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
       onClick={() => setOpen(!open)}
     >
       {label}
-      <ChevronDown className={cn("transition-transform", open && "rotate-180")} aria-hidden />
       <Of job={item.job} />
+      <ChevronDown className={cn("transition-transform", open && "rotate-180")} aria-hidden />
     </Act>
   );
   return (
@@ -221,6 +222,17 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
           >
             Deny
           </Act>
+          {/* Last, so that 2 denies in every row. */}
+          {offersJob(request.options) && (
+            <Act
+              n={3}
+              disabled={busy}
+              aria-label={`Allow for this job: ${visibleText(code ?? request.title)}`}
+              onClick={(e) => decide(e, "approve", FOR_JOB)}
+            >
+              Allow for this job
+            </Act>
+          )}
         </>
       ) : !permission && plain && !open ? (
         <>
@@ -306,6 +318,7 @@ function Failure({
       {many || passes(first!.cause as Cause) ? (
         <Act n={1} onClick={retry}>
           {many ? "Try all again" : "Try again"}
+          {!many && <Of job={first!.job} />}
         </Act>
       ) : (
         // It would fail the same way: something has to change first.
@@ -318,11 +331,12 @@ function Failure({
         >
           <Digit n={1} />
           Change and retry
-          {!many && <Of job={first!.job} />}
+          <Of job={first!.job} />
         </Link>
       )}
       <Act n={2} variant="ghost" onClick={dismiss}>
         Dismiss
+        {!many && <Of job={first!.job} />}
       </Act>
     </Row>
   );
@@ -331,12 +345,10 @@ function Failure({
 const reviewLabel: Partial<Record<AttentionItem["action"], string>> = {
   needs_person: "Needs a person",
   send_back: "Send back",
-          <Of job={first!.job} />
   message: "Reply",
   review: "Review",
   take: "Review",
 };
-        {!many && <Of job={first!.job} />}
 function Job({
   item,
   onDismissed,
@@ -390,6 +402,7 @@ function Job({
           }
         >
           Publish again
+          <Of job={job} />
         </Act>
       ) : (
         link
@@ -397,12 +410,12 @@ function Job({
       {take && (
         <Act n={2} variant="ghost" onClick={dismiss}>
           Dismiss
+          <Of job={job} />
         </Act>
       )}
     </Row>
   );
 }
-          <Of job={job} />
 
 /** What speaks for a change that can be merged. */
 const proven = ({ change }: AttentionItem["job"]) => {
@@ -410,7 +423,6 @@ const proven = ({ change }: AttentionItem["job"]) => {
   const rest = [
     checkedWords[change.checks],
     change.review === "approved" ? "approved" : "not reviewed",
-          <Of job={job} />
   ].join(" · ");
   return (
     <>

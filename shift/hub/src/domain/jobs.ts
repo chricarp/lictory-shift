@@ -9,6 +9,7 @@ import {
 } from "@lictory/shift-contracts";
 import { answerInput, retryInput, startJobInput } from "@lictory/shift-contracts/api";
 import { fileLink } from "@lictory/shift-contracts/files";
+import { FOR_JOB } from "@lictory/shift-contracts/requests";
 import { and, asc, count, eq, gt, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor, Transaction } from "../db/client.ts";
@@ -961,7 +962,9 @@ export async function answerLocked(
   ]);
   await w.audit(
     by,
-    "request.answer",
+    input.decision === "approve" && input.optionId === FOR_JOB
+      ? "request.allow_job"
+      : "request.answer",
     { kind: "request", id: requestId, name: request.title },
     { jobId: row.id, decision: input.decision },
   );

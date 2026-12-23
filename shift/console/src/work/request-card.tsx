@@ -1,5 +1,5 @@
 import type { RequestView } from "@lictory/shift-contracts/api";
-import { requestedAction } from "@lictory/shift-contracts/requests";
+import { FOR_JOB, requestedAction } from "@lictory/shift-contracts/requests";
 import { useId, useState, type MouseEvent } from "react";
 import { api } from "../lib/api.ts";
 import { visibleText } from "../lib/format.ts";
@@ -11,11 +11,13 @@ import { Button } from "../ui/button.tsx";
 import { useSteady } from "../ui/steady.ts";
 import { act } from "../ui/toast.tsx";
 
-// The engine passes on a decision ID, never the label. Persistent grants have no
-// verifiable scope in RequestView, so offer only a one-time decision.
+// The engine passes on a decision ID, never the label: what is offered depends on nothing else.
 export function once(options: RequestView["options"]) {
   return options.length ? options.find((o) => o.id === "accept" || o.id === "allow")?.id : null;
 }
+
+/** Until the job ends, for this and what the engine takes for the same. Not every request has it. */
+export const offersJob = (options: RequestView["options"]) => options.some((o) => o.id === FOR_JOB);
 
 /** What the title above does not say yet: why, and the whole action when the title is only its start. */
 export function details({ title, detail, action }: RequestView) {
@@ -73,7 +75,13 @@ export function useAnswer<T extends HTMLElement>(request: RequestView) {
           param: { id: request.id },
           json: { decision, optionId, text: text.trim() || null },
         }),
-      decision === "answer" ? "Answer sent" : decision === "approve" ? "Allowed once" : "Denied",
+      decision === "answer"
+        ? "Answer sent"
+        : decision === "deny"
+          ? "Denied"
+          : optionId === FOR_JOB
+            ? "Allowed for this job"
+            : "Allowed once",
     );
     // Also when it was refused: someone else may have answered first.
     await refreshJob(request.jobId);
@@ -251,6 +259,11 @@ export function RequestAnswer({
                 <Button size="sm" disabled={busy} onClick={answer("deny", null)}>
                   Deny
                 </Button>
+                {offersJob(request.options) && (
+                  <Button size="sm" disabled={busy || !read} onClick={answer("approve", FOR_JOB)}>
+                    Allow for this job
+                  </Button>
+                )}
               </>
             )}
             {missed && <Moved />}
