@@ -1,4 +1,4 @@
-import { ago } from "../lib/format.ts";
+import { since } from "../lib/format.ts";
 import type { Node } from "./fleet.tsx";
 import { versionState } from "./versions.ts";
 
@@ -13,12 +13,12 @@ export type Trouble = {
   tone: "danger" | "neutral";
 };
 /** What keeps a machine from working though nobody asked for it, the first cause first, and how to end it. */
-export function troubles(node: Node, release: string | null, now = Date.now()): Trouble[] {
+export function troubles(node: Node, release: string | null): Trouble[] {
   const all: Trouble[] = [];
   const said = node.lastError?.message;
   if (!node.online)
     all.push({
-      text: `Offline since ${ago(node.lastSeenAt, now)}.${said ? ` It said last: ${said}` : ""}`,
+      text: `Offline, last seen ${since(node.lastSeenAt)}.${said ? ` It said last: ${said}` : ""}`,
       todo: "Check that it has power and reaches this hub, then restart the service on it.",
       fix: "restart",
       tone: "danger",

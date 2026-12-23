@@ -212,8 +212,8 @@ export function Panel({
   return (
     <section className={cn("overflow-hidden rounded-xl bg-card shadow-edge", className)}>
       {title && (
-        <div className="flex min-h-11 items-center gap-2 border-b px-4 py-1.5">
-          <h2 className="min-w-0 flex-1 truncate text-[0.8125rem] font-semibold">{title}</h2>
+        <div className="flex min-h-11 flex-wrap items-center gap-2 border-b px-4 py-1.5">
+          <h2 className="max-w-full flex-auto truncate text-[0.8125rem] font-semibold">{title}</h2>
           {action}
         </div>
       )}
