@@ -184,18 +184,15 @@ export function databaseBack() {
   lastDisconnect = undefined;
 }
 /** Logs a failure we did not expect. */
-export function logError(
-  error: unknown,
-  facts: Record<string, unknown>,
-  databaseTask = false,
-): void {
+export function logError(error: unknown, facts: Record<string, unknown>): void {
   const cause = rootCause(error);
   const { message, stack } = cause;
   const code = (cause as NodeJS.ErrnoException).code ?? "";
   if (
     /^(CONNECTION_(CLOSED|ENDED|DESTROYED)|57P0[123]|08[0-9A-Z]{3}|53300)$/.test(code) ||
     (/^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH)$/.test(code) &&
-      (databaseTask || (error instanceof Error && error.message.startsWith("Failed query:"))))
+      // The driver says which query it was for. A mail server can refuse a connection, too.
+      "query" in cause)
   ) {
     if (lastDisconnect === undefined)
       logLine("error", "Cannot reach the database. Retrying.", { code });

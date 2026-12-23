@@ -6,7 +6,7 @@ import {
 } from "@lictory/shift-contracts";
 import { rank } from "@lictory/shift-contracts/prices";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
-import { connection, modelConnection, agent, project } from "../db/schema.ts";
+import { breaker, connection, modelConnection, agent, project } from "../db/schema.ts";
 import {
   askOnce,
   checkOpenRouterKey,
@@ -280,9 +280,13 @@ export async function askHost(hub: Hub, row: Host) {
 
 // --------------------------------------------------------------- the clock
 
+/** Jobs failed on it, its pause is over, and no job is trying it. There may be none left that needs it. */
+const untried = (id: unknown) => sql`exists (select 1 from ${breaker}
+  where ${breaker.key} = ${id} and ${breaker.until} < now() and coalesce(${breaker.probeUntil} < now(), true))`;
 /** Every six hours, and soon again while something is wrong. Only what somebody has checked before. */
 const due = (table: typeof modelConnection | typeof connection) => sql`
-  ${table.checkedAt} < now() - case when ${table.problem} is null then interval '6 hours' else interval '5 minutes' end`;
+  ${table.checkedAt} < now() - case when ${table.problem} is null and not ${untried(table.id)}
+    then interval '6 hours' else interval '5 minutes' end`;
 
 /** Asks a few connections whose answer has grown old. Taking a row moves its time, so workers never share one. */
 export async function checkConnections(hub: Hub): Promise<void> {
@@ -296,7 +300,7 @@ export async function checkConnections(hub: Hub): Promise<void> {
         due(modelConnection),
       )} order by checked_at limit 10 for update skip locked)`,
     )
-    .returning();
+    .returning({ row: modelConnection, untried: untried(modelConnection.id).mapWith(Boolean) });
   const hosts = await hub.db
     .update(connection)
     .set({ checkedAt: sql`now()` })
@@ -306,8 +310,8 @@ export async function checkConnections(hub: Hub): Promise<void> {
     .returning();
   await Promise.all([
     // A list may be free where answers are not, so what once failed has to answer again.
-    ...models.map((row) =>
-      checkModels(hub, row, row.problem !== null).catch((error: unknown) =>
+    ...models.map(({ row, untried }) =>
+      checkModels(hub, row, untried || row.problem !== null).catch((error: unknown) =>
         logError(error, { task: "connections", connection: row.id }),
       ),
     ),

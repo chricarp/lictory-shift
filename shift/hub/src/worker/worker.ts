@@ -24,7 +24,7 @@ function repeat(name: string, everyMs: number, task: (again: () => void) => Prom
         });
         if (name === "presence" || name === "recover") databaseBack();
       } catch (error) {
-        logError(error, { task: name }, true);
+        logError(error, { task: name });
         delay = Math.max(delay, 5000);
       }
       if (!woken && !stopped)

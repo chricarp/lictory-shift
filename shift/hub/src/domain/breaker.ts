@@ -185,6 +185,10 @@ type Call = {
   attemptId: string;
   connection: { id: string; name: string };
 };
+/** Only its own model can stop an agent. A helper's leaves it at work. */
+const ownModel = (connectionId: string) =>
+  sql`exists (select 1 from ${job} join ${agent} on ${agent.id} = ${job.agentId}
+    where ${job.id} = ${attempt.jobId} and ${agent.connectionId} = ${connectionId})`;
 /** A model call failed for a reason that is not the job's. If the agent gives up now, this is why. */
 export async function callFailed(
   hub: Pick<Hub, "db" | "config">,
@@ -206,6 +210,7 @@ export async function callFailed(
         and(
           eq(attempt.id, attemptId),
           eq(attempt.organizationId, organizationId),
+          ownModel(connection.id),
           sql`${attempt.trouble} - 'since' is distinct from ${JSON.stringify(trouble)}::jsonb - 'since'`,
         ),
       )
@@ -232,7 +237,7 @@ export async function callWorked(hub: Pick<Hub, "db">, call: Call): Promise<void
   const [row] = await hub.db
     .select({
       jobId: attempt.jobId,
-      troubled: sql<boolean>`${attempt.trouble} is not null`,
+      troubled: sql<boolean>`${attempt.trouble} is not null and ${ownModel(service.key)}`,
       breaker: breaker.key,
     })
     .from(attempt)

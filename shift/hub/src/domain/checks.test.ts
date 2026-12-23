@@ -1,7 +1,7 @@
 import type { ModelConnectionInput } from "@lictory/shift-contracts";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { connection, modelConnection, agent, project } from "../db/schema.ts";
+import { breaker, connection, modelConnection, agent, project } from "../db/schema.ts";
 import {
   addModel,
   addShop,
@@ -299,6 +299,27 @@ describe("as time goes by", () => {
     await age(modelConnection, body.id, 1);
     await checkConnections(hub);
     expect((await rowOf(body.id)).problem).toBeNull();
+  });
+  test("one that jobs gave up on is asked although none needs it any more", async () => {
+    provider.answer = serves(["claude-opus-5-6"]);
+    const { body } = await save();
+    const { organizationId } = shop;
+    const service = { organizationId, kind: "model", key: body.id } as const;
+    const down = async () => (await openBreakers(hub.db, organizationId))(body.id, null);
+    await reportFailure(hub.db, hub.config, service, {
+      cause: "provider",
+      text: "Down.",
+      sure: true,
+    });
+    await age(modelConnection, body.id, 1);
+    await checkConnections(hub);
+    expect(await down()).toMatchObject({ text: "Down." });
+    await hub.db
+      .update(breaker)
+      .set({ until: new Date(Date.now() - 1000) })
+      .where(eq(breaker.key, body.id));
+    await checkConnections(hub);
+    expect(await down()).toBeNull();
   });
   test("an answer about a key that was replaced meanwhile is thrown away", async () => {
     provider.answer = serves(["claude-opus-5-6"]);

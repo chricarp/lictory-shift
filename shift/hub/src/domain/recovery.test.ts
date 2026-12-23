@@ -13,7 +13,8 @@ import {
   workerPass,
 } from "../db/schema.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
-import { callFailed, callWorked, closeBreaker } from "./breaker.ts";
+import { attention } from "./attention.ts";
+import { callFailed, callWorked, closeBreaker, reportFailure } from "./breaker.ts";
 import { write } from "./core.ts";
 import { MODEL_SECRET } from "./model-access.ts";
 import { listAgents } from "./models.ts";
@@ -290,6 +291,20 @@ describe("a connection that is down", () => {
     expect(await status(row.id)).toMatchObject({ state: "failed", cause: "agent" });
   });
 
+  test("what a helper's provider does says nothing about the agent's own", async () => {
+    const connection = await connect();
+    const helper = { id: `helper-${connection.id}`, name: "Other server" };
+    const row = await start();
+    const a = await run();
+    const own = call(a.given, connection);
+    const other = call(a.given, helper);
+    await callFailed(hub, other, down);
+    expect((await status(row.id)).wait).toBeNull();
+    await callFailed(hub, own, down);
+    await callWorked(hub, other);
+    expect((await status(row.id)).wait).toMatchObject({ connectionId: connection.id });
+  });
+
   test("a sign-in its vendor refuses is known to everyone who would use it, until it works", async () => {
     const { id } = await connect();
     const secretId = await storeSecret(hub.db, hub.config, org.organizationId, MODEL_SECRET, "x");
@@ -315,6 +330,20 @@ describe("a connection that is down", () => {
     await skipWait(row.id);
     await (await run()).end("completed");
     expect(await offered()).toBeNull();
+  });
+
+  test("a repository nothing needs any more is not called down for ever", async () => {
+    await hub.db.update(project).set({ connectionId: null }).where(eq(project.id, org.project.id));
+    const service = {
+      organizationId: org.organizationId,
+      kind: "host",
+      key: org.project.id,
+    } as const;
+    await reportFailure(hub.db, hub.config, service, { cause: "host", text: "Away." });
+    const lines = async () => (await attention(hub, org.owner)).outages;
+    expect(await lines()).toMatchObject([{ kind: "host", text: "Away." }]);
+    await hub.db.update(breaker).set({ until: sql`now() - interval '1 hour'` });
+    expect(await lines()).toEqual([]);
   });
 
   test("another organization's jobs never notice", async () => {
@@ -461,6 +490,18 @@ describe("waiting for a person", () => {
 });
 
 describe("speaking to a running job", () => {
+  test("what Try again already said is not said again by Send", async () => {
+    const row = await start();
+    await (await run()).end("failed", "I give up.");
+    const said = { message: "Use cents." };
+    // Its answer was lost, so the same words are sent once more, first as they were.
+    await retryJob(hub, org.owner, row.id, said, "one");
+    await retryJob(hub, org.owner, row.id, said, "one");
+    await messageJob(hub, org.owner, row.id, said.message, "one");
+    const { prompt, continuation } = (await claim(hub, first))!.job;
+    expect((continuation ?? prompt).split(said.message)).toHaveLength(2);
+  });
+
   test("a message denies an open permission and says what to do instead", async () => {
     const row = await start();
     const a = await run();
@@ -539,6 +580,22 @@ describe("a hub or a node that was away", () => {
     expect(await recoverLost(hub)).toBe(1);
   });
 
+  test("machines are offline on Work only when the hub was there to hear them", async () => {
+    await keepPresence(hub);
+    await hub.db
+      .update(node)
+      .set({ lastSeenAt: sql`now() - interval '10 minutes'` })
+      .where(eq(node.id, first.id));
+    const lines = async () => (await attention(hub, org.owner)).outages!.map((o) => o.name);
+    expect(await lines()).toEqual([]);
+    await hub.db.update(workerPass).set({ at: sql`now() - interval '10 minutes'` });
+    await hub.db
+      .update(workerPass)
+      .set({ at: sql`now()` })
+      .where(eq(workerPass.id, "hub"));
+    expect(await lines()).toEqual([first.name]);
+  });
+
   test("the log says once that a machine went silent, and that it is back", async () => {
     const said: string[] = [];
     for (const level of ["info", "warn"] as const)
@@ -584,6 +641,18 @@ describe("a hub or a node that was away", () => {
     await skipWait(next.id);
     expect(await claim(hub, second)).not.toBeNull();
     expect(await beat(first, b.given)).toEqual([false]);
+  });
+
+  test("an answer given before a loss that did not last allows nothing twice", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("permission", "make deploy");
+    await answerRequest(hub, org.owner, (await question(row.id)).id, { decision: "approve" });
+    await lose(a.given);
+    expect(await beat(first, a.given)).toEqual([true]);
+    expect((await a.inputs()).at(-1)).toMatchObject({ kind: "answer", decision: "approve" });
+    await a.ask("permission", "make deploy");
+    expect((await status(row.id)).openRequests).toBe(1);
   });
 
   test("a quarantined node gets nothing back", async () => {

@@ -31,6 +31,7 @@ import {
 import { openBreakers } from "./breaker.ts";
 import { notFound, own, write, type Hub } from "./core.ts";
 import { jobName, lockJob } from "./jobs.ts";
+import { hubWasAway } from "./recovery.ts";
 import { addLocalEvidence, listRequests, load } from "./views.ts";
 
 type Filter = { projectId?: string; mine?: boolean };
@@ -285,6 +286,7 @@ export async function attention(
   };
 }
 
+const UNTRIED_MS = 10 * 60_000;
 /** The same problems as Settings and Machines, including services with no job in the list. */
 async function outages(
   hub: Hub,
@@ -324,7 +326,8 @@ async function outages(
   for (const row of projects) {
     if (row.connectionId) continue;
     const wait = down(null, { id: row.id, connectionId: null });
-    if (wait)
+    // Only a job can try it again. Long untried, none needs it, and nobody knows whether it is down.
+    if (wait && Date.parse(wait.until!) > Date.now() - UNTRIED_MS)
       lines.push({
         kind: "host",
         name: row.name,
@@ -344,12 +347,15 @@ async function outages(
           sql`(${offline} or ${node.refusing})`,
         ),
       );
+    // Right after a restart no machine had the time to say that it is here.
+    const early = machines.some((m) => m.offline) && (await hubWasAway(hub));
     for (const m of machines)
-      lines.push({
-        kind: "machine",
-        name: m.name,
-        text: m.offline ? "Offline. Another machine can take its jobs." : "Refusing new jobs.",
-      });
+      if (!m.offline || !early)
+        lines.push({
+          kind: "machine",
+          name: m.name,
+          text: m.offline ? "Offline. Another machine can take its jobs." : "Refusing new jobs.",
+        });
   }
   return lines;
 }
