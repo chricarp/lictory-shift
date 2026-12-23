@@ -351,7 +351,7 @@ async function outages(
         reach: node.reach,
         machine: node.machine,
         refusing: node.refusing,
-        running: sql<number>`(select count(*)::int from attempt a where a.organization_id=${org} and a.machine_id=${node.id} and a.state in ('assigned','running','waiting'))`,
+        running: sql<number>`(select count(*)::int from attempt a where a.organization_id=${org} and a.machine_id="machine"."id" and a.state in ('assigned','running','waiting'))`,
         offline,
       })
       .from(node)

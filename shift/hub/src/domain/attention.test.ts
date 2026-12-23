@@ -139,7 +139,7 @@ test("a machine refusing work agrees with the picker and queue, then recovers", 
 });
 
 test("an offline machine is said to be covered only while another one can take all its jobs", async () => {
-  const { owner, poolId } = await addOrganization(hub);
+  const { owner, poolId, project } = await addOrganization(hub);
   const { node } = await addNode(hub, owner, poolId);
   await hub.db
     .update(machine)
@@ -153,6 +153,14 @@ test("an offline machine is said to be covered only while another one can take a
   const alone = await said();
   const { node: other } = await addNode(hub, owner, poolId);
   const covered = await said();
+  await startJob(hub, owner, { projectId: project.id, title: "Run", task: "Run" });
+  await heartbeat(hub, other, {
+    machine: { ...other.machine, slots: 1 },
+    attempts: [],
+    lastError: null,
+  });
+  expect(await claim(hub, other)).not.toBeNull();
+  expect(await said()).toBe(alone);
   expect(covered).not.toBe(alone);
   await hub.db
     .update(machine)
