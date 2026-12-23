@@ -70,12 +70,10 @@ export async function makeProject(
   const { repository, ...rest } = projectInput.parse({
     name,
     key: freeKey(name, new Set(others.map((o) => o.key))),
-    visibility: "private",
     repository: {
       connectionId: key && names(link, key) ? await hostFor(w, { url }) : null,
       fullName,
       cloneUrl: url,
-      defaultBranch: repo?.baseBranch ?? "main",
     },
   });
   const [row] = await w.tx
@@ -84,10 +82,11 @@ export async function makeProject(
       id: newId("prj"),
       organizationId: w.organizationId,
       ...rest,
+      visibility: "private",
       connectionId: repository.connectionId,
       repository: repository.fullName,
       cloneUrl: repository.cloneUrl,
-      defaultBranch: repository.defaultBranch,
+      defaultBranch: repo?.baseBranch ?? "main",
       lictoryConnectionId: link.id,
       // The emergency stop holds for what comes after it too.
       ...(others.some((o) => o.stopped) && { stopped: true, pausedAt: new Date() }),

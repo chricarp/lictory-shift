@@ -147,7 +147,8 @@ export async function repositories(hub: Hub, row: Row): Promise<Repository[]> {
     ? githubRepositories(githubClient(base, credential.password), !!row.config.appId)
     : gitlabRepositories(gitlabClient(base, credential.password));
 }
-async function forProject(hub: Hub, p: ProjectRow, access: Record<string, string>) {
+type Target = Pick<ProjectRow, "organizationId" | "connectionId" | "repository" | "cloneUrl">;
+async function forProject(hub: Hub, p: Target, access: Record<string, string>) {
   const row = await hostRow(hub.db, p.organizationId, p.connectionId!);
   validateRepository(row, p.repository, p.cloneUrl);
   return {
@@ -180,7 +181,7 @@ export async function codeHost(
     ? github(githubClient(base, credential.password), p.repository, slug)
     : gitlab(gitlabClient(base, credential.password), p.repository);
 }
-export async function gitCredential(hub: Hub, p: ProjectRow, purpose: "read" | "publish") {
+export async function gitCredential(hub: Hub, p: Target, purpose: "read" | "publish") {
   if (!p.connectionId) return null;
   return (await forProject(hub, p, { contents: purpose === "read" ? "read" : "write" })).credential;
 }

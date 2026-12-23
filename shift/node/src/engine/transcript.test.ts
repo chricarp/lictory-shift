@@ -259,6 +259,15 @@ test("a person sees all of what they decide about, or is not asked", () => {
   expect(log.map((e) => e.type)).toEqual(["request", "error"]);
 });
 
+test("a refused sign-in is said in Shift's words", () => {
+  const { transcript, log } = open();
+  const message = "Claude could not authenticate. Sign in, or run `claude auth login`.";
+  transcript.read(update(item("error", { failure: { message, retryable: false } })));
+  transcript.read(update(item("error", { id: "e2", failure: { message: "It broke." } })));
+  expect(JSON.stringify(log)).not.toContain("auth login");
+  expect(JSON.stringify(log)).toContain("It broke.");
+});
+
 test("a turn the engine holds back is neither at work nor the last one", () => {
   const { transcript } = open();
   const failed: Run = { id: "a", ordinal: 1, status: "failed" };
