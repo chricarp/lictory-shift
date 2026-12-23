@@ -1,10 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
+import { lookup } from "node:dns/promises";
 import { createWriteStream } from "node:fs";
 import { mkdir, rename, rm, stat, statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Readable, Transform, type TransformCallback } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { isMetadata, reach } from "@lictory/shift-contracts/addresses";
 import { z } from "zod";
 import { authorization, type GitCredential } from "./git.ts";
 import { INCOMING, OBJECTS, type Pointer } from "./pointer.ts";
@@ -88,6 +90,20 @@ export class LfsHost {
     return own && !signed ? { ...(await this.#auth()), ...header } : header;
   }
 
+  /** The host names its storage, but not what only this machine reaches: its cloud's metadata, its own services. */
+  async #storage(href: string): Promise<string> {
+    const [to, host] = [href, this.#url].map((url) =>
+      new URL(url).hostname.replace(/^\[|\]$/g, ""),
+    ) as [string, string];
+    // A repository on this machine may have its storage here, too.
+    const here = to === host || host === "localhost" || reach(host) === "loopback";
+    const found = await lookup(to, { all: true }).catch(() => []);
+    for (const kind of isMetadata(to) ? ["never"] : found.map(({ address }) => reach(address)))
+      if (kind === "never" || (kind === "loopback" && !here))
+        throw new Error(`The host keeps its large files at ${to}, where Shift never goes.`);
+    return href;
+  }
+
   async ask(operation: "download" | "upload", objects: Pointer[]): Promise<Asked[]> {
     // The hub's own address takes the first, most hosts want the second.
     const bases = this.#url.endsWith(".git") ? [this.#url] : [this.#url, `${this.#url}.git`];
@@ -117,10 +133,18 @@ export class LfsHost {
   }
 
   async download(object: Pointer, from: Action, to: string, part: string): Promise<void> {
-    const res = await fetch(from.href, {
-      headers: await this.#headers(from),
-      signal: AbortSignal.any([this.#signal, AbortSignal.timeout(60 * 60_000)]),
-    });
+    const headers = new Headers(await this.#headers(from));
+    const signal = AbortSignal.any([this.#signal, AbortSignal.timeout(60 * 60_000)]);
+    const ask = async (href: string) =>
+      fetch(await this.#storage(href), { headers, signal, redirect: "manual" });
+    let { href } = from;
+    let res = await ask(href);
+    for (let hops = 0; hops < 5 && res.status >= 300 && res.status < 400; hops++) {
+      await res.body?.cancel();
+      const next = new URL(res.headers.get("location") ?? "", href);
+      if (next.origin !== new URL(href).origin) headers.delete("authorization");
+      res = await ask((href = next.href));
+    }
     if (!res.ok || !res.body) {
       await res.body?.cancel();
       throw new Error(`The host's storage answered ${res.status}.`);
@@ -143,7 +167,7 @@ export class LfsHost {
     const body = new Verified(object);
     const feeding = pipeline(content, body);
     feeding.catch(() => {});
-    const res = await fetch(to.href, {
+    const res = await fetch(await this.#storage(to.href), {
       method: "PUT",
       headers: {
         "content-type": "application/octet-stream",
@@ -164,7 +188,7 @@ export class LfsHost {
     await res.body?.cancel();
     if (!res.ok) throw new Error(`The host's storage answered ${res.status}.`);
     if (!actions.verify) return;
-    const checked = await fetch(actions.verify.href, {
+    const checked = await fetch(await this.#storage(actions.verify.href), {
       method: "POST",
       headers: { accept: TYPE, "content-type": TYPE, ...(await this.#headers(actions.verify)) },
       body: JSON.stringify(object),

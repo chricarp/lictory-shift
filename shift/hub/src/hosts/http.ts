@@ -1,20 +1,11 @@
 import { stripVTControlCharacters } from "node:util";
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns";
-import { BlockList, isIP } from "node:net";
 import { Agent, fetch, type RequestInit, type Response } from "undici";
 import { z } from "zod";
 import { ShiftError } from "../domain/core.ts";
-import { addressesOf, proxyAgent, proxyOf } from "../outbound.ts";
+import { addressesOf, closed, closedUrl, proxyAgent, proxyOf } from "../outbound.ts";
 
-const blocked = new BlockList();
-blocked.addSubnet("169.254.0.0", 16);
-blocked.addAddress("100.100.100.200");
-blocked.addAddress("168.63.129.16");
-blocked.addSubnet("fe80::", 10, "ipv6");
-blocked.addAddress("fd00:ec2::254", "ipv6");
-blocked.addSubnet("64:ff9b::", 96, "ipv6");
-const denied = (address: string) => blocked.check(address, isIP(address) === 6 ? "ipv6" : "ipv4");
 const badAddress = () =>
   new ShiftError(
     "invalid",
@@ -32,12 +23,7 @@ export function webBase(value: string) {
       !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))
   )
     throw badAddress();
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (
-    (isIP(host) && denied(host)) ||
-    /^(metadata|metadata.google.internal|instance-data.ec2.internal)\.?$/i.test(host)
-  )
-    throw badAddress();
+  if (closedUrl(url)) throw badAddress();
   return url.href.replace(/\/+$/, "");
 }
 // Validate at connection time, including on reconnect. No second DNS lookup after validation.
@@ -46,7 +32,7 @@ const direct = new Agent({
     autoSelectFamily: false,
     lookup(name, _, callback) {
       lookup(name, (error, address, family) => {
-        if (error || denied(address)) callback(error ?? badAddress(), "", 0);
+        if (error || closed(address)) callback(error ?? badAddress(), "", 0);
         else callback(null, address, family);
       });
     },
@@ -58,7 +44,7 @@ async function dispatcherFor(address: string) {
   webBase(url.origin);
   const proxy = proxyOf(url);
   if (!proxy) return direct;
-  if ((await addressesOf(url)).some(denied)) throw badAddress();
+  if ((await addressesOf(url)).some(closed)) throw badAddress();
   return proxyAgent.fetch(proxy);
 }
 export class HostError extends ShiftError {

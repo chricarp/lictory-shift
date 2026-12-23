@@ -1,18 +1,16 @@
 import { request } from "node:https";
 import { isIP } from "node:net";
 import { checkServerIdentity } from "node:tls";
-import ip from "ipaddr.js";
+import { reach } from "@lictory/shift-contracts/addresses";
 import type { Config } from "../config.ts";
 import { ShiftError } from "../domain/core.ts";
-import { addressesOf, proxyAgent, proxyOf } from "../outbound.ts";
+import { addressesOf, closedUrl, proxyAgent, proxyOf } from "../outbound.ts";
 
 const refused = (reason: string) => new ShiftError("invalid", reason);
 
 export function allowedAddress(address: string, privateHost: boolean) {
-  const value = ip.process(address);
-  const range = value.range();
-  if (["168.63.129.16", "fd00:ec2::254"].includes(value.toString())) return false;
-  return range === "unicast" || (privateHost && (range === "private" || range === "uniqueLocal"));
+  const kind = reach(address);
+  return kind === "internet" || (privateHost && kind === "own");
 }
 
 export async function destination(config: Config, url: URL) {
@@ -24,6 +22,7 @@ export async function destination(config: Config, url: URL) {
       .split(",")
       .map((s) => s.trim())
       .includes(host) ?? false;
+  if (closedUrl(url)) throw refused(`The hub never connects to ${host}. Check the address.`);
   const addresses = await addressesOf(url);
   const proxy = proxyOf(url);
   if (!addresses.length && !(proxy && permitted))

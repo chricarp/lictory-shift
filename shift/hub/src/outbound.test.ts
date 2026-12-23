@@ -8,9 +8,9 @@ import { join } from "node:path";
 import tls from "node:tls";
 import { afterAll, beforeEach, expect, test, vi } from "vitest";
 import type { Config } from "./config.ts";
-import { guardedFetch } from "./auth/network.ts";
-import { readSmall, send as askModel } from "./gateway/upstream.ts";
-import { send as askHost } from "./hosts/http.ts";
+import { destination, guardedFetch } from "./auth/network.ts";
+import { addressProblem, readSmall, send as askModel, urlProblem } from "./gateway/upstream.ts";
+import { send as askHost, webBase } from "./hosts/http.ts";
 import { reach as askLictory } from "./lictory/protocol.ts";
 import { addressesOf, proxyOf } from "./outbound.ts";
 
@@ -125,6 +125,34 @@ test("a proxy opens no address that is closed without one", async () => {
   await expect(guardedFetch(listed, new URL("https://metadata.acme.test/"))).rejects.toMatchObject(
     refused,
   );
+});
+
+test.each([
+  "169.254.169.254",
+  "168.63.129.16",
+  "0.0.0.0",
+  "192.0.0.192",
+  "[fd20:ce::254]",
+  "[fd00:c1::a9fe:a9fe]",
+  "[fd00:42::42]",
+  "[2002:a9fe:a9fe::1]",
+  "[64:ff9b:1::a9fe:a9fe]",
+  "[::ffff:169.254.169.254]",
+  "metadata.google.internal",
+])("nothing the hub asks goes to %s", async (host) => {
+  const url = `https://${host}/`;
+  const refused = { kind: "invalid" };
+  expect(() => webBase(url)).toThrow();
+  expect(urlProblem(url, false)).not.toBeNull();
+  if (host !== "metadata.google.internal")
+    expect(addressProblem(host.replace(/[[\]]/g, ""), false)).not.toBeNull();
+  await expect(model(url, false)).rejects.toMatchObject(refused);
+  await expect(askLictory(url, {})).rejects.toThrow();
+  names[host.replace(/[[\]]/g, "")] = [host.replace(/[[\]]/g, "")];
+  await expect(destination(config(host.replace(/[[\]]/g, "")), new URL(url))).rejects.toMatchObject(
+    refused,
+  );
+  expect(asked).toEqual([]);
 });
 
 test("whoever answers behind the proxy proves the name", async () => {

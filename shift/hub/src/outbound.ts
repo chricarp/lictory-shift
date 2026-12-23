@@ -1,6 +1,8 @@
 import { lookup } from "node:dns/promises";
 import { Agent as SecureAgent } from "node:https";
 import { Agent as PlainAgent } from "node:http";
+import { isIP } from "node:net";
+import { isMetadata, reach } from "@lictory/shift-contracts/addresses";
 import { proxyFor } from "@lictory/shift-contracts/proxy";
 import { ProxyAgent } from "undici";
 
@@ -11,7 +13,7 @@ import { ProxyAgent } from "undici";
 
 /** The proxy between this hub and an address, or null. */
 export function proxyOf(url: URL): string | null {
-  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const host = hostOf(url).toLowerCase();
   // This machine itself.
   if (/^(localhost|127\..*|::1)$/.test(host) || host === process.env.SHIFT_LOCALHOST) return null;
   const secure = url.protocol === "https:";
@@ -19,12 +21,19 @@ export function proxyOf(url: URL): string | null {
   return proxyFor({ host, port, secure }, process.env)?.href ?? null;
 }
 
+const hostOf = (url: URL) => url.hostname.replace(/^\[|\]$/g, "");
 /** What a name means here. A closed network may know no names of the internet: then nothing. */
 export const addressesOf = (url: URL): Promise<string[]> =>
-  lookup(url.hostname.replace(/^\[|\]$/g, ""), { all: true }).then(
+  lookup(hostOf(url), { all: true }).then(
     (found) => found.map((a) => a.address),
     () => [],
   );
+
+/** Where a cloud machine gets its own credentials, and what is no host. The hub never asks there. */
+export const closed = (address: string): boolean => reach(address) === "never";
+/** The same for a URL as it is written, before anybody looks its name up. */
+export const closedUrl = (url: URL): boolean =>
+  isMetadata(hostOf(url)) || (isIP(hostOf(url)) > 0 && closed(hostOf(url)));
 
 /** One of each kind for a proxy, kept so that connections are used again. */
 const kept = <T>(make: (proxy: string) => T) => {

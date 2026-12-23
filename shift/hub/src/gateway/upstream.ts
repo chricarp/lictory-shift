@@ -3,61 +3,21 @@ import { createGunzip } from "node:zlib";
 import { lookup } from "node:dns";
 import http, { type IncomingMessage, type RequestOptions } from "node:http";
 import https from "node:https";
-import { BlockList, isIP, type LookupFunction } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
+import { reach } from "@lictory/shift-contracts/addresses";
 import { ShiftError } from "../domain/core.ts";
-import { addressesOf, proxyAgent, proxyOf } from "../outbound.ts";
+import { addressesOf, closed, closedUrl, proxyAgent, proxyOf } from "../outbound.ts";
 
 // Requests to addresses people typed. A self-hosted model normally has a private address, so an
 // administrator may use one. Nobody may reach link-local or metadata addresses, where a cloud machine
 // hands out its own credentials. The address that was checked is the one connected to: there is no
 // second lookup, and redirects are never followed.
 
-const list = (v4: [string, number][], v6: [string, number][]) => {
-  const blocked = new BlockList();
-  for (const [net, bits] of v4) blocked.addSubnet(net, bits, "ipv4");
-  for (const [net, bits] of v6) blocked.addSubnet(net, bits, "ipv6");
-  return blocked;
-};
-const never = list(
-  [
-    ["0.0.0.0", 8],
-    ["100.100.100.200", 32],
-    ["168.63.129.16", 32],
-    ["169.254.0.0", 16],
-    ["192.0.0.0", 24],
-    ["224.0.0.0", 3],
-  ],
-  [
-    ["::", 128],
-    // Forms that carry an IPv4 address past the list above.
-    ["64:ff9b::", 96],
-    ["64:ff9b:1::", 48],
-    ["2002::", 16],
-    ["fd00:ec2::254", 128],
-    ["fd20:ce::254", 128],
-    ["fe80::", 10],
-    ["ff00::", 8],
-  ],
-);
-const internal = list(
-  [
-    ["10.0.0.0", 8],
-    ["100.64.0.0", 10],
-    ["127.0.0.0", 8],
-    ["172.16.0.0", 12],
-    ["192.168.0.0", 16],
-    ["198.18.0.0", 15],
-  ],
-  [
-    ["::1", 128],
-    ["fc00::", 7],
-  ],
-);
+const CLOSED =
+  "This address belongs to the machine's own network services. Use the model server's address.";
 export function addressProblem(address: string, publicOnly: boolean): string | null {
-  const family = isIP(address) === 6 ? "ipv6" : "ipv4";
-  if (never.check(address, family))
-    return "This address belongs to the machine's own network services. Use the model server's address.";
-  if (publicOnly && internal.check(address, family))
+  if (closed(address)) return CLOSED;
+  if (publicOnly && reach(address) !== "internet")
     return "Your own connection can only use a public address. Ask an administrator to connect an internal model server.";
   return null;
 }
@@ -70,6 +30,7 @@ export function urlProblem(value: string, publicOnly: boolean): string | null {
     return "Use an address that starts with https:// or http://.";
   if (url.username || url.password || url.search || url.hash)
     return "Leave credentials, ? and # out of the address.";
+  if (closedUrl(url)) return CLOSED;
   return isIP(hostOf(url)) ? addressProblem(hostOf(url), publicOnly) : null;
 }
 
@@ -136,7 +97,11 @@ export async function send(
 ): Promise<IncomingMessage> {
   const url = new URL(target.url);
   // A literal address is never looked up, so it is checked here.
-  const problem = isIP(hostOf(url)) ? addressProblem(hostOf(url), target.publicOnly) : null;
+  const problem = isIP(hostOf(url))
+    ? addressProblem(hostOf(url), target.publicOnly)
+    : closedUrl(url)
+      ? CLOSED
+      : null;
   if (problem) throw new ShiftError("invalid", problem);
   const { request: open } = url.protocol === "https:" ? https : http;
   const proxy = proxyOf(url);

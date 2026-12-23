@@ -8,9 +8,9 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import { BlockList, connect, isIP, type LookupFunction, type Socket } from "node:net";
-import { networkInterfaces } from "node:os";
+import { connect, isIP, type LookupFunction, type Socket } from "node:net";
 import { pipeline, type Duplex } from "node:stream";
+import { isMetadata, reach } from "@lictory/shift-contracts/addresses";
 import { matchHost } from "@lictory/shift-contracts/network";
 import { proxyFor } from "@lictory/shift-contracts/proxy";
 
@@ -20,67 +20,6 @@ export type EgressMode = (typeof egressModes)[number];
 export const PROXY_PORT = 3128;
 /** The hub's name in a sandbox when the hub is on this machine's loopback, which is not the sandbox's. */
 export const HUB_ALIAS = "shift-hub.internal";
-
-const list = (...ranges: string[]) => {
-  const found = new BlockList();
-  for (const range of ranges) {
-    const [address, bits] = range.split("/") as [string, string];
-    found.addSubnet(address, Number(bits), isIP(address) === 6 ? "ipv6" : "ipv4");
-  }
-  return found;
-};
-const internet6 = list("2000::/3");
-/** Someone's own network. Reachable when the node names the host. */
-const own = list("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7");
-/** Never reachable through here: loopback, link-local with the clouds' metadata, and what is no host at all. */
-const never = list(
-  "0.0.0.0/8",
-  "127.0.0.0/8",
-  "169.254.0.0/16",
-  "192.0.0.0/24",
-  "192.0.2.0/24",
-  "198.18.0.0/15",
-  "198.51.100.0/24",
-  "203.0.113.0/24",
-  "224.0.0.0/3",
-  // Metadata of Azure, Alibaba and AWS, outside the usual ranges.
-  "168.63.129.16/32",
-  "100.100.100.200/32",
-  "fd00:ec2::/32",
-  // Oracle, Scaleway and Google.
-  "fd00:c1::/32",
-  "fd00:42::/32",
-  "fd20:ce::/32",
-  // They carry an IPv4 address of anyone's choice.
-  "2001::/32",
-  "2002::/16",
-  "2001:db8::/32",
-);
-
-/** The IPv4 address in one of IPv6's ways to write it, or the address as it is. */
-function plain(address: string): string {
-  const v6 = isIP(address) === 6 && new URL(`http://[${address}]`).hostname.slice(1, -1);
-  if (!v6) return address;
-  const tail = v6.match(/^(?:::ffff:|64:ff9b::)([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
-  if (!tail) return v6;
-  const [a, b] = [Number.parseInt(tail[1]!, 16), Number.parseInt(tail[2]!, 16)];
-  return [a >> 8, a & 255, b >> 8, b & 255].join(".");
-}
-export function reach(address: string): "internet" | "own" | "never" {
-  const value = plain(address);
-  const family = isIP(value) === 6 ? "ipv6" : "ipv4";
-  if (!isIP(value) || never.check(value, family)) return "never";
-  if (own.check(value, family)) return "own";
-  if (family === "ipv6" && !internet6.check(value, family)) return "never";
-  // This machine's own services and its neighbours, which a firewall may show to nobody else.
-  for (const local of Object.values(networkInterfaces()).flat()) {
-    if (!local?.cidr || (local.family === "IPv6" ? "ipv6" : "ipv4") !== family) continue;
-    const near = new BlockList();
-    near.addSubnet(local.address, Number(local.cidr.split("/")[1]), family);
-    if (near.check(value, family)) return "own";
-  }
-  return "internet";
-}
 
 class Refused extends Error {}
 
@@ -146,7 +85,7 @@ export class Egress {
       port: Number(hub.port || (hub.protocol === "https:" ? 443 : 80)),
       alias:
         hub.protocol === "http:" &&
-        (host === "localhost" || (isIP(host) > 0 && reach(host) === "never")),
+        (host === "localhost" || (isIP(host) > 0 && ["loopback", "never"].includes(reach(host)))),
     };
     this.#server = createServer((req, res) => void this.#forward(req, res))
       .on("connect", (req, socket, head) => void this.#tunnel(req, socket, head))
@@ -242,6 +181,8 @@ export class Egress {
     const named = matchHost(allow, host, port);
     if (mode === "allowlist" && !named)
       this.#refuse(target, "Allow it on the node with SHIFT_NODE_EGRESS_ALLOW.");
+    const closed = "This address is never reachable from a job.";
+    if (isMetadata(host)) this.#refuse(target, closed);
     let found: Address[];
     try {
       found = isIP(host) ? [{ address: host, family: isIP(host) }] : await this.#lookup(host);
@@ -259,7 +200,7 @@ export class Egress {
         target,
         found.some(({ address }) => reach(address) === "own")
           ? "It is on a private network. Name it on the node in SHIFT_NODE_EGRESS_ALLOW to allow it."
-          : "This address is never reachable from a job.",
+          : closed,
       );
     return allowed;
   }

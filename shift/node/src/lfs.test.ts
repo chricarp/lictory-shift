@@ -1,9 +1,12 @@
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
-import { expect, test } from "vitest";
+import { expect, onTestFinished, test } from "vitest";
 import { Mirror } from "./git.ts";
 import { fetchObjects, LfsHost, NoLfs, objectPath, pack, sendObjects } from "./lfs.ts";
 import { OBJECTS, readPointer } from "./pointer.ts";
@@ -65,6 +68,31 @@ test("content that is not what its pointer says stays out, in both directions", 
       ),
     ).rejects.toThrow();
   expect(store.files.has(mine.oid)).toBe(false);
+});
+
+test("a host cannot send this machine to its own cloud's metadata", async () => {
+  const object = pointerTo("large");
+  const moved = createServer((_, res) =>
+    res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data" }).end(),
+  ).listen(0, "127.0.0.1");
+  await once(moved, "listening");
+  onTestFinished(() => void moved.close());
+  const here = `http://127.0.0.1:${(moved.address() as AddressInfo).port}`;
+  const dir = folder();
+  for (const [host, href] of [
+    [here, "http://169.254.169.254/latest/meta-data"],
+    [here, `${here}/file`],
+    // What listens on this machine is nobody's storage, unless the repository is here as well.
+    ["https://1.1.1.1/acme/demo.git", `${here}/file`],
+  ])
+    await expect(
+      new LfsHost(host!, async () => null, AbortSignal.timeout(5000)).download(
+        object,
+        { href: href!, header: {} },
+        join(dir, "to"),
+        join(dir, "part"),
+      ),
+    ).rejects.toThrow("never goes");
 });
 
 test("only what the host lacks is sent, and what is nowhere is named", async () => {
