@@ -51,7 +51,10 @@ esac
   );
   program("id", "echo 0");
   program("systemctl", `echo "$*" >> "${root}/asked"`);
-  program("curl", `case "$*" in *readyz*) exit 0 ;; esac; exit 22\n`);
+  program(
+    "curl",
+    `case "$*" in *readyz*) [ ! -e "${root}/away" ] || exit 7; echo '{"ok":true}'; exit 0 ;; esac; exit 22\n`,
+  );
   home = release("1.0.0", root);
 });
 function release(version: string, to: string): string {
@@ -474,3 +477,15 @@ test("an external database is rejected before any deployment command acts", () =
     expect(asked()).toBe(calls);
   }
 });
+
+test.each(["--proxy", "--no-proxy"])(
+  "setup with %s checks the address before handing out a setup token",
+  (proxy) => {
+    writeFileSync(join(root, "away"), "");
+    const failed = sh("setup.sh", "https://shift.example.com", proxy);
+    expect(failed.status).toBe(1);
+    expect(failed.said).not.toContain("token=");
+    rmSync(join(root, "away"));
+    expect(sh("setup.sh").status).toBe(0);
+  },
+);

@@ -42,6 +42,7 @@ url=${url:-$old}
 [ -n "$proxy" ] || proxy=$(value COMPOSE_PROFILES)
 [ "$proxy" = proxy ] || proxy=
 
+command -v curl >/dev/null || fail "Install curl so setup can check $url."
 command -v docker >/dev/null || fail "Docker is missing. Install it first: https://docs.docker.com/engine/install/"
 docker compose version >/dev/null 2>&1 || fail "The Docker Compose plugin is missing. Install it first: https://docs.docker.com/compose/install/"
 docker info >/dev/null 2>&1 || fail "Docker does not answer you. Start it, or run this with sudo."
@@ -147,16 +148,20 @@ else
   say "No nightly timer installed. Run setup with sudo on a systemd server or schedule sh $(pwd)/backup.sh nightly."
 fi
 
+if ! ready=$(curl -fsS --max-time 20 --retry 3 --retry-all-errors "$url/readyz") || [ "$ready" != '{"ok":true}' ]; then
+  if [ -n "$proxy" ]; then
+    fail "$url is not ready. Check DNS, ports 80 and 443 and docker compose logs proxy, then rerun sh setup.sh."
+  fi
+  fail "$url is not ready. Check the route to $(value SHIFT_BIND), then rerun sh setup.sh."
+fi
+
 instance() {
   docker compose exec -T hub node -e "fetch('http://127.0.0.1:4800/api/v1/instance').then((r) => r.text()).then(console.log)" 2>/dev/null || true
 }
 case "$(instance)" in
   *'"needsSetup":true'*)
     link=$(docker compose logs hub --no-log-prefix 2>&1 | grep -o "http[^\" ]*/setup[^\" ]*" | tail -1 || true)
-    if [ -n "$link" ]; then say "Shift runs. Create the first owner: $link"
+    if [ -n "$link" ]; then say "Shift runs. Create the first owner: $url/setup${link#*/setup}"
     else say "Shift runs at $url. The link for the first owner is in its log: docker compose logs hub"; fi ;;
   *) say "Shift runs at $url" ;;
 esac
-if [ -n "$proxy" ] && command -v curl >/dev/null && ! curl -fsS --max-time 20 --retry 3 --retry-connrefused -o /dev/null "$url/readyz" 2>/dev/null; then
-  say "But $url does not answer yet. Its name must point here and ports 80 and 443 must be open: docker compose logs proxy"
-fi
