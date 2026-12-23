@@ -1,5 +1,5 @@
 #!/bin/sh
-# Brings Shift to another version: sh update.sh [version | file of the release]
+# Brings Shift to another version: sh update.sh [--unverified] [version | file of the release]
 # Saves everything first, and goes back by itself when the new version does not start.
 set -eu
 cd "$(dirname "$0")"
@@ -10,24 +10,27 @@ sum256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum 
 releases=https://github.com/chricarp/lictory-shift/releases
 # Who may have built a release: the release workflow of this repository, from a version's tag.
 workflow=chricarp/lictory-shift/.github/workflows/shift-release.yml
-# Refuses a file that is not what the release says, and says how far it could tell.
+usage() { echo "Usage: sh update.sh [--unverified] [version | file of the release]" >&2; exit 64; }
+unverified=
+if [ "${1:-}" = --unverified ]; then unverified=1; shift; fi
+case "${1:-}" in -*) usage ;; esac
+[ $# -le 1 ] || usage
+# Refuses a file that is not what the release says, or that somebody else built.
 check() {
   want=$(sed -n 's/^\([0-9a-f]\{64\}\)  lictory-shift.tar.gz$/\1/p' "$work/SHA256SUMS" 2>/dev/null || true)
   [ -n "$want" ] || fail "No checksum for this file. Put SHA256SUMS of the same release next to it."
   [ "$(sum256 "$1")" = "$want" ] || fail "The file does not match its checksum. Nothing changed."
+  [ "$by" != unverified ] || { say "Checksum is right. Who built it is not checked."; return; }
   proof=$work/attestation.json
-  if [ ! -s "$proof" ]; then say "Checksum is right. Who built it was not checked: attestation.json is missing."
-  elif command -v cosign >/dev/null; then
-    cosign verify-blob-attestation --new-bundle-format --bundle "$proof" --type slsaprovenance1 \
+  [ -s "$proof" ] || fail "attestation.json of this release is missing, so nothing says who built it. Nothing changed."
+  case "$by" in
+    cosign) cosign verify-blob-attestation --new-bundle-format --bundle "$proof" --type slsaprovenance1 \
       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-      --certificate-identity-regexp "^https://github.com/$workflow@refs/tags/shift-v" "$1" >/dev/null 2>"$work/said" ||
-      { cat "$work/said" >&2; fail "This file was not built by $workflow. Nothing changed."; }
-    say "Checksum is right, and cosign confirms that $workflow built it."
-  elif command -v gh >/dev/null; then
-    gh attestation verify "$1" --bundle "$proof" --repo chricarp/lictory-shift --signer-workflow "$workflow" >/dev/null 2>"$work/said" ||
-      { cat "$work/said" >&2; fail "This file was not built by $workflow. Nothing changed."; }
-    say "Checksum is right, and gh confirms that $workflow built it."
-  else say "Checksum is right. With cosign or gh installed this also checks who built it."; fi
+      --certificate-identity-regexp "^https://github.com/$workflow@refs/tags/shift-v" "$1" ;;
+    gh) gh attestation verify "$1" --bundle "$proof" --repo chricarp/lictory-shift --signer-workflow "$workflow" ;;
+  esac >/dev/null 2>"$work/said" ||
+    { cat "$work/said" >&2; fail "$by does not confirm that $workflow built this file. Nothing changed."; }
+  say "Checksum is right, and $by confirms that $workflow built it."
 }
 [ -e .env ] || fail "Shift is not set up here. Start with setup.sh."
 [ -e VERSION ] || fail "This is a checkout. Use git pull, then sh backup.sh and sh setup.sh."
@@ -89,8 +92,12 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
     [ ! -e "$stage/saving" ] || docker compose start hub
     rm -rf "$stage"
   fi
+  # Whoever can replace a release can replace its checksums too. Only the attestation says who built it.
+  if [ -n "$unverified" ]; then by=unverified
+  elif command -v cosign >/dev/null; then by=cosign
+  elif command -v gh >/dev/null; then by=gh
+  else fail "Install cosign or gh, which check who built a release. Or go on without: --unverified"; fi
   case "${1:-}" in
-    -*) echo "Usage: sh update.sh [version | file of the release]" >&2; exit 64 ;;
     *.tar.gz)
       cp "$1" "$work/release.tar.gz"
       for part in SHA256SUMS attestation.json; do cp "$(dirname "$1")/$part" "$work/" 2>/dev/null || true; done ;;
@@ -124,6 +131,7 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
     [ ! -f "$name" ] || cp -p "$name" "$stage/before/"
     cp "$part" "$stage/$name.next" || fail "Cannot write $(pwd)/$stage/$name.next. Nothing changed."
   done
+  echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $from -> $to sha256:$want $by" >> updates.log
   say "Saving version $from. Running jobs go on without the hub."
   backup=backups/before-$to-$(date +%Y-%m-%d-%H%M%S)-$$.tar
   echo "$backup" > "$stage/saving"

@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,6 +51,7 @@ esac
 `,
   );
   program("id", "echo 0");
+  program("cosign", `echo "$*" >> "${root}/asked"; [ ! -e "${root}/forged" ]`);
   program("systemctl", `echo "$*" >> "${root}/asked"`);
   // Units go to /etc.
   program("tee", `[ ! -e "${root}/no-units" ] && cat > "${root}/$(basename "$1")"`);
@@ -313,6 +315,7 @@ test("a file that is no backup changes nothing", () => {
 
 const next = (version: string) => {
   release(version, mkdtempSync(join(root, "next-")));
+  writeFileSync(join(root, `made-${version}`, "attestation.json"), "{}");
   return join(root, `made-${version}`, "lictory-shift.tar.gz");
 };
 test("an update saves first, then brings the new files and image, and keeps what is one's own", () => {
@@ -396,19 +399,43 @@ test("an update takes only a file that is what its release says", () => {
   expect(sh("update.sh", file).status).toBe(1);
   expect(asked()).not.toContain("stop hub");
 
-  // Somebody who replaced both files cannot replace who signed them.
+  // Somebody who replaced both files cannot replace who signed them, and gains nothing by leaving it out.
   writeFileSync(sums, right);
-  writeFileSync(join(file, "../attestation.json"), "{}");
-  const cosign = (status: number) => {
-    writeFileSync(join(bin, "cosign"), `#!/bin/sh\necho "$*" >> "${root}/asked"\nexit ${status}\n`);
-    chmodSync(join(bin, "cosign"), 0o755);
-  };
-  cosign(1);
+  writeFileSync(join(root, "forged"), "");
+  expect(sh("update.sh", file).status).toBe(1);
+  rmSync(join(root, "forged"));
+  const proof = join(file, "../attestation.json");
+  rmSync(proof);
   expect(sh("update.sh", file).status).toBe(1);
   expect(asked()).not.toContain("stop hub");
-  cosign(0);
+  writeFileSync(proof, "{}");
   expect(sh("update.sh", file).status).toBe(0);
   expect(asked()).toContain("workflows/shift-release.yml@refs/tags/shift-v");
+  expect(updates()).toMatch(/ 1\.0\.0 -> 1\.1\.0 sha256:[0-9a-f]{64} cosign\n$/);
+});
+const updates = () => readFileSync(join(home, "updates.log"), "utf8");
+test("without a way to check who built it, only --unverified updates, and that is kept", () => {
+  backup();
+  const file = next("1.1.0");
+  rmSync(join(file, "../attestation.json"));
+  // A machine with neither program.
+  const tools = join(root, "tools");
+  mkdirSync(tools);
+  for (const name of readdirSync("/usr/bin"))
+    if (!["cosign", "gh"].includes(name)) symlinkSync(join("/usr/bin", name), join(tools, name));
+  rmSync(join(bin, "cosign"));
+  const update = (...args: string[]) =>
+    spawnSync("sh", [join(home, "update.sh"), ...args], {
+      env: { PATH: `${bin}:${tools}`, HOME: root },
+      encoding: "utf8",
+    });
+  const refused = update(file);
+  expect(refused.status).toBe(1);
+  expect(refused.stderr.trim().split("\n")).toHaveLength(1);
+  expect(asked()).not.toContain("stop hub");
+  expect(existsSync(join(home, "updates.log"))).toBe(false);
+  expect(update("--unverified", file).status).toBe(0);
+  expect(updates()).toMatch(/ unverified\n$/);
 });
 test("a release names its images by digest", () => {
   const folder = join(root, "digests");

@@ -144,11 +144,13 @@ Any setting of the hub can come from a file: `SHIFT_ENCRYPTION_KEY_FILE=/run/key
 
 Both images carry a list of their contents and how they were built, and a release has `SHA256SUMS`,
 `attestation.json` and both lists as SPDX files. The installation names the images by digest, so checking its archive
-checks everything. `update.sh` does that. By hand:
+checks everything. [Installing](install.md#on-a-server) and `update.sh` do that. With `cosign`:
 
 ```sh
-sha256sum --check --ignore-missing SHA256SUMS
-gh attestation verify lictory-shift.tar.gz --repo chricarp/lictory-shift
+cosign verify-blob-attestation --new-bundle-format --bundle attestation.json --type slsaprovenance1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/chricarp/lictory-shift/.github/workflows/shift-release.yml@refs/tags/shift-v' \
+  lictory-shift.tar.gz
 ```
 
 Every day we look up the published images in the known advisories. For the image jobs run in, that includes what is

@@ -5,7 +5,7 @@
    the hub to that engine by digest, signs both and makes the GitHub release: `lictory-shift.tar.gz`, what an installation
    needs, `try.sh`, their checksums and attestation, and what is in the images. Both name exactly these images. A version with a `-` is a prerelease and
    does not move `latest`, neither the images nor the links in [Install](install.md).
-3. Try it as a stranger would, on a machine that has none of it: the two commands in [Install](install.md), and
+3. Try it as a stranger would, on a machine that has none of it: the commands in [Install](install.md), and
    `sh update.sh` on an installation of the version before.
 
 Before each release look at the vendors' prices again: `contracts/src/prices.ts` names the pages and the day they were
@@ -34,5 +34,5 @@ gh workflow list --all --limit 200 --json id,path,state \
   --jq '.[] | select(.state == "active") | select(.path | test("/shift-") | not) | .id' | xargs -rn1 gh workflow disable
 ```
 
-Before the repository goes public: make both packages on GHCR public after the first release, and turn on private
-vulnerability reporting.
+Before the repository goes public: settle [Claude Code in the engine image](notices.md#agents-in-the-engine-image), make
+both packages on GHCR public after the first release, and turn on private vulnerability reporting.

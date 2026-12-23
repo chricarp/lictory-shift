@@ -136,7 +136,7 @@ test.skipIf(!image)(
       ),
     );
     execFileSync("tar", ["-czf", next, "-C", open, "lictory-shift"]);
-    const updated = sh("update.sh", next);
+    const updated = sh("update.sh", "--unverified", next);
     expect(updated.status, updated.said).toBe(1);
     expect(readFileSync(join(home, "VERSION"), "utf8").trim()).toBe("1.0.0");
     expect(await signIn(), updated.said).toBe(200);

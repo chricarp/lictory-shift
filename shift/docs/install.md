@@ -19,26 +19,33 @@ root. The agents never see Docker. The console answers only on this machine.
 You need a **hub** (the console, the queue and the model gateway) and one or more **machines**, where agents work. One
 server can be both to begin with. In production keep them apart: a machine runs code nobody has reviewed yet.
 
-|         | Needs                                           | Memory | Free disk |
-| ------- | ----------------------------------------------- | ------ | --------- |
-| Hub     | Linux with systemd, Docker Compose, curl, HTTPS | 1 GB   | 5 GB      |
-| Machine | Linux with systemd, Docker, git, curl           | 4 GB   | 20 GB     |
+|         | Needs                                                             | Memory | Free disk |
+| ------- | ----------------------------------------------------------------- | ------ | --------- |
+| Hub     | Linux with systemd, Docker Compose, curl, HTTPS, `gh` or `cosign` | 1 GB   | 5 GB      |
+| Machine | Linux with systemd, Docker, git, curl                             | 4 GB   | 20 GB     |
 
 The agents' image takes 4 GB of a machine's disk, and a machine starts nothing with less than 5 GB free.
 
 Point a name such as `shift.example.com` at the server and open ports 80 and 443. Then:
 
 ```sh
-curl -fsSL https://github.com/chricarp/lictory-shift/releases/latest/download/lictory-shift.tar.gz | sudo tar xz -C /opt
-cd /opt/lictory-shift
-sudo sh setup.sh https://shift.example.com --proxy
+from=https://github.com/chricarp/lictory-shift/releases/latest/download
+curl -fsSL --remote-name-all "$from/lictory-shift.tar.gz" "$from/attestation.json"
+gh attestation verify lictory-shift.tar.gz --bundle attestation.json --repo chricarp/lictory-shift \
+  --signer-workflow chricarp/lictory-shift/.github/workflows/shift-release.yml &&
+  sudo tar xzf lictory-shift.tar.gz -C /opt &&
+  cd /opt/lictory-shift &&
+  sudo sh setup.sh https://shift.example.com --proxy
 ```
+
+`gh` needs no account for this. It confirms that our release workflow built the file; if it does not, nothing is installed.
+[With `cosign` instead](security.md#what-a-release-is-made-of).
 
 `/opt/lictory-shift` stays the folder of the hub. The script writes `.env` with new keys there, starts the hub, PostgreSQL and a proxy that gets its own certificate, and prints a link
 for the first owner. It schedules a nightly backup at 03:00. [Copy backups off the server](operate.md#back-up).
 
 **Save `SHIFT_ENCRYPTION_KEY` and `SHIFT_SECRET` from `.env` now**, away from this server. Backups need them and leave them
-out. [How to check a download](security.md#what-a-release-is-made-of).
+out.
 
 - **Your own proxy:** leave out `--proxy` and send traffic to `127.0.0.1:4800`. It must stream answers without
   buffering, allow WebSocket upgrades and set `X-Forwarded-For`.
