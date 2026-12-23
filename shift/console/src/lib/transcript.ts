@@ -29,6 +29,8 @@ export type Entry =
       files?: readonly string[];
       /** Its place among what was sent to the agent. */
       input?: number;
+      /** Said while the agent waited for an answer. */
+      held?: true;
       /** Why the agent never got it, and whether someone sent it again since. */
       lost?: { why: string; again: boolean };
     })
@@ -168,6 +170,7 @@ function read(event: JobEventView, task: string): Entry | null {
         text: text(data.text),
         by: who(data),
         ...(typeof data.input === "number" && { input: data.input }),
+        ...(data.held === true && { held: true }),
         ...(Array.isArray(data.attachments) && {
           files: data.attachments.map(text).filter(Boolean),
         }),

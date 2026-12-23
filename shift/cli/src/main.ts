@@ -393,7 +393,14 @@ async function main() {
         }
       } else {
         const to = api.jobs[":id"].messages;
-        await read(to.$post({ param, json: { text: need(text, "message") } }, once));
+        const sent = await read(to.$post({ param, json: { text: need(text, "message") } }, once));
+        if (sent.waitsForAnswer) {
+          show(
+            { ok: true, id: job.id, waitsForAnswer: true },
+            `${job.name} reads this after an answer: lictory-shift answer ${job.name}`,
+          );
+          break;
+        }
       }
       show({ ok: true, id: job.id }, job.name);
       break;

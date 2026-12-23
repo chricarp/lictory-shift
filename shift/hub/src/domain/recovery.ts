@@ -7,7 +7,7 @@ import {
   type Cause,
 } from "@lictory/shift-contracts";
 import type { heartbeatRequest } from "@lictory/shift-contracts/node-protocol";
-import { and, asc, eq, gt, inArray, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, not, notInArray, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { attempt, job, jobInput, node, project, workerPass } from "../db/schema.ts";
 import { backoffMs, hostKey, reportFailure } from "./breaker.ts";
@@ -18,6 +18,7 @@ import {
   lockJob,
   log,
   moveJob,
+  isHeld,
   saveJob,
   wakeParked,
   type JobRow,
@@ -155,6 +156,7 @@ export async function park(w: Write, row: JobRow, held: AttemptRow): Promise<voi
         eq(jobInput.jobId, row.id),
         gt(jobInput.seq, held.inputAcked),
         inArray(jobInput.kind, ["message", "answer", "finish"]),
+        not(isHeld),
       ),
     )
     .orderBy(sql`${jobInput.kind} = 'finish'`)

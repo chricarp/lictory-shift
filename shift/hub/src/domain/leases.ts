@@ -25,7 +25,7 @@ import type {
   startRequest,
 } from "@lictory/shift-contracts/node-protocol";
 import { isDeepStrictEqual } from "node:util";
-import { and, asc, count, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNull, lt, not, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { user } from "../db/auth-schema.ts";
 import {
@@ -65,6 +65,8 @@ import {
   jobName,
   lockJob,
   log,
+  deliverHeld,
+  isHeld,
   messagesAfter,
   moveJob,
   requesterProblem,
@@ -783,7 +785,10 @@ async function followEvents(
           ),
         )
         .returning({ id: jobRequest.id });
-      if (expired) await w.notify("request", expired.id, row.projectId);
+      if (expired) {
+        await w.notify("request", expired.id, row.projectId);
+        await deliverHeld(w, row);
+      }
     }
     if (event.type === "request") {
       const data = event.data as {
@@ -1066,6 +1071,7 @@ export const readInputs = (
           eq(jobInput.jobId, row.id),
           gt(jobInput.seq, after),
           sql`${jobInput.data}->>'workspaceAttempt' is distinct from ${attemptId}`,
+          not(isHeld),
           // Only messages can carry over. Never replay a previous attempt's answers or controls.
           or(
             gt(jobInput.seq, held.inputCursor),
@@ -1106,14 +1112,14 @@ export const finished = (
         return giveBack(hub, w, row, held, { state: "released", cause, text: input.error ?? "" });
       if (cause === "agent" && held.trouble)
         return giveBack(hub, w, row, held, { state: "released", ...because(held.trouble) });
+      if (input.outcome === "completed" && held.reason !== "publish")
+        await signInWorked(w, held.id, row.agentId);
+      await endAttempt(w, row, input.outcome, input.error, { cause });
       // A message that arrived while the agent was finishing is not lost: the agent goes back for it.
       const unread =
         input.outcome === "completed"
           ? await messagesAfter(w.tx, row, Math.max(held.inputAcked, held.prompted))
           : [];
-      if (input.outcome === "completed" && held.reason !== "publish")
-        await signInWorked(w, held.id, row.agentId);
-      await endAttempt(w, row, input.outcome, input.error, { cause });
       if (input.pushed) await recordPushed(w, row, input.pushed, input.publication);
       await recordPublication(w, row, held, input);
       const done = await moveJob(w, row, "finish", input.outcome, {

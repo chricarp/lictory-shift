@@ -173,14 +173,14 @@ export const jobs = router()
     });
   })
   .post("/jobs/:id/messages", body(messageInput), async (c) => {
-    await messageJob(
+    const waitsForAnswer = await messageJob(
       c.var.hub,
       c.var.principal,
       c.req.param("id"),
       c.req.valid("json").text,
       c.req.header("idempotency-key"),
     );
-    return c.json(done);
+    return c.json({ ...done, waitsForAnswer });
   })
   .post("/jobs/:id/steps", body(z.object({ step: jobStep })), async (c) => {
     await steps[c.req.valid("json").step](c.var.hub, c.var.principal, c.req.param("id"));

@@ -444,13 +444,56 @@ export async function addInput(
   return next!.seq;
 }
 
-/** What a person says to the agent. The log names its place, so that a lost one can be found again. */
-export async function addMessage(w: Write, row: JobRow, text: string, by: Actor): Promise<void> {
-  const input = await addInput(w, row, "message", { text, from: by.name }, by);
+/**
+ * What a person says to the agent. The log names its place, so that a lost one can be found again.
+ * `held`: the agent waits for an answer, and some agents would drop their question for a message.
+ */
+export async function addMessage(
+  w: Write,
+  row: JobRow,
+  text: string,
+  by: Actor,
+  held = false,
+): Promise<void> {
+  const from = by.name;
+  const input = await addInput(w, row, "message", { text, from, ...(held && { held }) }, by);
   await log(w, row, [
-    { type: "person_message", data: { text, input, by: { id: by.id, name: by.name } } },
+    {
+      type: "person_message",
+      data: { text, ...(held ? { held } : { input }), by: { id: by.id, name: by.name } },
+    },
   ]);
 }
+/** Nothing is asked any more: what people said meanwhile goes to the agent, behind their answer. */
+export async function deliverHeld(w: Write, row: JobRow): Promise<boolean> {
+  const held = await w.tx
+    .select({ seq: jobInput.seq, data: jobInput.data })
+    .from(jobInput)
+    .where(and(eq(jobInput.organizationId, w.organizationId), eq(jobInput.jobId, row.id), isHeld))
+    .orderBy(asc(jobInput.seq));
+  if (!held.length || (await openRequests(w, row)).length) return false;
+  for (const { seq, data } of held) {
+    const [next] = await w.tx
+      .update(job)
+      .set({ lastInputSeq: sql`${job.lastInputSeq} + 1` })
+      .where(own(job, w.organizationId, row.id))
+      .returning({ seq: job.lastInputSeq });
+    const { held: _, ...rest } = data;
+    await w.tx
+      .update(jobInput)
+      .set({ seq: next!.seq, data: rest })
+      .where(
+        and(
+          eq(jobInput.organizationId, w.organizationId),
+          eq(jobInput.jobId, row.id),
+          eq(jobInput.seq, seq),
+        ),
+      );
+  }
+  await w.notify("input", row.id);
+  return true;
+}
+export const isHeld = sql`${jobInput.data} ? 'held'`;
 
 const openRequests = (w: Write, row: JobRow) =>
   w.tx
@@ -496,60 +539,45 @@ async function repeated(w: Write, row: JobRow, by: Actor, text: string, key?: st
   return false;
 }
 
-/** A message to a job that asked something is the answer: a permission is denied, and the message says what to do instead. */
+/**
+ * Only a message: what the agent asks stays open, and the message reaches it after the answer.
+ * Resolves true while it waits for that.
+ */
 export const messageJob = (
   hub: Hub,
   principal: Principal,
   jobId: string,
   text: string,
   key?: string,
-) =>
-  steer(hub, principal, jobId, async (w, row, by, target, now) => {
-    if (await repeated(w, row, by, text, key)) return;
+): Promise<boolean> =>
+  steer(hub, principal, jobId, async (w, row, by, target) => {
+    const held = (await openRequests(w, row)).length > 0;
+    if (await repeated(w, row, by, text, key)) return held;
     if (jobMachine.allows(row.state, "followUp")) {
       requireStartable(target);
       const taken = await takeOver(w, row, target, by);
       const mine = taken.requestedBy ? await saveJob(w, row, taken) : row;
-      return followUpLocked(w, mine, text, by, false);
+      await followUpLocked(w, mine, text, by, false);
+      return false;
     }
     requireStep(jobMachine, row.state, "message");
     await requireOwnCredential(w.tx, row, by);
-    const open = await openRequests(w, row);
-    if (open.length)
-      await requireProject(w.tx, now, row.projectId, "answerRequest").catch(() => {
-        throw new ShiftError(
-          "forbidden",
-          `This job waits for an answer first: ${open[0]!.title}. Ask a maintainer to answer it.`,
-        );
-      });
-    let left = row;
-    // The message goes first, so that the agent has it when the denial lets it go on.
-    if (!open.length || open.some((r) => r.kind === "permission")) {
-      await addMessage(w, row, text, by);
-    }
-    for (const request of open)
-      left = await answerLocked(
-        w,
-        left,
-        request.id,
-        request.kind === "permission"
-          ? { decision: "deny", optionId: null, text }
-          : { decision: "answer", optionId: null, text },
-        by,
-      );
-    if (!open.length && row.parkedAt) await wakeParked(w, row, "answer", by);
+    await addMessage(w, row, text, by, held);
+    if (!held && row.parkedAt) await wakeParked(w, row, "answer", by);
     // Only publishing was left. Now the agent has something to do.
     else if (row.nextReason === "publish" && jobMachine.allows(row.state, "hold"))
       await saveJob(w, row, { nextReason: "answer" });
     else await w.notify("job", row.id, row.projectId);
+    return held;
   });
 
 /** Stops the agent where it is. The job then waits for a message, whatever it was started as. */
 export const interruptJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by) => {
     requireStep(jobMachine, row.state, "interrupt");
-    await expireRequests(w, row);
-    if (row.parkedAt) await saveJob(w, row, idle);
+    const said = await expireRequests(w, row);
+    if (row.parkedAt && said) await wakeParked(w, row, "answer", by);
+    else if (row.parkedAt) await saveJob(w, row, idle);
     else await addInput(w, row, "interrupt", {}, by);
     await log(w, row, [{ type: "interrupted", data: { by: { id: by.id, name: by.name } } }]);
   });
@@ -632,7 +660,8 @@ export const resumeJob = (hub: Hub, principal: Principal, jobId: string) =>
     await w.audit(by, "job.resume", { kind: "job", id: row.id });
   });
 
-async function expireRequests(w: Write, row: JobRow): Promise<void> {
+/** Resolves true when somebody had said something meanwhile. */
+async function expireRequests(w: Write, row: JobRow): Promise<boolean> {
   const expired = await w.tx
     .update(jobRequest)
     .set({ state: "expired" })
@@ -645,6 +674,7 @@ async function expireRequests(w: Write, row: JobRow): Promise<void> {
     )
     .returning({ id: jobRequest.id });
   for (const { id } of expired) await w.notify("request", id, row.projectId);
+  return expired.length > 0 && deliverHeld(w, row);
 }
 const liveOf = (w: Write, row: JobRow) =>
   and(
@@ -946,6 +976,7 @@ export async function answerLocked(
         eq(jobRequest.state, "open"),
       ),
     );
+  if (!open!.n) await deliverHeld(w, row);
   if (open!.n || !jobMachine.allows(row.state, "proceed")) {
     await w.notify("job", row.id, row.projectId);
     return row;

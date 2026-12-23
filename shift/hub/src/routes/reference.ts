@@ -125,9 +125,9 @@ const supported: Record<string, [z.ZodType, string, string]> = {
     "Read the job change. Check truncated before treating it as complete.",
   ],
   "POST /jobs/{id}/messages": [
-    ok,
+    ok.extend({ waitsForAnswer: z.boolean() }),
     write,
-    "Steer a live job or continue a completed one. With a pending question this answers it. With a permission this denies it.",
+    "Steer a live job or continue a completed one. This never answers a request. With waitsForAnswer the agent reads it once its open requests are answered.",
   ],
   "POST /jobs/{id}/steps": [
     ok,

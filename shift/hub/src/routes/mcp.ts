@@ -146,13 +146,13 @@ const tools: Record<string, Tool> = {
     },
   ),
   message_job: tool(
-    "Steer a running job, or send a finished one back to its branch.",
+    "Steer a running job, or send a finished one back to its branch. Never answers what the agent asks: with waitsForAnswer the agent reads it after a person's answer.",
     jobId.extend({ idempotencyKey: once, text: z.string().trim().min(1).max(50_000) }),
     false,
     async (hub, by, { jobId: id, text, idempotencyKey }) => {
       const job = await readJob(hub, by, id);
-      await messageJob(hub, by, job.id, text, idempotencyKey);
-      return { sent: true };
+      const waitsForAnswer = await messageJob(hub, by, job.id, text, idempotencyKey);
+      return { sent: true, ...(waitsForAnswer && { waitsForAnswer }) };
     },
   ),
   cancel_job: tool("Stop a job.", jobId, false, async (hub, by, { jobId: id }) => {

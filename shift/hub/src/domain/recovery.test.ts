@@ -502,33 +502,77 @@ describe("speaking to a running job", () => {
     expect((continuation ?? prompt).split(said.message)).toHaveLength(2);
   });
 
-  test("a message denies an open permission and says what to do instead", async () => {
-    const row = await start();
-    const a = await run();
-    await a.ask("permission", "rm -rf build");
-    await messageJob(hub, org.owner, row.id, "Use make clean.");
-    expect(await a.inputs()).toMatchObject([
-      { kind: "message", text: "Use make clean." },
-      { kind: "answer", decision: "deny" },
-    ]);
-    expect(await status(row.id)).toMatchObject({ state: "running", openRequests: 0 });
-  });
+  test.each(["permission", "question"] as const)(
+    "a message leaves an open %s open and reaches the agent after the answer",
+    async (kind) => {
+      const row = await start();
+      const a = await run();
+      await a.ask(kind, "npm test");
+      await a.ask(kind, "npm run lint");
+      expect(await messageJob(hub, org.owner, row.id, "Also the ledger.")).toBe(true);
+      expect(await a.inputs()).toEqual([]);
+      const decision = kind === "question" ? "answer" : "approve";
+      const [one, two] = await listRequests(hub, org.owner, { jobId: row.id, open: true });
+      const answer = { decision, text: "Yes" } as const;
+      await answerRequest(hub, org.owner, one!.id, answer);
+      const [first] = await a.inputs();
+      expect(await a.inputs(first!.seq)).toEqual([]);
+      expect(await status(row.id)).toMatchObject({ state: "waiting", openRequests: 1 });
+      await answerRequest(hub, org.owner, two!.id, answer);
+      expect(await a.inputs(first!.seq)).toMatchObject([
+        { kind: "answer", decision },
+        { kind: "message", text: "Also the ledger." },
+      ]);
+      expect((await status(row.id)).state).toBe("running");
+    },
+  );
 
-  test("a message answers an open question", async () => {
+  test("a message does not wake a parked job that asked something, and is there with the answer", async () => {
     const row = await start();
     const a = await run();
     await a.ask("question", "Which?");
-    await messageJob(hub, org.owner, row.id, "The second.");
-    expect(await a.inputs()).toMatchObject([
-      { kind: "answer", decision: "answer", text: "The second." },
-    ]);
+    await messageJob(hub, org.owner, row.id, "Before it was parked.");
+    await a.release({ parked: true });
+    await messageJob(hub, org.owner, row.id, "And after.");
+    expect(await status(row.id)).toMatchObject({ state: "waiting", openRequests: 1 });
+    expect(await claim(hub, second)).toBeNull();
+    await answerRequest(hub, org.owner, (await question(row.id)).id, {
+      decision: "answer",
+      text: "Both",
+    });
+    const { continuation } = (await claim(hub, first))!.job;
+    for (const said of ["Both", "Before it was parked.", "And after."])
+      expect(continuation).toContain(said);
+  });
+
+  test("what was said reaches the agent too when it stops asking", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("question", "Which?");
+    await messageJob(hub, org.owner, row.id, "Never mind.");
+    await a.say("request_withdrawn", { requestId: "r1" });
+    expect(await a.inputs()).toMatchObject([{ kind: "message", text: "Never mind." }]);
+    expect((await a.inputs()).length).toBe(1);
+  });
+
+  test("a parked job that is interrupted goes on with what was said meanwhile", async () => {
+    const row = await start();
+    const a = await run();
+    await a.ask("question", "Which?");
+    await a.release({ parked: true });
+    await messageJob(hub, org.owner, row.id, "Leave that, fix the tests.");
+    await interruptJob(hub, org.owner, row.id);
+    expect((await claim(hub, first))!.job.continuation).toContain("Leave that");
   });
 
   test("an answer the engine refused opens its question again", async () => {
     const row = await start();
     const a = await run();
     await a.ask("question", "Which?");
-    await messageJob(hub, org.owner, row.id, "The second.");
+    await answerRequest(hub, org.owner, (await question(row.id)).id, {
+      decision: "answer",
+      text: "The second.",
+    });
     const [input] = await a.inputs();
     await a.say("undelivered", { input: input!.seq, message: "Closed." });
     expect(await status(row.id)).toMatchObject({ state: "waiting", openRequests: 1 });

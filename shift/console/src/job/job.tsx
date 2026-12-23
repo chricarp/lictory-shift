@@ -267,7 +267,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
                 mode={mode}
                 draft={draft}
                 field={field}
-                denies={asks && mode === "message" && requests.some((r) => r.kind === "permission")}
+                waits={asks}
                 onSent={() => {
                   setSent((n) => n + 1);
                   show("activity");

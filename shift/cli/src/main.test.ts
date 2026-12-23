@@ -94,6 +94,9 @@ test("starts a job, follows it, answers it and ends with its result", async () =
   expect((await cli(["jobs"])).out).toMatch(/PAY-1\s+needs answer/);
   expect((await cli(["answer", "PAY-1", "maybe"])).code).toBe(64);
   expect((await cli(["answer", "pay-1", "yes"])).code).toBe(64);
+  // A message is no answer. The request is still open below.
+  const said = await cli(["say", "pay-1", "also the ledger", "--json"]);
+  expect(JSON.parse(said.out)).toMatchObject({ waitsForAnswer: true });
   const [request] = JSON.parse((await cli(["answer", "pay-1", "--json"])).out);
   const stopped = await cli(["watch", "PAY-1", "--exit-on-request", "--json"]);
   expect(stopped.code).toBe(3);

@@ -79,6 +79,11 @@ export function Transcript({
   );
 
   const open = useMemo(() => new Set(asked.map((r) => requestKey(r.generation, r.id))), [asked]);
+  /** For an answer, or said after the agent asked: it gets that once everything is answered. */
+  const waits = (entry: Entry) =>
+    entry.kind === "request"
+      ? open.has(entry.requestKey)
+      : entry.kind === "person" && !!entry.held && asked.some((r) => r.createdAt < entry.at);
 
   const scroller = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
@@ -167,11 +172,7 @@ export function Transcript({
               >
                 <RowView
                   row={row}
-                  open={
-                    row.type === "entry"
-                      ? row.entry.kind === "request" && open.has(row.entry.requestKey)
-                      : toggled.has(row.key)
-                  }
+                  open={row.type === "entry" ? waits(row.entry) : toggled.has(row.key)}
                   toggle={toggle}
                   resend={resend}
                 />
@@ -216,7 +217,7 @@ const RowView = memo(function RowView({
   resend,
 }: {
   row: Row;
-  /** Unfolded, or for a request: not answered yet. */
+  /** Unfolded, or still waiting: a request for its answer, a message for the agent. */
   open: boolean;
   toggle: (key: string) => void;
   resend: ((text: string) => Promise<unknown>) | null;
@@ -524,6 +525,12 @@ function EntryView({
               </ul>
             )}
           </div>
+          {open && (
+            <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Clock className="size-3.5 shrink-0" aria-hidden />
+              Read after the answer
+            </p>
+          )}
           {entry.lost && (
             <div className="mt-1.5 flex max-w-[88%] items-center gap-2 text-xs">
               <CircleAlert className="size-3.5 shrink-0 text-destructive" aria-hidden />
