@@ -37,6 +37,8 @@ export type Entry =
   /** What a person did in the job's workspace, between what the agent did. */
   | (Base & { kind: "deed"; by: string; did: string; about: string | null; failed: boolean })
   | (Base & { kind: "agent"; text: string })
+  /** What the agent handed to people, one after the other. */
+  | (Base & { kind: "handed"; files: readonly { id: string; name: string }[] })
   | (Base & { kind: "plan"; text: string })
   | (Base & {
       kind: "request";
@@ -163,6 +165,8 @@ function read(event: JobEventView, task: string): Entry | null {
             output: text(data.text),
           }
         : { ...base, kind: "agent", text: text(data.text) };
+    case "file":
+      return { ...base, kind: "handed", files: [{ id: text(data.id), name: text(data.name) }] };
     case "person_message":
       return {
         ...base,
@@ -373,6 +377,11 @@ export function createReader(task: string) {
           if (e.kind === "person" && e.lost && e.text === words)
             entries[i] = { ...e, lost: { ...e.lost, again: true } };
         });
+      }
+      const last = entries.at(-1);
+      if (entry.kind === "handed" && last?.kind === "handed") {
+        entries[entries.length - 1] = { ...last, files: [...last.files, ...entry.files] };
+        continue;
       }
       const index = place.get(entry.key);
       if (index !== undefined && same(entries[index]!, entry)) {

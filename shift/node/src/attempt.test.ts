@@ -4,6 +4,8 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -63,6 +65,7 @@ function attempt(over: {
     keptWork: async () => Buffer.alloc(0),
     ended: async () => [],
     file: async () => Buffer.alloc(0),
+    keepFile: async () => ({}),
     keepSession: async () => ({}),
     keptSession: async () => Buffer.alloc(0),
     ...over.hub,
@@ -348,6 +351,38 @@ test("files of a message are in the sandbox before the agent starts, and only th
   expect(asked).toEqual(["fil1"]);
 });
 
+test("what the agent hands over is kept once, without a secret, a link or what is too large", async () => {
+  const kept: [string, Buffer][] = [];
+  const picture = Buffer.from([0x89, 0, 255, 10]);
+  let folder = "";
+  quietAgent().mockImplementation(async function (this: Engine, _, prompt) {
+    folder = /see what you put in (\S+):/.exec(prompt)![1]!;
+    writeFileSync(join(folder, "before after.png"), picture);
+    writeFileSync(join(folder, "log.txt"), "key: hunter2-hunter2-9");
+    writeFileSync(join(folder, "film.mp4"), "");
+    truncateSync(join(folder, "film.mp4"), 11 * 2 ** 20);
+    symlinkSync("/etc/hostname", join(folder, "host.txt"));
+    mkdirSync(join(folder, "report"));
+    this.emit("request", { requestId: "r", kind: "question", title: "Like this?", options: [] });
+    await vi.waitFor(() => expect(errors(a)).toHaveLength(2));
+    writeFileSync(join(folder, "late.png"), picture);
+    setTimeout(() => this.onIdle({ outcome: "completed", error: null }));
+  });
+  const a = attempt({
+    secrets: [{ name: "API_KEY", value: "hunter2-hunter2-9", scope: "agent" }],
+    hub: { keepFile: async (name, content) => void kept.push([name, content]) },
+  });
+  await a.running.run();
+  expect(kept).toEqual([
+    ["before after.png", picture],
+    ["late.png", picture],
+  ]);
+  expect(errors(a)).toEqual([
+    expect.stringMatching(/film\.mp4.*10 MB/),
+    expect.stringMatching(/log\.txt.*API_KEY/),
+  ]);
+});
+
 /** An agent that has something to remember and never ends by itself. */
 function quietAgent() {
   const start = vi.spyOn(Engine.prototype, "start").mockResolvedValue();
@@ -601,7 +636,7 @@ test("an earlier conversation that cannot be read is said, and one that never wa
   const tree = git(repo.bare, "rev-parse", "main^{tree}");
   expect((await taken(async () => Buffer.from(tree + "\nx"))).kept).toEqual({
     archive: Buffer.from("x"),
-    prompt: "Go on.",
+    prompt: expect.stringMatching(/^Go on\./),
   });
 });
 
@@ -623,7 +658,7 @@ test("an agent whose branch a person added commits to keeps its conversation and
   expect(archive).toEqual(Buffer.from("x"));
   expect(prompt).toContain("Add fee.ts");
   expect(prompt).toContain("+export const fee = 5;");
-  expect(prompt).toMatch(/Go on\.$/);
+  expect(prompt).toMatch(/^Go on\.$/m);
 });
 
 test("after its lease is lost an attempt tells the hub nothing", async () => {

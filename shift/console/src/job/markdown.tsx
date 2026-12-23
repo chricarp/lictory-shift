@@ -1,13 +1,15 @@
 import { API } from "@lictory/shift-contracts/api";
+import { imageType } from "@lictory/shift-contracts/files";
 import { Lexer, type Token, type Tokens } from "marked";
 import { Fragment, memo, type ReactNode } from "react";
 import { visibleText, webLink } from "../lib/format.ts";
 import { cn } from "../lib/cn.ts";
 import { CopyButton } from "../ui/bits.tsx";
+import { Picture } from "./files.tsx";
 
 // Agents write Markdown, and what they write may come from a repository nobody trusts. Tokens become
-// React elements, so there is no HTML to sanitize: tags show as text, images as links that load
-// nothing, and only web and mail addresses and a job's files can be followed.
+// React elements, so there is no HTML to sanitize: tags show as text, images from elsewhere as links
+// that load nothing, and only web and mail addresses and a job's files can be followed.
 
 const ownFile = new RegExp(`^${API}/jobs/\\w+/files/\\w+$`);
 export function safeHref(href: string): string | null {
@@ -21,8 +23,10 @@ const decode = (text: string) =>
 
 const linkClass =
   "font-medium underline decoration-foreground/30 underline-offset-2 hover:decoration-foreground";
-function link(href: string, children: ReactNode, key: number) {
+function link(href: string, children: ReactNode, key: number, name: string) {
   const safe = safeHref(href);
+  if (safe && ownFile.test(href) && imageType(name))
+    return <Picture key={key} href={safe} name={name} small />;
   return safe ? (
     <a
       key={key}
@@ -64,10 +68,10 @@ const inline = (tokens: readonly Token[] | undefined): ReactNode =>
       case "br":
         return <br key={key} />;
       case "link":
-        return link((token as Tokens.Link).href, children, key);
+        return link((token as Tokens.Link).href, children, key, (token as Tokens.Link).text);
       case "image": {
         const { href, text } = token as Tokens.Image;
-        return link(href, text || href, key);
+        return link(href, text || href, key, text);
       }
       case "html":
         return <Fragment key={key}>{token.raw}</Fragment>;

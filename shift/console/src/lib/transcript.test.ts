@@ -34,6 +34,12 @@ test("an item that is written again changes in place and keeps its first time", 
   expect(entries).toHaveLength(2);
   expect(entries[0]).toMatchObject({ status: "completed", output: "ok", at: events[0]!.at });
 });
+test("files handed over together stand together", () => {
+  const file = (id: string) => event("file", { id, name: `${id}.png`, size: 1 });
+  const events = [say("a"), file("one"), file("two"), say("b"), file("three")];
+  const kinds = createReader("")(events).map((e) => (e.kind === "handed" ? e.files.length : 0));
+  expect(kinds).toEqual([0, 2, 0, 1]);
+});
 test("another attempt that reuses an item's name is another entry", () => {
   const entries = createReader("")([command("1", "failed"), command("1", "running", "", 2)]);
   expect(entries.map((e) => "status" in e && e.status)).toEqual(["failed", "running"]);

@@ -265,6 +265,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
                   </p>
                 )}
                 <Transcript
+                  jobId={job.id}
                   log={log}
                   entries={entries}
                   live={live}

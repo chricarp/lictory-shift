@@ -40,6 +40,13 @@ test("what an agent writes cannot become markup, load anything or leave its mess
   expect(out).not.toMatch(/href="(?!https:\/\/)/);
   expect([...out.matchAll(/<a [^>]*>/g)].every(([a]) => a.includes("noopener"))).toBe(true);
 });
+test("an image of the job is shown, and any other file stays a link", () => {
+  const image = "/api/v1/jobs/job_1/files/fil_1";
+  expect(html(`[page.png](${image})`)).toContain(`<img src="${image}"`);
+  for (const name of ["page.svg", "page.html", "notes.txt"])
+    expect(html(`[${name}](${image})`)).not.toContain("<img");
+  expect(html("[page.png](https://evil.example.test/page.png)")).not.toContain("<img");
+});
 test("text that is only half there renders while it streams", () => {
   const whole =
     "# Title\n\n- [x] one\n- `two`\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n```ts\nconst a = 1;\n```\n[x](https://e.test)";

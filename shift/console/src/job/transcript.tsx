@@ -35,12 +35,14 @@ import { Failed, RowsLoading } from "../ui/states.tsx";
 import { planSteps } from "@lictory/shift-contracts/evidence";
 import { markWords, parsePatch } from "../review/diff.ts";
 import { FileDiff } from "../review/file-diff.tsx";
+import { JobFiles } from "./files.tsx";
 import { Markdown } from "./markdown.tsx";
 import { Working } from "./state-icon.tsx";
 
 const NEAR_END = 80;
 /** One job's log as a conversation. Only what is near the viewport is in the page. */
 export function Transcript({
+  jobId,
   log,
   entries,
   live,
@@ -49,6 +51,7 @@ export function Transcript({
   asked,
   resend,
 }: {
+  jobId: string;
   log: JobLog;
   entries: readonly Entry[];
   /** The agent still works, so the last group stays open and new rows are expected. */
@@ -171,6 +174,7 @@ export function Transcript({
                 style={{ transform: `translateY(${item.start}px)` }}
               >
                 <RowView
+                  jobId={jobId}
                   row={row}
                   open={row.type === "entry" ? waits(row.entry) : toggled.has(row.key)}
                   toggle={toggle}
@@ -206,16 +210,19 @@ export function Transcript({
 function sizeOf(row: Row): number {
   if (row.type !== "entry") return row.type === "seen" ? 36 : 32;
   if (row.entry.kind === "marker" || row.entry.kind === "deed") return 36;
+  if (row.entry.kind === "handed") return 212;
   const text = "text" in row.entry ? row.entry.text : row.entry.title;
   return 56 + Math.ceil(text.length / 95) * 24;
 }
 
 const RowView = memo(function RowView({
+  jobId,
   row,
   open,
   toggle,
   resend,
 }: {
+  jobId: string;
   row: Row;
   /** Unfolded, or still waiting: a request for its answer, a message for the agent. */
   open: boolean;
@@ -233,7 +240,7 @@ const RowView = memo(function RowView({
   if (row.type === "group")
     return <GroupHeader row={row} open={open} toggle={() => toggle(row.key)} />;
   if (row.type === "step") return <StepRow row={row} open={open} toggle={() => toggle(row.key)} />;
-  return <EntryView entry={row.entry} open={open} resend={resend} />;
+  return <EntryView jobId={jobId} entry={row.entry} open={open} resend={resend} />;
 });
 
 function GroupHeader({
@@ -498,10 +505,12 @@ const decided = {
   deny: "Denied",
 } as Record<string, string>;
 function EntryView({
+  jobId,
   entry,
   open,
   resend,
 }: {
+  jobId: string;
   entry: Exclude<Entry, Step>;
   open: boolean;
   resend: ((text: string) => Promise<unknown>) | null;
@@ -572,6 +581,12 @@ function EntryView({
           {entry.from ? <From name={entry.from} /> : <h3 className="sr-only">The agent</h3>}
           <Markdown text={entry.text} />
         </div>
+      );
+    case "handed":
+      return (
+        <section aria-label="Files from the agent" className="py-2.5">
+          <JobFiles jobId={jobId} files={entry.files} />
+        </section>
       );
     case "plan":
       return (

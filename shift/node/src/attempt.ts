@@ -24,7 +24,7 @@ import {
   type GitCredential,
   type Mirrors,
 } from "./git.ts";
-import { titled } from "./title.ts";
+import { Handed } from "./handed.ts";
 import { isHubError, type AttemptHub } from "./hub.ts";
 import { HubAway, type Lease } from "./lease.ts";
 import { info, reason, secrets, warn } from "./log.ts";
@@ -34,6 +34,7 @@ import type { Secret } from "./leaks.ts";
 import { redactor } from "./redact.ts";
 import type { Needs, Sandbox, SandboxHost } from "./sandbox/sandbox.ts";
 import { DEV_CONTAINER, devContainerImage, servicesOf } from "./setup.ts";
+import { titled } from "./title.ts";
 import { JobError, LeakError, MovedError, Workspace, type Outcome } from "./workspace.ts";
 
 /** How an attempt ends. `release` puts the job back in the queue: the cause is this machine, not the job. */
@@ -114,6 +115,8 @@ export class Attempt {
   #forgotten = false;
   /** What the agent asked and nobody answered yet. */
   readonly #asked = new Set<string>();
+  /** What the agent hands to people. */
+  #handed: Handed | null = null;
   /** What the agent calls its change. */
   #title: string | null = null;
   /** The files as a check left them, by its command. */
@@ -497,7 +500,11 @@ export class Attempt {
         if (["command", "tool", "file_change"].includes(type)) this.#acts++;
         if (type === "command" && data.status !== "running" && isCheck(String(data.command)))
           this.#check(workspace, String(data.itemId));
-        if (type === "request" && fits) this.#ask(String(data.requestId), true);
+        if (type === "request" && fits) {
+          this.#ask(String(data.requestId), true);
+          // Someone decides now, and may want to see it.
+          void this.#handed?.collect();
+        }
         if (type === "request_withdrawn") this.#ask(String(data.requestId), false);
         return fits;
       },
@@ -519,9 +526,23 @@ export class Attempt {
         this.#outbox.add("status", { phase: "working", message: times.join(" · ") });
         times.length = 0;
       }
+      void this.#handed?.collect();
       void this.#idle(result).catch((error) => this.#end(this.#failure(error)));
     };
+    // Lictory has its own place for them.
+    if (!job.readOnly && !job.awaitsVerdict)
+      this.#handed = new Handed({
+        sandbox: () => this.#sandbox!,
+        secretsIn: (content) => workspace.secretsIn(content),
+        // After what was said before it.
+        keep: async (name, content) => {
+          await this.#outbox.flush();
+          await hub.keepFile(name, content);
+        },
+        say: (message) => this.#outbox.add("error", { message }),
+      });
     const notes = [
+      await this.#handed?.open(),
       start.replaced &&
         `Your saved work had ${start.replaced}. Shift wrote the name there in place of the value. Correct those files, and do not write the value again.`,
       start.earlier &&
@@ -1046,6 +1067,11 @@ export class Attempt {
     await this.lease.back();
     await this.#engine?.written();
     this.#report();
+    const collected = this.#handed?.collect();
+    // A machine that has to leave saves the work first.
+    if (verdict.kind === "release")
+      await Promise.race([collected, sleep(5000, undefined, { ref: false })]);
+    else await collected;
     if (verdict.kind === "completed" && !assignment.job.readOnly && this.#workspace)
       ({ ending, outcome, held } = await this.#publish(this.#workspace));
     else if (this.#engine) {

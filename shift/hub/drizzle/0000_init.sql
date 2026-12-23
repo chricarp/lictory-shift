@@ -395,6 +395,7 @@ CREATE TABLE "job_file" (
 	"job_id" text NOT NULL,
 	"name" text NOT NULL,
 	"size" integer NOT NULL,
+	"digest" text,
 	"content" "bytea" NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );

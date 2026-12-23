@@ -197,6 +197,14 @@ export class HubClient {
       keptWork: () => post("work/read", {}, z.instanceof(Buffer), { timeoutMs: 10 * 60_000 }),
       file: (id: string) =>
         post("files/read", { id }, z.instanceof(Buffer), { timeoutMs: 5 * 60_000 }),
+      /** Has the hub keep a file the agent hands over. */
+      keepFile: (name: string, content: Buffer) =>
+        this.#call(
+          `${path}/files`,
+          Buffer.concat([Buffer.from(`${JSON.stringify({ leaseToken, name })}\n`), content]),
+          anything,
+          { signal, timeoutMs: 5 * 60_000 },
+        ),
       ended: async (jobs: string[]) =>
         (await post("ended", { jobs: jobs.slice(0, 1000) }, endedResponse, optional)).ended,
       /** Has the hub keep the agents' conversations for a later attempt, unless `stop` aborts. */

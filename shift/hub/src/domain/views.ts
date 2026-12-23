@@ -32,6 +32,7 @@ import {
 import { actor, projectCapabilitiesOf, readableProjects, type Principal } from "./access.ts";
 import { notFound, type Hub, own, takesPush } from "./core.ts";
 import { toTake } from "./attention.ts";
+import { handedOver } from "./files.ts";
 import { mergeFacts, mergeReadiness, reviewState } from "./merge.ts";
 import { availability } from "./eligibility.ts";
 import { mayInstruct } from "./model-access.ts";
@@ -408,6 +409,7 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
       toTake(j, found.row.change, p)
         ? j.dismissedGeneration === j.generation
         : null,
+    files: await handedOver(hub.db, principal.organizationId, j.id),
     attempts: attempts.map(({ attempt: a, node: name }) => ({
       id: a.id,
       generation: a.generation,

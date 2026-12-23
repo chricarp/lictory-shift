@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Transform } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { MAX_WORK, type Assignment } from "@lictory/shift-contracts/node-protocol";
 import type { JobDiff, Publication } from "@lictory/shift-contracts/work";
@@ -1032,6 +1032,11 @@ export class Workspace {
     const back = await this.#mirror.commitTree(tree, [branch], DRAFT);
     await this.#mirror.point(`${this.#ours}/${name}`, back);
     return back;
+  }
+  /** The secrets a file of the agent has in it. */
+  async secretsIn(content: Buffer): Promise<string[]> {
+    const found = await search(Readable.from([content]), this.#marks);
+    return [...new Set(found.map(({ name }) => name))];
   }
   /** The files as they are in the folder now. */
   files(): Promise<string> {

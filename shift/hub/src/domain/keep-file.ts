@@ -11,6 +11,7 @@ export async function keepFile(
   jobId: string,
   given: string,
   content: Buffer,
+  digest: string | null = null,
 ): Promise<JobFile> {
   if (!content.length) throw new ShiftError("invalid", `${fileName(given)} is empty.`);
   if (content.length > MAX_FILE)
@@ -30,6 +31,7 @@ export async function keepFile(
     organizationId: w.organizationId,
     jobId,
     size: content.length,
+    digest,
     content: seal(hub.config, w.organizationId, file.id, purposes.file, content),
   });
   return file;

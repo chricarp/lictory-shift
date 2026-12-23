@@ -18,6 +18,7 @@ export const nodeEventTypes = [
   "checked",
 ] as const;
 export const hubEventTypes = [
+  "file",
   "created",
   "assigned",
   "person_message",

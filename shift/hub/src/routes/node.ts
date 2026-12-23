@@ -13,15 +13,17 @@ import {
   MAX_WORK,
   NODE_API,
   releaseRequest,
+  fileKeepRequest,
   sessionRequest,
   startRequest,
   workReadRequest,
   workRequest,
 } from "@lictory/shift-contracts/node-protocol";
+import { MAX_FILE } from "@lictory/shift-contracts/files";
 import { and, eq } from "drizzle-orm";
 import { bodyLimit } from "hono/body-limit";
 import { project } from "../db/schema.ts";
-import { fileFor } from "../domain/files.ts";
+import { fileFor, fileFrom } from "../domain/files.ts";
 import { enroll, nodeByCredential } from "../domain/fleet.ts";
 import {
   appendEvents,
@@ -179,6 +181,16 @@ export const nodeRoutes = router()
     return c.body(new Uint8Array(await fileFor(c.var.hub, c.var.node, lease, id)), 200, {
       "Content-Type": "application/octet-stream",
     });
+  })
+  .post("/attempts/:id/files", upTo(MAX_FILE + 4096), async (c) => {
+    const whole = Buffer.from(await c.req.arrayBuffer());
+    const line = whole.subarray(0, 4096).indexOf("\n");
+    const about = fileKeepRequest.safeParse(readLine(whole.subarray(0, Math.max(0, line))));
+    if (!about.success) throw new ProtocolError("invalid", "Say first whose file this is.");
+    const { leaseToken, name } = about.data;
+    const lease = { attemptId: c.req.param("id"), leaseToken };
+    await fileFrom(c.var.hub, c.var.node, lease, name, whole.subarray(line + 1));
+    return c.json(done);
   })
   .post("/attempts/:id/session", upTo(MAX_SESSION + 4096), async (c) => {
     const whole = Buffer.from(await c.req.arrayBuffer());
