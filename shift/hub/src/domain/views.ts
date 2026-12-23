@@ -187,6 +187,7 @@ export async function load(
 }
 export type JobFilter = {
   projectId?: string;
+  reportSince?: string;
   states?: JobState[];
   changes?: ChangeState[];
   before?: string;
@@ -227,6 +228,20 @@ export async function listJobs(
     ${name ? sql`union all select j.id from job j join project p on p.id=j.project_id where p.organization_id=${org} and j.organization_id=${org} and p.key=${name[1]!.toUpperCase()} and j.number=${Number(name[2])}` : sql``}
   ))`
     : undefined;
+  // A report spans all producers, including a change updated long after the job finished.
+  const since = filter.reportSince;
+  const report = since
+    ? sql`(
+    (${job.state} in ('failed','waiting','held','queued') and ${job.stateSince} >= ${since}::timestamptz)
+    or exists (select 1 from job_request r where r.organization_id=${org} and r.job_id=${job.id}
+      and r.state='open' and r.created_at >= ${since}::timestamptz)
+    or exists (select 1 from change c where c.organization_id=${org} and c.job_id=${job.id}
+      and (c.state in ('pushed','open','merging') or c.problem is not null)
+      and greatest(c.updated_at,${job.stateSince}) >= ${since}::timestamptz)
+    or exists (select 1 from attempt a where a.organization_id=${org} and a.job_id=${job.id}
+      and a.generation=${job.generation} and a.publication='kept' and a.ended_at>=${since}::timestamptz)
+  )`
+    : undefined;
   // Include rank in the keyset. A pinned, older exact name must not hide newer matches on page two.
   const rank = exact ?? sql`false`;
   const before = filter.before
@@ -253,6 +268,7 @@ export async function listJobs(
           : eq(job.requestedByToken, principal.token.id)
         : undefined,
       search,
+      report,
       before,
     ),
     limit + 1,

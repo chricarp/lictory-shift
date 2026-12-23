@@ -9,7 +9,7 @@ import { appendEvents, claim, finished, started } from "@lictory/shift-hub/domai
 import { addNode, addOrganization, openWorld } from "@lictory/shift-hub/test/world";
 import { afterAll, expect, test } from "vitest";
 
-const { hub, app } = await openWorld();
+const { hub, app, sql } = await openWorld();
 const org = await addOrganization(hub);
 const { node } = await addNode(hub, org.owner, org.poolId);
 const server = serve({ fetch: app.fetch, port: 0, hostname: "127.0.0.1" });
@@ -226,4 +226,31 @@ test("watch recovers from an unavailable hub and collects its final result", asy
   } finally {
     proxy.close();
   }
+});
+
+test("the project report includes other producers across pages without changing personal attention", async () => {
+  const { organizationId, project, agentId } = org;
+  const since = new Date().toISOString();
+  await sql`insert into job(id,organization_id,project_id,number,title,task,source_kind,agent_id,base_branch,branch,state)
+ select 'report'||i,${organizationId},${project.id},1000+i,'Night','Check','schedule',${agentId},'main','shift/report-'||i,case when i=1 then 'failed' else 'completed' end from generate_series(1,3)i`;
+  await sql`insert into change(job_id,organization_id,project_id,branch,state) select id,organization_id,project_id,branch,case number when 1001 then 'none' when 1002 then 'pushed' else 'open' end from job where organization_id=${organizationId} and number>1000`;
+  const args = ["report", "--since", since, "-p", "PAY", "--json"];
+  const env = { SHIFT_TOKEN: await token(["jobs:read"]) };
+  const report = async (...extra: string[]) =>
+    JSON.parse((await cli([...args, ...extra], env)).out);
+  const result = await report();
+  expect(result.failed).toEqual({ agent: 1 });
+  expect(result.jobs.map((j: { id: string }) => j.id).sort()).toEqual([
+    "report1",
+    "report2",
+    "report3",
+  ]);
+  expect((await report("--mine")).jobs).toEqual([]);
+  const page = await report("--limit", "1");
+  expect(page.jobs).toHaveLength(1);
+  expect((await report("--cursor", page.next)).jobs).toHaveLength(2);
+  expect(JSON.parse((await cli(["attention", "--json"], env)).out).items).toEqual([]);
+  expect(
+    JSON.parse((await cli(["report", "--since", "2099-01-01", "--json"], env)).out).jobs,
+  ).toEqual([]);
 });

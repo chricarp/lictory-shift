@@ -34,7 +34,7 @@ Use `--timeout` and `--exit-on-request` with `watch` or `start --watch`. An unsu
 
 Use `lictory-shift watch PAY-1 --until ready --timeout 3600` to wait through publication, checks and repairs. Read `change.readiness` alongside `change.headSha` in the HTTP response, JSON result or MCP `read_job`. Watch continues for `waiting` and `repairing`. It exits 0 for `ready`, 3 for `needs_person` with a reason, or 6 for `unsupported` (for example, no host). Failed and canceled work still exits 1 and 2. Readiness follows project policy. It never approves or merges.
 
-Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Changed input returns 409. Replaying a start returns the job even after failure. Use `retry JOB` to rerun it. For pages, pass the returned `next` to `--cursor`.
+Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Changed input returns 409. Replaying a start returns the job even after failure. Use `retry JOB` to rerun it. `report --since DATE -p PAY` (`GET /summary`) lists failures and waiting work across producers. `attention` stays personal. Page with `next` as `--cursor` (`before` over HTTP).
 
 ## Queue several jobs
 
@@ -66,7 +66,7 @@ for payload in '{"event_id":"e42","exception":"TypeError"}' '{"issue":{"key":"PA
 done
 ```
 
-Open `/api` for the HTTP reference or `/openapi.json` for tools. MCP clients POST to `/mcp` with a bearer token. Use `list_projects`, `list_agents`, `start_job`, `list_jobs` with its cursor, `read_job`, `diff_job`, `message_job` and `cancel_job`. Use `read_job` to check `change.state`, `change.review` and the evidence for the head commit. A finished job can have a pushed branch waiting for review. MCP cannot approve or merge.
+Open `/api` for the HTTP reference or `/openapi.json` for tools. MCP clients POST to `/mcp` with a bearer token. Inspect the head commit and evidence with `read_job`. MCP cannot approve or merge.
 
 ## Notifications
 

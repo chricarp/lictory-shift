@@ -101,8 +101,24 @@ export const jobs = router()
       return c.json(done);
     },
   )
-  .get("/summary", query(scope.extend({ since: z.iso.datetime({ offset: true }) })), async (c) =>
-    c.json(await summary(c.var.hub, c.var.principal, c.req.valid("query"))),
+  .get(
+    "/summary",
+    query(
+      scope.extend({
+        since: z.iso.datetime({ offset: true }),
+        before: listQuery.shape.before,
+        limit: listQuery.shape.limit,
+      }),
+    ),
+    async (c) => {
+      const { hub, principal } = c.var;
+      const filter = c.req.valid("query");
+      const [totals, page] = await Promise.all([
+        summary(hub, principal, filter),
+        listJobs(hub, principal, { ...filter, reportSince: filter.since }),
+      ]);
+      return c.json({ ...totals, ...page });
+    },
   )
   .get("/jobs", query(listQuery), async (c) =>
     c.json(await listJobs(c.var.hub, c.var.principal, c.req.valid("query"))),

@@ -19,9 +19,13 @@ export function table(rows: string[][]): string {
 export const jobRow = (job: JobView) => [
   job.name,
   job.openRequests ? "needs answer" : job.state,
-  job.change.number ? `#${job.change.number} ${job.change.state}` : "",
+  job.change.number
+    ? `#${job.change.number} ${job.change.state}`
+    : job.change.state === "none"
+      ? ""
+      : job.change.state,
   job.title,
-  job.reason ?? "",
+  job.reason ?? job.cause ?? job.change.problem ?? "",
 ];
 
 const dim = (text: string) => styleText("dim", text);

@@ -125,7 +125,7 @@ async function main() {
     agents: ["project"],
     jobs: [...list, "all", "search"],
     attention: list,
-    report: ["mine", "project", "since"],
+    report: [...list, "since"],
     start: [
       "project",
       "agent",
@@ -234,12 +234,22 @@ async function main() {
       const from = new Date(need(f.since, "--since date"));
       if (!Number.isFinite(+from)) throw new UserError("Use an ISO date for --since.", 64);
       const r = await read(
-        api.summary.$get({ query: { ...(await filters()), since: from.toISOString() } }),
+        api.summary.$get({
+          query: {
+            ...(await filters()),
+            since: from.toISOString(),
+            ...(f.limit && { limit: f.limit }),
+            ...(f.cursor && { before: f.cursor }),
+          },
+        }),
       );
       show(
         r,
         `Since ${r.since}  ${r.finished} finished  ${r.merged} merged  ${r.waiting} waiting  ${Object.values(r.failed).reduce((a, b) => a + b, 0)} failed  ${cost(r.costMicroUsd)}  ${r.unpriced} unpriced`,
       );
+      if (!f.json && r.jobs.length)
+        console.log(table([["JOB", "STATE", "CHANGE", "TITLE", ""], ...r.jobs.map(jobRow)]));
+      more(r.next);
       break;
     }
     case "attention": {
