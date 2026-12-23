@@ -59,10 +59,10 @@ mux.onControl = (order) => {
       cwd: string;
     };
     // Only the container parent inherits an image environment. Process jobs receive an explicit one.
+    // The attempt stays in it: what an agent leaves running is known by that.
     if (container) {
       const image = { ...process.env };
       delete image.SHIFT_CONTAINER;
-      delete image.SHIFT_ATTEMPT;
       delete image.SHIFT_PROXY_PORT;
       for (const [name, value] of Object.entries(image))
         if (value !== undefined && !(name in env)) env[name] = value;

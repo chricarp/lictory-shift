@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { readConfig } from "../config.ts";
 import { inspect } from "../machine.ts";
 import { Egress } from "../egress.ts";
+import { busy } from "../engine/leftovers.ts";
 import { containerHost } from "./container.ts";
 import type { Sandbox } from "./sandbox.ts";
 
@@ -31,9 +32,10 @@ afterAll(async () => {
 }, 60_000);
 
 test.skipIf(!image)(
-  "image settings reach the engine without supervisor markers",
+  "image settings and the attempt reach the engine, and no other supervisor marker",
   async () => {
-    const s = await host.open(id());
+    const attemptId = id();
+    const s = await host.open(attemptId);
     try {
       const pre = "/shift/check.mjs";
       await s.run(["sh", "-c", "cat > " + pre], {
@@ -42,7 +44,34 @@ test.skipIf(!image)(
       });
       await s.start(() => [], {}, pre);
       await s.ended;
-      expect(JSON.parse((await s.run(["cat", "/shift/seen"])).stdout)).toEqual(["0", null, null]);
+      expect(JSON.parse((await s.run(["cat", "/shift/seen"])).stdout)).toEqual([
+        "0",
+        null,
+        attemptId,
+      ]);
+    } finally {
+      await s.destroy();
+    }
+  },
+  60000,
+);
+
+test.skipIf(!image)(
+  "what an agent left running is told from the sandbox's own processes",
+  async () => {
+    const s = await host.open(id());
+    try {
+      const pre = "/shift/shift.mjs";
+      await s.run(["sh", "-c", "cat > " + pre], {
+        stdin: `import {spawn} from "node:child_process";
+          spawn("sh",["-c","until [ -e /shift/go ]; do sleep 0.1; done"],{detached:true,stdio:"ignore"});
+          await new Promise(()=>setTimeout(()=>{},60000))`,
+      });
+      await s.start(() => [], {}, pre);
+      const look = busy(s);
+      await expect.poll(() => look(false)).toBe(true);
+      await s.run(["touch", "/shift/go"]);
+      await expect.poll(() => look(false), { timeout: 10_000 }).toBe(false);
     } finally {
       await s.destroy();
     }

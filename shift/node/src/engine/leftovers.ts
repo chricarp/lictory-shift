@@ -41,7 +41,8 @@ for (const name of readdirSync("/proc")) {
 const engine = [...all].find(([, p]) => p.engine)?.[0];
 const leash = all.get(engine)?.parent;
 const started = [...all].filter(([pid, p]) => {
-  if (p.dead || pid === engine || pid === leash) return false;
+  // Nothing in here started what has no parent: a container's first process, and what entered from outside.
+  if (p.dead || !p.parent || pid === engine || pid === leash) return false;
   for (let at = p, n = 0; n < 64; n++) {
     if (/^(ba|da|z|fi|k|a)?sh$/.test(at.name)) return true;
     if (at.parent === engine) return false;
