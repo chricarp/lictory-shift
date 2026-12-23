@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,16 +20,17 @@ const env = {
 const server = await serveSample(join(root, "sample"), 0);
 afterAll(() => server.close());
 
-test("the sample repository is cloned, passes its tests, takes a branch and keeps it", async () => {
+test("the sample repository is broken by its last commit, takes a repair and keeps it", async () => {
   const url = `http://localhost:${(server.address() as AddressInfo).port}/${sample.fullName}.git`;
   const work = join(root, "work");
   await must(["git", "clone", "--quiet", url, work], { env });
   expect(await must([process.execPath, "greet.js", "Ada"], { cwd: work, env })).toBe(
     "Hello, Ada!\n",
   );
-  await must([process.execPath, "--test"], { cwd: work, env });
-  writeFileSync(join(work, "README.md"), `${readFileSync(join(work, "README.md"), "utf8")}More\n`);
-  await must(["git", "commit", "--quiet", "--all", "--message=More"], { cwd: work, env });
+  const tests = () => must([process.execPath, "--test"], { cwd: work, env });
+  await expect(tests()).rejects.toThrow();
+  await must(["git", "revert", "--no-edit", "HEAD"], { cwd: work, env });
+  await tests();
   await must(["git", "push", "--quiet", "origin", "HEAD:refs/heads/shift/try-1"], {
     cwd: work,
     env,

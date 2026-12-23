@@ -1,4 +1,4 @@
-// The small repository a trial starts with, on this machine only: node sample.ts <folder> <port>
+// The small repository a trial starts with, its default branch broken, on this machine only: node sample.ts <folder> <port>
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -43,6 +43,12 @@ test("greets everyone without one", () => {
 `,
 };
 
+/** The last commit moved the default name to where the tests do not see it. */
+const broken = files["greet.js"]!.replace('name = "world"', "name").replace(
+  "greet(process.argv[2])",
+  'greet(process.argv[2] ?? "world")',
+);
+
 /** Makes the repository once. What jobs pushed since stays. */
 async function make(root: string): Promise<void> {
   const bare = join(root, `${sample.fullName}.git`);
@@ -64,6 +70,8 @@ async function make(root: string): Promise<void> {
   await git("init", "--quiet", "--initial-branch=main");
   await git("add", "--all");
   await git("commit", "--quiet", "--message=Say hello");
+  writeFileSync(join(work, "greet.js"), broken);
+  await git("commit", "--quiet", "--all", "--message=Choose the name on the command line");
   // Whole or not at all, should this be stopped here.
   await git("clone", "--quiet", "--bare", ".", `${bare}.new`);
   await git("--git-dir", `${bare}.new`, "config", "http.receivepack", "true");
