@@ -199,7 +199,7 @@ test("ready changes go to mergers, red checks to people who can send them back",
 });
 
 test("without a code host, a finished change waits for its requester until they clear it", async () => {
-  const { project, owner, organizationId } = await addOrganization(hub);
+  const { project, owner, organizationId, poolId } = await addOrganization(hub);
   const colleague = await addMember(hub, organizationId, "admin");
   const { job: made } = await startJob(hub, owner, {
     projectId: project.id,
@@ -224,6 +224,12 @@ test("without a code host, a finished change waits for its requester until they 
   await dismissJob(hub, owner, made.id, 1, true);
   await sql`update job set generation=2 where id=${made.id}`;
   expect((await attention(hub, owner)).total).toBe(1);
+  expect((await attention(hub, owner)).items[0]).toMatchObject({ reason: null });
+  // Unless the agent only answered.
+  const { node: on } = await addNode(hub, owner, poolId);
+  await sql`insert into attempt (id,organization_id,job_id,generation,machine_id,state,reason,publication,lease_hash,lease_expires_at,deadline,input_cursor,prompted,input_acked)
+    values ('answered',${organizationId},${made.id},2,${on.id},'completed','follow_up','unchanged','x',now(),now(),0,0,0)`;
+  expect((await attention(hub, owner)).items[0]).toMatchObject({ reason: "No new commit" });
 });
 
 test("a service sees its own failed job in attention", async () => {

@@ -206,10 +206,11 @@ export async function attention(
         add("change_blocked", "publish", c.updatedAt, problem, "host");
         continue;
       }
+      const again = row.publication === "unchanged" && j.generation > 1 ? "No new commit" : null;
       // No code host can merge it, so its requester takes it from here.
       if (toTake(j, c, row.project)) {
         if (mine && steer && !problem && j.dismissedGeneration !== j.generation)
-          add("change_ready", "take", c.updatedAt, null);
+          add("change_ready", "take", c.updatedAt, again);
         continue;
       }
       const gate = view.change;
@@ -222,7 +223,7 @@ export async function attention(
         !problem &&
         (gate.decisions?.includes("merge") || (channelReview && !gate.blockers.length))
       ) {
-        add("change_ready", "review", c.updatedAt, null);
+        add("change_ready", "review", c.updatedAt, again);
         continue;
       }
       const red = gate.checks === "failed" || gate.review === "changes_requested" || c.mergeIssue;

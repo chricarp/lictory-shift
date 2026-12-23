@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { changeStatus, statusOf } from "../review/standing.ts";
 import { Chip } from "../ui/bits.tsx";
-import { StateChip } from "./state-icon.tsx";
+import { stateIcons } from "./state-icon.tsx";
 
 function iconOf({ state, checks, review, blockers }: JobView["change"], tone: string) {
   if (tone === "danger") return CircleAlert;
@@ -37,17 +37,15 @@ export function ChangeChip({ change }: { change: JobView["change"] }) {
 export function StatusChip({ job }: { job: JobView }) {
   const { label, tone } = statusOf(job);
   if (label === changeStatus(job.change)?.label) return <ChangeChip change={job.change} />;
-  if (job.state === "running" && job.wait)
-    return (
-      <Chip tone={tone} icon={<Clock aria-hidden />}>
-        {label}
-      </Chip>
-    );
-  return job.openRequests > 0 ? (
-    <Chip tone={tone} icon={<Hand aria-hidden />}>
+  const Icon =
+    job.openRequests > 0
+      ? Hand
+      : job.state === "running" && job.wait
+        ? Clock
+        : stateIcons[job.state];
+  return (
+    <Chip tone={tone} icon={<Icon aria-hidden />}>
       {label}
     </Chip>
-  ) : (
-    <StateChip state={job.state} />
   );
 }

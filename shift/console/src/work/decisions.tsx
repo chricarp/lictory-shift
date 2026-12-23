@@ -360,7 +360,16 @@ function Job({
     <Row
       item={item}
       what={job.title}
-      about={visibleText(item.reason ?? (take ? "Ready to take" : ready ? proven(job) : ""))}
+      about={
+        ready ? (
+          <>
+            {item.reason && `${item.reason} · `}
+            {take ? "Ready to take" : proven(job)}
+          </>
+        ) : (
+          visibleText(item.reason ?? "")
+        )
+      }
     >
       {item.action === "publish" ? (
         <Act
@@ -392,14 +401,22 @@ function Job({
 /** What speaks for a change that can be merged. */
 const proven = ({ change }: AttentionItem["job"]) => {
   const open = openOf({ change }).length;
-  return [
-    change.number && `#${change.number}`,
-    open && `${open} open`,
+  const rest = [
     checkedWords[change.checks],
     change.review === "approved" ? "approved" : "not reviewed",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  ].join(" · ");
+  return (
+    <>
+      {change.number && `#${change.number} · `}
+      {open > 0 && (
+        <>
+          <strong className="text-foreground">{open} open</strong>
+          {" · "}
+        </>
+      )}
+      {rest}
+    </>
+  );
 };
 
 /** Three or more that failed for the same reason are one thing to decide. */

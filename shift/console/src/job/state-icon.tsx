@@ -1,8 +1,9 @@
 import type { JobState } from "@lictory/shift-contracts";
+import type { JobView } from "@lictory/shift-contracts/api";
 import { CircleCheck, CircleDashed, CirclePause, CircleSlash, CircleX, Hand } from "lucide-react";
 import { cn } from "../lib/cn.ts";
-import { jobStateLabel, jobStateTone, type Tone } from "../lib/labels.ts";
-import { Chip } from "../ui/bits.tsx";
+import type { Tone } from "../lib/labels.ts";
+import { statusOf } from "../review/standing.ts";
 
 export const toneText: Record<Tone, string> = {
   neutral: "text-muted-foreground",
@@ -27,7 +28,7 @@ export const Working = ({ className }: { className?: string }) => (
     <path d="M12 2.5a9.5 9.5 0 0 1 9.5 9.5" />
   </svg>
 );
-const icons = {
+export const stateIcons = {
   queued: CircleDashed,
   held: CirclePause,
   assigned: Working,
@@ -38,33 +39,17 @@ const icons = {
   canceled: CircleSlash,
 } satisfies Record<JobState, unknown>;
 
-export function StateIcon({
-  state,
-  tone = jobStateTone[state],
-  className,
-}: {
-  state: JobState;
-  /** Where what became of its change says more. */
-  tone?: Tone;
-  className?: string;
-}) {
-  const Icon = icons[state];
+export function StateIcon({ job, className }: { job: JobView; className?: string }) {
+  const { label, tone } = statusOf(job);
+  const Icon = stateIcons[job.state];
   return (
     <span
       role="img"
-      aria-label={jobStateLabel[state]}
-      title={jobStateLabel[state]}
+      aria-label={label}
+      title={label}
       className={cn("inline-grid size-4 shrink-0 place-items-center", toneText[tone], className)}
     >
       <Icon className="size-full" />
     </span>
-  );
-}
-export function StateChip({ state }: { state: JobState }) {
-  const Icon = icons[state];
-  return (
-    <Chip tone={jobStateTone[state]} icon={<Icon aria-hidden />}>
-      {jobStateLabel[state]}
-    </Chip>
   );
 }

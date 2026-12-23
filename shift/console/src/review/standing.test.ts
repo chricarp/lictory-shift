@@ -59,7 +59,8 @@ test("one status and one action for every place a job can stand in", () => {
     "publish",
   ]);
   expect(at({ state: "canceled", steps: [] })).toEqual(["Canceled", null, null]);
-  expect(at({ change: { state: "none" } })).toEqual(["Finished", null, null]);
+  expect(at({ change: { state: "none" } })).toEqual(["No changes", null, null]);
+  expect(statusOf(job({ change: { state: "none" } })).tone).toBe("neutral");
   expect(at({ change: { state: "pushed" } }, { hosted: false, mayMerge: true })).toEqual([
     "Branch pushed",
     "review",

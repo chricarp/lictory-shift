@@ -210,7 +210,7 @@ export default function Palette() {
       group: "Jobs",
       label: visibleText(j.title),
       hint: j.name,
-      icon: <StateIcon state={j.state} />,
+      icon: <StateIcon job={j} />,
       run: () => navigate({ to: "/jobs/$jobId", params: { jobId: j.id } }),
     }));
     if (words.length && found?.next)

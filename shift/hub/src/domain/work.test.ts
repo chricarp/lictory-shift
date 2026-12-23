@@ -125,6 +125,7 @@ test("the agent's checks stay with the commit: after a question, and after the m
   expect(await runs()).toEqual([["npm test", "passed"]]);
   await messageJob(hub, org.owner, row.id, "Why this way?");
   await finish(await take(A), "unchanged");
+  expect((await view(row.id)).reason).toBe("No changes");
   expect(await runs()).toEqual([["npm test", "passed"]]);
   await hub.db.update(change).set({ state: "merged" }).where(eq(change.jobId, row.id));
   expect(await runs()).toEqual([["npm test", "passed"]]);

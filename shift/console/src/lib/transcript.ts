@@ -288,7 +288,9 @@ function read(event: JobEventView, task: string): Entry | null {
         case "retry":
           return marker(`${who(data)} asked for another try`);
         case "finish":
-          return data.to === "failed" ? marker("Failed", "danger") : marker("Finished", "success");
+          return data.to === "failed"
+            ? marker("Failed", "danger")
+            : marker(text(data.reason) || "Finished", data.reason ? "neutral" : "success");
         case "requeue":
           return data.to === "queued"
             ? marker(text(data.reason) || "Back in the queue")

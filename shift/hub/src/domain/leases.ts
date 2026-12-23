@@ -1162,6 +1162,9 @@ export const finished = (
         error: input.error,
         cause,
         recoveries: 0,
+        ...(input.outcome === "completed" &&
+          row.sourceKind !== "review" &&
+          ["none", "unchanged"].includes(input.publication ?? "") && { reason: "No changes" }),
       });
       if (unread.some((m) => m.workspaceAttempt !== held.id))
         await moveJob(w, done, "followUp", "queued", {

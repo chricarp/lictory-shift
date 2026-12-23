@@ -64,6 +64,8 @@ export function statusOf(job: JobView): Status {
   if (job.state === "completed") {
     const change = changeStatus(job.change);
     if (change) return change;
+    // A review never changes anything.
+    if (job.source.kind !== "review") return { label: "No changes", tone: "neutral" };
   }
   return { label: jobStateLabel[job.state], tone: jobStateTone[job.state] };
 }

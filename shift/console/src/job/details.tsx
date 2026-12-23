@@ -107,7 +107,9 @@ export function Details({ job }: { job: JobDetail }) {
                     )}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    {attemptStateLabel[a.state as keyof typeof attemptStateLabel] ?? a.state}
+                    {a.state === "completed" && ["none", "unchanged"].includes(a.publication ?? "")
+                      ? "No changes"
+                      : (attemptStateLabel[a.state as keyof typeof attemptStateLabel] ?? a.state)}
                     {a.error && <span className="wrap-anywhere"> · {visibleText(a.error)}</span>}
                   </p>
                 </div>
