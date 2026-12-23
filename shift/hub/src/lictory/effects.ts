@@ -90,10 +90,10 @@ type Bridge = ReturnType<typeof bridge>;
 
 /** Lictory writes down why each queued session waits here, so it is asked while it may be given more. */
 const MOST = 64;
-/** What a long poll was given, or null while it waits. Undefined: there is none, so the cycle asks. */
-type Claimed = wire.Assignment | null | undefined;
+/** What a long poll was given. The round that stores it takes it out, so no session is stored twice. */
+type Given = { claimed: wire.Assignment | null };
 
-async function cycle(b: Bridge, claimed: Claimed) {
+async function cycle(b: Bridge, given?: Given) {
   const { hub, link, save, send } = b;
   const { organizationId: org, id } = link;
   const now = await databaseNow(hub.db);
@@ -144,25 +144,27 @@ async function cycle(b: Bridge, claimed: Claimed) {
     await letGo(hub, w, listOf(latest), lictoryActor(id));
     return remaining;
   });
-  // Bound requests per cycle and isolate a bad session from other leases.
-  const outcomes = await Promise.allSettled(
-    live.map(({ s, a, status }) => sync(b, s, a, { status, check: runs.check })),
-  );
-  await claim();
-  const errors = outcomes.filter((x) => x.status === "rejected").map((x) => x.reason);
-  if (errors.length)
-    throw errors.find((e) => e instanceof wire.RunnerError && e.kind === "revoked") ?? errors[0];
+  const rounds = await Promise.allSettled(live.map(({ s, a, status }) => go(s, a, status)));
+  const ended = rounds.find((r) => r.status === "rejected");
+  if (ended) throw ended.reason;
+  if (given ? !given.claimed : held.length >= MOST || live.some(({ s }) => !s.jobId)) return;
+  const a = given?.claimed ?? (await send("/claim", { wait: 0 }, wire.assignment.nullable()));
+  if (!a) return;
+  if (a.organizationId !== configOf(link).organizationId) throw new wire.RunnerError("revoked");
+  const expiresAt = until(a.leaseExpiresAt);
+  const s = expiresAt && (await save((w) => remember(hub, w, id, a, expiresAt)));
+  if (given) given.claimed = null;
+  if (s) await go(s, a, "assigned");
 
-  async function claim() {
-    if (claimed === null) return;
-    if (!claimed && (held.length >= MOST || live.some(({ s }) => !s.jobId))) return;
-    const a = claimed ?? (await send("/claim", { wait: 0 }, wire.assignment.nullable()));
-    if (!a) return;
-    if (a.organizationId !== configOf(link).organizationId) throw new wire.RunnerError("revoked");
-    const expiresAt = until(a.leaseExpiresAt);
-    if (!expiresAt) return;
-    const s = await save((w) => remember(hub, w, id, a, expiresAt));
-    await sync(b, s, a, { status: "assigned", check: runs.check });
+  /** What fails for one session is that session's alone. The next round tries again. */
+  async function go(s: Session, a: wire.Assignment, status: string | null) {
+    try {
+      await sync(b, s, a, { status, check: runs.check });
+    } catch (e) {
+      if (e instanceof Superseded) throw e;
+      if (e instanceof wire.RunnerError && e.kind === "revoked") throw e;
+      logError(e, { task: "lictory", connection: id, session: s.sessionId });
+    }
   }
 }
 
@@ -428,7 +430,7 @@ async function renewGit(
 }
 
 /** One round with Lictory. Null: it did not get through, or another worker is at it. */
-export async function runConnection(hub: Hub, org: string, id: string, claimed?: Claimed) {
+export async function runConnection(hub: Hub, org: string, id: string, given?: Given) {
   const owner = newId("worker");
   const [link] = await write(hub, org, (w) =>
     w.tx
@@ -446,7 +448,7 @@ export async function runConnection(hub: Hub, org: string, id: string, claimed?:
   if (!link) return null;
   try {
     const credential = await readSecret(hub.db, hub.config, org, "lictory:" + id, link.secretId!);
-    await cycle(bridge(hub, link, credential), claimed);
+    await cycle(bridge(hub, link, credential), given);
     return { url: configOf(link).url, credential };
   } catch (e) {
     if (e instanceof Superseded) return null;
@@ -481,7 +483,7 @@ const POLL_SECONDS = 20;
  * notices do.
  */
 async function serve(hub: Hub, org: string, id: string, signal: AbortSignal) {
-  let claimed: wire.Assignment | null = null;
+  const given: Given = { claimed: null };
   let jobs = new Set<string | null>();
   let woken = false;
   let wake = () => {};
@@ -492,33 +494,28 @@ async function serve(hub: Hub, org: string, id: string, signal: AbortSignal) {
     if (!["log", "input", "usage"].includes(n.topic) || jobs.has(n.id)) rouse();
   });
   const waiting = new Set<string>();
-  /** Asks again and again until something came, or the poll failed. */
+  /** Asks again and again until something came. The next round says why a poll failed. */
   const listen = async (key: string, ask: () => Promise<boolean>) => {
     if (waiting.has(key)) return;
     waiting.add(key);
-    try {
+    const came = await (async () => {
       while (!signal.aborted && !(await ask()));
-    } catch {
-      // The next round finds out and says why.
-    }
+      return true;
+    })().catch((e: unknown) => !key || (e instanceof wire.RunnerError && e.kind === "lease_lost"));
     waiting.delete(key);
-    rouse();
+    // One session that cannot be read does not hurry the round of all.
+    if (came) rouse();
   };
   try {
     while (!signal.aborted) {
       woken = false;
       const began = Date.now();
-      // The poll may bring the next session while this round is busy with the last one.
-      const given: wire.Assignment | null = claimed;
-      claimed = null;
       const at = await runConnection(hub, org, id, given).catch((error: unknown) => {
         logError(error, { task: "lictory", connection: id });
         return null;
       });
-      let next = RETRY_MS;
-      if (!at) claimed ??= given;
-      else {
-        next = BEAT_MS;
+      const next = at ? BEAT_MS : RETRY_MS;
+      if (at) {
         const poll = <T>(path: string, data: object, schema: z.ZodType<T>) =>
           wire.post(at.url, at.credential, path, { ...data, wait: POLL_SECONDS }, schema, {
             ms: (POLL_SECONDS + 10) * 1000,
@@ -526,10 +523,10 @@ async function serve(hub: Hub, org: string, id: string, signal: AbortSignal) {
           });
         const held = await hub.db.select().from(session).where(active(org, id));
         jobs = new Set(held.map((s) => s.jobId));
-        if (held.length < MOST && !claimed)
+        if (held.length < MOST && !given.claimed)
           void listen("", async () => {
-            claimed = await poll("/claim", {}, wire.assignment.nullable());
-            return claimed !== null;
+            given.claimed = await poll("/claim", {}, wire.assignment.nullable());
+            return given.claimed !== null;
           });
         for (const s of held)
           void listen(s.sessionId, async () => {
