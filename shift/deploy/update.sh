@@ -73,6 +73,8 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
     say "Updated from $from to $to. Machines follow by themselves."
   else
     say "Version $to did not start. Going back to $from."
+    # The database starts with the file it ran with before, whatever is wrong with the new one.
+    tar -xf "$backup" ./compose.yaml
     sh restore.sh "$backup" --yes && say "Version $from runs again. Nothing was lost." ||
       say "That failed too. Your data is in $(pwd)/$backup."
     exit 1

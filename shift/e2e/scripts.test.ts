@@ -35,10 +35,13 @@ beforeEach(() => {
 case "$*" in
   *"up --detach --wait --wait-timeout"*) [ ! -e "${root}/broken" ] || ! grep -qx "$(cat "${root}/broken")" VERSION ;;
   *pg_dump*) echo "dump of $(cat VERSION)" ;;
-  *pg_restore*) cat > "${root}/restored" ;;
+  *pg_restore*) cat > "${root}/restored"; [ ! -e "${root}/damaged" ] ;;
   *"exec -T hub node"*) if [ -e "${root}/owner" ]; then echo '{"needsSetup":false}'; else echo '{"needsSetup":true}'; fi ;;
   *"logs hub"*) echo "Set up Lictory Shift at $(sed -n 's/^SHIFT_URL=//p' .env)/setup#token=t0k" ;;
   *"ps --quiet"*) echo running ;;
+  *"up --detach --wait postgres"*) [ ! -e "${root}/no-database" ] ;;
+  *"select 1 from pg_database"*) echo 1 ;;
+  *"select count(*) from pg_class"*) if [ -e "${root}/earlier" ]; then echo 7; else echo 0; fi ;;
 esac
 `,
   );
@@ -188,6 +191,62 @@ test("a restore over something asks first, and saves it", () => {
   expect(sh("restore.sh", saved, "--yes").status).toBe(0);
   expect(env().SHIFT_URL).toBe("https://shift.example.com");
   expect(readdirSync(join(home, "backups"))).toEqual([expect.stringMatching(/^before-restore-/)]);
+});
+test("what is here stays until the backup is in and Shift runs with it", () => {
+  const { saved } = backup();
+  sh("setup.sh", "https://work.example.com");
+  const before = env();
+  const restore = () => {
+    writeFileSync(join(root, "asked"), "");
+    return sh("restore.sh", saved, "--yes");
+  };
+  const kept = () => {
+    expect(env()).toEqual(before);
+    expect(asked()).not.toMatch(/rename to|drop database (?!if exists shift_restored)/);
+    // The hub that ran goes on.
+    expect(asked()).toMatch(/start hub\n$/);
+  };
+  for (const problem of ["no-database", "damaged"]) {
+    writeFileSync(join(root, problem), "");
+    const { status, said } = restore();
+    expect(status).toBe(1);
+    expect(said).toContain("Nothing changed.");
+    kept();
+    rmSync(join(root, problem));
+  }
+  // It goes in, but the hub does not start with it: both databases are there.
+  writeFileSync(join(root, "broken"), "1.0.0");
+  const failed = restore();
+  expect(failed.status).toBe(1);
+  expect(asked()).toMatch(/rename to shift_before_\d+/);
+  expect(asked()).not.toMatch(/drop database shift_before/);
+  expect(failed.said).toMatch(/shift_before_\d+.*restore\.sh backups\/before-restore-/s);
+  rmSync(join(root, "broken"));
+  expect(restore().status).toBe(0);
+  const order = [
+    "stop hub",
+    "pg_dump",
+    "pg_restore",
+    "rename to",
+    "--wait-timeout",
+    "drop database shift_before",
+  ];
+  const at = order.map((step) => asked().indexOf(step));
+  expect(at).not.toContain(-1);
+  expect(at).toEqual(at.toSorted((a, b) => a - b));
+});
+test("a database of an earlier installation is kept", () => {
+  const { before, saved } = backup();
+  writeFileSync(join(root, "earlier"), "");
+  elsewhere();
+  writeFileSync(
+    join(home, ".env"),
+    `SHIFT_ENCRYPTION_KEY=${before.SHIFT_ENCRYPTION_KEY}\nSHIFT_SECRET=${before.SHIFT_SECRET}\n`,
+  );
+  const { status, said } = sh("restore.sh", saved);
+  expect(status).toBe(0);
+  expect(said).toMatch(/kept as shift_before_/);
+  expect(asked()).not.toMatch(/drop database shift_before/);
 });
 test("a file that is no backup changes nothing", () => {
   const { before } = backup();

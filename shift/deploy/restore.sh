@@ -29,31 +29,60 @@ $(cat "$work/KEYS" 2>/dev/null)
 KEYS
 [ -z "$missing" ] || fail "This backup needs its keys:$missing. Write them as NAME=value into $(pwd)/.env and run this again. The .env it was made from has them. Nothing changed."
 
-if grep -q '^SHIFT_URL=' .env 2>/dev/null; then
+sql() { docker compose exec -T postgres psql -qtAU shift -v ON_ERROR_STOP=1 "${2:-postgres}" -c "$1"; }
+settle() {
+  for part in .env ca.pem compose.yaml compose.override.yaml Caddyfile VERSION workspace-tls; do
+    [ -e "$work/$part" ] || continue
+    rm -rf "$part"; cp -R "$work/$part" "$part"
+  done
+  [ ! -e VERSION ] || sed -n 's/^SHIFT_IMAGE=//p' .env > IMAGE
+  chmod 644 ca.pem compose.yaml Caddyfile 2>/dev/null || true
+}
+running=
+stay() { [ -z "$running" ] || docker compose start hub >/dev/null 2>&1 || true; fail "$1 Nothing changed."; }
+
+here= saved=
+if grep -q '^SHIFT_URL=' .env 2>/dev/null; then here=1; fi
+if [ -n "$here" ]; then
   if [ "${2:-}" != --yes ]; then
     printf 'This replaces the database and settings in %s. Go on? [y/N] ' "$(pwd)"
     read -r answer || answer=
     case "$answer" in y|Y|yes) ;; *) fail "Nothing changed." ;; esac
   fi
-  if [ -n "$(docker compose ps --quiet --status running postgres 2>/dev/null)" ]; then
-    sh backup.sh "backups/before-restore-$(date +%Y-%m-%d-%H%M%S).tar" --with-keys || fail "Could not save what is here. Nothing changed."
-  fi
-  docker compose stop hub >/dev/null 2>&1 || true
+  running=$(docker compose ps --quiet --status running hub 2>/dev/null || true)
+  docker compose stop hub || stay "Could not stop the hub."
+  docker compose up --detach --wait postgres || stay "The database that is here does not start, so it cannot be saved first."
+  saved=backups/before-restore-$(date +%Y-%m-%d-%H%M%S).tar
+  sh backup.sh "$saved" --with-keys || stay "Could not save what is here."
+else
+  settle
+  docker compose up --detach --wait postgres
 fi
-for part in .env ca.pem compose.yaml compose.override.yaml Caddyfile VERSION workspace-tls; do
-  [ -e "$work/$part" ] || continue
-  rm -rf "$part"; cp -R "$work/$part" "$part"
-done
-[ ! -e VERSION ] || sed -n 's/^SHIFT_IMAGE=//p' .env > IMAGE
-chmod 644 ca.pem compose.yaml Caddyfile 2>/dev/null || true
 
+# It goes in beside the database that is here, which stays until Shift runs with the new one.
+sql "drop database if exists shift_restored with (force)"
+sql "create database shift_restored"
+docker compose exec -T postgres pg_restore -U shift -d shift_restored --no-owner --exit-on-error < "$work/shift.dump" &&
+  sql "select count(*) from organization" shift_restored >/dev/null || {
+  sql "drop database if exists shift_restored with (force)" || true
+  stay "The backup does not go in completely."
+}
+[ -z "$here" ] || settle
 docker compose up --detach --wait postgres
-sql() { docker compose exec -T postgres psql -qU shift -v ON_ERROR_STOP=1 postgres -c "$1"; }
-# A volume from before keeps the password it was made with.
-sql "alter user shift password '$(sed -n 's/^POSTGRES_PASSWORD=//p' .env)'"
-sql "drop database if exists shift with (force)"
-sql "create database shift"
-docker compose exec -T postgres pg_restore -U shift -d shift --no-owner --exit-on-error < "$work/shift.dump" ||
-  fail "The backup did not go in completely. What was here before is in backups/."
+old=shift_before_$(date +%Y%m%d%H%M%S)
+aside=
+if [ -n "$(sql "select 1 from pg_database where datname = 'shift'")" ]; then aside="alter database shift rename to $old;"; fi
+# One transaction. A volume from before also keeps the password it was made with.
+sql "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'shift'" >/dev/null
+sql "$aside alter database shift_restored rename to shift; alter user shift password '$(sed -n 's/^POSTGRES_PASSWORD=//p' .env)'"
 echo "Restored $(basename "$file")."
-sh setup.sh
+if ! sh setup.sh; then
+  [ -z "$aside" ] || echo "The database from before is still there, as $old.${saved:+ To go back to it: sh restore.sh $saved}" >&2
+  exit 1
+fi
+[ -n "$aside" ] || exit 0
+if [ -n "$saved" ] || [ "$(sql "select count(*) from pg_class where relnamespace = 'public'::regnamespace" "$old")" = 0 ]; then
+  sql "drop database $old with (force)"
+else
+  echo "There was a database from an earlier installation. It is kept as $old. To delete it: docker compose exec postgres dropdb -U shift $old"
+fi

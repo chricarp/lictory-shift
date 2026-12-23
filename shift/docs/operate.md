@@ -33,8 +33,9 @@ sh restore.sh lictory-shift-2027-01-31-030000.tar
 ```
 
 Here, or on a new server where you unpacked the release and wrote the two keys into `.env`. If one is missing or another,
-it says which one the backup needs. It brings back the same version, address and proxy. What was
-there before is saved first.
+it says which one the backup needs. It brings back the same version, address and proxy. What is
+here is saved first, and its database stays until Shift runs with the restored one. If it cannot be saved, or the backup is
+damaged, nothing changes.
 
 ## Update
 

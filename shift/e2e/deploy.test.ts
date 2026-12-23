@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -82,14 +82,55 @@ test.skipIf(!image)(
     expect(restored.status, restored.said).toBe(0);
     expect(await signIn()).toBe(200);
 
+    // With everything stopped, a damaged backup leaves what is here, and what is here is saved first.
+    const compose = (...args: string[]) =>
+      execFileSync("docker", ["compose", ...args], {
+        cwd: home,
+        env,
+        encoding: "utf8",
+        stdio: "pipe",
+      });
+    const databases = () =>
+      compose(
+        "exec",
+        "-T",
+        "postgres",
+        "psql",
+        "-qtAU",
+        "shift",
+        "-c",
+        "select datname from pg_database where datname like 'shift%'",
+      )
+        .trim()
+        .split("\n");
+    const damaged = join(root, "damaged");
+    execFileSync("sh", ["-c", 'mkdir "$1" && tar -xf "$2" -C "$1"', "sh", damaged, saved]);
+    const dump = readFileSync(join(damaged, "shift.dump"));
+    writeFileSync(join(damaged, "shift.dump"), dump.subarray(0, dump.length * 0.7));
+    execFileSync("tar", ["-cf", `${damaged}.tar`, "-C", damaged, "."]);
+    compose("stop");
+    const refused = sh("restore.sh", `${damaged}.tar`, "--yes");
+    expect(refused.status).toBe(1);
+    expect(refused.said).toContain("Nothing changed.");
+    expect(databases()).toEqual(["shift"]);
+    expect(sh("setup.sh").status).toBe(0);
+    expect(await signIn()).toBe(200);
+    compose("stop");
+    const backups = () => readdirSync(join(home, "backups")).length;
+    const had = backups();
+    expect(sh("restore.sh", saved, "--yes").status).toBe(0);
+    expect(backups()).toBe(had + 1);
+    expect(databases()).toEqual(["shift"]);
+    expect(await signIn()).toBe(200);
+
     // A release whose hub ends at once.
     const next = archive("1.1.0");
     const open = join(root, "open");
     execFileSync("sh", ["-c", 'mkdir "$1" && tar -xzf "$2" -C "$1"', "sh", open, next]);
-    const compose = join(open, "lictory-shift/compose.yaml");
+    const file = join(open, "lictory-shift/compose.yaml");
     writeFileSync(
-      compose,
-      readFileSync(compose, "utf8").replace(
+      file,
+      readFileSync(file, "utf8").replace(
         "    read_only: true\n",
         '    read_only: true\n    command: ["false"]\n',
       ),
