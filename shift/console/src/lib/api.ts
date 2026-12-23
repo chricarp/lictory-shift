@@ -45,6 +45,7 @@ const unanswered = (act: boolean) => {
 };
 /** Long enough for the hub to ask a code host or model itself. */
 const ANSWER_MS = 30_000;
+const replies = new WeakMap<object, { act: boolean; until: number; late: AbortController }>();
 /** On top, for what is sent: a slow upload is not a dead one. */
 const BYTES_PER_MS = 20;
 const sizeOf = (body: RequestInit["body"]) =>
@@ -53,40 +54,52 @@ const sizeOf = (body: RequestInit["body"]) =>
 export async function send(
   input: RequestInfo | URL,
   init: RequestInit = {},
-  answerMs = ANSWER_MS,
+  answerMs = /\/jobs\/[^/]+\/diff(?:\?|$)/.test(String(input)) ? 300_000 : ANSWER_MS,
 ): Promise<Response> {
-  let response: Response;
+  const act = (init.method ?? "GET") !== "GET";
   const late = new AbortController();
-  const timer = setTimeout(() => late.abort(), answerMs + sizeOf(init.body) / BYTES_PER_MS);
+  const limit = answerMs + sizeOf(init.body) / BYTES_PER_MS;
+  const until = Date.now() + limit;
+  const timer = setTimeout(() => late.abort(), limit);
   const signal = init.signal ? AbortSignal.any([init.signal, late.signal]) : late.signal;
   try {
-    response = await fetch(input, { ...init, signal });
+    const response = await fetch(input, { ...init, signal });
+    if (response.ok) {
+      replies.set(response, { act, until, late });
+      return response;
+    }
+    const failure = await failureOf(response);
+    if (failure.kind === "unauthenticated") onSignedOut.run();
+    if (late.signal.aborted || (act && response.status >= 500 && failure.kind === "unavailable"))
+      throw unanswered(act);
+    throw failure;
   } catch (error) {
-    if (init.signal?.aborted) throw error;
-    if (late.signal.aborted) throw unanswered((init.method ?? "GET") !== "GET");
+    if (init.signal?.aborted || error instanceof Failure) throw error;
+    if (late.signal.aborted || act) throw unanswered(act);
     throw new Failure("offline", "The hub cannot be reached. Check your connection and try again.");
   } finally {
     clearTimeout(timer);
   }
-  if (response.ok) return response;
-  const failure = await failureOf(response);
-  if (failure.kind === "unauthenticated") onSignedOut.run();
-  throw failure;
 }
 
 export const api = hc<Api>(globalThis.location?.origin ?? "http://localhost", {
   fetch: (input: RequestInfo | URL, init?: RequestInit) => send(input, init),
 }).api.v1;
-const BODY_MS = 60_000;
+
 /** The body of a typed response. `send` already threw for anything but a success. */
 export async function read<T>(response: Promise<{ json(): Promise<T> }>): Promise<T> {
   const answer = await response;
+  const reply = replies.get(answer);
+  const remaining = reply ? Math.max(0, reply.until - Date.now()) : ANSWER_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       answer.json(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(unanswered(false)), BODY_MS);
+        timer = setTimeout(() => {
+          reject(unanswered(reply?.act ?? false));
+          reply?.late.abort();
+        }, remaining);
       }),
     ]);
   } finally {

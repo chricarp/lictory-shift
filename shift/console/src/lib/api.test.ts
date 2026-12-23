@@ -1,5 +1,5 @@
 import { expect, onTestFinished, test, vi } from "vitest";
-import { Failure, onSilence, send } from "./api.ts";
+import { Failure, onSilence, read, send } from "./api.ts";
 
 const never = () => {
   const fetching = vi.spyOn(globalThis, "fetch").mockImplementation(
@@ -35,4 +35,36 @@ test("a request its own page gave up is no failure of the hub", async () => {
   const reading = send("/job", { signal: page.signal });
   page.abort();
   await expect(reading).rejects.not.toBeInstanceOf(Failure);
+});
+
+test.each([200, 502])("an act whose %i body never comes is still uncertain", async (status) => {
+  const fetching = vi.spyOn(globalThis, "fetch").mockImplementation(
+    async (_, init) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            init!.signal!.addEventListener("abort", () => controller.error(init!.signal!.reason));
+          },
+        }),
+        { status },
+      ),
+  );
+  onTestFinished(() => fetching.mockRestore());
+  const act = read(send("/approve", { method: "POST" }, 20));
+  await expect(
+    Promise.race([act, new Promise((resolve) => setTimeout(resolve, 200))]),
+  ).rejects.toMatchObject({ unsure: true });
+});
+test("a slow diff gets longer than a decision", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  never();
+  const over = vi.fn();
+  void send("/api/v1/jobs/id/diff").catch(over);
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(over).not.toHaveBeenCalled();
+  await vi.runAllTimersAsync();
+  expect(over).toHaveBeenCalled();
 });

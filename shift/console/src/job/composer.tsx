@@ -3,7 +3,7 @@ import { fileLink, type JobFile } from "@lictory/shift-contracts/files";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUp, Bot, MessageSquare, Square } from "lucide-react";
 import { useState, type FormEvent, type RefObject } from "react";
-import { send } from "../lib/api.ts";
+import { read, send } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { plural } from "../lib/format.ts";
 import { queries, refreshJob } from "../lib/queries.ts";
@@ -207,7 +207,7 @@ async function upload(jobId: string, file: File): Promise<string> {
   if (known?.jobId === jobId) return known.link;
   const url = `${API}/jobs/${jobId}/files?name=${encodeURIComponent(file.name.slice(-300))}`;
   const headers = { "content-type": "application/octet-stream" };
-  const kept = (await (await send(url, { method: "POST", headers, body: file })).json()) as JobFile;
+  const kept = await read<JobFile>(send(url, { method: "POST", headers, body: file }));
   const link = fileLink(jobId, kept);
   uploaded.set(file, { jobId, link });
   return link;
