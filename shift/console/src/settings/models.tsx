@@ -392,7 +392,12 @@ export function EditConnection({
       {signIn?.terms && (
         <p className="text-xs leading-4 text-muted-foreground">
           Its plan is for one person's ordinary use, not for unattended work.{" "}
-          <a href={signIn.terms} target="_blank" rel="noreferrer" className="link">
+          <a
+            href={signIn.terms}
+            target="_blank"
+            rel="noreferrer"
+            className="underline underline-offset-2 hover:text-foreground"
+          >
             Terms
           </a>
         </p>
