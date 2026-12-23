@@ -59,6 +59,7 @@ export function manifestForm(
             "pull_request",
             "pull_request_review",
             "check_run",
+            "workflow_run",
             "status",
             "issues",
             "push",
@@ -285,6 +286,56 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
               : {}),
       };
     },
+    async pipelines(branch) {
+      // Only trusted branch runs. A fork can give its pull request the same branch name.
+      const { workflow_runs } = await api(
+        path + "/actions/runs?branch=" + encode(branch) + "&per_page=100",
+        z.object({
+          workflow_runs: z.array(
+            z.object({
+              id: z.int().positive(),
+              workflow_id: z.int().positive(),
+              run_attempt: z.int().positive(),
+              head_branch: z.string().nullable(),
+              head_sha: sha,
+              html_url: link,
+              event: z.string(),
+              status: z.string(),
+              conclusion: z.string().nullable(),
+              head_repository: z.object({ full_name: z.string() }).nullable(),
+            }),
+          ),
+        }),
+      );
+      const seen = new Set<number>();
+      return workflow_runs
+        .sort((a, b) => b.id - a.id)
+        .flatMap((r) => {
+          if (
+            r.head_branch !== branch ||
+            r.head_repository?.full_name.toLowerCase() !== repo.toLowerCase() ||
+            !["push", "schedule", "workflow_dispatch"].includes(r.event) ||
+            seen.has(r.workflow_id)
+          )
+            return [];
+          seen.add(r.workflow_id);
+          if (
+            r.status !== "completed" ||
+            !["failure", "timed_out", "success"].includes(r.conclusion ?? "")
+          )
+            return [];
+          return [
+            {
+              workflow: String(r.workflow_id),
+              id: r.id,
+              revision: r.run_attempt,
+              head: r.head_sha,
+              url: r.html_url,
+              failed: r.conclusion !== "success",
+            },
+          ];
+        });
+    },
     async checks(head) {
       const url = path + "/commits/" + head;
       const runs = await pages(
@@ -495,7 +546,7 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
             conclusion: "neutral",
             detail: excerpt(r.body),
             url: r.html_url ?? null,
-            ...(mentions(r.body) && { feedbackId: id }),
+            ...(r.id && r.commit_id === head && { feedbackId: id }),
           });
         }
       }

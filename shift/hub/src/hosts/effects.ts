@@ -278,27 +278,34 @@ export async function pollHosts(
         // A host that calls us is asked now and then, for what a lost call would hide.
         const quiet = !scope && heard.has(p.connectionId!);
         const round = quiet ? "quarter" + Math.floor(Number(bucket) / 8) : bucket;
-        if (
+        const pipeline =
+          p.policy.repairDefaultBranch &&
+          !p.pausedAt &&
           !hint?.number &&
-          !hint?.head &&
-          !hint?.branch &&
+          !hint?.issues &&
+          (!hint?.branch || hint.branch === p.defaultBranch);
+        if (
           !waiting.has(p.id) &&
           !p.lictoryConnectionId &&
-          ((p.policy.intake.enabled && p.policy.intake.labels.length) ||
-            (
-              await w.tx
-                .select({ id: job.id })
-                .from(job)
-                .where(
-                  and(
-                    eq(job.organizationId, org),
-                    eq(job.projectId, p.id),
-                    eq(job.sourceKind, "issue"),
-                    isNull(job.endedAt),
-                  ),
-                )
-                .limit(1)
-            ).length)
+          (pipeline ||
+            (!hint?.number &&
+              !hint?.head &&
+              !hint?.branch &&
+              ((p.policy.intake.enabled && p.policy.intake.labels.length) ||
+                (
+                  await w.tx
+                    .select({ id: job.id })
+                    .from(job)
+                    .where(
+                      and(
+                        eq(job.organizationId, org),
+                        eq(job.projectId, p.id),
+                        eq(job.sourceKind, "issue"),
+                        isNull(job.endedAt),
+                      ),
+                    )
+                    .limit(1)
+                ).length)))
         )
           await w.enqueue("issue.poll", "issues:" + p.id + ":" + round, { projectId: p.id });
         if (hint?.issues) continue;

@@ -1,5 +1,5 @@
 {
-  "id": "8f033901-0db9-413f-8636-eb397ed50940",
+  "id": "80c5d583-c03c-4b63-b860-bed83a176e4b",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -5110,6 +5110,13 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "pipelines": {
+          "name": "pipelines",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
         },
         "paused_at": {
           "name": "paused_at",

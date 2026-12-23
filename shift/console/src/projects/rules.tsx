@@ -148,6 +148,11 @@ export function ProjectRules() {
                     {project.repository.connectionId ? (
                       <>
                         <Toggle
+                          label="Start one repair job when the default branch fails and stop it when the pipeline passes"
+                          checked={draft.repairDefaultBranch}
+                          onChange={(repairDefaultBranch) => change({ repairDefaultBranch })}
+                        />
+                        <Toggle
                           label="Start jobs from labeled issues"
                           checked={draft.issues}
                           onChange={(issues) =>

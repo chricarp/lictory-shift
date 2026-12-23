@@ -14,6 +14,7 @@ export const projectPolicy = z.object({
   /** Which agent reviews each head commit. */
   reviewAgentId: z.string().nullable().default(null),
   mergeMethod: z.enum(["merge", "squash", "rebase"]).default("merge"),
+  repairDefaultBranch: z.boolean().default(false),
   /** How often red checks or requested changes send the agent back by itself. */
   maxFollowUps: z.number().int().min(0).max(10).default(3),
   /**

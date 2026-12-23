@@ -586,6 +586,7 @@ CREATE TABLE "project" (
 	"lictory_connection_id" text,
 	"next_job_number" integer DEFAULT 1 NOT NULL,
 	"issue_poll" text,
+	"pipelines" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"paused_at" timestamp with time zone,
 	"stopped" boolean DEFAULT false NOT NULL,
 	"archived_at" timestamp with time zone,

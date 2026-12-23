@@ -60,6 +60,7 @@ afterEach(() => {
 async function fake() {
   const state = {
     head: A,
+    pipeline: { id: 8, failed: true, attempt: 1 },
     base: B,
     conflict: false,
     queue: false,
@@ -118,7 +119,40 @@ async function fake() {
       if (page < rows.length) res.setHeader("Link", '<x>; rel="next"');
       reply(rows.slice(page - 1, page));
     }
-    if (path === "/acme/demo.git/info/refs") {
+    if (path === "/actions/runs" || path.endsWith("/pipelines")) {
+      expect(
+        new URL(req.url!, baseUrl).searchParams.get(path === "/actions/runs" ? "branch" : "ref"),
+      ).toBe("main");
+      const { id, failed, attempt } = state.pipeline;
+      if (path === "/actions/runs")
+        return reply({
+          workflow_runs: [
+            {
+              id,
+              workflow_id: 5,
+              run_attempt: attempt,
+              head_sha: A,
+              html_url: baseUrl + "/ci",
+              head_branch: "main",
+              head_repository: { full_name: "acme/demo" },
+              event: "push",
+              status: "completed",
+              conclusion: failed ? "failure" : "success",
+            },
+          ],
+        });
+      return reply([
+        {
+          id,
+          ref: "main",
+          sha: A,
+          web_url: baseUrl + "/ci",
+          status: failed ? "failed" : "success",
+          updated_at: "2026-01-02T00:00:0" + attempt + ".000Z",
+        },
+      ]);
+    }
+    if (path === "/acme/demo.git/info/refs" || path === "/acme/group/demo.git/info/refs") {
       if (req.url?.includes("receive-pack"))
         return res.end("# service=git-receive-pack\n" + state.pack);
       res.writeHead(200, { "Content-Type": "application/x-git-upload-pack-advertisement" });
@@ -441,18 +475,19 @@ async function fake() {
   const baseUrl = "http://127.0.0.1:" + (server.address() as AddressInfo).port;
   return { state, baseUrl };
 }
-async function setup(policy: Partial<ProjectPolicy> = {}) {
+async function setup(policy: Partial<ProjectPolicy> = {}, kind: "github" | "gitlab" = "github") {
   const { state, baseUrl } = await fake();
   const { owner, agentId, organizationId: org, project: p, poolId } = await addOrganization(hub);
-  const webhookSecret = randomUUID(),
+  const webhookSecret = (kind === "gitlab" ? "whsec_" : "") + randomUUID(),
     secret = randomUUID();
   const connection = await saveConnection(hub, owner, {
-    kind: "github",
+    kind,
     name: "Host",
     config: { baseUrl },
     secret,
     webhookSecret,
   });
+  const fullName = kind === "github" ? "acme/demo" : "acme/group/demo";
   const configure = (changes: Partial<ProjectPolicy>) =>
     updateProject(hub, owner, p.id, {
       name: p.name,
@@ -461,8 +496,8 @@ async function setup(policy: Partial<ProjectPolicy> = {}) {
       setupCommand: "pnpm install --frozen-lockfile",
       repository: {
         connectionId: connection.id,
-        fullName: "acme/demo",
-        cloneUrl: baseUrl + "/acme/demo.git",
+        fullName,
+        cloneUrl: baseUrl + "/" + fullName + ".git",
       },
       policy: projectPolicy.parse({ requiredChecks: ["build"], ...policy, ...changes }),
     });
@@ -1564,4 +1599,72 @@ test("a webhook narrows the poll by repository and pull number", async () => {
       .where(and(eq(outbox.organizationId, t.org), eq(outbox.kind, "change.refresh")));
     expect(rows).toHaveLength(count);
   }
+});
+
+test.each(["github", "gitlab"] as const)(
+  "%s starts one job until a newer green default branch run",
+  async (kind) => {
+    const t = await setup({}, kind);
+    const poll = () => pollIssues(hub, t.org, t.p.id);
+    const jobs = () =>
+      hub.db
+        .select()
+        .from(job)
+        .where(
+          and(
+            eq(job.organizationId, t.org),
+            eq(job.projectId, t.p.id),
+            eq(job.sourceKind, "pipeline"),
+          ),
+        );
+    await poll();
+    expect(await jobs()).toHaveLength(0);
+    await t.configure({ repairDefaultBranch: true });
+    t.state.check = "failure";
+    t.state.lab.statuses = [{ id: 25, name: "test", sha: A, status: "failed" }];
+    await pollHosts(hub, {
+      org: t.org,
+      connectionId: t.connection.id,
+      delivery: "build",
+      hint: { head: A },
+    });
+    await Promise.all([t.effect("issue.poll"), poll()]);
+    const [first] = await jobs();
+    expect(first).toMatchObject({
+      baseBranch: "main",
+      state: "queued",
+      sourceUrl: t.baseUrl + "/ci",
+    });
+    expect(first!.task).toContain(A);
+    expect(first!.task).toContain(kind === "github" ? "trace" : "failed assertion");
+    t.state.pipeline.id++;
+    await poll();
+    t.state.pipeline.id--;
+    t.state.pipeline.failed = false;
+    await poll();
+    expect((await jobs()).map((j) => j.state)).toEqual(["queued"]);
+    t.state.pipeline.id++;
+    t.state.pipeline.attempt++;
+    await poll();
+    expect((await jobs()).map((j) => j.state)).toEqual(["canceled"]);
+    t.state.pipeline.failed = true;
+    t.state.pipeline.id++;
+    await poll();
+    expect(await jobs()).toHaveLength(2);
+  },
+);
+
+test("a writer's ordinary review comment sends the job back once by default", async () => {
+  const t = await setup();
+  t.state.reviews = [review("sam", "COMMENTED", A, { id: 47, body: "Cover the boundary" })];
+  await t.push();
+  await t.sync();
+  expect((await jobRow(t)).followUps).toBe(0);
+  t.state.write = true;
+  await t.sync();
+  const a = await t.start();
+  expect(a.job.prompt).toContain("Cover the boundary");
+  await t.finish(a);
+  await t.sync();
+  expect((await jobRow(t)).followUps).toBe(1);
 });

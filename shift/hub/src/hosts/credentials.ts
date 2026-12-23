@@ -160,9 +160,11 @@ async function forProject(hub: Hub, p: Target, access: Record<string, string>) {
 export async function codeHost(
   hub: Hub,
   p: ProjectRow,
-  operation: "publish" | "observe" | "merge" | "intake" | "comment",
+  operation: "publish" | "observe" | "merge" | "intake" | "comment" | "pipeline",
 ): Promise<Host> {
   const access: Record<string, string> = {};
+  if (operation === "pipeline")
+    Object.assign(access, { actions: "read", checks: "read", statuses: "read", contents: "read" });
   if (operation === "observe" || operation === "merge")
     Object.assign(access, {
       checks: permissions.checks,

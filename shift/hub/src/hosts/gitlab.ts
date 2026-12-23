@@ -160,6 +160,35 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
               : {}),
       };
     },
+    async pipelines(branch) {
+      const [run] = await api(
+        path +
+          "/pipelines?ref=" +
+          encode(branch) +
+          "&scope=branches&order_by=id&sort=desc&per_page=1",
+        z.array(
+          z.object({
+            id: z.int().positive(),
+            ref: z.string(),
+            sha,
+            web_url: link,
+            status: z.string(),
+            updated_at: z.iso.datetime({ offset: true }),
+          }),
+        ),
+      );
+      if (!run || run.ref !== branch || !["success", "failed"].includes(run.status)) return [];
+      return [
+        {
+          workflow: "pipeline",
+          id: run.id,
+          revision: Date.parse(run.updated_at),
+          head: run.sha,
+          url: run.web_url,
+          failed: run.status === "failed",
+        },
+      ];
+    },
     async checks(head) {
       const rows = await pages(
         path + "/repository/commits/" + head + "/statuses",
@@ -287,7 +316,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
             accountId: String(user.id),
             conclusion: current ? "success" : "neutral",
             url: null,
-            detail: current ? null : "Approval cannot be tied to this commit. Approve in Shift.",
+            detail: current ? null : "Approval cannot be tied to this commit.",
           });
         }
       }
@@ -309,9 +338,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
             proof.push({
               kind: "review",
               name: n.author.username + " · " + id,
-              ...((n.resolvable || pos || /(?:^|\s)@(?:lictory-)?shift\b/i.test(n.body)) && {
-                feedbackId: id,
-              }),
+              feedbackId: id,
               conclusion: "neutral",
               detail,
               url: null,

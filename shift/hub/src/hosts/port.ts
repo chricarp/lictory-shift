@@ -31,7 +31,16 @@ export type Repository = {
   canPush: boolean;
 };
 export type Method = ProjectPolicy["mergeMethod"];
+export type Pipeline = {
+  workflow: string;
+  id: number;
+  revision: number;
+  head: string;
+  url: string;
+  failed: boolean;
+};
 export type Host = {
+  pipelines(branch: string): Promise<Pipeline[]>;
   /** Finds the open pull of this branch, or the one that carries `head`. Names are reused; commits are not. */
   findOrCreate(
     branch: string,

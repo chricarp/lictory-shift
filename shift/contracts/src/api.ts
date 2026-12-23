@@ -11,7 +11,15 @@ import { publications } from "./work.ts";
 
 export const API = "/api/v1";
 
-export const jobSourceKinds = ["person", "api", "issue", "schedule", "lictory", "review"] as const;
+export const jobSourceKinds = [
+  "person",
+  "api",
+  "issue",
+  "pipeline",
+  "schedule",
+  "lictory",
+  "review",
+] as const;
 export type JobSourceKind = (typeof jobSourceKinds)[number];
 /**
  * Who decides about this job. `lictory`: Lictory owns the claim, the pull request, reviews, merges
