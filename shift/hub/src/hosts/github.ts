@@ -660,9 +660,19 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
       );
       if (!result.merged) throw new HostError(405);
     },
-    async issues() {
+    async openIssueLabels(n) {
+      const row = await api(
+        path + "/issues/" + n,
+        z.object({
+          state: z.enum(["open", "closed"]),
+          labels: z.array(z.object({ name: z.string() })),
+        }),
+      );
+      return row.state === "open" ? row.labels.map((l) => l.name) : [];
+    },
+    async issues(label) {
       const rows = await pages(
-        path + "/issues?state=open",
+        path + "/issues?state=open&labels=" + encode(label),
         z.array(
           z.object({
             number: z.int().positive(),

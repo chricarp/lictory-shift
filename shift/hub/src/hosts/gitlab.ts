@@ -399,9 +399,16 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       });
       if (r.state !== "merged") throw new HostError(405);
     },
-    async issues() {
+    async openIssueLabels(n) {
+      const row = await api(
+        path + "/issues/" + n,
+        z.object({ state: z.enum(["opened", "closed"]), labels: z.array(z.string()) }),
+      );
+      return row.state === "opened" ? row.labels : [];
+    },
+    async issues(label) {
       const rows = await pages(
-        path + "/issues?state=opened&scope=all",
+        path + "/issues?state=opened&scope=all&labels=" + encode(label),
         z.array(
           z.object({
             iid: z.int().positive(),

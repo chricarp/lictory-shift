@@ -86,6 +86,8 @@ async function fake() {
     check: "success",
     review: "",
     write: false,
+    labelQueries: [] as (string | null)[],
+    hiddenFromList: false,
     labels: ["ready"],
     comments: [] as string[],
     closed: false,
@@ -125,6 +127,17 @@ async function fake() {
       if (page < rows.length) res.setHeader("Link", '<x>; rel="next"');
       reply(rows.slice(page - 1, page));
     }
+    if (path.endsWith("/issues")) {
+      const label = new URL(req.url!, baseUrl).searchParams.get("labels");
+      state.labelQueries.push(label);
+      if (state.hiddenFromList || (label && !state.labels.includes(label)) || path !== "/issues")
+        return reply([]);
+    }
+    if (path === "/issues/9")
+      return reply({
+        state: state.closed ? "closed" : "open",
+        labels: state.labels.map((name) => ({ name })),
+      });
     if (path === "/actions/runs" || path.endsWith("/pipelines")) {
       expect(
         new URL(req.url!, baseUrl).searchParams.get(path === "/actions/runs" ? "branch" : "ref"),
@@ -816,6 +829,15 @@ test("an unreadable issue is not a label withdrawal", async () => {
       .where(and(eq(job.organizationId, t.org), eq(job.sourceKind, "issue"))),
   ).toEqual([{ state: "queued" }]);
 });
+test.each(["github", "gitlab"] as const)(
+  "%s asks for each intake label separately",
+  async (kind) => {
+    const labels = ["triage + fix", "ready"];
+    const t = await setup({ intake: { enabled: true, labels } }, kind);
+    await pollIssues(hub, t.org, t.p.id);
+    expect(t.state.labelQueries).toEqual(labels);
+  },
+);
 test.each(["remove", "close", "disable"])(
   "issue intake requires write access and holds work on %s",
   async (reason) => {
@@ -834,6 +856,9 @@ test.each(["remove", "close", "disable"])(
     await t.effect("issue.comment");
     await t.effect("issue.comment");
     expect(t.state.comments).toHaveLength(1);
+    t.state.hiddenFromList = true;
+    await poll();
+    expect((await jobs())[0]?.state).toBe("queued");
     if (reason === "disable") await t.configure({ intake: { enabled: false, labels: ["ready"] } });
     else if (reason === "remove") t.state.labels = [];
     else t.state.closed = true;

@@ -2,6 +2,7 @@ import { jobMachine, type JobState } from "@lictory/shift-contracts";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { connection, job, project } from "../db/schema.ts";
 import { codeHost, pauseHost } from "../hosts/credentials.ts";
+import type { Issue } from "../hosts/port.ts";
 import type { Effects } from "../worker/outbox.ts";
 import { type ProjectRow } from "./access.ts";
 import { newId, ShiftError, write, type Actor, type Hub } from "./core.ts";
@@ -147,37 +148,44 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
     ).map((r) => [r.key, r.state]),
   );
   const isQueued = (state?: JobState) => !!state && jobMachine.allows(state, "hold");
-  if (![...known.values()].some(isQueued) && (!labels.length || p.pausedAt)) return;
+  if (p.pausedAt || (!labels.length && ![...known.values()].some(isQueued))) return;
   // An older poll that finishes last cannot reinstate work after a label was removed.
   const ticket = newId("poll");
   await write(hub, org, async (w) => {
     await w.tx.update(project).set({ issuePoll: ticket }).where(where);
   });
   const host = await codeHost(hub, p, "intake");
-  const issues = await host.issues();
+  // A comma-separated filter means ALL labels on both hosts. Intake wants ANY.
+  const issues = new Map<string, Issue>();
+  for (const label of new Set(labels))
+    for (const issue of await host.issues(label)) issues.set(String(issue.number), issue);
+  const keys = new Set(issues.keys());
+  // An absent search result does not prove a queued issue was closed or unlabelled.
+  if (labels.length) for (const [key, state] of known) if (key && isQueued(state)) keys.add(key);
   const accepted = new Map<string, { label: string; user: string }>();
   const unreadable = new Map<string, unknown>();
-  if (!p.pausedAt)
-    for (const issue of issues) {
-      try {
-        const state = known.get(String(issue.number));
-        if (state && !isQueued(state)) continue;
-        for (const label of labels.filter((l) => issue.labels.includes(l))) {
-          const labeled = await host.labeler(issue.number, label);
-          if (!labeled || !(await host.canWrite(labeled.user))) continue;
-          const { user, at } = labeled;
-          // The label vouches for the text it was put on, not for what an outsider wrote there later.
-          if (!state) {
-            const editors = [...new Set(await host.editors(issue.number, at))];
-            if (!(await Promise.all(editors.map((e) => host.canWrite(e)))).every(Boolean)) continue;
-          }
-          accepted.set(String(issue.number), { label, user });
-          break;
+  for (const key of keys) {
+    try {
+      const state = known.get(key);
+      if (state && !isQueued(state)) continue;
+      const number = Number(key);
+      const current = issues.get(key)?.labels ?? (await host.openIssueLabels(number));
+      for (const label of labels.filter((l) => current.includes(l))) {
+        const labeled = await host.labeler(number, label);
+        if (!labeled || !(await host.canWrite(labeled.user))) continue;
+        const { user, at } = labeled;
+        // The label vouches for the text it was put on, not for what an outsider wrote there later.
+        if (!state) {
+          const editors = [...new Set(await host.editors(number, at))];
+          if (!(await Promise.all(editors.map((e) => host.canWrite(e)))).every(Boolean)) continue;
         }
-      } catch (error) {
-        unreadable.set(String(issue.number), error);
+        accepted.set(key, { label, user });
+        break;
       }
+    } catch (error) {
+      unreadable.set(key, error);
     }
+  }
   await write(hub, org, async (w) => {
     const [target] = await w.tx.select().from(project).where(where).for("update");
     if (
@@ -204,8 +212,8 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
       );
       await w.audit(by, "job.hold", { kind: "job", id: row.id });
     }
-    for (const issue of issues) {
-      const key = String(issue.number);
+    for (const [key, issue] of issues) {
+      if (known.has(key)) continue;
       const approval = accepted.get(key);
       if (!approval) continue;
       const task =

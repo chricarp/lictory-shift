@@ -64,7 +64,8 @@ export type Host = {
   inQueue?(): Promise<boolean>;
   merge(number: number, head: string, method: Method): Promise<void | "queued">;
   status(head: string, passed: boolean, url: string): Promise<void>;
-  issues(): Promise<Issue[]>;
+  issues(label: string): Promise<Issue[]>;
+  openIssueLabels(number: number): Promise<string[]>;
   /** The person who applied the label that is on the issue now. Null for a bot. */
   labeler(number: number, label: string): Promise<{ user: string; at: string } | null>;
   /** Who changed the issue's text since then, bots included. */
