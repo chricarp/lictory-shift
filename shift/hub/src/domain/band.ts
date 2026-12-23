@@ -160,6 +160,7 @@ const phases: Record<string, string> = {
   preparing: "Preparing",
   setup: "Setting up",
   working: "Started",
+  saving: "Saving the work",
   publishing: "Publishing",
   idle: "Waiting",
 };

@@ -900,10 +900,22 @@ export class Mirror {
       if (name.startsWith("tmp_")) await rm(join(packs, name), { force: true });
     await rm(join(this.dir, INCOMING), { recursive: true, force: true });
   }
-  /** What a killed supervisor left, its attempts' refs too. */
-  async restore(): Promise<void> {
+  /** What a killed supervisor left, the refs of its attempts too, but for those of `keep`. */
+  async restore(keep: string[] = []): Promise<void> {
     await this.#clean();
-    await this.forget("refs/shift");
+    const refs = (await this.#git(["for-each-ref", "--format=%(refname)", "refs/shift"]))
+      .split("\n")
+      .filter((ref) => ref && !keep.includes(ref.split("/")[2]!));
+    if (refs.length)
+      await this.#git(["update-ref", "--stdin"], {
+        stdin: refs.map((ref) => `delete ${ref}\n`).join(""),
+      });
+  }
+  /** Whether these commits of an earlier run are still here. A copy that is gone is made again, empty. */
+  async takeUp(commits: string[]): Promise<boolean> {
+    if (!this.#sample) await this.#alone(() => this.#make(commits[0]!));
+    for (const sha of commits) if (!(await this.resolve(sha).catch(() => null))) return false;
+    return true;
   }
   /** Only while nobody uses the mirror. */
   async tidy(): Promise<void> {
@@ -955,8 +967,8 @@ export class Mirrors {
     }
   }
 
-  /** Clears what a killed supervisor left half done. Call before any mirror is used. */
-  async sweep(): Promise<void> {
+  /** Clears what a killed supervisor left half done, but for the attempts of `keep`. Call before any mirror is used. */
+  async sweep(keep: string[] = []): Promise<void> {
     for (const name of await readdir(this.#dir).catch(() => [])) {
       const dir = join(this.#dir, name);
       if (!name.endsWith(".git")) await rm(dir, { recursive: true, force: true });
@@ -970,7 +982,7 @@ export class Mirrors {
         ])
           await rm(join(dir, left), { force: true });
       // A copy too damaged for this is made again when it is used.
-      if (name.endsWith(".git")) await new Mirror(dir).restore().catch(() => {});
+      if (name.endsWith(".git")) await new Mirror(dir).restore(keep).catch(() => {});
     }
   }
 

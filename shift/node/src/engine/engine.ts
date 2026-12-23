@@ -52,7 +52,7 @@ const ended = (exit: Exit, output: string) => {
     said([exit.error, exit.signal ?? `Exit ${exit.code}`, output].join("\n")),
   );
   return exit.signal === "SIGKILL" || exit.code === 137
-    ? new EngineKilled("The agent was killed. It may need more memory.", { cause })
+    ? new EngineKilled("The agent was killed.", { cause })
     : new Error("The agent stopped unexpectedly.", { cause });
 };
 
@@ -451,6 +451,16 @@ export class Engine {
       },
       () => false,
     );
+  }
+
+  /** Which conversations it keeps. */
+  get about(): About | null {
+    return this.#about;
+  }
+  /** Reads the conversations of a killed run. No agent starts. */
+  takeUp(about: About | null): void {
+    this.#about = about;
+    this.#news = true;
   }
 
   /** What `sessions` gave was not kept: it gives them again. */

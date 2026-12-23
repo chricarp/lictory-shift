@@ -43,6 +43,13 @@ export class Outbox {
     this.#delayMs = delayMs;
   }
 
+  /** Goes on behind the events of a killed run: the hub, which drops what it has, says how many those are. */
+  async takeUp(): Promise<void> {
+    const first = { seq: 1, type: "status" as const, at: new Date().toISOString() };
+    const { acked } = await this.#send({ events: [{ ...first, data: { phase: "saving" } }] });
+    this.#acked = acked;
+  }
+
   get lastSeq(): number {
     return this.#acked + this.#open.length;
   }

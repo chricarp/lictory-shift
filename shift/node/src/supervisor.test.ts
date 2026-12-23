@@ -3,12 +3,13 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { assignedEnvironment } from "@lictory/shift-contracts/environment";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { Attempt } from "./attempt.ts";
 import { readConfig } from "./config.ts";
 import { State } from "./state.ts";
 import { Supervisor } from "./supervisor.ts";
-import { engine as fakeEngine, folder, repository } from "./test/host.ts";
+import { engine as fakeEngine, folder, git, repository } from "./test/host.ts";
 
 type Call = { path: string; body: Record<string, unknown> };
 async function node(
@@ -20,6 +21,7 @@ async function node(
   const answers: Record<string, () => object> = {
     claim: () => ({ assignment: work() }),
     events: () => ({ acked: (calls.at(-1)!.body.events as { seq: number }[]).at(-1)!.seq }),
+    secrets: () => ({ secrets: [] }),
   };
   const server = createServer(async (req, res) => {
     // The live workspace's connection is not what these tests are about.
@@ -213,6 +215,44 @@ test("drain fences a stuck attempt even while its lease is valid", async () => {
     await over;
   }
   expect(existsSync(join(config.SHIFT_NODE_DIR, "leases", "att1.json"))).toBe(true);
+});
+
+test("work a killed node left on its disk is saved, or put aside when the job is another's now", async () => {
+  const repo = repository();
+  const base = git(repo.bare, "rev-parse", "main");
+  const held = [
+    { attemptId: "mine", held: true },
+    { attemptId: "gone", held: false },
+  ];
+  const { supervisor, config, calls } = await node({}, () => [
+    200,
+    { acceptsWork: true, leaseSeconds: 60, attempts: held },
+  ]);
+  const { SHIFT_NODE_DIR: dir } = config;
+  for (const { attemptId } of held) {
+    const root = join(dir, "attempts", attemptId);
+    mkdirSync(join(root, "home"), { recursive: true });
+    git(dir, "clone", "--quiet", repo.bare, join(root, "workspace"));
+    git(join(root, "workspace"), "config", "user.name", "Agent");
+    git(join(root, "workspace"), "config", "user.email", "agent@example.test");
+    writeFileSync(join(root, "workspace/late.txt"), attemptId);
+    const { leaseToken, ...rest } = assignment(1, repo.url);
+    const work = { ...rest, attemptId, environment: assignedEnvironment.parse({}) };
+    const start = { branch: null, base, start: base, earlier: null, undo: false };
+    const begun = { assignment: work, start, heard: 0, about: null };
+    const note = JSON.stringify({ attemptId, leaseToken, begun });
+    writeFileSync(join(dir, "leases", `${attemptId}.json`), note);
+  }
+  const over = supervisor.run();
+  await vi.waitUntil(() => !readdirSync(join(dir, "leases")).length, { timeout: 15_000 });
+  supervisor.drain();
+  await over;
+  const refs = git(repo.bare, "for-each-ref", "--format=%(refname)", "refs/lictory-shift");
+  expect(refs.split("\n")).toHaveLength(1);
+  expect(git(repo.bare, "show", `${refs}:late.txt`)).toBe("mine");
+  expect(count(calls, "release")).toBe(1);
+  expect(readdirSync(join(dir, "kept"))).toEqual(["job.gone.tar.gz"]);
+  expect(readdirSync(join(dir, "attempts"))).toEqual([]);
 });
 
 test("a machine that lost its engine does not take one job after another and lose them all", async () => {

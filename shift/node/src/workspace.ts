@@ -335,6 +335,40 @@ const few = (files: string[]) =>
 /** Beyond this the oldest of ended jobs go earlier. */
 const KEPT_BYTES = 2 * 2 ** 30;
 
+/** Puts the readable files of a sandbox into one file of `dir`. Nothing here ever unpacks it. */
+export async function archive(
+  sandbox: Sandbox,
+  dir: string,
+  { job, attemptId }: Pick<Assignment, "job" | "attemptId">,
+  signal: AbortSignal,
+): Promise<string> {
+  const file = join(dir, `${job.id}.${attemptId}.tar.gz`);
+  const part = file + ".part";
+  let left = MAX_WORK;
+  const limit = new Transform({
+    transform(chunk, _, done) {
+      left -= chunk.length;
+      if (left < 0) return done(new Error("Recovery archive too large."));
+      done(null, chunk);
+    },
+  });
+  const script =
+    'cd "$1" && git ls-files -co --exclude-standard -z | tar --ignore-failed-read --exclude=.git -czf - --null -T -';
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  try {
+    await pipeline(
+      output(sandbox.command(["sh", "-ec", script, "sh", sandbox.paths.workspace]), signal),
+      limit,
+      createWriteStream(part, { mode: 0o600 }),
+    );
+    await rename(part, file);
+    return file;
+  } catch (error) {
+    await rm(part, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 /** One attempt's repository: the agent's folder in the sandbox and the supervisor's side of it. */
 export class Workspace {
   readonly #mirror: Mirror;
@@ -346,14 +380,14 @@ export class Workspace {
   readonly #keeper: Keeper;
   readonly #dir: string;
   /** Asked each time: the hub may be away for a while and come back. */
-  readonly #lease: { readonly signal: AbortSignal };
+  readonly #lease: { readonly signal: AbortSignal; readonly hurry?: AbortSignal };
   get #signal(): AbortSignal {
     return this.#lease.signal;
   }
-  readonly #hurry: AbortSignal | undefined;
   /** How long to wait for the code host. */
   get #patience(): AbortSignal {
-    return this.#hurry ? AbortSignal.any([this.#signal, this.#hurry]) : this.#signal;
+    const { signal, hurry } = this.#lease;
+    return hurry ? AbortSignal.any([signal, hurry]) : signal;
   }
   readonly #ours: string;
   #start: Start | null = null;
@@ -414,7 +448,6 @@ export class Workspace {
     this.#keeper = input.keeper;
     this.#dir = input.dir;
     this.#lease = input;
-    this.#hurry = input.hurry;
     this.#ours = `refs/shift/${input.assignment.attemptId}`;
   }
 
@@ -964,32 +997,13 @@ export class Workspace {
       throw new JobError(`Could not save all the work. ${await this.archive()}`, { cause: error });
     }
   }
-  /** Keeps the readable files on this machine and says where. Nothing here ever unpacks them. */
+  /** Keeps the readable files on this machine and says where. */
   async archive(): Promise<string> {
-    const sandbox = this.#sandbox!;
-    const file = join(this.#dir, `${this.#work.job.id}.${this.#work.attemptId}.tar.gz`);
-    const part = file + ".part";
-    let left = MAX_WORK;
-    const limit = new Transform({
-      transform(chunk, _, done) {
-        left -= chunk.length;
-        if (left < 0) return done(new Error("Recovery archive too large."));
-        done(null, chunk);
-      },
-    });
-    const script =
-      'cd "$1" && git ls-files -co --exclude-standard -z | tar --ignore-failed-read --exclude=.git -czf - --null -T -';
     try {
       await this.#folder();
-      await pipeline(
-        output(sandbox.command(["sh", "-ec", script, "sh", sandbox.paths.workspace]), this.#signal),
-        limit,
-        createWriteStream(part, { mode: 0o600 }),
-      );
-      await rename(part, file);
+      const file = await archive(this.#sandbox!, this.#dir, this.#work, this.#signal);
       return `Ask the machine operator for readable files in ${file} within ${KEPT_DAYS} days.`;
     } catch {
-      await rm(part, { force: true }).catch(() => {});
       this.#signal.throwIfAborted();
       return "Could not keep a local copy.";
     }
@@ -1247,6 +1261,20 @@ export class Workspace {
       throw new JobError(`${name} became the default branch. Choose another branch for the job.`);
     if (!(await this.#mirror.push(host, sha, ref, branch, this.#patience)))
       throw branch && !now ? new JobError(deleted(this.#work.repository)) : new MovedError(name);
+  }
+  /** Goes on where a killed run of the node stopped: with its sandbox, only to save the work. */
+  async takeUp(sandbox: Sandbox, start: Start): Promise<void> {
+    this.#sandbox = sandbox;
+    this.#start = start;
+    this.#sent.push(...[start.base, start.branch].filter((s) => s !== null));
+    // How far the killed run counted nobody knows.
+    this.#checkpoints = Math.floor(Date.now() / 1000);
+    const commits = [start.base, start.branch, start.start, start.earlier].filter(
+      (s) => s !== null,
+    );
+    // Otherwise the agent's repository has them.
+    const whole = await this.#mirror.takeUp(commits);
+    this.#version = whole ? this.#mirror.version : -1;
   }
   /** Has the hub keep the finished work, for a person or a later attempt to publish. */
   async keep(): Promise<void> {

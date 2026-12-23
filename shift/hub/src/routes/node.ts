@@ -14,6 +14,7 @@ import {
   NODE_API,
   releaseRequest,
   fileKeepRequest,
+  secretsRequest,
   sessionRequest,
   startRequest,
   workReadRequest,
@@ -24,6 +25,7 @@ import { and, eq } from "drizzle-orm";
 import { bodyLimit } from "hono/body-limit";
 import { project } from "../db/schema.ts";
 import { fileFor, fileFrom } from "../domain/files.ts";
+import { secretsAgain } from "../domain/environment.ts";
 import { enroll, nodeByCredential } from "../domain/fleet.ts";
 import {
   appendEvents,
@@ -125,6 +127,11 @@ export const nodeRoutes = router()
     if (review && purpose === "publish")
       throw new ProtocolError("invalid", "This job only reads. It cannot publish.");
     return c.json(git ?? leaseCredential(hub, target, c.req.param("id"), purpose));
+  })
+  .post("/attempts/:id/secrets", body(secretsRequest), async (c) => {
+    const { hub, node } = c.var;
+    const lease = { attemptId: c.req.param("id"), leaseToken: c.req.valid("json").leaseToken };
+    return c.json({ secrets: await secretsAgain(hub, node, lease) });
   })
   .post("/attempts/:id/events", body(eventsRequest), async (c) =>
     c.json(await appendEvents(c.var.hub, c.var.node, c.req.param("id"), c.req.valid("json"))),

@@ -10,13 +10,15 @@ import { and, asc, eq } from "drizzle-orm";
 import type { z } from "zod";
 import type { Config } from "../config.ts";
 import type { Executor } from "../db/client.ts";
-import { project, projectSecret } from "../db/schema.ts";
+import { agent, modelConnection, project, projectSecret } from "../db/schema.ts";
 import { requireProject, type Principal, type ProjectRow } from "./access.ts";
 import { notFound, ShiftError, type Hub, type Write } from "./core.ts";
+import { withLease, type NodeRow } from "./leases.ts";
+import { MODEL_SECRET } from "./model-access.ts";
 import { manageProject } from "./projects.ts";
 import { deleteSecret, readSecret, storeSecret } from "./secrets.ts";
 
-// What a project's jobs find around the repository. Secret values go in and leave only with an assignment.
+// What a project's jobs find around the repository. Secret values go in and leave only for the node of an attempt.
 
 const PURPOSE = "project-secret";
 const target = (row: Pick<ProjectRow, "id" | "name">) => ({
@@ -163,7 +165,7 @@ export const deleteProjectSecret = (
     return { action: "project.secret_delete", detail: { name } };
   });
 
-/** For the claim of an attempt only. */
+/** For an attempt only. */
 export async function assignEnvironment(
   tx: Executor,
   config: Config,
@@ -178,3 +180,37 @@ export async function assignEnvironment(
     });
   return { ...projectEnvironment.parse(row.environment), trusted: [], secrets };
 }
+
+/**
+ * The secrets that an attempt was given, by name, for its node after a crash: it takes the work out of
+ * the sandbox and has to know what must not leave the machine in it.
+ */
+export const secretsAgain = (
+  hub: Hub,
+  by: NodeRow,
+  lease: { attemptId: string; leaseToken: string },
+): Promise<{ name: string; value: string }[]> =>
+  withLease(hub, by, lease, async (w, row) => {
+    const [found] = await w.tx
+      .select({ project, connection: modelConnection })
+      .from(project)
+      .leftJoin(agent, and(eq(agent.id, row.agentId!), eq(agent.organizationId, w.organizationId)))
+      .leftJoin(
+        modelConnection,
+        and(
+          eq(modelConnection.id, agent.connectionId),
+          eq(modelConnection.organizationId, w.organizationId),
+        ),
+      )
+      .where(and(eq(project.id, row.projectId), eq(project.organizationId, w.organizationId)));
+    const { secrets } = await assignEnvironment(w.tx, hub.config, found!.project);
+    const signIn = found!.connection;
+    // Every other connection's key stays in the hub.
+    if (signIn?.provider === "coding-tool-login" && signIn.secretId)
+      secrets.push({
+        name: "SIGN_IN",
+        scope: "agent",
+        value: await readSecret(w.tx, hub.config, w.organizationId, MODEL_SECRET, signIn.secretId),
+      });
+    return secrets.map(({ name, value }) => ({ name, value }));
+  });

@@ -122,7 +122,7 @@ export const nodeEventData = {
     signInRefused: z.boolean().optional(),
   }),
   status: z.object({
-    phase: z.enum(["preparing", "setup", "working", "idle", "publishing"]),
+    phase: z.enum(["preparing", "setup", "working", "idle", "saving", "publishing"]),
     message: z.string().max(1000).optional(),
     /** With `idle`: the turn ended in an error. */
     failed: z.boolean().optional(),

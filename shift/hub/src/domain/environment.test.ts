@@ -7,6 +7,7 @@ import {
   putProjectSecret,
   readEnvironment,
   saveEnvironment,
+  secretsAgain,
 } from "./environment.ts";
 import { startJob } from "./jobs.ts";
 import { claim } from "./leases.ts";
@@ -42,8 +43,13 @@ test("a secret reaches the project's jobs and nobody else, whatever else tells a
   expect(kept[0]!.ciphertext.includes(VALUE)).toBe(false);
 
   await startJob(hub, org.owner, { projectId: id, title: "Pay", task: "Do it." });
-  const { environment } = (await claim(hub, node))!;
+  const { environment, ...lease } = (await claim(hub, node))!;
   expect(environment.secrets).toEqual([{ name: "API_KEY", value: VALUE, scope: "agent" }]);
+  // The node that holds the job hears them again after a crash, and no other one.
+  expect(await secretsAgain(hub, node, lease)).toEqual([{ name: "API_KEY", value: VALUE }]);
+  const other = await addNode(hub, org.owner, org.poolId);
+  await expect(secretsAgain(hub, other.node, lease)).rejects.toThrow();
+  await expect(secretsAgain(hub, node, { ...lease, leaseToken: "another" })).rejects.toThrow();
   expect(environment.services).toMatchObject([{ kind: "redis" }]);
   // The value stays a reference: the machine fills it in.
   expect(JSON.stringify(environment.mcpServers)).toContain("${API_KEY}");

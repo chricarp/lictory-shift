@@ -50,9 +50,11 @@ export type Sandbox = {
   stop(): Promise<number>;
   /** Reopen a dead sandbox for the last checkpoint only. */
   recover?(): Promise<void>;
-  /** Ends everything and removes the files. */
-  destroy(): Promise<void>;
+  /** Ends everything and removes the files. `leave`: they stay for `reopen`. */
+  destroy(leave?: boolean): Promise<void>;
 };
+/** Nothing of the sandbox is left. */
+export class SandboxGone extends Error {}
 
 /** Something that answers on a port beside the job. */
 export type Service = {
@@ -78,6 +80,8 @@ export type SandboxHost = {
   check(): Promise<void>;
   /** `egress`: the only way out, where the sandbox can hold its agent to it. */
   open(attemptId: string, egress?: Egress | null, needs?: Needs | null): Promise<Sandbox>;
+  /** Opens what is left of an attempt to take its work out: nothing of it runs, and there is no way out. */
+  reopen(attemptId: string): Promise<Sandbox>;
   /** Ends and removes what is left of one attempt. */
   remove(attemptId: string): Promise<void>;
   /** Gets an image ready for later jobs and copies the Node it contains into `folder`. */
@@ -86,6 +90,6 @@ export type SandboxHost = {
   discard?(image: string): Promise<void>;
   /** Runs a command in a throwaway sandbox like the ones jobs get. */
   probe(argv: string[]): Promise<RunResult>;
-  /** Ends and removes everything an earlier run of this node left, by the node's own marks. */
-  sweep(): Promise<number>;
+  /** Ends what an earlier run of this node left, by the node's own marks, and removes it. Files of `keep` stay. */
+  sweep(keep?: string[]): Promise<number>;
 };

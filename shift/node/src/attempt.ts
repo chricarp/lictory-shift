@@ -2,7 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Cause } from "@lictory/shift-contracts/causes";
-import { serviceVariables } from "@lictory/shift-contracts/environment";
+import { assignedEnvironment, serviceVariables } from "@lictory/shift-contracts/environment";
 import { isCheck } from "@lictory/shift-contracts/evidence";
 import { storable } from "@lictory/shift-contracts/events";
 import { fileLinks } from "@lictory/shift-contracts/files";
@@ -16,12 +16,14 @@ import { Clock } from "./clock.ts";
 import type { Config } from "./config.ts";
 import { Egress } from "./egress.ts";
 import { Engine, EngineKilled, type Result } from "./engine/engine.ts";
+import type { About } from "./engine/session.ts";
 import {
   authorization,
   diskFailed,
   HostError,
   MirrorError,
   type GitCredential,
+  type Mirror,
   type Mirrors,
 } from "./git.ts";
 import { Handed } from "./handed.ts";
@@ -32,10 +34,18 @@ import { pick } from "./environment.ts";
 import { Outbox } from "./outbox.ts";
 import type { Secret } from "./leaks.ts";
 import { redactor } from "./redact.ts";
-import type { Needs, Sandbox, SandboxHost } from "./sandbox/sandbox.ts";
+import { SandboxGone, type Needs, type Sandbox, type SandboxHost } from "./sandbox/sandbox.ts";
 import { DEV_CONTAINER, devContainerImage, servicesOf } from "./setup.ts";
 import { titled } from "@lictory/shift-contracts/title";
-import { JobError, LeakError, MovedError, Workspace, type Outcome } from "./workspace.ts";
+import {
+  archive,
+  JobError,
+  LeakError,
+  MovedError,
+  Workspace,
+  type Outcome,
+  type Start,
+} from "./workspace.ts";
 
 /** How an attempt ends. `release` puts the job back in the queue: the cause is this machine, not the job. */
 type Verdict =
@@ -57,6 +67,17 @@ const STALLED = 6;
 /** An agent's first work is saved this soon. After that the interval decides. */
 const FIRST_CHECKPOINT_SECONDS = 15;
 
+/** Saving what a killed run left takes no longer than this. Then it goes to a file on this machine. */
+const RESCUE_MS = 5 * 60_000;
+/** How long a job whose container ended waits for a container runtime that is away: a restart of it. */
+const RUNTIME_MS = 2 * 60_000;
+
+/**
+ * What a killed node has to know of an attempt to save its work at the next start. It is on the disk,
+ * so it holds no secret that outlives the attempt.
+ */
+export type Begun = { assignment: Assignment; start: Start; heard: number; about: About | null };
+
 export type AttemptInput = {
   assignment: Assignment;
   hub: AttemptHub;
@@ -64,6 +85,12 @@ export type AttemptInput = {
   config: Config;
   host: SandboxHost;
   mirrors: Mirrors;
+  /** Writes down what it takes to save the work after a crash. */
+  note?: (begun: Begun) => Promise<void>;
+  /** Set: a killed run left it. Its work is saved, once it is its turn, and the job given back. */
+  left?: { begun: Begun; turn: Promise<unknown> };
+  /** The node is on its way down. What is not saved yet waits on the disk for its next start. */
+  stopping?: () => boolean;
 };
 
 /** One claimed job, from the empty sandbox to the pushed branch. */
@@ -105,7 +132,7 @@ export class Attempt {
   /** Counts its turns, so that what follows one does not speak for the next. */
   #turns = 0;
   /** This machine has to let go of the job soon. */
-  readonly #hurry = new AbortController();
+  #hurry = new AbortController();
   /** The same for conversations, which come after the work. */
   readonly #leave = new AbortController();
   #remembering: Promise<void> = Promise.resolve();
@@ -143,6 +170,15 @@ export class Attempt {
   #killed = false;
   #opening = false;
   #clean = true;
+  /** Its sandbox has work that nothing else has. */
+  #atStake = false;
+  #start: Start | null = null;
+  #noting: Promise<void> = Promise.resolve();
+  #noted: About | null = null;
+  /** What the hub gave again after a crash. */
+  #secrets: Secret[] = [];
+  /** Ends a save that takes too long, once the agent is over. */
+  #limit = new AbortController();
   /** What makes the redactors forget this attempt's secrets, its git credentials apart. */
   readonly #forget: (() => void)[] = [];
   readonly #credentials: (() => void)[] = [];
@@ -184,6 +220,7 @@ export class Attempt {
     const shared = pick(this.#in.config.SHIFT_NODE_PASS_ENV);
     return [
       ...environment.secrets,
+      ...this.#secrets,
       ...Object.entries({ ...profile.environment, ...shared })
         // A region or a profile name is no secret; keys and tokens are longer.
         .filter(([name, value]) => name in profile.environment || value.length >= 16)
@@ -194,7 +231,7 @@ export class Attempt {
 
   /** The engine, while it runs: `address` and `pair()` are what a live workspace needs. */
   get engine(): Engine | null {
-    return this.#engine;
+    return this.#in.left ? null : this.#engine;
   }
   /** What went wrong on this machine, for the fleet page. */
   get problem(): string | null {
@@ -212,6 +249,12 @@ export class Attempt {
   /** False: something of its sandbox may still be here. */
   get clean(): boolean {
     return this.#clean;
+  }
+  /** How often `discard` was tried after the end. */
+  tries = 0;
+  /** It only saves what a killed run left. */
+  get rescue(): boolean {
+    return !!this.#in.left;
   }
   /** Kilobytes of disk its files take. What cannot be counted counts as more than all else. */
   async diskUse(): Promise<number> {
@@ -235,6 +278,8 @@ export class Attempt {
   release(why: string): void {
     setTimeout(() => this.#hurry.abort(new Error("The code host took too long.")), 30_000).unref();
     setTimeout(() => this.#leave.abort(new Error("No time is left.")), 60_000).unref();
+    // That is on its way already.
+    if (this.#in.left) return;
     this.#end({ kind: "release", reason: why, cause: "node" });
   }
 
@@ -243,7 +288,7 @@ export class Attempt {
    * hub, and every call it made would only fail its turn.
    */
   freeze(still: boolean): void {
-    if (still === (this.#away?.frozen ?? false)) return;
+    if (this.#in.left || still === (this.#away?.frozen ?? false)) return;
     this.#away = { frozen: still, at: performance.now() };
     if (still) this.#clock.stop("hub");
     else this.#clock.goOn("hub");
@@ -328,7 +373,9 @@ export class Attempt {
       await mirrors.use(
         assignment.repository.key ?? assignment.repository.cloneUrl,
         async (mirror) => {
-          this.#work(mirror).catch((error) => this.#end(this.#failure(error)));
+          (this.#in.left ? this.#takeUp(mirror, this.#in.left) : this.#work(mirror)).catch(
+            (error) => this.#end(this.#failure(error)),
+          );
           let verdict = await this.#verdict.promise;
           clearTimeout(every);
           this.#clock.end();
@@ -349,16 +396,12 @@ export class Attempt {
                 warn("Could not end cleanly", { ...at, error: reason(error) });
             }
           info(lease.signal.aborted ? "Stopped, lease lost" : "Ended", { ...at, ...verdict });
-          const sandbox = await this.#sandbox?.catch(() => null);
           this.#egress?.close();
-          await sandbox?.destroy().then(
-            () => (this.#clean = true),
-            (error) => {
-              this.#problem = reason(error);
-              warn("Could not remove the sandbox", { ...at, error: reason(error) });
-            },
-          );
-          await this.#workspace?.forget().catch(() => {});
+          await this.discard().catch((error) => {
+            this.#problem = reason(error);
+            warn("Could not remove the sandbox", { ...at, error: reason(error) });
+          });
+          if (!this.#atStake) await this.#workspace?.forget().catch(() => {});
         },
       );
     } catch (error) {
@@ -368,10 +411,44 @@ export class Attempt {
     } finally {
       this.#clock.end();
       clearTimeout(every);
+      await this.#noting;
       lease.signal.removeEventListener("abort", fenced);
       lease.close();
       for (const forget of [...this.#forget, ...this.#credentials]) forget();
     }
+  }
+
+  /**
+   * Removes the sandbox. Work that only it has goes to a file beside it first, or waits for the next
+   * start when the node goes down. Fails while that cannot be done here. `anyway`: it never will.
+   */
+  async discard(anyway = false): Promise<void> {
+    const { host, config, assignment, lease, left, stopping } = this.#in;
+    if (this.#clean) return;
+    const sandbox = await this.#sandbox?.catch(() => null);
+    if (this.#atStake && stopping?.()) return sandbox?.destroy(true);
+    // Whoever took the job from a running node goes on with what was saved.
+    if (this.#atStake && !anyway && (left || !lease.signal.aborted)) {
+      await sandbox?.destroy(true);
+      const files = await host.reopen(this.id).catch((error) => {
+        if (error instanceof SandboxGone) return null;
+        throw error;
+      });
+      if (files)
+        await archive(
+          files,
+          join(config.SHIFT_NODE_DIR, "kept"),
+          assignment,
+          AbortSignal.timeout(RESCUE_MS),
+        ).then(
+          (file) => warn("Work that was not saved is in a file here", { attempt: this.id, file }),
+          (error) => warn("Work was lost", { attempt: this.id, error: reason(error) }),
+        );
+      await files?.destroy();
+    }
+    await (sandbox?.destroy() ?? host.remove(this.id));
+    this.#atStake = false;
+    this.#clean = true;
   }
 
   readonly #credential = async (purpose: "read" | "publish"): Promise<GitCredential> => {
@@ -385,7 +462,110 @@ export class Attempt {
     return given;
   };
 
-  async #work(mirror: ConstructorParameters<typeof Workspace>[0]["mirror"]) {
+  #prepare(mirror: Mirror, open: (() => Promise<Sandbox>) | null): Workspace {
+    const { assignment, hub, lease, config } = this.#in;
+    const [hurry, limit] = [() => this.#hurry.signal, () => this.#limit.signal];
+    return (this.#workspace = new Workspace({
+      mirror,
+      open,
+      assignment,
+      credential: this.#credential,
+      keeper: {
+        // First what was said before: an older checkpoint on the host must not replace this.
+        put: async (at, file) => {
+          await this.#outbox.flush();
+          return hub.keepWork(at, await readFile(file));
+        },
+        get: async (file) => writeFile(file, await hub.keptWork(), { mode: 0o600 }),
+        ended: hub.ended,
+      },
+      dir: join(config.SHIFT_NODE_DIR, "kept"),
+      secrets: this.#known,
+      get hurry() {
+        return hurry();
+      },
+      get signal() {
+        return AbortSignal.any([lease.holding, limit()]);
+      },
+      say: (message) => this.#outbox.add("error", { message }),
+    }));
+  }
+  #handOver(workspace: Workspace): Handed {
+    const { hub } = this.#in;
+    return (this.#handed = new Handed({
+      sandbox: () => this.#sandbox!,
+      secretsIn: (content) => workspace.secretsIn(content),
+      // After what was said before it.
+      keep: async (name, content) => {
+        await this.#outbox.flush();
+        await hub.keepFile(name, content);
+      },
+      say: (message) => this.#outbox.add("error", { message }),
+    }));
+  }
+  /** Its agent is about to begin: from now on a crash would cost work. */
+  async #note() {
+    const { assignment, note } = this.#in;
+    if (!this.#start || !note) return;
+    const { job, profile } = assignment;
+    const bare: Assignment = {
+      ...assignment,
+      job: { ...job, prompt: "", continuation: null },
+      profile: { ...profile, environment: {}, helpers: [] },
+      environment: assignedEnvironment.parse({}),
+    };
+    const about = (this.#noted = this.#engine?.about ?? null);
+    const begun = { assignment: bare, start: this.#start, heard: this.#heard, about };
+    await (this.#noting = this.#noting
+      .then(() => note(begun))
+      .catch((error) =>
+        warn("Could not note how to save this job", { attempt: this.id, error: reason(error) }),
+      ));
+  }
+  /** What a killed run left here: opened again to save it, with nothing of it running. */
+  async #takeUp(mirror: Mirror, { begun, turn }: NonNullable<AttemptInput["left"]>) {
+    const { hub, host, lease } = this.#in;
+    // Until it is given back or the hub took it away, nobody else may touch it.
+    this.#clean = false;
+    this.#atStake = true;
+    await turn;
+    // The hub answers the first heartbeat: is the job still ours?
+    await lease.back();
+    await this.#outbox.takeUp();
+    this.#outbox.add("status", { phase: "saving" });
+    this.#secrets = await hub.secrets();
+    const known = this.#secrets.map(({ value }) => value);
+    this.#redact.add(...known);
+    this.#forget.push(secrets.add(...known));
+    const sandbox = await this.#patiently(() => (this.#sandbox = host.reopen(this.id)));
+    if (sandbox) {
+      const workspace = this.#prepare(mirror, null);
+      await workspace.takeUp(sandbox, begun.start);
+      this.#engine = new Engine({ sandbox, redact: this.#redact, emit: () => true });
+      this.#engine.takeUp(begun.about);
+      const { readOnly, awaitsVerdict } = begun.assignment.job;
+      if (!readOnly && !awaitsVerdict) this.#handOver(workspace);
+    }
+    this.#end({ kind: "release", reason: "The machine restarted.", cause: "node" });
+  }
+  /** Tries again while the runtime does not answer, for two minutes. Null: nothing is left to open. */
+  async #patiently<T>(open: () => Promise<T>): Promise<T | null> {
+    for (const until = performance.now() + RUNTIME_MS; ;)
+      try {
+        return await open();
+      } catch (error) {
+        this.lease.signal.throwIfAborted();
+        if (error instanceof SandboxGone) {
+          this.#atStake = false;
+          return null;
+        }
+        if (performance.now() > until || this.#in.stopping?.()) throw error;
+        warn("Could not open a sandbox again", { attempt: this.id, error: reason(error) });
+        await sleep(3000, undefined, { signal: this.lease.signal });
+      }
+  }
+
+  async #work(mirror: Mirror) {
     const { assignment, hub, host, lease, config } = this.#in;
     const { job, repository, environment } = assignment;
     const signal = AbortSignal.any([lease.signal, this.#over.signal]);
@@ -412,28 +592,7 @@ export class Attempt {
       timed("Sandbox");
       return sandbox;
     };
-    const workspace: Workspace = (this.#workspace = new Workspace({
-      mirror,
-      open: job.publishOnly ? null : open,
-      assignment,
-      credential: this.#credential,
-      keeper: {
-        // First what was said before: an older checkpoint on the host must not replace this.
-        put: async (at, file) => {
-          await this.#outbox.flush();
-          return hub.keepWork(at, await readFile(file));
-        },
-        get: async (file) => writeFile(file, await hub.keptWork(), { mode: 0o600 }),
-        ended: hub.ended,
-      },
-      dir: join(config.SHIFT_NODE_DIR, "kept"),
-      secrets: this.#known,
-      hurry: this.#hurry.signal,
-      get signal() {
-        return lease.holding;
-      },
-      say: (message) => this.#outbox.add("error", { message }),
-    }));
+    const workspace = this.#prepare(mirror, job.publishOnly ? null : open);
     if (job.publishOnly) {
       const { base, branch } = await workspace.prepare(signal);
       await hub.start({ baseSha: base, branchSha: branch });
@@ -530,19 +689,9 @@ export class Attempt {
       void this.#idle(result).catch((error) => this.#end(this.#failure(error)));
     };
     // Lictory has its own place for them.
-    if (!job.readOnly && !job.awaitsVerdict)
-      this.#handed = new Handed({
-        sandbox: () => this.#sandbox!,
-        secretsIn: (content) => workspace.secretsIn(content),
-        // After what was said before it.
-        keep: async (name, content) => {
-          await this.#outbox.flush();
-          await hub.keepFile(name, content);
-        },
-        say: (message) => this.#outbox.add("error", { message }),
-      });
+    const handed = job.readOnly || job.awaitsVerdict ? null : this.#handOver(workspace);
     const notes = [
-      await this.#handed?.open(),
+      await handed?.open(),
       start.replaced &&
         `Your saved work had ${start.replaced}. Shift wrote the name there in place of the value. Correct those files, and do not write the value again.`,
       start.earlier &&
@@ -575,8 +724,12 @@ export class Attempt {
     this.#clock.goOn("preparing");
     this.#outbox.add("status", { phase: "working" });
     this.#unfit = true;
+    this.#start = start;
+    this.#atStake = true;
+    await this.#note();
     await engine.start(assignment, prompt, shared, signal, continuation);
     this.#unfit = false;
+    await this.#note();
     this.#worked = true;
     signal.throwIfAborted();
     let silent = 0;
@@ -737,6 +890,7 @@ export class Attempt {
           this.#waits();
         }
         after = this.#heard = input.seq;
+        void this.#note();
         if (this.#over.signal.aborted) return;
       }
     }
@@ -951,6 +1105,8 @@ export class Attempt {
               if (this.lease.held && !this.#away?.frozen) this.#lost(reason(error));
               return null;
             });
+        // The agent may have begun anew.
+        if (this.#engine.about !== this.#noted) await this.#note();
         const done = await this.#workspace.checkpoint();
         this.#unsaved = false;
         if (done) {
@@ -1074,18 +1230,17 @@ export class Attempt {
     if (verdict.kind === "release")
       await Promise.race([collected, sleep(5000, undefined, { ref: false })]);
     else await collected;
-    if (verdict.kind === "completed" && !assignment.job.readOnly && this.#workspace)
+    if (verdict.kind === "completed" && !assignment.job.readOnly && this.#workspace) {
       ({ ending, outcome, held } = await this.#publish(this.#workspace));
-    else if (this.#engine) {
-      if (this.#killed && this.#worked) {
-        const sandbox = await this.#sandbox;
-        await sandbox
-          ?.recover?.()
-          .catch((error) =>
-            warn("Could not reopen the job's volume", { attempt: this.id, error: reason(error) }),
-          );
-      }
-      const saved = await this.#save();
+      this.#atStake = false;
+    } else if (this.#engine) {
+      const { saved, waited } = await this.#saveLast();
+      if (waited && ending.kind === "release" && !ending.cause)
+        ending = {
+          kind: "release",
+          cause: "node",
+          reason: "The machine's container runtime was away.",
+        };
       if (ending.kind === "failed") {
         const kept = this.#saved ? "Its work is saved; retry to continue." : "";
         const error = `${ending.error} ${saved ? kept : "Its newest work could not be saved."}`;
@@ -1108,7 +1263,7 @@ export class Attempt {
           ...(ending.parked && { parked: true }),
           ...(ending.done && { done: { summary: this.#words().summary, title: this.#title } }),
         },
-        { retry: ending.cause !== "node" },
+        { retry: ending.cause !== "node" || this.rescue },
       );
       return ending;
     }
@@ -1134,6 +1289,42 @@ export class Attempt {
         if (!isHubError(error, "sequence_gap") || error.acked === null) throw error;
         this.#outbox.rewind(error.acked);
       }
+    }
+  }
+
+  /** The last look at the work. `waited`: the container runtime was away. */
+  async #saveLast(): Promise<{ saved: boolean; waited: boolean }> {
+    let waited = false;
+    for (;;) {
+      const sandbox = (await this.#sandbox)!;
+      const open = async () => {
+        try {
+          // An engine alone can die. Then its sandbox is still open, and this does nothing.
+          await sandbox.recover?.();
+          const { code, stderr } = await sandbox.run(["true"], {
+            cwd: sandbox.paths.root,
+            timeoutMs: 20_000,
+          });
+          if (code !== 0) throw new Error(stderr.trim().slice(-300));
+        } catch (error) {
+          waited = true;
+          throw error;
+        }
+      };
+      if (this.#killed && this.#worked)
+        await this.#patiently(open).catch((error) => {
+          this.lease.signal.throwIfAborted();
+          warn("Could not reopen the job's volume", { attempt: this.id, error: reason(error) });
+        });
+      const timer = this.rescue
+        ? setTimeout(() => this.#limit.abort(new Error("Saving took too long.")), RESCUE_MS)
+        : undefined;
+      const saved = await this.#save();
+      clearTimeout(timer);
+      if (saved) this.#atStake = false;
+      this.lease.signal.throwIfAborted();
+      if (saved || this.lease.held) return { saved, waited };
+      await this.lease.back();
     }
   }
 

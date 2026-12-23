@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -6,7 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { plainEnvironment } from "../environment.ts";
 import { freePort, run } from "../proc.ts";
 import { Leash, leashCommand } from "./leash.ts";
-import { pathsIn, type Needs, type Sandbox, type SandboxHost } from "./sandbox.ts";
+import { pathsIn, SandboxGone, type Needs, type Sandbox, type SandboxHost } from "./sandbox.ts";
 import { JobError } from "../workspace.ts";
 
 const marks = (nodeId: string, attemptId: string) => ({
@@ -121,9 +121,9 @@ export function processHost(input: { dir: string; nodeId: string; engine: string
       // Without a limit of its own nothing tells whose memory it was.
       starved: async () => false,
       stop: () => leash.stop(),
-      async destroy() {
+      async destroy(leave) {
         await leash.drop();
-        await remove(attemptId);
+        await (leave ? endMarked(`SHIFT_ATTEMPT=${attemptId}`) : remove(attemptId));
       },
     };
   }
@@ -139,12 +139,18 @@ export function processHost(input: { dir: string; nodeId: string; engine: string
         throw new Error(`No T3 Code server at ${input.engine}. Set SHIFT_ENGINE to its bin.mjs.`);
     },
     open,
+    async reopen(attemptId) {
+      await endMarked(`SHIFT_ATTEMPT=${attemptId}`);
+      if (!existsSync(pathsIn(join(dir, attemptId)).workspace)) throw new SandboxGone();
+      return open(attemptId, null);
+    },
     remove,
     probe: (argv) => run(argv, { env: plainEnvironment(), timeoutMs: 30_000 }),
-    async sweep() {
+    async sweep(keep = []) {
       const ended = await endMarked(`SHIFT_NODE_ID=${nodeId}`);
       for (const name of await readdir(dir).catch(() => []))
-        await rm(join(dir, name), { recursive: true, force: true, maxRetries: 5 });
+        if (!keep.includes(name))
+          await rm(join(dir, name), { recursive: true, force: true, maxRetries: 5 });
       return ended;
     },
   };

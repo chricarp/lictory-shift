@@ -203,6 +203,12 @@ export const gitCredentialResponse = z
   .object({ username: z.string(), password: z.string(), expiresAt: z.iso.datetime().nullable() })
   .nullable();
 
+export const secretsRequest = leased;
+/** What the assignment gave the attempt, by name. A node keeps none of it on its disk. */
+export const secretsResponse = z.object({
+  secrets: z.array(z.object({ name: z.string(), value: z.string() })),
+});
+
 export const eventsRequest = leased.extend({
   events: z.array(nodeEvent).min(1).max(eventLimits.batch),
   usage: usage.optional(),

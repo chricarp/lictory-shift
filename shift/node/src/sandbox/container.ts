@@ -10,12 +10,14 @@ import { must, run } from "../proc.ts";
 import { JobError } from "../workspace.ts";
 import { Leash, leashCommand, SandboxTimeout } from "./leash.ts";
 import { adapt, refresh, TOOLS } from "./own-image.ts";
-import { pathsIn, type Needs, type Sandbox, type SandboxHost } from "./sandbox.ts";
+import { pathsIn, SandboxGone, type Needs, type Sandbox, type SandboxHost } from "./sandbox.ts";
 import { startServices } from "./services.ts";
 
 export const ENGINE_IN_IMAGE = "/opt/engine/apps/server/dist/bin.mjs";
 const ENGINE_PORT = 3773;
 const LABEL = "sh.lictory.shift";
+/** On a job's volume: the image its files belong to. */
+const IMAGE = `${LABEL}.image`;
 /** What tells Docker's and Podman's client where its server is. */
 const CLIENT = [
   "HOME",
@@ -83,6 +85,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
   const authorities = ownAuthorities();
   const call = (args: string[]) => must([runtime, ...args], { env, timeoutMs: 120_000 });
   const mine = `${LABEL}.node=${nodeId}`;
+  const nameOf = (attemptId: string) => `lictory-shift-${attemptId}`;
   const ofAttempt = (attemptId: string) => `${LABEL}.attempt=${attemptId}`;
   const labels = (attemptId: string) => [`--label=${mine}`, `--label=${ofAttempt(attemptId)}`];
 
@@ -116,7 +119,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
    */
   const connect = async (attemptId: string, filtered: boolean): Promise<string> => {
     if (filtered) return "none";
-    const name = `lictory-shift-${attemptId}`;
+    const name = nameOf(attemptId);
     const apart = runtime === "podman" ? ["--opt=isolate=strict"] : [];
     await call(["network", "create", ...labels(attemptId), ...apart, name]);
     return name;
@@ -124,12 +127,13 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
 
   const list = async (args: string[], label: string) =>
     (await call([...args, "--quiet", `--filter=label=${label}`])).split("\n").filter(Boolean);
-  /** Ends and removes everything with a label. Returns how many containers there were. */
-  async function clear(label: string): Promise<number> {
+  /** Ends and removes everything with a label, but the volumes of `keep`. Returns how many containers there were. */
+  async function clear(label: string, keep: string[] = []): Promise<number> {
+    const kept = new Set(keep.map(nameOf));
     const ended = new Set<string>();
     for (let tries = 0; ; tries++) {
       const containers = await list(["ps", "--all"], label);
-      const volumes = await list(["volume", "ls"], label);
+      const volumes = (await list(["volume", "ls"], label)).filter((name) => !kept.has(name));
       const networks = await list(["network", "ls"], label);
       if (!containers.length && !volumes.length && !networks.length) return ended.size;
       for (const id of containers) ended.add(id);
@@ -195,11 +199,22 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
     };
   }
 
-  async function make(attemptId: string, egress: Egress | null, image: Image): Promise<Sandbox> {
-    const name = `lictory-shift-${attemptId}`;
+  /** `old`: its volume is there from before, and only the work in it matters. */
+  async function make(
+    attemptId: string,
+    egress: Egress | null,
+    image: Image,
+    old = false,
+  ): Promise<Sandbox> {
+    const name = nameOf(attemptId);
     const paths = pathsIn("/shift");
-    const network = await connect(attemptId, egress !== null);
-    await call(["volume", "create", ...labels(attemptId), name]);
+    const network = old ? "none" : await connect(attemptId, egress !== null);
+    if (!old)
+      await call([
+        ...["volume", "create", ...labels(attemptId)],
+        `--label=${IMAGE}=${JSON.stringify(image)}`,
+        name,
+      ]);
     const way = egress
       ? { SHIFT_PROXY_PORT: String(PROXY_PORT), ...throughProxy }
       : networkEnvironment();
@@ -210,7 +225,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       SHIFT_CONTAINER: "1",
       ...(authorities && trusting("/shift/ca.pem")),
     };
-    const command = (recover = false) => [
+    const command = (recover = old) => [
       runtime,
       "run",
       "--interactive",
@@ -237,7 +252,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       pipeline(socket, leash.connect(ENGINE_PORT), socket, () => {});
     });
     await call(["exec", name, "mkdir", "-p", "-m", "0700", ...Object.values(paths).slice(1)]);
-    if (authorities) {
+    if (authorities && !old) {
       // A small image may have no public authorities, or keep them elsewhere. Then it gets those of Node.
       const write =
         "f=/etc/ssl/certs/ca-certificates.crt; if [ -s $f ]; then cat $f - > /shift/ca.pem; else exit 3; fi";
@@ -331,14 +346,16 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
         // existing volume with the same limits, without the agent or a way out.
         if (leash.child.exitCode === null && leash.child.signalCode === null) return;
         if (!(await list(["volume", "ls"], ofAttempt(attemptId))).includes(name))
-          throw new Error("The job's volume is gone.");
+          throw new SandboxGone("The job's volume is gone.");
+        // Docker may have ended it and not removed it.
+        await run([runtime, "rm", "--force", name], { env, timeoutMs: 60_000 });
         leash = new Leash(command(true), env);
         await leash.ready;
       },
-      async destroy() {
+      async destroy(leave) {
         door.close();
         await leash.drop();
-        await clear(ofAttempt(attemptId));
+        await clear(ofAttempt(attemptId), leave ? [attemptId] : []);
       },
     };
   }
@@ -473,6 +490,21 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       const gone = await run([runtime, "image", "rm", image], { env, timeoutMs: 120_000 });
       if (id && gone.code === 0) await theirs.run(["volume", "rm", toolsOf(id)], 2);
     },
+    async reopen(attemptId) {
+      await clear(ofAttempt(attemptId), [attemptId]);
+      const name = nameOf(attemptId);
+      if (!(await list(["volume", "ls"], ofAttempt(attemptId))).includes(name))
+        throw new SandboxGone("The job's volume is gone.");
+      const label = await call([
+        "volume",
+        "inspect",
+        `--format={{index .Labels "${IMAGE}"}}`,
+        name,
+      ]);
+      const image = JSON.parse(label) as Image;
+      const here = await idOf(image.name).catch(() => null);
+      return make(attemptId, null, here ? image : usual, true);
+    },
     remove: async (attemptId) => void (await clear(ofAttempt(attemptId))),
     probe: (argv) =>
       run(
@@ -493,6 +525,6 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
           timeoutMs: 60_000,
         },
       ),
-    sweep: () => clear(mine),
+    sweep: (keep) => clear(mine, keep),
   };
 }

@@ -12,7 +12,7 @@ import { Egress } from "../egress.ts";
 import { busy } from "../engine/leftovers.ts";
 import { servicesOf } from "../setup.ts";
 import { containerHost } from "./container.ts";
-import type { Sandbox } from "./sandbox.ts";
+import { SandboxGone, type Sandbox } from "./sandbox.ts";
 
 /** The engine image, from `node deploy/engine/build.ts`. */
 const image = process.env.SHIFT_E2E_IMAGE;
@@ -158,6 +158,30 @@ test.skipIf(!image)(
     expect((await b.ended).error).toBeUndefined();
   },
   60_000,
+);
+
+test.skipIf(!image)(
+  "a new start keeps the files of a job it has to save, opens them without a network, and ends the rest",
+  async () => {
+    const again = node();
+    const [kept, rest] = [id(), id()];
+    const s = await again.open(kept);
+    await again.open(rest);
+    try {
+      await s.run(["sh", "-c", "echo late > late.txt"]);
+      expect(await again.sweep([kept])).toBe(2);
+      await expect(again.reopen(rest)).rejects.toThrow(SandboxGone);
+      const back = await again.reopen(kept);
+      expect((await back.run(["cat", "late.txt"])).stdout).toBe("late\n");
+      expect((await back.run(["ls", "/sys/class/net"])).stdout.trim()).toBe("lo");
+      await back.destroy(true);
+      await (await again.reopen(kept)).destroy();
+      await expect(again.reopen(kept)).rejects.toThrow(SandboxGone);
+    } finally {
+      await again.sweep();
+    }
+  },
+  120_000,
 );
 
 test.skipIf(!image)(

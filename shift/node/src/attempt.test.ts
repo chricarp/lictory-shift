@@ -64,6 +64,7 @@ function attempt(over: {
     keepWork: async () => ({}),
     keptWork: async () => Buffer.alloc(0),
     ended: async () => [],
+    secrets: async () => [],
     file: async () => Buffer.alloc(0),
     keepFile: async () => ({}),
     keepSession: async () => ({}),
@@ -577,9 +578,11 @@ test("a conversation that cannot be read in time does not keep a leaving machine
   const start = quietAgent();
   vi.mocked(Engine.prototype.sessions).mockImplementation(
     (hurry) =>
-      new Promise((_, reject) =>
-        hurry!.addEventListener("abort", () => reject(hurry!.reason as Error)),
-      ),
+      new Promise((_, reject) => {
+        const over = () => reject(hurry!.reason as Error);
+        if (hurry!.aborted) over();
+        else hurry!.addEventListener("abort", over);
+      }),
   );
   const a = attempt({ hub: { inputs: silence } });
   const over = a.running.run();

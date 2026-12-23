@@ -7,7 +7,7 @@ import {
   type Assignment,
   type MachineReport,
 } from "@lictory/shift-contracts/node-protocol";
-import { Attempt } from "./attempt.ts";
+import { Attempt, type AttemptInput } from "./attempt.ts";
 import type { Config } from "./config.ts";
 import { Mirrors } from "./git.ts";
 import { HubClient, isHubError } from "./hub.ts";
@@ -40,6 +40,10 @@ const forgotten = (error: Error) =>
     { cause: error },
   );
 
+/** How many jobs of a killed run are saved at the same time. */
+const LANES = 4;
+/** How often work that cannot be opened is tried, with Docker in order, before it is given up. */
+const TRIES = 3;
 /** How long a machine that cannot run jobs waits until it looks again. */
 const LOOK_AGAIN_MS = 15_000;
 /** Looks until jobs can run here, and tells the hub why they cannot: silent, it would only count as offline. */
@@ -96,7 +100,7 @@ export class Supervisor {
   /** Whether jobs can run here has to be looked at again. */
   #doubt = false;
   /** Attempts whose sandbox could not be removed. */
-  readonly #left = new Set<string>();
+  readonly #left = new Map<string, Attempt>();
   #weighing = false;
   #full = false;
   #away = false;
@@ -144,9 +148,12 @@ export class Supervisor {
           ? ["node", ENGINE_IN_IMAGE]
           : [process.execPath, config.SHIFT_ENGINE];
       const host = hostFor(identity?.nodeId ?? "new");
+      // Work of jobs that a killed run had here. It is saved once the hub knows that we are back.
+      const begun = (await state.leases()).filter((l) => l.begun).map((l) => l.attemptId);
       // Before the one-time token is used, so a machine that cannot work does not spend it.
       const look = async () => {
-        if (identity) await host.sweep().then((n) => n && info("Ended leftovers", { count: n }));
+        if (identity)
+          await host.sweep(begun).then((n) => n && info("Ended leftovers", { count: n }));
         await host.check();
         return inspect(host, engine);
       };
@@ -214,7 +221,7 @@ export class Supervisor {
         found,
         installation,
       });
-      await supervisor.#mirrors.sweep();
+      await supervisor.#mirrors.sweep(begun);
       return supervisor;
     } catch (error) {
       await state.close();
@@ -230,6 +237,7 @@ export class Supervisor {
       this.#credential,
       (id) => this.attempt(id),
     );
+    await this.#takeUp();
     const beating = this.#beat();
     beating.catch(() => {});
     const taking = Promise.all([this.#returnLeases(), this.#met.promise]).then(() => this.#take());
@@ -312,9 +320,33 @@ export class Supervisor {
     return this.#attempts.get(id)?.attempt ?? null;
   }
 
+  /**
+   * Saves the work that a killed run left, a few jobs at a time, while the node is in touch already.
+   * Each keeps its place until then.
+   */
+  async #takeUp() {
+    const lanes = Array.from({ length: LANES }, () => Promise.resolve());
+    const left = (await this.#state.leases()).filter((l) => l.begun);
+    if (left.length) info("Saving earlier work", { jobs: left.length });
+    for (const [i, { attemptId, leaseToken, begun }] of left.entries()) {
+      const turn = lanes[i % LANES]!;
+      // Nobody knows whether it is still ours before the hub said so.
+      const lease = new Lease(performance.now() - this.#leaseMs, this.#leaseMs);
+      const assignment = { ...begun!.assignment, attemptId, leaseToken };
+      try {
+        lanes[i % LANES] = this.#begin(assignment, lease, { begun: begun!, turn });
+      } catch (error) {
+        // Another version wrote it. That must not keep this machine from starting.
+        warn("Work was lost", { attempt: attemptId, error: reason(error) });
+        await this.#host.remove(attemptId).catch(() => {});
+      }
+    }
+  }
+
   /** What a killed run still held. The hub queues those jobs again now instead of when the lease ends. */
   async #returnLeases() {
     for (const { attemptId, leaseToken } of await this.#state.leases()) {
+      if (this.#attempts.has(attemptId) || this.#left.has(attemptId)) continue;
       try {
         await this.#hub
           .attempt(attemptId, leaseToken, this.#drain.signal)
@@ -363,7 +395,11 @@ export class Supervisor {
             attempts: running.map((a) => ({ attemptId: a.id, leaseToken: a.leaseToken })),
             refusing:
               this.#freeDisk < this.#config.SHIFT_NODE_MIN_DISK_MB || this.#doubt || this.#waiting,
-            lastError: this.#lastError,
+            lastError:
+              this.#lastError ??
+              (running.some((a) => a.rescue)
+                ? { message: "Saving earlier work.", at: new Date().toISOString() }
+                : null),
           },
           { timeoutMs: Math.max(2000, this.#leaseMs / 6) },
         );
@@ -447,11 +483,12 @@ export class Supervisor {
     if (!this.#doubt && !this.#left.size) return true;
     if (performance.now() < this.#notBefore) return false;
     try {
-      for (const id of this.#left) {
-        await this.#host.remove(id);
+      await this.#host.check();
+      for (const [id, attempt] of this.#left) {
+        await attempt.discard(++attempt.tries > TRIES);
         this.#left.delete(id);
+        await this.#state.dropLease(id);
       }
-      if (this.#doubt) await this.#host.check();
       this.#doubt = false;
       return true;
     } catch (error) {
@@ -515,7 +552,12 @@ export class Supervisor {
       .saveLease({ attemptId, leaseToken })
       .catch((error) => warn("Could not note a lease", { error: reason(error) }));
     // The poll may have waited long, but the hub granted the lease after it began.
-    const lease = new Lease(sent, this.#leaseMs);
+    void this.#begin(assignment, new Lease(sent, this.#leaseMs));
+    this.#sleeper?.abort();
+  }
+  /** Settles when nothing of it runs here any more. */
+  #begin(assignment: Assignment, lease: Lease, left?: AttemptInput["left"]): Promise<void> {
+    const { attemptId, leaseToken } = assignment;
     const attempt = new Attempt({
       assignment,
       hub: this.#hub.attempt(attemptId, leaseToken, lease.signal),
@@ -523,20 +565,23 @@ export class Supervisor {
       config: this.#config,
       host: this.#host,
       mirrors: this.#mirrors,
+      note: (begun) => this.#state.saveLease({ attemptId, leaseToken, begun }),
+      stopping: () => this.#drain.signal.aborted,
+      ...(left && { left }),
     });
     const done = attempt.run().finally(async () => {
       if (attempt.problem) this.#failed(attempt.problem);
       if (attempt.worked) this.#setbacks = 0;
       else if (attempt.unfit) this.#setback();
-      if (!attempt.clean) this.#left.add(attemptId);
       this.#attempts.delete(attemptId);
+      if (!attempt.clean) return void this.#left.set(attemptId, attempt);
       // A local shutdown can fence a lease even though the hub has yet to hear from us.
       if (attempt.returned || (lease.signal.aborted && !this.#drain.signal.aborted))
         await this.#state.dropLease(attemptId).catch(() => {});
     });
     this.#attempts.set(attemptId, { attempt, done });
-    this.#sleeper?.abort();
     if (this.#drain.signal.aborted) attempt.release("The node is shutting down.");
     if (this.#away) attempt.freeze(true);
+    return done;
   }
 }

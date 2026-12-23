@@ -10,6 +10,7 @@ import {
   MAX_SESSION,
   NODE_API,
   protocolErrors,
+  secretsResponse,
   type claimRequest,
   type diffRequest,
   type enrollRequest,
@@ -195,6 +196,8 @@ export class HubClient {
           { signal, timeoutMs: 10 * 60_000 },
         ),
       keptWork: () => post("work/read", {}, z.instanceof(Buffer), { timeoutMs: 10 * 60_000 }),
+      /** The secrets its agent could have in its work, for a node that no longer knows them. */
+      secrets: async () => (await post("secrets", {}, secretsResponse)).secrets,
       file: (id: string) =>
         post("files/read", { id }, z.instanceof(Buffer), { timeoutMs: 5 * 60_000 }),
       /** Has the hub keep a file the agent hands over. */

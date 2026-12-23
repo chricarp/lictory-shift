@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { MachineReport } from "@lictory/shift-contracts/node-protocol";
+import type { Begun } from "./attempt.ts";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
 
 const identity = z.object({
@@ -24,7 +25,12 @@ const identity = z.object({
   found: z.custom<Pick<MachineReport, "engineVersion" | "harnesses">>().optional(),
 });
 export type Identity = z.infer<typeof identity>;
-const lease = z.object({ attemptId: z.string(), leaseToken: z.string() });
+const lease = z.object({
+  attemptId: z.string(),
+  leaseToken: z.string(),
+  /** Since its agent began: what it takes to save its work after this node was killed. */
+  begun: z.custom<Begun>().optional(),
+});
 export type LeaseRecord = z.infer<typeof lease>;
 
 /** How long work waits here for a person when nobody else could take it. */
