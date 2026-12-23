@@ -84,6 +84,11 @@ export function createToken(
         "invalid",
         `Tokens of this organization live ${tokenMaxDays} days at most.`,
       );
+    if (input.scopes.includes("machines:write")) {
+      if (!input.service)
+        throw new ShiftError("invalid", "Use a service account to operate machines.");
+      requireCan(person, "manageFleet");
+    }
     if (input.scopes.includes("audit:read")) requireCan(person, "readAudit");
     if (input.scopes.includes("machines:read")) requireCan(person, "readFleet");
     const projectIds = input.projectIds ? [...new Set(input.projectIds)] : null;

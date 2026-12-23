@@ -209,6 +209,7 @@ export const enrollmentToken = pgTable("enrollment_token", {
     .references(() => pool.id, { onDelete: "cascade" }),
   hash: text("hash").notNull().unique(),
   createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+  serviceId: text("service_id").references(() => apiToken.id, { onDelete: "cascade" }),
   createdAt: created(),
   expiresAt: at("expires_at").notNull(),
   usedAt: at("used_at"),
@@ -893,6 +894,8 @@ export const change = pgTable(
     mergedAt: at("merged_at"),
     mergedSha: text("merged_sha"),
     publishedHeadSha: text("published_head_sha"),
+    /** For a pull request people made: the users behind it, and what Shift's comment there says. */
+    pull: jsonb("pull").$type<{ authors: string[]; said: string | null }>(),
     baseSha: text("base_sha"),
     mergeIssue: text("merge_issue"),
     reviewJobId: text("review_job_id"),

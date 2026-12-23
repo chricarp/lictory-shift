@@ -10,7 +10,7 @@ import { question, timeout, watch } from "./watch.ts";
 
 const help = `Lictory Shift
   login <hub> | logout
-  projects | agents | machines
+  projects | agents | machines [drain|resume <id>]
   start <title> [task|-]          Use - to read stdin (50,000 characters)
       -p, --project <key>  --agent <name>  --base <branch>
       --interactive  --watch
@@ -215,12 +215,20 @@ async function main() {
       break;
     }
     case "machines": {
+      if (args.length) {
+        const [step, id] = args;
+        if (args.length !== 2 || !id || (step !== "drain" && step !== "resume"))
+          throw new UserError("Use machines drain <id> or machines resume <id>.", 64);
+        show(await read(api.machines[":id"].steps.$post({ param: { id }, json: { step } })), id);
+        break;
+      }
       const fleet = await read(api.machines.$get());
       show(
         fleet,
         table([
-          ["MACHINE", "STATE", "JOBS", "CODING TOOLS"],
+          ["ID", "MACHINE", "STATE", "JOBS", "CODING TOOLS"],
           ...fleet.machines.map((n) => [
+            n.id,
             n.name,
             n.online ? n.state : "offline",
             n.running + "/" + n.machine.slots,

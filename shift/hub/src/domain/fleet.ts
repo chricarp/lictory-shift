@@ -11,7 +11,9 @@ import { and, asc, count, eq, gt, inArray, isNull, ne, sql, type SQL } from "dri
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
 import { organization } from "../db/auth-schema.ts";
-import { attempt, enrollmentToken, job, node, pool, project } from "../db/schema.ts";
+import { tokenEnd } from "../auth/principal.ts";
+import { organizationRules } from "./settings.ts";
+import { apiToken, attempt, enrollmentToken, job, node, pool, project } from "../db/schema.ts";
 import { actor, can, loadPerson, refresh, requireCan, type Principal } from "./access.ts";
 import {
   hash,
@@ -35,10 +37,11 @@ const manage = <T>(
   hub: Hub,
   principal: Principal,
   run: (w: Write, by: ReturnType<typeof actor>, now: Principal) => Promise<T>,
+  service = false,
 ) =>
   write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
-    requireCan(now, "manageFleet");
+    requireCan(now, service && now.kind === "service" ? "operateMachines" : "manageFleet");
     return run(w, actor(now), now);
   });
 async function requirePool(tx: Executor, organizationId: string, id: string) {
@@ -127,21 +130,26 @@ export const deletePool = (hub: Hub, principal: Principal, id: string) =>
 
 /** A single-use token, valid for an hour, that lets one machine join a pool. Shown once. */
 export const createEnrollment = (hub: Hub, principal: Principal, poolId: string) =>
-  manage(hub, principal, async (w, by) => {
-    const row = await requirePool(w.tx, w.organizationId, poolId);
-    const token = newSecret("shiftjoin");
-    const expiresAt = new Date(Date.now() + 3600_000);
-    await w.tx.insert(enrollmentToken).values({
-      id: newId("enr"),
-      organizationId: w.organizationId,
-      poolId,
-      hash: hash(token),
-      createdBy: by.id,
-      expiresAt,
-    });
-    await w.audit(by, "machine.invite", { kind: "pool", id: poolId, name: row.name });
-    return { token, expiresAt };
-  });
+  manage(
+    hub,
+    principal,
+    async (w, by) => {
+      const row = await requirePool(w.tx, w.organizationId, poolId);
+      const token = newSecret("shiftjoin");
+      const expiresAt = new Date(Date.now() + 3600_000);
+      await w.tx.insert(enrollmentToken).values({
+        id: newId("enr"),
+        organizationId: w.organizationId,
+        poolId,
+        hash: hash(token),
+        ...(by.kind === "service" ? { serviceId: by.id } : { createdBy: by.id }),
+        expiresAt,
+      });
+      await w.audit(by, "machine.invite", { kind: "pool", id: poolId, name: row.name });
+      return { token, expiresAt };
+    },
+    true,
+  );
 
 export async function enroll(
   hub: Hub,
@@ -163,15 +171,38 @@ export async function enroll(
       .set({ usedAt: sql`now()` })
       .where(
         and(
-          eq(enrollmentToken.id, found.id),
+          own(enrollmentToken, w.organizationId, found.id),
           isNull(enrollmentToken.usedAt),
           gt(enrollmentToken.expiresAt, sql`now()`),
         ),
       )
       .returning();
     if (!used) throw refused();
-    const by = used.createdBy && (await loadPerson(w.tx, w.organizationId, used.createdBy, true));
-    if (!by || !can(by, "manageFleet")) throw refused();
+    let reach: NodeRow["reach"] = "organization";
+    if (used.serviceId) {
+      const [service] = await w.tx
+        .select()
+        .from(apiToken)
+        .where(
+          and(
+            own(apiToken, w.organizationId, used.serviceId),
+            isNull(apiToken.userId),
+            isNull(apiToken.revokedAt),
+          ),
+        )
+        .for("share");
+      const { tokenMaxDays } = await organizationRules(w.tx, w.organizationId);
+      if (
+        !service ||
+        !service.scopes.includes("machines:write") ||
+        tokenEnd(service, tokenMaxDays).getTime() <= Date.now()
+      )
+        throw refused();
+    } else {
+      const by = used.createdBy && (await loadPerson(w.tx, w.organizationId, used.createdBy, true));
+      if (!by || !can(by, "manageFleet")) throw refused();
+      reach = nodeReachOf(by.role);
+    }
     const credential = newSecret("shiftnode");
     const nodeId = newId("node");
     await w.tx.insert(node).values({
@@ -182,13 +213,13 @@ export async function enroll(
       credentialHash: hash(credential),
       machine: input.machine,
       lastSeenAt: new Date(),
-      reach: nodeReachOf(by.role),
+      reach,
     });
     await w.audit(
       { kind: "machine", id: nodeId, name: input.name },
       "machine.join",
       { kind: "machine", id: nodeId, name: input.name },
-      { invitedBy: used.createdBy, hostname: input.machine.hostname, reach: nodeReachOf(by.role) },
+      { invitedBy: used.createdBy ?? used.serviceId, hostname: input.machine.hostname, reach },
     );
     await w.notify("node", nodeId);
     const [names] = await w.tx
@@ -229,48 +260,55 @@ export const setNode = (
   id: string,
   step: "drain" | "resume" | "quarantine" | "remove",
 ) =>
-  manage(hub, principal, async (w, by) => {
-    const running = await w.tx
-      .select({ jobId: attempt.jobId })
-      .from(attempt)
-      .where(
-        and(
-          eq(attempt.nodeId, id),
-          eq(attempt.organizationId, w.organizationId),
-          inArray(attempt.state, [...liveAttemptStates]),
-        ),
-      );
-    const stops = step === "quarantine" || step === "remove";
-    // Jobs lock before nodes, as everywhere.
-    if (stops) for (const { jobId } of running) await lockJob(w.tx, w.organizationId, jobId);
-    const row = await lockNode(w, id);
-    requireStep(nodeMachine, row.state, step);
-    await w.tx
-      .update(node)
-      .set({ state: nodeMachine.steps[step].to[0]! })
-      .where(own(node, w.organizationId, id));
-    // An expired lease is what the recovery sweep looks for.
-    if (stops)
-      await w.tx
-        .update(attempt)
-        .set({ leaseExpiresAt: sql`now() - interval '1 second'` })
+  manage(
+    hub,
+    principal,
+    async (w, by) => {
+      const running = await w.tx
+        .select({ jobId: attempt.jobId })
+        .from(attempt)
         .where(
           and(
-            eq(attempt.organizationId, w.organizationId),
             eq(attempt.nodeId, id),
+            eq(attempt.organizationId, w.organizationId),
             inArray(attempt.state, [...liveAttemptStates]),
           ),
         );
-    await w.audit(
-      by,
-      `machine.${step}`,
-      { kind: "machine", id, name: row.name },
-      { running: running.length },
-    );
-    await w.notify("node", id);
-    if (step === "resume") await w.notify("work", id);
-    if (stops) await w.notify("sweep", id);
-  });
+      const stops = step === "quarantine" || step === "remove";
+      // Jobs lock before nodes, as everywhere.
+      if (stops) for (const { jobId } of running) await lockJob(w.tx, w.organizationId, jobId);
+      const row = await lockNode(w, id);
+      if (principal.kind === "service" && row.state === "quarantined")
+        requireCan(principal, "manageFleet");
+      requireStep(nodeMachine, row.state, step);
+      await w.tx
+        .update(node)
+        .set({ state: nodeMachine.steps[step].to[0]! })
+        .where(own(node, w.organizationId, id));
+      // An expired lease is what the recovery sweep looks for.
+      if (stops)
+        await w.tx
+          .update(attempt)
+          .set({ leaseExpiresAt: sql`now() - interval '1 second'` })
+          .where(
+            and(
+              eq(attempt.organizationId, w.organizationId),
+              eq(attempt.nodeId, id),
+              inArray(attempt.state, [...liveAttemptStates]),
+            ),
+          );
+      await w.audit(
+        by,
+        `machine.${step}`,
+        { kind: "machine", id, name: row.name },
+        { running: running.length },
+      );
+      await w.notify("node", id);
+      if (step === "resume") await w.notify("work", id);
+      if (stops) await w.notify("sweep", id);
+    },
+    step === "resume" || step === "drain",
+  );
 /** Lets a machine hold the code its admitter may read. Never less than it may already. */
 export const admitNode = (hub: Hub, principal: Principal, id: string) =>
   manage(hub, principal, async (w, by, now) => {

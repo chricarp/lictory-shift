@@ -96,12 +96,14 @@ export const tokenScopeLabel: Record<TokenScope, string> = {
   "jobs:read": "Read jobs and projects",
   "jobs:write": "Start and steer jobs",
   "machines:read": "Read machines",
+  "machines:write": "Add, drain and resume machines",
   "audit:read": "Read the audit log",
 };
 export const sourceLabel = {
   person: "Started by hand",
   api: "API",
   issue: "Issue",
+  pull: "Pull request",
   pipeline: "Pipeline",
   schedule: "Schedule",
   lictory: "Lictory",

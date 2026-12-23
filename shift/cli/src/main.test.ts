@@ -264,3 +264,24 @@ test("the project report includes other producers across pages without changing 
     JSON.parse((await cli(["report", "--since", "2099-01-01", "--json"], env)).out).jobs,
   ).toEqual([]);
 });
+
+test("machines drain and resume use only the management scope and the machine id", async () => {
+  const value = newSecret("shift");
+  await hub.db.insert(apiToken).values({
+    id: newId("tok"),
+    organizationId: org.organizationId,
+    name: "Fleet",
+    hash: hash(value),
+    userId: null,
+    scopes: ["machines:write"],
+    projectIds: [org.project.id],
+  });
+  for (const step of ["drain", "resume"]) {
+    const result = await cli(["machines", step, node.id], { SHIFT_TOKEN: value });
+    expect(result.code).toBe(0);
+    expect((await sql`select state from machine where id=${node.id}`)[0]?.state).toBe(
+      step === "drain" ? "draining" : "active",
+    );
+  }
+  expect((await cli(["machines", "remove", node.id], { SHIFT_TOKEN: value })).code).toBe(64);
+});

@@ -1,5 +1,5 @@
 {
-  "id": "bae1bf4c-1a14-45fd-a471-95bd5fdbacad",
+  "id": "2748123d-27b5-4e41-8a08-53a072a30d22",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -1833,6 +1833,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "pull": {
+          "name": "pull",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "base_sha": {
           "name": "base_sha",
           "type": "text",
@@ -2203,6 +2209,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "service_id": {
+          "name": "service_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -2250,6 +2262,15 @@
           "columnsFrom": ["created_by"],
           "columnsTo": ["id"],
           "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "enrollment_token_service_id_api_token_id_fk": {
+          "name": "enrollment_token_service_id_api_token_id_fk",
+          "tableFrom": "enrollment_token",
+          "tableTo": "api_token",
+          "columnsFrom": ["service_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },

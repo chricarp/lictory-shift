@@ -40,6 +40,7 @@ const scopeOrganization: Record<TokenScope, readonly OrganizationCapability[]> =
   "jobs:read": [],
   "jobs:write": [],
   "machines:read": ["readFleet"],
+  "machines:write": ["operateMachines"],
   "audit:read": ["readAudit"],
 };
 // Merging and a job's shell need a signed-in person, never a token.
@@ -47,6 +48,7 @@ const scopeProject: Record<TokenScope, readonly ProjectCapability[]> = {
   "jobs:read": ["readProject"],
   "jobs:write": ["readProject", "startJob", "steerJob", "answerRequest"],
   "machines:read": [],
+  "machines:write": [],
   "audit:read": [],
 };
 // A service account is not a person, so it never answers for one.

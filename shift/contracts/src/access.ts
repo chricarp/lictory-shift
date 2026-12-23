@@ -20,6 +20,7 @@ export const organizationCapabilities = [
   "readAudit",
   "readFleet",
   "manageFleet",
+  "operateMachines",
   "manageAgents",
   "manageConnections",
   "manageBudgets",
@@ -70,5 +71,11 @@ export const nodeReachOf = (role: OrganizationRole): NodeReach =>
   reachesPrivateProjects.includes(role) ? "private" : "organization";
 
 /** An API token acts as its owner narrowed by its scopes, or as a service account with only them. */
-export const tokenScopes = ["jobs:read", "jobs:write", "machines:read", "audit:read"] as const;
+export const tokenScopes = [
+  "jobs:read",
+  "jobs:write",
+  "machines:read",
+  "machines:write",
+  "audit:read",
+] as const;
 export type TokenScope = (typeof tokenScopes)[number];

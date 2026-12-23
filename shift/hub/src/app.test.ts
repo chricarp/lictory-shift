@@ -129,3 +129,45 @@ test("a stored secret opens only in its own row and organization", async () => {
   const other = await addOrganization(hub);
   await expect(readSecret(hub.db, hub.config, other.organizationId, "test", id)).rejects.toThrow();
 });
+
+test("a service can enroll, drain and resume, never administer the fleet", async () => {
+  const { createToken, revokeToken } = await import("./auth/tokens.ts");
+  const { machine } = await import("./test/world.ts");
+  const { readFleet, setNode } = await import("./domain/fleet.ts");
+  const input = {
+    name: "Fleet",
+    scopes: ["machines:write" as const],
+    projectIds: [org.project.id],
+  };
+  const issued = await createToken(hub, org.owner, { ...input, service: true });
+  const send = async (path: string, body?: object) =>
+    call("/api/v1/" + path, issued.token, { method: "POST", body });
+  const invite = async () => {
+    const response = await send("pools/" + org.poolId + "/enrollments");
+    expect(response.status).toBe(201);
+    return (await response.json()).token;
+  };
+  const join = (value: string) =>
+    call("/node/v1/enroll", null, { body: { token: value, name: "Auto", machine } });
+  const added = await join(await invite());
+  expect(added.status).toBe(201);
+  const { nodeId } = await added.json();
+  expect((await readFleet(hub, org.owner)).machines.find((m) => m.id === nodeId)?.reach).toBe(
+    "organization",
+  );
+  const step = (step: string) => send("machines/" + nodeId + "/steps", { step });
+  for (const s of ["drain", "resume"]) expect((await step(s)).status).toBe(200);
+  for (const s of ["quarantine", "remove"]) expect((await step(s)).status).toBe(403);
+  expect((await send("stop")).status).toBe(403);
+  expect((await send("pools/" + (await addOrganization(hub)).poolId + "/enrollments")).status).toBe(
+    404,
+  );
+  await setNode(hub, org.owner, nodeId, "quarantine");
+  expect((await step("resume")).status).toBe(403);
+  const unused = await invite();
+  await revokeToken(hub, org.owner, issued.id);
+  expect((await join(unused)).status).toBe(401);
+  await expect(createToken(hub, org.owner, { ...input, service: false })).rejects.toMatchObject({
+    kind: "invalid",
+  });
+});

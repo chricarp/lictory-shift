@@ -82,7 +82,10 @@ export function NewToken({ service, onClose }: { service: boolean; onClose: () =
   const days = Math.min(wished, maxDays);
   const [made, setMade] = useState<string | null>(null);
   const offered = (Object.keys(tokenScopeLabel) as TokenScope[]).filter(
-    (s) => (s !== "audit:read" || can("readAudit")) && (s !== "machines:read" || can("readFleet")),
+    (s) =>
+      (s !== "audit:read" || can("readAudit")) &&
+      (s !== "machines:read" || can("readFleet")) &&
+      (s !== "machines:write" || (service && can("manageFleet"))),
   );
   if (made)
     return (

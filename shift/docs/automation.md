@@ -57,6 +57,9 @@ Create a schedule with an `Idempotency-Key` to replay it safely. Turn off starts
 In **Rules → Who merges?**, choose a person, a second person who never started or steered the job, or Shift. The organization’s minimum always applies. Shift needs a required check and all required evidence for the current commit. Protected paths still need a person’s approval.
 
 A project runs on any admitted machine allowed by its pool, with the right coding tool and access to the project. Pools allow all projects by default. List the choices with `lictory-shift agents -p PAY` and `lictory-shift machines` (requires `machines:read`).
+A service account with `machines:write` can run `lictory-shift machines drain <id>` and `lictory-shift machines resume <id>`
+or request a single-use join token with `POST /api/v1/pools/:id/enrollments`. This applies across the organization.
+New machines cannot take private projects. Only a person can lift a quarantine.
 
 For independent events, create a trigger in the project. Set a task and choose a shared agent. Save the secret as `SHIFT_TRIGGER_CI` and the address as `target`. Turn the trigger off to pause it or delete it to revoke its address. Send one JSON object per event. Use separate templates and secrets. For a provider that signs requests, verify its signature in your relay before forwarding selected fields. Never forward credentials. Payloads are untrusted task data. Identical bodies deduplicate unless you supply distinct delivery keys.
 

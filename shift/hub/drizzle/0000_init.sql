@@ -227,6 +227,7 @@ CREATE TABLE "change" (
 	"merged_at" timestamp with time zone,
 	"merged_sha" text,
 	"published_head_sha" text,
+	"pull" jsonb,
 	"base_sha" text,
 	"merge_issue" text,
 	"review_job_id" text,
@@ -262,6 +263,7 @@ CREATE TABLE "enrollment_token" (
 	"pool_id" text NOT NULL,
 	"hash" text NOT NULL,
 	"created_by" text,
+	"service_id" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"expires_at" timestamp with time zone NOT NULL,
 	"used_at" timestamp with time zone,
@@ -745,6 +747,7 @@ ALTER TABLE "connection" ADD CONSTRAINT "connection_webhook_secret_id_secret_id_
 ALTER TABLE "enrollment_token" ADD CONSTRAINT "enrollment_token_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "enrollment_token" ADD CONSTRAINT "enrollment_token_pool_id_pool_id_fk" FOREIGN KEY ("pool_id") REFERENCES "public"."pool"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "enrollment_token" ADD CONSTRAINT "enrollment_token_created_by_user_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "enrollment_token" ADD CONSTRAINT "enrollment_token_service_id_api_token_id_fk" FOREIGN KEY ("service_id") REFERENCES "public"."api_token"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "evidence" ADD CONSTRAINT "evidence_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "evidence" ADD CONSTRAINT "evidence_job_id_job_id_fk" FOREIGN KEY ("job_id") REFERENCES "public"."job"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "evidence" ADD CONSTRAINT "evidence_user_id_user_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
