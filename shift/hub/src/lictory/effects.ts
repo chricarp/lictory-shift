@@ -1,5 +1,6 @@
 import { jobMachine } from "@lictory/shift-contracts";
 import { and, desc, eq, gt, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { setTimeout as delay } from "node:timers/promises";
 import type { z } from "zod";
 import { organization } from "../db/auth-schema.ts";
 import type { Executor } from "../db/client.ts";
@@ -64,7 +65,7 @@ const deadline = sql`clock_timestamp()+interval '20 seconds'`;
 
 // Every network call is shorter than the worker lease. Every result commits
 // under that same fence. A process resuming after takeover can do neither.
-function bridge(hub: Hub, link: Link, credential: string) {
+function bridge(hub: Hub, link: Link, credential: string, given?: Given) {
   const { organizationId: org, id } = link;
   const mine = and(
     scope(org, id),
@@ -79,6 +80,7 @@ function bridge(hub: Hub, link: Link, credential: string) {
     });
   }
   async function send<T>(path: string, data: unknown, schema: z.ZodType<T>) {
+    if (path !== "/heartbeat") await given?.pace();
     await save(async (w) => {
       await w.tx.update(connection).set({ runnerUntil: deadline }).where(mine);
     });
@@ -103,7 +105,12 @@ async function holds(hub: Hub, org: string, id: string) {
 /** Lictory reads 256 KiB of a heartbeat. */
 const HEARTBEAT = 255 * 1024;
 /** What a long poll was given. The round that stores it takes it out, so no session is stored twice. */
-type Given = { claimed: wire.Assignment | null };
+type Given = {
+  claimed: wire.Assignment | null;
+  failed: Map<string, string>;
+  rate: number;
+  pace(): Promise<void>;
+};
 
 async function cycle(b: Bridge, given?: Given) {
   const { hub, link, save, send } = b;
@@ -114,16 +121,32 @@ async function cycle(b: Bridge, given?: Given) {
     rows.map(async ({ s }) => ({ s, a: await readAssignment(hub, s) })),
   );
   const runs = await fleet(hub, hub.db, org);
-  const kept = {
-    ...runs.report(working),
-    sessions: held.map(({ a }) => ({ sessionId: a.sessionId, leaseToken: a.leaseToken })),
-  };
-  const room = HEARTBEAT - Buffer.byteLength(JSON.stringify(kept));
-  const heartbeat = await send(
-    "/heartbeat",
-    { ...kept, fleet: runs.offers(listOf(link), room) },
-    wire.beat,
+  // Older servers accept 64 renewals at once. Repeat the same offer so
+  // a smaller last batch never changes what Lictory sees.
+  const sessions = held.map(({ a }) => ({ sessionId: a.sessionId, leaseToken: a.leaseToken }));
+  const report = runs.report(working);
+  const batches = [];
+  do batches.push(sessions.splice(0, MOST));
+  while (sessions.length);
+  const room =
+    HEARTBEAT -
+    Math.max(
+      ...batches.map((sessions) => Buffer.byteLength(JSON.stringify({ ...report, sessions }))),
+    );
+  const fleetReport = runs.offers(listOf(link), room);
+  const beats = await Promise.all(
+    batches.map((sessions) =>
+      send("/heartbeat", { ...report, sessions, fleet: fleetReport }, wire.beat),
+    ),
   );
+  const heartbeat = beats[0]!;
+  const leases = new Map(
+    beats.flatMap((beat) => beat.leases.map((l) => [l.sessionId, l] as const)),
+  );
+  if (given) {
+    given.rate = heartbeat.requestsPerSecond;
+    for (const key of given.failed.keys()) if (!leases.has(key)) given.failed.delete(key);
+  }
   const until = (end: string | null | undefined) => {
     const ttl = end ? Date.parse(end) - Date.parse(heartbeat.serverTime) : 0;
     return ttl > 5000 ? new Date(now.getTime() + Math.min(80_000, ttl - 5000)) : null;
@@ -132,7 +155,7 @@ async function cycle(b: Bridge, given?: Given) {
     const remaining = [];
     for (const entry of held) {
       const { s } = entry;
-      const reply = heartbeat.leases.find((l) => l.sessionId === s.sessionId);
+      const reply = leases.get(s.sessionId);
       const expiresAt = reply?.held ? until(reply.leaseExpiresAt) : null;
       if (!expiresAt) {
         await closeSession(w, s, reply?.status === "canceled" ? "Canceled in Lictory." : lost);
@@ -163,9 +186,13 @@ async function cycle(b: Bridge, given?: Given) {
   async function go(s: Session, a: wire.Assignment, status: string | null) {
     try {
       await sync(b, s, a, { status, check: runs.check });
+      given?.failed.delete(s.sessionId);
     } catch (e) {
       if (e instanceof Superseded) throw e;
       if (e instanceof wire.RunnerError && e.kind === "revoked") throw e;
+      const cause = e instanceof wire.RunnerError ? e.why : "internal";
+      if (given?.failed.get(s.sessionId) === cause) return;
+      given?.failed.set(s.sessionId, cause);
       logError(e, { task: "lictory", connection: id, session: s.sessionId, ...wire.factsOf(e) });
     }
   }
@@ -451,7 +478,7 @@ export async function runConnection(hub: Hub, org: string, id: string, given?: G
   if (!link) return null;
   try {
     const credential = await readSecret(hub.db, hub.config, org, "lictory:" + id, link.secretId!);
-    await cycle(bridge(hub, link, credential), given);
+    await cycle(bridge(hub, link, credential, given), given);
     return { url: configOf(link).url, credential };
   } catch (e) {
     if (e instanceof Superseded) return null;
@@ -490,7 +517,20 @@ const POLL_SECONDS = 20;
  * notices do.
  */
 async function serve(hub: Hub, org: string, id: string, signal: AbortSignal) {
-  const given: Given = { claimed: null };
+  // Polls and short requests share the same allowance. Reserve room for
+  // heartbeats, which never wait behind a batch of session requests.
+  let nextRequest = 0;
+  const given: Given = {
+    claimed: null,
+    failed: new Map(),
+    rate: 20,
+    async pace() {
+      const now = Date.now();
+      const at = Math.max(now - 1000, nextRequest);
+      nextRequest = at + 1000 / (given.rate - 2);
+      if (at > now) await delay(at - now);
+    },
+  };
   let jobs = new Set<string | null>();
   let woken = false;
   let wake = () => {};
@@ -523,11 +563,13 @@ async function serve(hub: Hub, org: string, id: string, signal: AbortSignal) {
       });
       const next = at ? BEAT_MS : RETRY_MS;
       if (at) {
-        const poll = <T>(path: string, data: object, schema: z.ZodType<T>) =>
-          wire.post(at.url, at.credential, path, { ...data, wait: POLL_SECONDS }, schema, {
+        const poll = async <T>(path: string, data: object, schema: z.ZodType<T>) => {
+          await given.pace();
+          return wire.post(at.url, at.credential, path, { ...data, wait: POLL_SECONDS }, schema, {
             ms: (POLL_SECONDS + 10) * 1000,
             signal,
           });
+        };
         const { rows, full } = await holds(hub, org, id);
         jobs = new Set(rows.map(({ s }) => s.jobId));
         if (!full && !given.claimed)
@@ -549,9 +591,8 @@ async function serve(hub: Hub, org: string, id: string, signal: AbortSignal) {
           wake = () => (clearTimeout(timer), resolve());
           if (signal.aborted) wake();
         });
-      // Lictory allows a fleet 80 requests a second. A round makes two for each session.
-      const soonest = began + Math.max(1000, jobs.size * 40) - Date.now();
       if (!woken) await rest(next);
+      const soonest = began + 1000 - Date.now();
       if (!signal.aborted && soonest > 0) await rest(soonest);
     }
   } finally {

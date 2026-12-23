@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { job, lictorySession } from "../db/schema.ts";
 import { write } from "../domain/core.ts";
@@ -40,6 +40,8 @@ async function many(fleetAgentId: string) {
     /** How often a request about the session of this name still fails. */
     failing: new Map<string, number>(),
     beats: 0,
+    largest: 0,
+    rate: undefined as number | undefined,
     /** Answers instead of the usual ones, by path. */
     answer: {} as Record<string, { status: number; body: unknown }>,
   };
@@ -69,8 +71,10 @@ async function many(fleetAgentId: string) {
       return send({ ...named, credential: "lcr_x" + randomUUID(), name: "S", runnerId: "r" });
     if (path === "heartbeat") {
       state.beats++;
+      state.largest = Math.max(state.largest, body.sessions.length);
       return send({
         serverTime: new Date().toISOString(),
+        requestsPerSecond: state.rate,
         leases: body.sessions.map(({ sessionId }) => ({
           sessionId,
           held: true,
@@ -156,7 +160,9 @@ test("a session that keeps failing harms neither the connection, nor new work, n
     const beats = remote.beats;
     await sleep(2500);
     expect(remote.beats).toBe(beats);
-    expect(log.mock.calls.join()).toContain('"session":"bad-');
+    expect(log.mock.calls.filter((call) => call.join().includes('"session":"bad-'))).toHaveLength(
+      1,
+    );
   } finally {
     log.mockRestore();
   }
@@ -178,39 +184,54 @@ test("one failed request restarts nobody's fresh job", async () => {
   }
 });
 
-test("sessions that wait for a person leave the room to others", async () => {
-  remote.queue("first");
-  await running(1);
-  await links.stop();
-  const { id } = await shown();
-  const [first] = await hub.db
-    .select()
-    .from(lictorySession)
-    .where(eq(lictorySession.connectionId, id));
-  const a = await readAssignment(hub, first!);
-  await write(hub, org.organizationId, async (w) => {
-    for (let i = 1; i <= 64; i++) {
-      const copy = `${first!.jobId}-${i}`;
-      await w.tx.execute(sql`insert into job select (jsonb_populate_record(j, jsonb_build_object(
+test.each([64, 254])(
+  "%i sessions that wait for a person leave the room to others",
+  async (parked) => {
+    if (parked > 64) remote.rate = 80;
+    remote.queue("first");
+    await running(1);
+    await links.stop();
+    const { id } = await shown();
+    const [first] = await hub.db
+      .select()
+      .from(lictorySession)
+      .where(eq(lictorySession.connectionId, id));
+    const a = await readAssignment(hub, first!);
+    await write(hub, org.organizationId, async (w) => {
+      for (let i = 1; i <= parked; i++) {
+        const copy = `${first!.jobId}-${i}`;
+        await w.tx.execute(sql`insert into job select (jsonb_populate_record(j, jsonb_build_object(
         'id', ${copy}::text, 'number', ${1000 + i}::int, 'source_key', ${copy}::text,
         'state', 'waiting', 'parked_at', now()))).* from job j where j.id = ${first!.jobId}`);
-      await w.tx.execute(sql`insert into change select (jsonb_populate_record(c, jsonb_build_object(
+        await w.tx
+          .execute(sql`insert into change select (jsonb_populate_record(c, jsonb_build_object(
         'job_id', ${copy}::text))).* from change c where c.job_id = ${first!.jobId}`);
-      const sessionId = `parked-${i}`;
-      const given = { ...a, sessionId };
-      await remember(hub, w, id, given, new Date(Date.now() + 80_000));
-      await w.tx
-        .update(lictorySession)
-        .set({ jobId: copy })
-        .where(eq(lictorySession.sessionId, sessionId));
-    }
-  });
-  remote.queue("more");
-  links = lictoryServers(hub);
-  await links.run();
-  await vi.waitFor(async () => expect(await jobs()).toHaveLength(66), { timeout: 25_000 });
-  expect(await shown()).toMatchObject({ health: "online", problem: null });
-}, 45_000);
+        const sessionId = `parked-${i}`;
+        const given = { ...a, sessionId };
+        await remember(hub, w, id, given, new Date(Date.now() + 80_000));
+        await w.tx
+          .update(lictorySession)
+          .set({ jobId: copy })
+          .where(
+            and(
+              eq(lictorySession.organizationId, org.organizationId),
+              eq(lictorySession.connectionId, id),
+              eq(lictorySession.sessionId, sessionId),
+            ),
+          );
+      }
+    });
+    remote.queue("more");
+    links = lictoryServers(hub);
+    await links.run();
+    await vi.waitFor(async () => expect(await jobs()).toHaveLength(parked + 2), {
+      timeout: 40_000,
+    });
+    expect(await shown()).toMatchObject({ health: "online", problem: null });
+    expect(remote.largest).toBeLessThanOrEqual(64);
+  },
+  60_000,
+);
 
 test("what keeps Lictory from being reached is shown and logged as what it is", async () => {
   await links.stop();

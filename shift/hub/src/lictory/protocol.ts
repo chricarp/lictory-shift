@@ -38,6 +38,7 @@ export const registration = z.object({
 });
 export const beat = z.object({
   serverTime: z.iso.datetime(),
+  requestsPerSecond: z.int().min(20).max(80).default(20),
   leases: z.array(
     z.object({
       sessionId: z.string(),
