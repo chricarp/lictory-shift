@@ -26,8 +26,11 @@ settings. Code that was pushed is in your repositories. For less, run the backup
 
 Work and alerts warn administrators when a backup fails or two days pass without one. Check `journalctl -u lictory-shift-backup`.
 
-It does not hold the keys. Keep `SHIFT_ENCRYPTION_KEY` and `SHIFT_SECRET` from `.env` somewhere else, once: without them
-no backup restores. `--with-keys` puts them in; then keep the file like a password.
+In it are the database, `.env`, `ca.pem`, the Compose and Caddy files and `workspace-tls`. Keep it like a password: it
+holds the database's password, that of your mail server and the private key of the workspaces' certificate.
+
+Only `SHIFT_ENCRYPTION_KEY`, `SHIFT_ENCRYPTION_KEY_OLD` and `SHIFT_SECRET` are left out, so the credentials in the
+database stay unreadable. Keep them somewhere else, once: without them no backup restores. `--with-keys` puts them in.
 
 Machines need no backup. They keep only running work, whose checkpoints are in your repositories.
 

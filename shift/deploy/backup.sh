@@ -47,7 +47,7 @@ if [ -z "$all" ]; then
     [ -z "$key" ] || echo "$name $(printf %s "$key" | sum256)" >> "$work/KEYS"
   done
   grep -Ev '^SHIFT_(ENCRYPTION_KEY|ENCRYPTION_KEY_OLD|SECRET)=' .env > "$work/.env" || true
-  told="A restore needs SHIFT_ENCRYPTION_KEY and SHIFT_SECRET from .env too: keep them somewhere else"
+  told="It holds passwords: keep it private. A restore needs SHIFT_ENCRYPTION_KEY and SHIFT_SECRET from .env too: keep them somewhere else"
 fi
 tar -cf "$file.part" -C "$work" .
 mv "$file.part" "$file"
