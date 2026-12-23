@@ -19,7 +19,15 @@ sh backup.sh
 ```
 
 The `lictory-shift-backup.timer` installed by setup runs this every night at 03:00.
-It keeps the newest 14 database and settings archives in `backups/`, including those saved before updates and restores. **Copy them to another machine:** Shift does not.
+It keeps the newest 14 database and settings archives in `backups/`, including those saved before updates and restores.
+
+**Copy them to another machine.** Give the command for that in `.env`, with `{}` where the file goes:
+
+```sh
+SHIFT_BACKUP_COMMAND=rclone copy {} offsite:lictory-shift
+```
+
+It runs after each nightly backup, as root. If it fails, the backup counts as failed. Without it Shift copies nothing.
 
 What happened after the last backup is lost with the database: with one a night, up to a day of jobs, transcripts and
 settings. Code that was pushed is in your repositories. For less, run the backup more often.
@@ -72,11 +80,13 @@ docker compose logs --follow hub
 
 Each line is JSON. These say what happened: `Machine lost`, `Machine back`, `Job lost its machine`, `Connection down`,
 `Connection back`, `Everything stopped`, `Everything resumed`, `Sign-in refused`. A machine says why it takes no work in
-`journalctl -u lictory-shift-node`.
+**Machines** and in `journalctl -u lictory-shift-node`, also when Docker is down on it: it looks again every 15 seconds.
 
 **Settings, Notifications** sends you alerts by push or email, **Settings, Channels** sends them to Slack, Teams or a webhook. A new one tells you when a machine is
-lost, a connection fails, a budget is reached, a backup or a delivery failed. **Settings, Code hosts** lists what
-did not reach a code host, and sends it again.
+lost, a connection fails, a budget is reached, a backup or a delivery failed, and once more when it is over.
+
+Work shows administrators what is down now, channels that reach nobody included. When something did not reach a code
+host or the audit webhook, it links to **Failed deliveries**: each with its job and reason, to try again or to dismiss.
 
 Use `GET /healthz` for liveness. `GET /readyz` needs PostgreSQL and a worker recovery pass in the last 30 seconds.
 A process running a worker must also have passed locally.
@@ -102,10 +112,7 @@ Then `sh setup.sh`. Without this, everything else works.
 
 ## Several hubs
 
-Share the keys and a PostgreSQL 17 database across processes. Use direct or session-pooled connections for LISTEN.
-Run at least one `SHIFT_ROLE=worker`, and send browser and machine traffic to `SHIFT_ROLE=api`. An `all` process does
-both. To isolate model traffic, route `/gateway/*` to `SHIFT_ROLE=gateway`. Stream responses without buffering.
-Only live workspaces need the direct address of each API process in `SHIFT_TUNNEL_HUBS`.
+The scripts here set up, back up and update one hub with its own PostgreSQL. They do not support more hubs on one database.
 
 With 50,000 past jobs, 200 machines and 300 people watching, four processes on a shared 8-core server answered 95% of
 requests within 0.3 seconds. To measure your own hardware, run [`node scripts/scale.ts 300 45`](../scripts/scale.ts) from
