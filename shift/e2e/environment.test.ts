@@ -31,7 +31,11 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
   // Older than Shift's own system, with another user and without Node.
   const own = `lictory-shift-e2e-own:${process.pid}`;
   const usual = `lictory-shift-e2e-usual:${process.pid}`;
-  build(usual, `FROM ${image}\n${agent}`);
+  // Its volume is one more place a job can write to.
+  build(
+    usual,
+    `FROM ${image}\nUSER root\nRUN mkdir -m 0777 /kept\nVOLUME /kept\nUSER 10001\n${agent}`,
+  );
   build(
     own,
     `FROM ubuntu:22.04\nRUN apt-get update && apt-get install -y --no-install-recommends git postgresql-client\nRUN useradd someone\nUSER someone\nENTRYPOINT ["/bin/false"]\n${agent}`,
@@ -142,6 +146,30 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
     await completed(factory, id);
     await gone();
   });
+
+  test("a secret for setup that setup leaves anywhere keeps the agent from starting", async () => {
+    await change({});
+    await putProjectSecret(hub, org.owner, org.project.id, "NPM_TOKEN", {
+      value: "token-for-setup-only",
+      scope: "setup",
+    });
+    for (const file of ["/shift/home/.npmrc", "/tmp/npm.log", "/dev/shm/left", "/kept/left"]) {
+      await hub.db
+        .update(project)
+        .set({ setupCommand: `echo "token=$NPM_TOKEN" > ${file}` })
+        .where(eq(project.id, org.project.id));
+      const { id } = await factory.start([{ say: "Never." }]);
+      const job = await until("the job to fail", async () => {
+        const now = await factory.job(id);
+        return now.state === "failed" && now;
+      });
+      expect(job.cause).toBe("setup");
+      expect(job.error).toContain(`NPM_TOKEN in ${file.replace("/shift/home", "~")}`);
+      expect(await said(id)).not.toContain("Never.");
+    }
+    await deleteProjectSecret(hub, org.owner, org.project.id, "NPM_TOKEN");
+    await hub.db.update(project).set({ setupCommand: null }).where(eq(project.id, org.project.id));
+  }, 300_000);
 
   test("a service that ends, and an image that cannot work, say so", async () => {
     await change({ services: [{ kind: "image", image: own, port: 9 }] });

@@ -28,10 +28,11 @@ import { HubAway, type Lease } from "./lease.ts";
 import { info, reason, secrets, warn } from "./log.ts";
 import { pick } from "./environment.ts";
 import { Outbox } from "./outbox.ts";
+import type { Secret } from "./leaks.ts";
 import { redactor } from "./redact.ts";
 import type { Needs, Sandbox, SandboxHost } from "./sandbox/sandbox.ts";
 import { DEV_CONTAINER, devContainerImage, servicesOf } from "./setup.ts";
-import { JobError, Workspace, type Outcome } from "./workspace.ts";
+import { JobError, LeakError, Workspace, type Outcome } from "./workspace.ts";
 
 /** How an attempt ends. `release` puts the job back in the queue: the cause is this machine, not the job. */
 type Verdict =
@@ -89,6 +90,8 @@ export class Attempt {
   #head: string | null = null;
   /** People know that its newest work is not. */
   #unsaved = false;
+  /** The agent knows that its work holds a secret. It hears that once. */
+  #warned = false;
   /** The agent finished a job that ends by itself: one more look for messages, then publish. */
   #closing = false;
   #wake: () => void = () => {};
@@ -161,6 +164,20 @@ export class Attempt {
       this.#redact,
       (error) => this.#end(this.#failure(error)),
     );
+  }
+
+  /** What could get into the agent's work, by the names people know. */
+  get #known(): Secret[] {
+    const { profile, environment } = this.#in.assignment;
+    const shared = pick(this.#in.config.SHIFT_NODE_PASS_ENV);
+    return [
+      ...environment.secrets,
+      ...Object.entries({ ...profile.environment, ...shared })
+        // A region or a profile name is no secret; keys and tokens are longer.
+        .filter(([name, value]) => name in profile.environment || value.length >= 16)
+        .map(([name, value]) => ({ name, value })),
+      ...(profile.gateway ? [{ name: "MODEL_KEY", value: profile.gateway.key }] : []),
+    ];
   }
 
   /** The engine, while it runs: `address` and `pair()` are what a live workspace needs. */
@@ -393,6 +410,7 @@ export class Attempt {
         ended: hub.ended,
       },
       dir: join(config.SHIFT_NODE_DIR, "kept"),
+      secrets: this.#known,
       hurry: this.#hurry.signal,
       get signal() {
         return lease.holding;
@@ -414,6 +432,10 @@ export class Attempt {
 
     const { setupCommand } = repository;
     const setupOnly = environment.secrets.filter((s) => s.scope === "setup");
+    // The same value under a name the agent may read is no secret from it.
+    const hidden = setupOnly.filter(
+      (s) => !environment.secrets.some((o) => o.scope === "agent" && o.value === s.value),
+    );
     if (setupCommand) {
       since = performance.now();
       await workspace.setup(async () => {
@@ -425,6 +447,7 @@ export class Attempt {
             message:
               "Shift ended what the setup command left running, because it had secrets the agent may not see. Add a service for what the agent needs.",
           });
+        await workspace.checkSetup(hidden);
       });
       timed("Setup");
     }
@@ -482,6 +505,8 @@ export class Attempt {
       void this.#idle(result).catch((error) => this.#end(this.#failure(error)));
     };
     const notes = [
+      start.replaced &&
+        `Your saved work had ${start.replaced}. Shift wrote the name there in place of the value. Correct those files, and do not write the value again.`,
       start.earlier &&
         "Work of an earlier attempt no longer fits on this branch. Merge the local branch shift-earlier-work, keeping what is still useful.",
       workspace.setupOnBase &&
@@ -724,6 +749,11 @@ export class Attempt {
       if (delivered) return;
       this.#interrupted = true;
     }
+    if (result.outcome === "completed" && !this.#interrupted) {
+      const turn = this.#turns;
+      await this.#save();
+      if (turn !== this.#turns || this.#over.signal.aborted || (await this.#warn())) return;
+    }
     const turn = this.#turns;
     if (result.outcome === "failed" && !this.#interrupted) {
       const starved = this.#starved();
@@ -741,6 +771,20 @@ export class Attempt {
     }
     await this.#stay({ turn, ...(this.#interrupted && { message: "Interrupted." }) });
   }
+  /** Gives the agent one turn to take a secret out of its commits. True: it has begun. */
+  async #warn(): Promise<boolean> {
+    const { leaking } = this.#workspace!;
+    if (!leaking || this.#warned || this.#in.assignment.job.readOnly) return false;
+    this.#warned = true;
+    const from = leaking.from.slice(0, 12);
+    return this.#engine!.message(
+      `Your work has ${leaking.where}. Shift does not push a secret. Take it out of the files and out of every commit after ${from}: correct the files, run \`git reset --soft ${from}\` and commit again. Do not write it in another form.`,
+      `shift:${this.id}:secret`,
+    ).then(
+      () => true,
+      () => false,
+    );
+  }
   /** The agent is quiet and its job stays: until a person speaks, or it is parked. */
   async #stay({
     turn = this.#turns,
@@ -756,6 +800,8 @@ export class Attempt {
     this.#closing = false;
     // Saved first, so whoever sees the job waiting sees its work kept too.
     await this.#save();
+    const leaking = this.#workspace!.leaking;
+    if (leaking && !message) message = `Shift cannot push this: it has ${leaking.where}.`;
     this.#report();
     if (turn !== this.#turns || this.#over.signal.aborted) return;
     this.#outbox.add("status", {
@@ -915,16 +961,21 @@ export class Attempt {
     }
   }
 
-  /** Lets people read the change as it is. That it fails is no reason to lose anything. */
+  /**
+   * Lets people read the change as it is, so nothing is hidden in it: what holds a secret does not get
+   * this far. That it fails is no reason to lose anything.
+   */
   async #show(sha: string) {
     try {
       const { files, patch, ...change } = await this.#workspace!.change(sha);
       await this.#in.hub.diff({
         ...change,
-        files: this.#redact
-          .deep(files)
-          .map((f) => ({ ...f, path: storable(f.path), patch: f.patch && storable(f.patch) })),
-        patch: patch && storable(this.#redact.text(patch)),
+        files: files.map((f) => ({
+          ...f,
+          path: storable(f.path),
+          patch: f.patch && storable(f.patch),
+        })),
+        patch: patch && storable(patch),
       });
     } catch (error) {
       this.lease.signal.throwIfAborted();
@@ -1073,6 +1124,10 @@ export class Attempt {
       if (isHubError(error)) throw error;
       problem = error;
     }
+    if (problem instanceof LeakError && !this.#unsaved)
+      problem = new JobError(
+        `${problem.message} The saved work has its name there instead. Retry, and the agent goes on from it.`,
+      );
     const why =
       problem instanceof JobError
         ? reason(problem)

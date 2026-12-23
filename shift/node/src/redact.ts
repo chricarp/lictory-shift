@@ -10,6 +10,31 @@ export type Redactor = {
 
 const MARK = "[redacted]";
 
+/** A value as it is, and as configuration, addresses, JSON and the header of a basic sign-in have it. */
+export function formsOf(value: string): string[] {
+  const bytes = Buffer.from(value);
+  const url = encodeURIComponent(value);
+  const strict = url.replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  // Behind a user name it can begin at any of three places in a group. What the neighbours change is left out.
+  const within = [0, 1, 2].map((at) =>
+    Buffer.concat([Buffer.alloc(at), bytes])
+      .toString("base64")
+      .slice(Math.ceil((at * 8) / 6), Math.floor(((at + bytes.length) * 8) / 6)),
+  );
+  const base64 = [bytes.toString("base64"), ...within];
+  return [
+    ...new Set([
+      value,
+      url,
+      strict,
+      strict.replace(/%../g, (code) => code.toLowerCase()),
+      JSON.stringify(value).slice(1, -1),
+      ...base64,
+      ...base64.map((form) => form.replaceAll("+", "-").replaceAll("/", "_")),
+    ]),
+  ];
+}
+
 export function redactor(...initial: (string | null | undefined)[]): Redactor {
   // Longest first, so a secret that contains another is replaced whole.
   let known: string[] = [];
@@ -24,15 +49,7 @@ export function redactor(...initial: (string | null | undefined)[]): Redactor {
     for (const secret of secrets) {
       // Short values such as "true" or a port would blank half the log.
       if (!secret || secret.length < 8) continue;
-      const base64 = Buffer.from(secret).toString("base64");
-      for (const form of [
-        secret,
-        base64,
-        base64.replace(/=+$/, ""),
-        encodeURIComponent(secret),
-        JSON.stringify(secret).slice(1, -1),
-      ])
-        forms.add(form);
+      for (const form of formsOf(secret)) forms.add(form);
       // A key file is printed line by line.
       for (const line of secret.split("\n")) if (line.trim().length >= 16) forms.add(line.trim());
     }

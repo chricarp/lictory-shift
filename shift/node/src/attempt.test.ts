@@ -144,8 +144,8 @@ test("no code of the work ever meets a secret that is for setup only", async () 
   const tool = (to: string) => `echo "$NPM_TOKEN" >> ${out}/${to}\n`;
   const a = attempt({
     // It leaves something running that knows the secret and shows nothing of it to the system.
-    setup: `sh ./tool.sh; printf %s "$NPM_TOKEN" > ../known
-env -u NPM_TOKEN sh -c 'sleep 2; NPM_TOKEN=$(cat ../known) sh ./tool.sh' > /dev/null 2>&1 &`,
+    setup: `sh ./tool.sh; echo "$NPM_TOKEN" |
+env -u NPM_TOKEN sh -c 'read -r known; sleep 2; NPM_TOKEN=$known sh ./tool.sh' > /dev/null 2>&1 &`,
     secrets: [{ name: "NPM_TOKEN", value: "setup-only-secret-42", scope: "setup" }],
     resume: (r) => {
       r.commit("main", "tool.sh", tool("merged"));
@@ -171,6 +171,123 @@ env -u NPM_TOKEN sh -c 'sleep 2; NPM_TOKEN=$(cat ../known) sh ./tool.sh' > /dev/
   expect(
     a.said.some((e) => e.type === "error" && /left running/.test(String(e.data.message))),
   ).toBe(true);
+});
+
+describe("a secret that is for setup only", () => {
+  const value = "npm_setup-only/secret+4242";
+  const basic = Buffer.from(`deploy:${value}`).toString("base64");
+  const secrets = [{ name: "NPM_TOKEN", value, scope: "setup" as const }];
+  const setup = (command: string) => attempt({ setup: command, secrets });
+
+  test.each([
+    ["~/.npmrc", 'echo "//registry.npmjs.org/:_authToken=$NPM_TOKEN" > ~/.npmrc'],
+    [
+      "~/.docker/config.json",
+      `mkdir ~/.docker && echo '{"auth":"${basic}"}' > ~/.docker/config.json`,
+    ],
+    [
+      "~/.gitconfig",
+      `git config --global url."https://x:${encodeURIComponent(value)}@git.test/".insteadOf https://git.test/`,
+    ],
+    [".bundle/config", 'mkdir .bundle && echo "BUNDLE_GEMS: $NPM_TOKEN" > .bundle/config'],
+    [".git/config", 'git config http.extraHeader "X-Token: $NPM_TOKEN"'],
+    ["/tmp/", 'head -c 200000 /dev/zero > "$TMPDIR/log"; echo "$NPM_TOKEN" >> "$TMPDIR/log"'],
+  ])("in %s keeps the agent from starting", async (file, command) => {
+    const start = quietAgent().mockRejectedValue(new Error("Started."));
+    const a = setup(command);
+    await a.running.run();
+    expect(start).not.toHaveBeenCalled();
+    const [[how, end]] = a.ends as [["finish", Finish]];
+    expect([how, end.outcome, end.cause]).toEqual(["finish", "failed", "setup"]);
+    expect(end.error).toContain("NPM_TOKEN");
+    expect(end.error).toContain(file);
+    expect(JSON.stringify([a.ends, a.said])).not.toMatch(/4242/);
+  });
+
+  test("stops nothing when setup only used it, or the repository has it anyway", async () => {
+    for (const resume of [
+      undefined,
+      (r: ReturnType<typeof repository>) => {
+        r.commit("main", ".npmrc", `//registry.npmjs.org/:_authToken=${value}\n`);
+        return "refs/heads/main";
+      },
+    ]) {
+      const start = quietAgent().mockRejectedValue(new Error("Started."));
+      const a = attempt({ setup: 'test -n "$NPM_TOKEN"', secrets, ...(resume && { resume }) });
+      await a.running.run();
+      expect(start).toHaveBeenCalled();
+    }
+  });
+});
+
+describe("a secret in the agent's work", () => {
+  const value = "sk-test/0123456789+abcdef";
+  const secrets = [{ name: "API_KEY", value, scope: "agent" as const }];
+  /** An agent whose first turn is `first`, and which does `then` when it is told something. */
+  const agent = (first: string, then = "true") => {
+    const told: string[] = [];
+    const diffs: string[] = [];
+    let sandbox: Awaited<ReturnType<SandboxHost["open"]>>;
+    const turn = async (engine: Engine, script: string) => {
+      const { code, stderr } = await sandbox.run(["sh", "-ec", script], {
+        env: { API_KEY: value, GIT_CONFIG_NOSYSTEM: "1" },
+      });
+      if (code) throw new Error(stderr);
+      setTimeout(() => engine.onIdle({ outcome: "completed", error: null }));
+    };
+    quietAgent().mockImplementation(function (this: Engine) {
+      return turn(this, first);
+    });
+    const message = vi.spyOn(Engine.prototype, "message").mockImplementation(function (
+      this: Engine,
+      text,
+    ) {
+      told.push(text);
+      this.onWorking();
+      return turn(this, then);
+    });
+    onTestFinished(() => message.mockRestore());
+    const a = attempt({
+      secrets,
+      hub: { diff: async (d) => (diffs.push(JSON.stringify(d)), {}) },
+      host: (host) => ({
+        ...host,
+        open: async (...args) => (sandbox = await host.open(...args)),
+      }),
+    });
+    return { ...a, told, diffs };
+  };
+  /** Everything the code host was given, on any ref. */
+  const everything = (a: ReturnType<typeof agent>) =>
+    git(a.repo.bare, "log", "--all", "--glob=refs/lictory-shift/*", "--patch", "--format=%B");
+  const commit = 'git add --all && git commit --quiet --message "Add notes"';
+
+  test("is never pushed, is named, and leaves the rest of the work saved", async () => {
+    const a = agent(`echo "key=$API_KEY" > notes.md; echo work > kept.md; ${commit}`);
+    await a.running.run();
+    const [[, end]] = a.ends as [["finish", Finish]];
+    expect(end).toMatchObject({ outcome: "failed", cause: "agent", pushed: null });
+    expect(end.error).toMatch(/API_KEY.*notes\.md/s);
+    expect(a.repo.has("refs/heads/shift")).toBe("");
+    expect(everything(a)).not.toContain("0123456789");
+    expect(everything(a)).toContain("+key=${API_KEY}");
+    expect(everything(a)).toContain("+work");
+    expect(a.told).toHaveLength(1);
+    expect(a.diffs.join()).not.toMatch(/0123456789|redacted/);
+  });
+
+  test("goes out once the agent has taken it out of its history", async () => {
+    const a = agent(
+      `echo "key=$API_KEY" > notes.md; ${commit}; echo clean > notes.md; ${commit}`,
+      `git reset --quiet --soft origin/main; ${commit}`,
+    );
+    await a.running.run();
+    expect(a.told).toEqual([expect.stringMatching(/API_KEY.*notes\.md/s)]);
+    expect(a.told[0]).not.toContain(value);
+    expect(a.ends).toMatchObject([["finish", { outcome: "completed", pushed: {} }]]);
+    expect(git(a.repo.bare, "show", "shift/pay-1:notes.md")).toBe("clean");
+    expect(everything(a)).not.toContain("0123456789");
+  });
 });
 
 test("setup does not spend the agent time limit", async () => {

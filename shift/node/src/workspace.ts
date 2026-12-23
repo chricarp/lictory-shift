@@ -10,6 +10,7 @@ import {
   diskFailed,
   HostError,
   MirrorError,
+  REPLACED,
   UNCOMMITTED,
   type GitCredential,
   type Host,
@@ -17,18 +18,19 @@ import {
 } from "./git.ts";
 import { isHubError } from "./hub.ts";
 import {
-  fetchObjects,
-  LfsHost,
-  NoLfs,
-  objectPath,
-  output,
-  pack,
-  sendObjects,
-  Verified,
-} from "./lfs.ts";
+  describe,
+  LEFT,
+  marksOf,
+  search,
+  without,
+  type Leak,
+  type Mark,
+  type Secret,
+} from "./leaks.ts";
+import { fetchObjects, LfsHost, NoLfs, objectPath, pack, sendObjects, Verified } from "./lfs.ts";
 import { Packages } from "./packages.ts";
 import { OBJECTS, type Pointer } from "./pointer.ts";
-import type { RunOptions } from "./proc.ts";
+import { output, type RunOptions } from "./proc.ts";
 import type { Sandbox } from "./sandbox/sandbox.ts";
 import { expire, KEPT_DAYS } from "./state.ts";
 
@@ -262,6 +264,8 @@ if [ -n "$2" ]; then git diff --name-only --diff-filter=M "$tree" "$all" | sed '
 
 /** Trying again would end the same way: a person has to change something. */
 export class JobError extends Error {}
+/** The work holds a secret. Only the agent can take it out. */
+export class LeakError extends JobError {}
 
 export type Start = {
   /** Null on the host: the job's branch does not exist yet. */
@@ -272,6 +276,8 @@ export type Start = {
   earlier: string | null;
   /** The start is a snapshot of uncommitted work, to be uncommitted again. */
   undo: boolean;
+  /** Secrets whose values Shift took out of the saved work, and where. */
+  replaced?: string | null;
 };
 
 /** Chooses where an attempt begins, so that neither pushed nor checkpointed work is lost. */
@@ -282,9 +288,9 @@ export async function chooseStart(
   const { base, branch, resume, rewound } = at;
   const from = { branch, base };
   if (!resume) return { ...from, start: branch ?? base, earlier: null, undo: false };
-  const { parents, uncommitted } = await mirror.commit(resume);
+  const { parents, uncommitted, replaced } = await mirror.commit(resume);
   const undo = uncommitted && parents.length === 1;
-  const resumed = { ...from, start: resume, earlier: null, undo };
+  const resumed = { ...from, start: resume, earlier: null, undo, replaced };
   // What a person took off the branch does not return with the work that was built on it.
   if (!branch || (!rewound && (await mirror.contains(resume, branch)))) return resumed;
   // The branch has all of it already.
@@ -358,6 +364,11 @@ export class Workspace {
   /** People know of what no commit holds. */
   #warned = false;
   #saved: string | null = null;
+  /** What must not leave this machine in the work, as far as the base branch does not have it. */
+  #marks: Mark[];
+  /** The newest commit without any of it. */
+  #clean: string | null = null;
+  #leaking: { where: string; from: string } | null = null;
 
   constructor(input: {
     mirror: Mirror;
@@ -371,10 +382,13 @@ export class Workspace {
     signal: AbortSignal;
     /** Aborts when this machine has no time left to wait for the code host: the hub then takes the work. */
     hurry?: AbortSignal;
+    /** Every secret the agent could write into its work. */
+    secrets?: Secret[];
     /** Tells people what they should know about this checkout. */
     say?: (message: string) => void;
   }) {
     this.#say = input.say ?? (() => {});
+    this.#marks = marksOf(input.secrets ?? []);
     this.#mirror = input.mirror;
     this.#open = input.open;
     this.#work = input.assignment;
@@ -726,6 +740,131 @@ export class Workspace {
     await this.#inside(AFTER_SETUP, []);
   }
 
+  /**
+   * After setup, before the agent: whatever setup left of its own secrets would be the agent's to read.
+   * What the base branch has is no secret from it.
+   */
+  async checkSetup(secrets: Secret[]): Promise<void> {
+    const { paths, isolation } = this.#sandbox!;
+    let marks = marksOf(secrets);
+    for (;;) {
+      if (!marks.length) return;
+      const { code, stdout } = await this.#sandbox!.run(
+        ["sh", "-c", LEFT, "sh", isolation === "container" ? "1" : "", paths.root],
+        {
+          stdin: marks.flatMap((mark) => mark.forms).join("\n"),
+          signal: this.#signal,
+          timeoutMs: 10 * 60_000,
+        },
+      );
+      // 2: it could not read something, and went on.
+      if (code > 2) throw new JobError("Shift could not look for secrets in what setup left.");
+      const found = [...stdout.matchAll(/([^\0\n]+)\0([^\n]*)\n/g)].flatMap(([, path, text]) =>
+        marks.filter((mark) => mark.forms.includes(text!)).map((mark) => ({ path: path!, mark })),
+      );
+      if (!found.length) {
+        if (code === 0) throw new JobError("Shift could not look for secrets in what setup left.");
+        return;
+      }
+      const known = await this.#onHost(found.map(({ mark }) => mark));
+      if (!known.size) {
+        const where = (path: string) =>
+          path.startsWith(`${paths.workspace}/`)
+            ? path.slice(paths.workspace.length + 1)
+            : path.startsWith(`${paths.home}/`)
+              ? `~${path.slice(paths.home.length)}`
+              : path;
+        const leaks = found.map(({ path, mark }) => ({ path, name: mark.name }));
+        throw new JobError(
+          `Setup left ${describe(leaks, where)}, where the agent could read it, so the agent did not start. Let the tool read the variable, or remove the file at the end of the setup command.`,
+        );
+      }
+      marks = marks.filter((mark) => !known.has(mark));
+    }
+  }
+  /** Those that the code host has in the files this work starts from. */
+  async #onHost(marks: Mark[]): Promise<Set<Mark>> {
+    const { base, branch } = this.#start!;
+    const commits = [...new Set([base, this.#own ?? base, branch ?? base])];
+    const known = new Set<Mark>();
+    for (const mark of new Set(marks)) if (await this.#mirror.has(commits, mark)) known.add(mark);
+    return known;
+  }
+
+  /** What leaves this machine with `sha` for the first time and holds a secret. */
+  async #leaks(sha: string): Promise<{ oid: string; path: string | null; marks: Mark[] }[]> {
+    const mirror = this.#mirror;
+    const { base, branch } = this.#start!;
+    for (;;) {
+      if (!this.#marks.length) return [];
+      const known = [base, branch, this.#clean].filter((s) => s !== null);
+      const held = await mirror.holding(
+        sha,
+        [...known, `--glob=${this.#ours}/tags/*`],
+        this.#marks,
+        this.#signal,
+      );
+      for (const pointer of await mirror.pointers(sha, known)) {
+        const content = await this.#largeFile(pointer);
+        const marks = content ? await search(content, this.#marks) : [];
+        if (marks.length) held.push({ ...(await mirror.pointerOf(sha, pointer)), marks });
+      }
+      const onHost = await this.#onHost(held.flatMap(({ marks }) => marks));
+      if (onHost.size) {
+        this.#marks = this.#marks.filter((mark) => !onHost.has(mark));
+        continue;
+      }
+      if (!held.length) this.#clean = sha;
+      return held;
+    }
+  }
+  /** Which secrets, and where. The agent's commits after `from` have them. */
+  get leaking(): { where: string; from: string } | null {
+    return this.#leaking;
+  }
+  /**
+   * The same work as it may be saved. With a secret in it that is one commit of all files, which have
+   * the secret's name where its value was: neither the host nor the hub gets the value, and nothing
+   * else is lost.
+   */
+  async #fit(sha: string, name: string): Promise<string> {
+    const held = await this.#leaks(sha);
+    if (!held.length) {
+      this.#leaking = null;
+      return sha;
+    }
+    const mirror = this.#mirror;
+    const { base, branch } = this.#start!;
+    const from = branch ?? (await mirror.mergeBase(base, sha)) ?? base;
+    const where = this.#where(held);
+    const { tree, left } = await mirror.without(sha, held, this.#marks);
+    const message = `${DRAFT}\n${REPLACED}${where.replaceAll("\n", " ")}`;
+    const clean = await mirror.commitTree(tree, [from], message);
+    if (where !== this.#leaking?.where)
+      this.#say(
+        [
+          `The agent's work has ${where}. Shift pushes nothing that holds a secret, and saves its name in place of its value.`,
+          left.length && `Not saved: ${few(left)}. ${await this.archive()}`,
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
+    this.#leaking = { where, from };
+    if ((await this.#leaks(clean)).length)
+      throw new JobError(`Could not take ${where} out of the saved work. ${await this.archive()}`);
+    await mirror.point(`${this.#ours}/${name}`, clean);
+    return clean;
+  }
+  #where(held: { path: string | null; marks: Mark[] }[]): string {
+    const leaks = held.flatMap(({ path, marks }): Leak[] =>
+      marks.map((mark) => ({
+        name: mark.name,
+        path: path && without(Buffer.from(path), this.#marks).toString(),
+      })),
+    );
+    return describe(leaks);
+  }
+
   async #take(name: string): Promise<string> {
     const { base, branch, start, earlier } = this.#start!;
     const ref = `${this.#ours}/${name}`;
@@ -746,6 +885,7 @@ export class Workspace {
       // Resume commits may only be in the hub. Only the two host refs vouch for LFS content.
       this.#sent.length = branch ? 2 : 1;
       this.#stamped.clear();
+      this.#clean = null;
       for (const [i, sha] of known.entries()) await take(sha, `${this.#ours}/known-${i}`);
       this.#version = version;
     }
@@ -872,7 +1012,7 @@ export class Workspace {
     const left = await this.#leftOut(said);
     if (left && !this.#warned) this.#say(left);
     this.#warned = !!left;
-    const sha = await this.#resumable("checkpoint");
+    const sha = await this.#fit(await this.#resumable("checkpoint"), "checkpoint");
     // Nothing yet that the host does not have.
     if (!this.#last && sha === this.#start.start) {
       this.#last = state;
@@ -966,6 +1106,8 @@ export class Workspace {
       throw new JobError(
         `The change touches ${files.length} files; Shift publishes up to ${MAX_FILES}. Split the job.`,
       );
+    const held = await this.#leaks(headSha);
+    if (held.length) throw new LeakError(`Not pushed, because the work has ${this.#where(held)}.`);
     const none = { pushed: null, headSha };
     if (!files.length) {
       const before = branch && (await mirror.mergeBase(base, branch));
@@ -1037,7 +1179,7 @@ export class Workspace {
   /** Has the hub keep the finished work, for a person or a later attempt to publish. */
   async keep(): Promise<void> {
     if (!this.#sandbox) return;
-    await this.#keep(await this.#resumable("head"), "head");
+    await this.#keep(await this.#fit(await this.#resumable("head"), "head"), "head");
   }
 
   /** The whole change up to `head`, for people to read. */

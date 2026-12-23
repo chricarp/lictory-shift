@@ -3,9 +3,9 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { output } from "./lfs.ts";
 import { reason, warn } from "./log.ts";
 import { INCOMING } from "./pointer.ts";
+import { output } from "./proc.ts";
 import type { Sandbox } from "./sandbox/sandbox.ts";
 
 /** Where package managers keep what they downloaded, in the home folder. */

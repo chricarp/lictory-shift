@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
 import { lookup } from "node:dns/promises";
 import { createWriteStream } from "node:fs";
 import { mkdir, rename, rm, stat, statfs } from "node:fs/promises";
@@ -10,7 +9,7 @@ import { isMetadata, reach } from "@lictory/shift-contracts/addresses";
 import { z } from "zod";
 import { authorization, type GitCredential } from "./git.ts";
 import { INCOMING, OBJECTS, type Pointer } from "./pointer.ts";
-import { killGroup } from "./proc.ts";
+import { output } from "./proc.ts";
 
 export const objectPath = (oid: string) => `${oid.slice(0, 2)}/${oid.slice(2, 4)}/${oid}`;
 
@@ -289,36 +288,4 @@ export function pack(folder: string, objects: Pointer[], signal: AbortSignal): R
     },
     objects.map(({ oid }) => objectPath(oid)).join("\n"),
   );
-}
-/** What a command prints, as it comes. It ends with an error when the command does. */
-export function output(
-  argv: string[],
-  signal: AbortSignal,
-  env: Record<string, string> = {},
-  stdin = "",
-): Readable {
-  const child = spawn(argv[0]!, argv.slice(1), {
-    env,
-    detached: true,
-    stdio: ["pipe", "pipe", "ignore"],
-  });
-  child.stdin.on("error", () => {});
-  child.stdin.end(stdin);
-  const stop = () => {
-    if (child.exitCode === null && child.signalCode === null) killGroup(child);
-  };
-  signal.addEventListener("abort", stop, { once: true });
-  const through = new Transform({
-    transform: (chunk, _, done) => done(null, chunk),
-  });
-  child.once("error", (error) => through.destroy(error));
-  child.stdout.on("error", (error) => through.destroy(error));
-  child.stdout.pipe(through, { end: false });
-  child.once("close", (code) => {
-    signal.removeEventListener("abort", stop);
-    if (code === 0) through.end();
-    else through.destroy(new Error(`${argv[0]} ended with ${code}.`));
-  });
-  through.once("close", stop);
-  return through;
 }

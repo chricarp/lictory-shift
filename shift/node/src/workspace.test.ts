@@ -16,11 +16,12 @@ import { basename, dirname, join } from "node:path";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { HostError, diskFailed, type GitCredential, Mirror, MirrorError } from "./git.ts";
+import type { Secret } from "./leaks.ts";
 import { objectPath } from "./lfs.ts";
 import { processHost } from "./sandbox/process.ts";
 import { folder, git, repository, serve } from "./test/host.ts";
 import { largeFiles, pointerTo } from "./test/lfs.ts";
-import { JobError, Workspace } from "./workspace.ts";
+import { JobError, LeakError, Workspace } from "./workspace.ts";
 
 const signal = new AbortController().signal;
 const BRANCH = "shift/pay-1";
@@ -53,6 +54,8 @@ async function attempt(
     resumeSha?: string | null;
     branchSha?: string | null;
     secrets?: Assignment["environment"]["secrets"];
+    /** What the agent could write into its work. */
+    known?: Secret[];
     baseBranch?: string;
     trailers?: string[];
     keeper?: ReturnType<typeof hub>;
@@ -86,6 +89,7 @@ async function attempt(
     signal,
     keeper,
     dir: kept,
+    secrets: over.known ?? [],
     ...(over.hurry && { hurry: over.hurry }),
     say: (message) => void said.push(message),
     credential: async (purpose) => (asked.push(purpose), repo.credential ?? null),
@@ -536,7 +540,8 @@ test("setup with secrets runs what the project's base branch has, and the work c
   expect(next.read("done.txt")).toBe("1");
   expect(next.git("log", "-1", "--format=%s")).toBe("done.txt");
   expect(next.git("status", "--porcelain", "--", "done.txt", "tool.js")).toBe("?? tool.js");
-  const again = (await next.workspace.checkpoint())!;
+  // Null: made in the same second, the snapshot is the very commit it began with.
+  const again = (await next.workspace.checkpoint()) ?? saved;
   expect(git(repo.bare, "diff", "--name-only", saved.sha, again.sha)).toBe("");
   next.write("more.ts", "2");
   const { pushed } = await next.publish();
@@ -1561,4 +1566,97 @@ test("filtering setup output cannot hide an agent's reset of a shared branch", a
   a.commit("fix.txt", "fixed");
   await expect(a.publish()).rejects.toThrow(JobError);
   expect(git(repo.bare, "rev-parse", BRANCH)).toBe(tip);
+});
+
+describe("a secret in the work", () => {
+  const value = "sk-test-0123456789";
+  const known = [{ name: "API_KEY", value }];
+  /** All the text on any ref of the host or in the hub. */
+  const outside = (repo: ReturnType<typeof repository>) =>
+    git(repo.bare, "log", "--glob=refs/*", "--patch", "--root", "-m", "--format=%B");
+
+  test("in the history alone costs the history in what is saved, and no file", async () => {
+    const repo = repository();
+    const a = await attempt(repo, { known });
+    await a.workspace.prepare(signal);
+    a.commit("notes.md", `key ${value}`);
+    a.commit("notes.md", "key");
+    a.write("more.ts", "2");
+    const saved = (await a.workspace.checkpoint())!;
+    expect(git(repo.bare, "show", `${saved.sha}:notes.md`)).toBe("key");
+    expect(git(repo.bare, "show", `${saved.sha}:more.ts`)).toBe("2");
+    expect(a.workspace.leaking!.where).toMatch(/API_KEY.*notes\.md/);
+    await expect(a.publish()).rejects.toThrow(LeakError);
+    expect(outside(repo)).not.toContain(value);
+
+    const next = await attempt(repo, { known, resumeRef: saved.ref, resumeSha: saved.sha });
+    expect((await next.workspace.prepare(signal)).replaced).toMatch(/API_KEY.*notes\.md/);
+    expect((await next.publish()).pushed!.files).toEqual(["more.ts", "notes.md"]);
+    expect(git(repo.bare, "log", "--format=%B", BRANCH)).not.toContain("Shift-Replaced");
+  });
+
+  test("in any place of a commit keeps it here", async () => {
+    const repo = repository();
+    const basic = Buffer.from(`me:${value}`).toString("base64");
+    let generation = 0;
+    for (const spoil of [
+      (a: Awaited<ReturnType<typeof attempt>>) =>
+        a.write("a/deep/auth.json", `{"auth":"${basic}"}`),
+      (a) => a.write("image.bin", `${"\0".repeat(200_000)}${value}`),
+      (a) => a.write(`dir/${value}.txt`, "named"),
+      (a) => a.git("commit", "--quiet", "--allow-empty", "--message", `Use ${value}`),
+    ] satisfies ((a: Awaited<ReturnType<typeof attempt>>) => unknown)[]) {
+      const a = await attempt(repo, { known, generation: ++generation });
+      await a.workspace.prepare(signal);
+      a.write("fine.ts", "1");
+      spoil(a);
+      const saved = (await a.workspace.checkpoint())!;
+      expect(git(repo.bare, "show", `${saved.sha}:fine.ts`)).toBe("1");
+      expect(git(repo.bare, "ls-tree", "-r", "--name-only", saved.sha)).not.toContain(value);
+      await expect(a.publish()).rejects.toThrow(LeakError);
+      expect(a.said.join()).toContain("API_KEY");
+      expect(a.said.join()).not.toContain(value);
+    }
+    expect(outside(repo)).not.toMatch(new RegExp(`${value}|${basic}`));
+    expect(repo.has(`refs/heads/${BRANCH}`)).toBe("");
+  });
+
+  test("in a large file stays here too", async () => {
+    const repo = repository(),
+      store = await largeFiles();
+    repo.commit("main", ".gitattributes", "*.dat filter=lfs\n");
+    git(repo.bare, "config", "http.receivepack", "true");
+    const a = await attempt(await serve(repo.dir, LOGIN, undefined, store.answer), { known });
+    await a.workspace.prepare(signal);
+    const asset = pointerTo(`large ${value}`);
+    a.write(`.git/lfs/objects/${objectPath(asset.oid)}`, `large ${value}`);
+    a.write("asset.dat", asset.text);
+    a.write("code.ts", "mine");
+    const saved = (await a.workspace.checkpoint())!;
+    expect(git(repo.bare, "ls-tree", "--name-only", saved.sha)).toBe(
+      [".gitattributes", "README.md", "code.ts"].join("\n"),
+    );
+    expect(existsSync(a.archive)).toBe(true);
+    await expect(a.publish()).rejects.toThrow("API_KEY in asset.dat");
+    expect(store.files.size).toBe(0);
+  });
+
+  test("is no news where the base branch has it, or the value is too short to be one", async () => {
+    const repo = repository();
+    repo.commit("main", "config.ts", `// before\nexport const key = "${value}";\n`);
+    const a = await attempt(repo, { known: [...known, { name: "CI", value: "true" }] });
+    await a.workspace.prepare(signal);
+    a.commit("config.ts", `// after\nexport const key = "${value}", on = true;\n`);
+    expect((await a.publish()).publication).toBe("updated");
+    expect(a.said).toEqual([]);
+  });
+
+  test("a person put on their branch before is not the agent's", async () => {
+    const repo = repository();
+    const theirs = repo.commit(BRANCH, "config.ts", `key = "${value}"\n`);
+    const a = await attempt(repo, { known, shared: true, branchSha: theirs });
+    await a.workspace.prepare(signal);
+    a.commit("config.ts", `// used\nkey = "${value}"\n`);
+    expect((await a.publish()).publication).toBe("updated");
+  });
 });

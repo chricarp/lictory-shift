@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
-import type { Readable } from "node:stream";
+import { Transform, type Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { pipeline } from "node:stream/promises";
 
@@ -130,6 +130,39 @@ export async function must(argv: string[], options: RunOptions = {}): Promise<st
   if (result.code === 0) return result.stdout;
   const said = (result.stderr.trim() || result.stdout.trim()).slice(-1500);
   throw new RunError(said || `${argv[0]} ended with ${result.code}.`, result);
+}
+
+/** What a command prints, as it comes. It ends with an error when the command does. */
+export function output(
+  argv: string[],
+  signal: AbortSignal,
+  env: Record<string, string> = {},
+  stdin = "",
+): Readable {
+  const child = spawn(argv[0]!, argv.slice(1), {
+    env,
+    detached: true,
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  child.stdin.on("error", () => {});
+  child.stdin.end(stdin);
+  const stop = () => {
+    if (child.exitCode === null && child.signalCode === null) killGroup(child);
+  };
+  signal.addEventListener("abort", stop, { once: true });
+  const through = new Transform({
+    transform: (chunk, _, done) => done(null, chunk),
+  });
+  child.once("error", (error) => through.destroy(error));
+  child.stdout.on("error", (error) => through.destroy(error));
+  child.stdout.pipe(through, { end: false });
+  child.once("close", (code) => {
+    signal.removeEventListener("abort", stop);
+    if (code === 0) through.end();
+    else through.destroy(new Error(`${argv[0]} ended with ${code}.`));
+  });
+  through.once("close", stop);
+  return through;
 }
 
 /** A port of this machine that was free a moment ago. */

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdir, readdir, rm, stat, utimes } from "node:fs/promises";
 import { renameSync } from "node:fs";
@@ -7,14 +7,17 @@ import type { Readable } from "node:stream";
 import { MAX_PATCH } from "@lictory/shift-contracts/node-protocol";
 import { diffLimits, type DiffFile } from "@lictory/shift-contracts/work";
 import { plainEnvironment } from "./environment.ts";
+import { search, without, type Mark } from "./leaks.ts";
 import { INCOMING, MAX_POINTER, readPointer, type Pointer } from "./pointer.ts";
-import { killGroup, must, run, type RunOptions, type RunResult } from "./proc.ts";
+import { killGroup, must, output, run, type RunOptions, type RunResult } from "./proc.ts";
 
 export type GitCredential = { username: string; password: string } | null;
 /** The repository on its host, as one attempt reaches it. */
 export type Host = { url: string; credential: GitCredential };
 /** Marks a checkpoint commit that only holds uncommitted work. */
 export const UNCOMMITTED = "Shift-Checkpoint: uncommitted";
+/** And one in which Shift wrote the names of secrets where their values were. */
+export const REPLACED = "Shift-Replaced: ";
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 export const authorization = (c: NonNullable<GitCredential>) =>
   `Basic ${Buffer.from(`${c.username}:${c.password}`).toString("base64")}`;
@@ -23,6 +26,8 @@ export const authorization = (c: NonNullable<GitCredential>) =>
 const MAX_TAKE = 4 * 2 ** 30;
 /** Names of new objects to look through, about 800,000. */
 const MAX_NAMES = 32 * 2 ** 20;
+/** A larger file is not changed in memory. */
+const MAX_EDIT = 64 * 2 ** 20;
 
 /** This machine's copy, or the disk it is on, is to blame: neither the code host nor the job. */
 export class MirrorError extends Error {}
@@ -66,6 +71,8 @@ export type Commit = {
   parents: string[];
   tree: string;
   uncommitted: boolean;
+  /** Which secrets are only names in it, because Shift took their values out. */
+  replaced: string | null;
 };
 /**
  * A bare copy of one repository that only the supervisor touches. What agents write reaches it as
@@ -336,6 +343,7 @@ export class Mirror {
       parents: parents.split(" ").filter(Boolean),
       tree,
       uncommitted: body.split("\n").includes(UNCOMMITTED),
+      replaced: body.match(new RegExp(`^${REPLACED}(.*)$`, "m"))?.[1] ?? null,
     };
   }
   async contains(descendant: string, ancestor: string): Promise<boolean> {
@@ -446,6 +454,126 @@ export class Mirror {
       }
     }
     return [...found.values()];
+  }
+  /** What only `sha` brings of commits, folders and files, by its hash, with a path where it has one. */
+  async #fresh(sha: string, known: string[]): Promise<Map<string, string>> {
+    const names = await this.#git(["rev-list", "--objects", sha, "--not", ...known], {
+      keepBytes: MAX_NAMES * 2,
+      encoding: "latin1",
+    });
+    if (names.length >= MAX_NAMES * 2)
+      throw new Error("The work has more new files in its history than Shift can look through.");
+    return new Map(
+      names
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => [
+          line.split(" ", 1)[0]!,
+          Buffer.from(line.split(" ").slice(1).join(" "), "latin1").toString(),
+        ]),
+    );
+  }
+  /** The files and other objects that only `sha` brings and that hold one of these. */
+  async holding(
+    sha: string,
+    known: string[],
+    marks: Mark[],
+    signal: AbortSignal,
+  ): Promise<{ oid: string; path: string | null; marks: Mark[] }[]> {
+    const fresh = await this.#fresh(sha, known);
+    const { env, cwd } = this.#options(null, "", {});
+    const look = async (oids: string[]): Promise<Awaited<ReturnType<Mirror["holding"]>>> => {
+      if (!oids.length) return [];
+      const objects = output(
+        ["git", "-C", cwd!, "cat-file", "--batch", "--buffer"],
+        signal,
+        env,
+        oids.join("\n"),
+      );
+      const found = await search(objects, marks);
+      if (!found.length) return [];
+      if (oids.length === 1)
+        return [{ oid: oids[0]!, path: fresh.get(oids[0]!) || null, marks: found }];
+      const half = oids.length >> 1;
+      return [...(await look(oids.slice(0, half))), ...(await look(oids.slice(half)))];
+    };
+    return look([...fresh.keys()]);
+  }
+  /** The file of a commit that stands for a large one. */
+  async pointerOf(sha: string, { oid, size }: Pointer): Promise<{ oid: string; path: string }> {
+    const stdin = `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${size}\n`;
+    const pointer = (await this.#git(["hash-object", "--stdin"], { stdin })).trim();
+    const files = await this.#git(["ls-tree", "-r", "-z", sha], { keepBytes: 256 * 2 ** 20 });
+    const found = files.split("\0").find((line) => line.includes(` ${pointer}\t`));
+    return {
+      oid: pointer,
+      path: found?.slice(found.indexOf("\t") + 1) ?? `Git LFS file ${oid.slice(0, 12)}`,
+    };
+  }
+  /** Whether the files of one of these commits have it already. */
+  async has(commits: string[], { forms }: Mark): Promise<boolean> {
+    const { code, stderr } = await run(
+      ["git", "grep", "--quiet", "--text", "--fixed-strings", "-f", "-", ...commits, "--"],
+      this.#options(null, "", { stdin: forms.join("\n") }),
+    );
+    if (code > 1) throw new Error(stderr.trim());
+    return code === 0;
+  }
+  /** The files of a commit with names in place of these. A file that cannot be changed is left out. */
+  async without(
+    sha: string,
+    held: { oid: string }[],
+    marks: Mark[],
+  ): Promise<{ tree: string; left: string[] }> {
+    const index = join(this.dir, `index-${randomUUID()}`);
+    const { env, ...options } = this.#options(null, "", {});
+    const inIndex = (args: string[], more: RunOptions = {}) =>
+      must(["git", ...args], { ...options, ...more, env: { ...env, GIT_INDEX_FILE: index } });
+    const oids = new Set(held.map(({ oid }) => oid));
+    const files = await this.#git(["ls-tree", "-r", "-z", "--long", sha], {
+      keepBytes: 256 * 2 ** 20,
+      encoding: "latin1",
+    });
+    const left: string[] = [];
+    const changes: string[] = [];
+    for (const line of files.split("\0").filter(Boolean)) {
+      const tab = line.indexOf("\t");
+      const [mode, , oid, size] = line.slice(0, tab).split(/ +/) as [
+        string,
+        string,
+        string,
+        string,
+      ];
+      const path = line.slice(tab + 1);
+      const named = Buffer.from(path, "latin1");
+      const secret = !without(named, marks).equals(named);
+      if (!secret && !oids.has(oid)) continue;
+      const pointer =
+        Number(size) <= MAX_POINTER &&
+        readPointer(await this.#git(["cat-file", "blob", oid], { encoding: "latin1" }));
+      if (secret || pointer || Number(size) > MAX_EDIT) {
+        left.push(without(named, marks).toString());
+        changes.push(`0 ${"0".repeat(oid.length)}\t${path}\0`);
+        continue;
+      }
+      const content = await this.#git(["cat-file", "blob", oid], {
+        encoding: "latin1",
+        keepBytes: MAX_EDIT,
+      });
+      const clean = await this.#git(["hash-object", "-w", "--stdin"], {
+        stdin: without(Buffer.from(content, "latin1"), marks),
+      });
+      changes.push(`${mode} ${clean.trim()}\t${path}\0`);
+    }
+    try {
+      await inIndex(["read-tree", sha]);
+      await inIndex(["update-index", "-z", "--index-info"], {
+        stdin: Buffer.from(changes.join(""), "latin1"),
+      });
+      return { tree: (await inIndex(["write-tree"])).trim(), left };
+    } finally {
+      await rm(index, { force: true });
+    }
   }
   /** Submodules a change points to another commit. */
   async movedSubmodules(from: string, to: string): Promise<string[]> {
