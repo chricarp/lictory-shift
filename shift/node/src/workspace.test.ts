@@ -42,6 +42,7 @@ async function attempt(
     branch?: string;
     resumeRef?: string | null;
     resumeSha?: string | null;
+    secrets?: Assignment["environment"]["secrets"];
     trailers?: string[];
     keeper?: ReturnType<typeof hub>;
     /** The agent was done before. */
@@ -71,6 +72,7 @@ async function attempt(
     assignment: {
       attemptId: id,
       generation: over.generation ?? 1,
+      environment: { secrets: over.secrets ?? [] },
       job: {
         id: "job1",
         title: "Pay",
@@ -306,9 +308,13 @@ test("what setup downloads is there for the next job, and nothing an agent left"
   const job = async (branch: string, over = {}) => {
     const a = await attempt(repo, { branch, ...over }, mirror);
     await a.workspace.prepare(signal);
-    const cache = join(a.sandbox.paths.home, ".cache/tool");
+    const cache = join(a.sandbox.paths.home, ".cache/pip");
     const found: string[] = [];
     await a.workspace.setup(async () => {
+      const log = join(a.sandbox.paths.home, ".cache", "install.log");
+      expect(existsSync(log)).toBe(false);
+      mkdirSync(dirname(log), { recursive: true });
+      writeFileSync(log, "installer output");
       for (const name of ["base", ...(a.has("extra") ? ["extra"] : [])])
         if (existsSync(join(cache, name))) found.push(name);
         else {
@@ -318,6 +324,9 @@ test("what setup downloads is there for the next job, and nothing an agent left"
     });
     return { ...a, found, cache };
   };
+  await job("shift/private", {
+    secrets: [{ scope: "setup", name: "NPM_TOKEN", value: "test-only" }],
+  });
   const first = await job("shift/pay-1");
   expect(first.found).toEqual([]);
   // Neither the agent's own files there nor what its branch needs reach another job.

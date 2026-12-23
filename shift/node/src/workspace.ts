@@ -505,7 +505,7 @@ export class Workspace {
     await this.#inside(BEFORE_SETUP, []);
     try {
       await run();
-      if (start === base) await packages.keep();
+      if (start === base && !this.#work.environment?.secrets.length) await packages.keep();
       await this.#inside(AFTER_SETUP, []);
     } catch (error) {
       if (!(error instanceof JobError) || start === base) throw error;

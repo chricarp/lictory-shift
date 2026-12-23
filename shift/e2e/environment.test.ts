@@ -86,7 +86,7 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
       .update(project)
       .set({
         setupCommand:
-          'psql "$DATABASE_URL" -c "create table made_in_setup ()" && echo "token=$NPM_TOKEN" > ~/.npmrc && echo "length ${#NPM_TOKEN}"',
+          'psql "$DATABASE_URL" -c "create table made_in_setup ()" && echo "length ${#NPM_TOKEN}"',
       })
       .where(eq(project.id, org.project.id));
     const { id } = await factory.start([
@@ -94,7 +94,7 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
       {
         run: "psql -At -c \"select 'found ' || relname from pg_class where relname = 'made_in_setup'\"",
       },
-      { run: "echo setup=${#NPM_TOKEN} agent=${#API_KEY}; cat ~/.npmrc; echo $API_KEY" },
+      { run: "echo setup=${#NPM_TOKEN} agent=${#API_KEY}; echo $API_KEY" },
       { write: "done.txt", text: "done" },
     ]);
     // The first job on a machine fills its shared tools: 25 s alone, over a minute under load.
@@ -106,7 +106,6 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
     expect(talk).toContain("Read-only file system");
     expect(talk).toContain("found made_in_setup");
     expect(talk).toContain("setup=0 agent=21");
-    expect(talk).toContain("token=removed-by-shift");
     const log = JSON.stringify(await factory.events(id));
     expect(log).toContain("length 20");
     expect(log).not.toContain("key-for-the-agent-too");

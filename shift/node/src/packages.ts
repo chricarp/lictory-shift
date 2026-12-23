@@ -10,7 +10,9 @@ import type { Sandbox } from "./sandbox/sandbox.ts";
 
 /** Where package managers keep what they downloaded, in the home folder. */
 const FOLDERS = [
-  ".cache",
+  ".cache/pip",
+  ".cache/uv",
+  ".cache/yarn",
   ".npm/_cacache",
   ".local/share/pnpm/store",
   ".bun/install/cache",
@@ -49,7 +51,7 @@ export class Packages {
     this.#signal = signal;
   }
   get #file() {
-    return join(this.#dir, "packages.tar");
+    return join(this.#dir, "stores.tar");
   }
   get #began() {
     return `${this.#sandbox.paths.tmp}/setup-began`;

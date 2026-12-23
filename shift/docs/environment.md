@@ -36,10 +36,15 @@ Each gets up to 1 GB of memory on top of the job's own.
 
 A secret is a variable. It is stored encrypted, never shown again, and hidden in logs.
 
-- **Setup only** (default): for a token that installs packages. When the setup command is over, processes that still have
-  it end and Shift takes its value out of the files in the home folder and the repository.
+- **Setup only** (default) gives the variable to the setup command. Shift ends processes it finds with that
+  variable and leaves it out of the agent's environment. Setup and the agent share files. Use environment
+  substitution for registry tokens and remove any temporary credentials before setup ends.
 - **Setup and agent**: the agent and everything it runs can read it, and send it wherever the job may connect. Use a key
   that can do little, and name the [hosts](../node/README.md#network) the job may reach.
+
+A setup that receives any project secret exports no cache. On the base branch, other setups can leave downloaded
+packages for this project's next job on the same machine. Shift copies package stores for npm, pnpm, Bun, Yarn,
+pip, uv, Cargo, Go, Maven and Gradle. Other home files stay in the job.
 
 ## Tools and skills
 

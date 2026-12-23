@@ -33,13 +33,10 @@ export const servicesOf = (environment: AssignedEnvironment): Service[] =>
     };
   });
 
-/** Runs in the sandbox. Ends what still holds the secrets, and takes them out of the files it finds. */
+/** Runs in the sandbox. Ends processes that still have setup-only variables. */
 const forget = `
-const { lstatSync, readdirSync, readFileSync, writeFileSync } = require("node:fs");
-const { join } = require("node:path");
-const { roots, secrets } = JSON.parse(readFileSync(0, "utf8"));
-const held = secrets.map((s) => s.name + "=" + s.value);
-const values = secrets.map((s) => Buffer.from(s.value));
+const { readdirSync, readFileSync } = require("node:fs");
+const held = JSON.parse(readFileSync(0, "utf8"));
 let ended = 0;
 for (let round = 0; round < 20; round++) {
   let found = 0;
@@ -56,34 +53,9 @@ for (let round = 0; round < 20; round++) {
   ended = Math.max(ended, found);
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
 }
-// Downloaded packages and git's own objects are many, and no place for a token.
-const skipped = new Set(["node_modules", "objects", "_cacache", "site-packages"]);
-const cleaned = [];
-const walk = (folder) => {
-  let entries = [];
-  try {
-    entries = readdirSync(folder, { withFileTypes: true });
-  } catch {}
-  for (const entry of entries) {
-    const path = join(folder, entry.name);
-    if (entry.isDirectory() && !skipped.has(entry.name)) walk(path);
-    if (!entry.isFile()) continue;
-    try {
-      if (lstatSync(path).size > 1024 * 1024) continue;
-      const bytes = readFileSync(path);
-      if (!values.some((v) => bytes.includes(v))) continue;
-      let text = bytes.toString("latin1");
-      for (const v of values) text = text.replaceAll(v.toString("latin1"), "removed-by-shift");
-      writeFileSync(path, text, "latin1");
-      cleaned.push(path);
-    } catch {}
-  }
-};
-roots.forEach(walk);
-console.log(JSON.stringify({ ended, cleaned: cleaned.slice(0, 20) }));
+console.log(ended);
 `;
 
-/** After the setup command: the agent must not find what was meant for that alone. Says what it did, for the log. */
 export async function forgetSetupSecrets(
   sandbox: Sandbox,
   environment: AssignedEnvironment,
@@ -91,21 +63,16 @@ export async function forgetSetupSecrets(
 ): Promise<string | null> {
   const secrets = environment.secrets.filter((s) => s.scope === "setup");
   if (!secrets.length) return null;
-  const { home, workspace, root } = sandbox.paths;
+  const { root } = sandbox.paths;
   const { code, stdout, stderr } = await sandbox.run([sandbox.engine[0]!, "-e", forget], {
     cwd: root,
-    stdin: JSON.stringify({ roots: [home, workspace], secrets }),
+    stdin: JSON.stringify(secrets.map((s) => s.name + "=" + s.value)),
     timeoutMs: 5 * 60_000,
     signal,
   });
   if (code !== 0)
     throw new Error(`Could not take the setup's secrets away again: ${stderr.trim().slice(-300)}`);
-  const { ended, cleaned } = JSON.parse(stdout) as { ended: number; cleaned: string[] };
-  const said = [
-    ended &&
-      `${ended === 1 ? "A process" : `${ended} processes`} the setup command left running held its secrets and ended with it. Start what the agent needs without them, or give the agent these secrets, too.`,
-    cleaned.length &&
-      `The setup's secrets were taken out of ${cleaned.map((f) => f.replace(`${home}/`, "~/").replace(`${workspace}/`, "")).join(", ")}.`,
-  ].filter(Boolean);
-  return said.length ? said.join(" ") : null;
+  return Number(stdout)
+    ? "Shift ended processes that still had setup secrets. Start services without those secrets."
+    : null;
 }
