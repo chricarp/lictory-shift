@@ -84,7 +84,8 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
       { run: "echo setup=${#NPM_TOKEN} agent=${#API_KEY}; cat ~/.npmrc; echo $API_KEY" },
       { write: "done.txt", text: "done" },
     ]);
-    const job = await completed(factory, id);
+    // The first job on a machine fills its shared tools: 25 s alone, over a minute under load.
+    const job = await completed(factory, id, 150_000);
     expect(factory.file(job.change.branch, "done.txt")).toBe("done");
     const talk = await said(id);
     expect(talk).toContain('VERSION_ID="22.04"');

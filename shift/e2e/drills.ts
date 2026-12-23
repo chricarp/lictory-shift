@@ -23,9 +23,13 @@ export const checkpointed = (factory: Factory, id: string, file = "draft.txt") =
     const saved = (await factory.events(id)).findLast((e) => e.type === "checkpoint");
     return saved && factory.git("ls-tree", "--name-only", String(saved.data.sha)).includes(file);
   });
-export const completed = (factory: Factory, id: string) =>
-  until("the job to complete", async () => {
-    const job = await factory.job(id);
-    if (job.state === "failed") throw new Error(job.error ?? "failed");
-    return job.state === "completed" && job;
-  });
+export const completed = (factory: Factory, id: string, ms?: number) =>
+  until(
+    "the job to complete",
+    async () => {
+      const job = await factory.job(id);
+      if (job.state === "failed") throw new Error(job.error ?? "failed");
+      return job.state === "completed" && job;
+    },
+    ms,
+  );
