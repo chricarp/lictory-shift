@@ -203,6 +203,25 @@ test("one claim under contention, one job after a lost start, one completion aft
   expect(effects.map((e) => e.kind)).not.toContain("change.publish");
 });
 
+test("a message waits for the last answer in Lictory", async () => {
+  const a = await start();
+  await appendEvents(hub, machine.node, a.attemptId, {
+    leaseToken: a.leaseToken,
+    events: [request(1)],
+  });
+  await tick();
+  const requestId = remote.events.find((e) => e.type === "approval_request")!.data.requestId;
+  remote.inputs = [{ seq: 1, kind: "message", data: { text: "Check taxes" } }];
+  await tick();
+  expect(await speaker(a).inputs()).toEqual([]);
+  remote.inputs.push({ seq: 2, kind: "approval_answer", data: { requestId, decision: "approve" } });
+  await tick();
+  expect(await speaker(a).inputs()).toMatchObject([
+    { kind: "answer", decision: "approve" },
+    { kind: "message", text: "Check taxes" },
+  ]);
+});
+
 test("people answer and steer in Lictory alone, and Shift says who did", async () => {
   const a = await start();
   await appendEvents(hub, machine.node, a.attemptId, {

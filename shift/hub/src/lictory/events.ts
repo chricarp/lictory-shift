@@ -186,9 +186,8 @@ async function requestOf(tx: Executor, row: JobRow, e: Entry): Promise<Request |
   return request;
 }
 
-/** Refuses what Lictory could show only shortened: no one can allow an action they do not see. */
-export async function refuseUnreadable(w: Write, row: JobRow): Promise<void> {
-  const open = await w.tx
+const pending = (w: Write, row: JobRow) =>
+  w.tx
     .select()
     .from(jobRequest)
     .where(
@@ -198,7 +197,10 @@ export async function refuseUnreadable(w: Write, row: JobRow): Promise<void> {
         eq(jobRequest.state, "open"),
       ),
     );
-  for (const request of open)
+
+/** Refuses what Lictory could show only shortened: no one can allow an action they do not see. */
+export async function refuseUnreadable(w: Write, row: JobRow): Promise<void> {
+  for (const request of await pending(w, row))
     if (!approval(request))
       row = await answerLocked(
         w,
@@ -256,7 +258,9 @@ function answered(d: Input["data"]) {
 }
 
 async function hear(w: Write, row: JobRow, text: string, by: Actor): Promise<JobRow> {
-  await addMessage(w, row, text, by);
+  const held = (await pending(w, row).limit(1)).length > 0;
+  await addMessage(w, row, text, by, held);
+  if (held) return row;
   if (row.parkedAt) return wakeParked(w, row, "answer", by);
   // It had just ended, and Lictory did not know yet.
   if (jobMachine.allows(row.state, "followUp"))
