@@ -46,7 +46,7 @@ export function Facts({ job }: { job: JobDetail }) {
   );
 }
 
-export function MergeButton({ job }: { job: JobDetail }) {
+export function MergeButton({ job, main = true }: { job: JobDetail; main?: boolean }) {
   const { change } = job;
   const open = openOf(job);
   // The commit the person looked at. A newer one closes the question instead of slipping into it.
@@ -54,7 +54,7 @@ export function MergeButton({ job }: { job: JobDetail }) {
   if (!may(job, "merge") || !change.headSha) return null;
   return (
     <>
-      <Button variant="decide" onClick={() => setAsked(change.headSha)}>
+      <Button variant={main ? "decide" : "secondary"} onClick={() => setAsked(change.headSha)}>
         <GitMerge aria-hidden />
         Merge
       </Button>

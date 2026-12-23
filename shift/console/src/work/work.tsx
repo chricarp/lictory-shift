@@ -67,7 +67,7 @@ export function Work() {
           <span className="flex min-w-0 items-center gap-2.5">
             <KeyTile name={project.key} />
             <span className="truncate">{project.name}</span>
-            {project.paused && <Chip tone="attention">Paused</Chip>}
+            {project.paused && <Chip>Paused</Chip>}
           </span>
         )
       }

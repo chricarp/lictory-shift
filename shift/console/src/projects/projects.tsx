@@ -91,7 +91,7 @@ function ProjectRow({ project: p }: { project: Project }) {
             {p.repository.fullName}
           </span>
         </span>
-        {p.paused && <Chip tone="attention">Paused</Chip>}
+        {p.paused && <Chip>Paused</Chip>}
         {p.managedBy === "lictory" && <Chip>Lictory</Chip>}
       </Link>
     </li>

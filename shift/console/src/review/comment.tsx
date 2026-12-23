@@ -79,7 +79,7 @@ export const SentNote = ({
   <div className="px-3.5 py-2">
     <p className="text-xs text-muted-foreground">
       {lines(comment)} · sent on {comment.on} ·{" "}
-      <span className={state === "same" ? "text-warning" : ""}>
+      <span className={state === "same" ? "font-medium text-foreground" : ""}>
         {
           {
             waits: "no newer commit yet",

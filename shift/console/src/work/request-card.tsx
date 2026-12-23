@@ -86,7 +86,7 @@ export const Moved = () => (
   // Over what follows: beside the buttons it would move them once more.
   <span
     role="status"
-    className="popup pointer-events-none absolute top-full right-0 mt-1 px-2.5 py-1 text-xs whitespace-nowrap text-warning"
+    className="popup pointer-events-none absolute top-full right-0 mt-1 px-2.5 py-1 text-xs whitespace-nowrap"
   >
     It just moved. Press again.
   </span>

@@ -140,7 +140,7 @@ export function Sidebar() {
             <Link key={p.id} to="/" search={{ project: p.id }} {...place(here === p.id)}>
               <KeyTile name={p.key} />
               <span className="min-w-0 flex-1 truncate">{p.name}</span>
-              {p.paused && <PauseCircle aria-label="Paused" className="text-warning" />}
+              {p.paused && <PauseCircle aria-label="Paused" />}
             </Link>
           ))}
         </div>
@@ -166,7 +166,7 @@ function Connection() {
   return (
     <div role="status">
       {state === "offline" && (
-        <p className="appear flex h-8 items-center gap-2.5 px-2.5 text-warning">
+        <p className="appear flex h-8 items-center gap-2.5 px-2.5 text-destructive">
           <WifiOff className="size-4" aria-hidden />
           Offline. Reconnecting…
         </p>
@@ -229,7 +229,7 @@ export function BottomBar() {
     <div className="dark shrink-0 bg-shell text-foreground md:hidden">
       <div role="status">
         {state === "offline" && (
-          <p className="appear flex items-center justify-center gap-2 border-t py-1.5 text-xs text-warning">
+          <p className="appear flex items-center justify-center gap-2 border-t py-1.5 text-xs text-destructive">
             <WifiOff className="size-3.5" aria-hidden />
             Offline. Reconnecting…
           </p>

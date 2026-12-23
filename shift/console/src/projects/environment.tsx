@@ -8,7 +8,17 @@ import {
   type ProjectService,
 } from "@lictory/shift-contracts/environment";
 import { useQuery } from "@tanstack/react-query";
-import { BookOpen, Ellipsis, KeyRound, Pencil, Plus, Trash2, Wrench, X } from "lucide-react";
+import {
+  BookOpen,
+  Ellipsis,
+  KeyRound,
+  Pencil,
+  Plus,
+  Trash2,
+  TriangleAlert,
+  Wrench,
+  X,
+} from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
 import { client, queries } from "../lib/queries.ts";
@@ -240,7 +250,7 @@ function Secrets({
               title={<span className="font-mono text-xs">{s.name}</span>}
               meta={<>Set {since(s.updatedAt)}</>}
             >
-              <Chip tone={s.scope === "agent" ? "attention" : "neutral"}>
+              <Chip icon={s.scope === "agent" && <TriangleAlert aria-hidden />}>
                 {scopes.find((x) => x.value === s.scope)!.label}
               </Chip>
               <Menu

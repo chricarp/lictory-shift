@@ -29,7 +29,7 @@ export function changeStatus(change: Change): Status | null {
       if (change.checks === "failed") return { label: "Checks failed", tone: "danger" };
       if (change.review === "changes_requested")
         return { label: "Changes requested", tone: "danger" };
-      if (change.problem) return { label: "Merge issue", tone: "attention" };
+      if (change.problem) return { label: "Merge issue", tone: "danger" };
       if (change.checks === "pending") return { label: "Checks pending", tone: "neutral" };
       if (!change.blockers.length) {
         const open = openOf({ change }).length;
@@ -38,7 +38,7 @@ export function changeStatus(change: Change): Status | null {
           : { label: "Ready to merge", tone: "success" };
       }
       if (change.review === "none") return { label: "Needs review", tone: "attention" };
-      return { label: "Blocked", tone: "attention" };
+      return { label: "Blocked", tone: "neutral" };
   }
 }
 export const checkedWords: Record<Change["checks"], string> = {

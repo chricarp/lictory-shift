@@ -132,7 +132,7 @@ export function UsageChart({ days, measure }: { days: readonly Day[]; measure: M
         {days.map((d, i) => (
           <span key={d.day} className="relative h-6 min-w-0 flex-1">
             {measure === "cost" && d.unpriced > 0 && (
-              <span className="absolute top-0 left-1/2 size-1.5 -translate-x-1/2 rounded-full border border-warning" />
+              <span className="absolute top-0 left-1/2 size-1.5 -translate-x-1/2 rounded-full border border-input" />
             )}
             {(days.length - 1 - i) % every === 0 && (
               <span className="absolute top-2 left-1/2 -translate-x-1/2 whitespace-nowrap">

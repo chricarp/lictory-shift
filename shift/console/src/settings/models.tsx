@@ -131,7 +131,7 @@ export default function Models() {
                 {readable(c) && (
                   <Tooltip label={readableNote}>
                     <button aria-description={readableNote} type="button" className="rounded-sm">
-                      <Chip tone="attention">Readable by jobs</Chip>
+                      <Chip icon={<TriangleAlert aria-hidden />}>Readable by jobs</Chip>
                     </button>
                   </Tooltip>
                 )}
@@ -417,7 +417,7 @@ export function EditConnection({
         </p>
       )}
       {signIn && (connection ? readable(connection) : !mustOwn && !own) && (
-        <p className="flex gap-2 text-xs leading-4 text-warning">
+        <p className="flex gap-2 text-xs leading-4 font-medium">
           <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
           Every job that uses it can read this token, and so can anyone who starts one.
         </p>

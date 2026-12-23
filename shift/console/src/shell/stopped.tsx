@@ -29,7 +29,7 @@ export function Stopped() {
     <>
       <div role="status" className="shrink-0">
         {data && (
-          <div className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 bg-brand px-4 py-1.5 text-brand-foreground md:mt-1.5 md:mr-1.5 md:rounded-xl forced-colors:border">
+          <div className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 bg-destructive px-4 py-1.5 text-destructive-foreground md:mt-1.5 md:mr-1.5 md:rounded-xl forced-colors:border">
             <OctagonX className="size-4 shrink-0" aria-hidden />
             <p className="min-w-0 flex-1">
               <strong className="font-semibold">Everything is stopped</strong>

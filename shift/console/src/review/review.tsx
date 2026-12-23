@@ -503,7 +503,7 @@ function Notes({
   const moved = !diff.live && diff.head && headSha && diff.head !== headSha;
   if (!diff.truncated && !moved && !gone.length) return null;
   return (
-    <div className="mx-4 mb-3 space-y-1 rounded-lg px-3 py-2 tone [--tone:var(--warning)] md:mx-0">
+    <div className="mx-4 mb-3 space-y-1 rounded-lg bg-muted px-3 py-2 md:mx-0">
       {moved && (
         <p>
           These files are the agent&apos;s commit {short(diff.head)}. The branch is at{" "}
@@ -704,11 +704,7 @@ const FileCard = memo(function FileCard({
             </span>
           </button>
         </h3>
-        {badge && (
-          <Chip tone={badge === "Generated" ? "neutral" : "attention"} className="max-sm:hidden">
-            {badge}
-          </Chip>
-        )}
+        {badge && <Chip className="max-sm:hidden">{badge}</Chip>}
         <Lines added={file.additions} deleted={file.deletions} />
         <label className="flex h-7 items-center gap-1.5 rounded-md px-1.5 text-xs hover:bg-accent touch:h-10">
           <input
@@ -723,7 +719,7 @@ const FileCard = memo(function FileCard({
       {open && (
         <div className="overflow-hidden md:rounded-b-lg">
           {badge && badge !== "Generated" && (
-            <p className="border-b px-3 py-1.5 text-xs text-warning sm:hidden">{badge}</p>
+            <p className="border-b px-3 py-1.5 text-xs font-medium sm:hidden">{badge}</p>
           )}
           {file.previousPath && (
             <p className="border-b px-3 py-1.5 font-mono text-xs wrap-anywhere text-muted-foreground">

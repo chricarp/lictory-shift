@@ -106,9 +106,9 @@ function Row({
       ref={box}
       data-decision={job.id}
       onPointerDownCapture={onPointerDownCapture}
-      className="group/row border-b px-4 py-2.5 last:border-b-0 md:px-5"
+      className="group/row border-b px-4 py-2.5 last:border-b-0 hover:bg-muted/60 md:px-5"
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3.5 gap-y-2.5 lg:grid-cols-[minmax(0,1fr)_auto_2.5rem]">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3.5 gap-y-2.5 lg:grid-cols-[minmax(0,48rem)_minmax(max-content,1fr)_2.5rem]">
         <Link
           data-row
           to="/jobs/$jobId"
@@ -170,6 +170,7 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
   const expand = (n: number, label: string) => (
     <Act
       n={n}
+      variant={n === 1 && !open ? "decide" : "secondary"}
       aria-expanded={open}
       aria-controls={open ? body : undefined}
       onClick={() => setOpen(!open)}
@@ -226,8 +227,8 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
             <Act
               key={o.id}
               n={i + 1}
+              variant="decide"
               disabled={busy}
-              className="font-semibold"
               onClick={(e) => decide(e, "answer", o.id)}
             >
               {visibleText(o.label)}
@@ -349,7 +350,7 @@ function Job({
       to="/jobs/$jobId"
       params={{ jobId: job.id }}
       search={item.action === "message" ? {} : { view: "review" }}
-      className={buttonClass(ready ? "decide" : "secondary", "sm")}
+      className={buttonClass("decide", "sm")}
     >
       <Digit n={1} />
       {reviewLabel[item.action] ?? "Open"}
@@ -365,6 +366,7 @@ function Job({
       {item.action === "publish" ? (
         <Act
           n={1}
+          variant="decide"
           onClick={() =>
             act(async () => {
               await read(

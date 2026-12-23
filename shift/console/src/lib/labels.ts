@@ -26,7 +26,7 @@ export const jobStateLabel: Record<JobState, string> = {
 };
 export const jobStateTone: Record<JobState, Tone> = {
   queued: "neutral",
-  held: "attention",
+  held: "neutral",
   assigned: "info",
   running: "info",
   waiting: "attention",

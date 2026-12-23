@@ -101,7 +101,7 @@ export default function Budgets() {
               <span />
             )}
             {b.unpricedAgents.length > 0 && (
-              <p className="order-last col-span-full flex gap-1.5 text-xs text-warning">
+              <p className="order-last col-span-full flex gap-1.5 text-xs text-destructive">
                 <CircleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
                 Cannot start without a known price: {b.unpricedAgents.join(" · ")}
               </p>
@@ -158,7 +158,7 @@ function Meter({
         <div
           className={cn(
             "h-full rounded-full",
-            share >= 1 ? "bg-destructive" : share >= 0.8 ? "bg-warning" : "bg-ring",
+            share >= 1 ? "bg-destructive" : share >= 0.8 ? "bg-ink" : "bg-ring",
           )}
           style={{ width: `${share * 100}%` }}
         />

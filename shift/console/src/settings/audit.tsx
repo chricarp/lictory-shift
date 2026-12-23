@@ -178,7 +178,7 @@ export default function Audit() {
                     />
                     <Deed entry={e} />
                     {e.outcome !== "done" && (
-                      <Chip tone={e.outcome === "failed" ? "danger" : "attention"}>
+                      <Chip tone={e.outcome === "failed" ? "danger" : "neutral"}>
                         {e.outcome === "failed" ? "Failed" : "Refused"}
                       </Chip>
                     )}

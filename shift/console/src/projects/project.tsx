@@ -107,11 +107,7 @@ export function ProjectPage() {
         <span className="flex min-w-0 items-center gap-2.5">
           <KeyTile name={project.key} />
           <span className="truncate">{project.name}</span>
-          {project.archived ? (
-            <Chip>Archived</Chip>
-          ) : (
-            project.paused && <Chip tone="attention">Paused</Chip>
-          )}
+          {project.archived ? <Chip>Archived</Chip> : project.paused && <Chip>Paused</Chip>}
           {project.managedBy === "lictory" && <Chip>Lictory</Chip>}
         </span>
       }

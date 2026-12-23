@@ -159,7 +159,7 @@ function Connection({ connection: c }: { connection: LictoryConnection }) {
             meta={
               <>
                 {[a.harness, a.model].filter(Boolean).join(" · ")}
-                {a.wait && <span className="block text-warning">{a.wait.text}</span>}
+                {a.wait && <span className="block">{a.wait.text}</span>}
               </>
             }
           />

@@ -122,7 +122,7 @@ const FileRow = memo(function FileRow({
           {visibleText(file.path.split("/").at(-1)!)}
         </span>
         {said > 0 && (
-          <span className="flex items-center gap-0.5 text-warning tabular-nums">
+          <span className="flex items-center gap-0.5 text-muted-foreground tabular-nums">
             <MessageSquare className="size-3" aria-label="Comments" />
             {said}
           </span>

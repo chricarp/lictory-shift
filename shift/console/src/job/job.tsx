@@ -21,6 +21,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { api, Failure, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { cost, duration, fullTime, plural, visibleText, webLink } from "../lib/format.ts";
+import { jobStateLabel } from "../lib/labels.ts";
 import { createJobLog } from "../lib/job-log.ts";
 import { queries, useProjects, watchJob } from "../lib/queries.ts";
 import { recall, remember } from "../lib/recall.ts";
@@ -166,11 +167,16 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   ].filter(
     (a) => a && a !== "answer" && a !== "retry" && !(a === "review" && tab === "review"),
   ) as Action[];
+  /** What stands under Needs you on Work looks the same here. */
+  const waits =
+    actions[0] === "review"
+      ? standing.action !== "review" || standing.second === "take"
+      : actions[0] === "sendBack" || actions[0] === "publish";
   const button = (action: Action, i: number) => {
-    const variant = i === 0 ? "primary" : "secondary";
+    const variant = i > 0 ? "secondary" : waits ? "decide" : "primary";
     switch (action) {
       case "merge":
-        return <MergeButton key={action} job={job} />;
+        return <MergeButton key={action} job={job} main={i === 0} />;
       case "approve":
         return <ApproveButton key={action} job={job} main={i === 0} />;
       case "take":
@@ -211,16 +217,20 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   return (
     <div data-job-page className="flex h-full min-h-0 flex-col short:overflow-y-auto">
       <Header job={job} offered={actions} />
-      {/* What the agent asks stands in full above the message box. */}
-      {(standing.text || doing) && (!asks || actions.length > 0) && !weighed && (
+      <Tabs tabs={tabs} value={tab} onChange={show} />
+      {/* Below the tabs, and there as long as the job is on: nothing moves when its state changes. */}
+      {(standing.text || job.endedAt === null) && !weighed && (
         <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b bg-tray px-4 py-2 md:px-5">
           <p className="min-w-0 flex-[1_1_16rem] wrap-anywhere">
-            {doing ? <DoingNow doing={doing} /> : visibleText(standing.text)}
+            {doing ? (
+              <DoingNow doing={doing} />
+            ) : (
+              visibleText(standing.text) || jobStateLabel[job.state]
+            )}
           </p>
           {actions.length > 0 && <div className="flex gap-2">{actions.map(button)}</div>}
         </div>
       )}
-      <Tabs tabs={tabs} value={tab} onChange={show} />
       {/* Zoomed far in, the page scrolls: a transcript of no height helps nobody. */}
       <div className="flex min-h-0 flex-1 short:h-96 short:flex-none">
         <div className="flex min-w-0 flex-1 flex-col">

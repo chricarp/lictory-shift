@@ -491,7 +491,7 @@ const markerTone = {
   neutral: "",
   danger: "text-destructive",
   success: "text-success",
-  warning: "text-warning",
+  warning: "text-foreground",
 };
 const decided = { approve: "Allowed", deny: "Denied" } as Record<string, string>;
 function EntryView({
