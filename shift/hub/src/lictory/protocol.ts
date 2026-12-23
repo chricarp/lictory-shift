@@ -1,25 +1,9 @@
 import { gitCredentialResponse } from "@lictory/shift-contracts/node-protocol";
-import { lookup } from "node:dns";
-import { Agent, fetch, type RequestInit, type Response } from "undici";
+import { fetch, type RequestInit, type Response } from "undici";
 import { z } from "zod";
 import { addressProblem, urlProblem } from "../gateway/upstream.ts";
 import { rootCause } from "../domain/core.ts";
-import { addressesOf, proxyAgent, proxyOf } from "../outbound.ts";
-
-// Verify the actual address at connect time, including after DNS changes.
-// Do not use a transport that automatically retries non-idempotent claims.
-const direct = new Agent({
-  connect: {
-    autoSelectFamily: false,
-    lookup(name, _, callback) {
-      lookup(name, (error, address, family) => {
-        if (error || addressProblem(address, false))
-          callback(error ?? new Error("Invalid address"), "", 0);
-        else callback(null, address, family);
-      });
-    },
-  },
-});
+import { addressesOf, direct, proxyAgent, proxyOf } from "../outbound.ts";
 
 // What Shift reads of packages/core/src/factory/protocol.ts on the server.
 export const registered = z.object({

@@ -1,6 +1,7 @@
+import dns from "node:dns";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, expect, test } from "vitest";
+import { afterAll, expect, onTestFinished, test, vi } from "vitest";
 import { z } from "zod";
 import { client } from "./http.ts";
 
@@ -28,4 +29,19 @@ test("an unchanged answer is not sent twice, a changed one is, and credentials n
     for: "ben",
   });
   expect(seen).toEqual([undefined, '"1-anna"', '"1-anna"', undefined]);
+});
+
+test("a name with several addresses is tried until one answers", async () => {
+  // Often IPv6 comes first, and nothing listens there: on this machine, or behind a tunnel.
+  const real = dns.lookup;
+  vi.spyOn(dns, "lookup").mockImplementation(((name: string, options: object, done: any) =>
+    name === "localhost"
+      ? done(null, [
+          { address: "::1", family: 6 },
+          { address: "127.0.0.1", family: 4 },
+        ])
+      : real(name, options, done)) as typeof dns.lookup);
+  onTestFinished(() => void vi.restoreAllMocks());
+  const named = client(base.replace("127.0.0.1", "localhost"), { Authorization: "eve" });
+  expect(await named.api("/b", answer)).toMatchObject({ for: "eve" });
 });

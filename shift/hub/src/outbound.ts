@@ -1,10 +1,11 @@
+import dns from "node:dns";
 import { lookup } from "node:dns/promises";
 import { Agent as SecureAgent } from "node:https";
 import { Agent as PlainAgent } from "node:http";
 import { isIP } from "node:net";
 import { isMetadata, reach } from "@lictory/shift-contracts/addresses";
 import { proxyFor } from "@lictory/shift-contracts/proxy";
-import { ProxyAgent } from "undici";
+import { Agent, ProxyAgent } from "undici";
 
 // The company's proxy, for whatever the hub asks of others: `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`.
 // Without one, every caller connects to the address it checked. A proxy looks the name up itself and
@@ -34,6 +35,24 @@ export const closed = (address: string): boolean => reach(address) === "never";
 /** The same for a URL as it is written, before anybody looks its name up. */
 export const closedUrl = (url: URL): boolean =>
   isMetadata(hostOf(url)) || (isIP(hostOf(url)) > 0 && closed(hostOf(url)));
+
+/**
+ * Without a proxy: connects to the addresses it checked, at every connection anew, and goes on to the
+ * next one of a name when the first does not answer. Never sends a request twice.
+ */
+export const direct = new Agent({
+  connect: {
+    autoSelectFamily: true,
+    lookup(name, options, callback) {
+      dns.lookup(name, { ...options, all: true }, (error, found) => {
+        const open = error ? [] : found.filter((a) => !closed(a.address));
+        if (!open[0]) callback(error ?? new Error("Closed address"), "", 0);
+        else if (options.all) callback(null, open);
+        else callback(null, open[0].address, open[0].family);
+      });
+    },
+  },
+});
 
 /** One of each kind for a proxy, kept so that connections are used again. */
 const kept = <T>(make: (proxy: string) => T) => {

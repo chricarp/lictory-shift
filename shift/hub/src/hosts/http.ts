@@ -1,10 +1,9 @@
 import { stripVTControlCharacters } from "node:util";
 import { createHash } from "node:crypto";
-import { lookup } from "node:dns";
-import { Agent, fetch, type RequestInit, type Response } from "undici";
+import { fetch, type RequestInit, type Response } from "undici";
 import { z } from "zod";
 import { ShiftError } from "../domain/core.ts";
-import { addressesOf, closed, closedUrl, proxyAgent, proxyOf } from "../outbound.ts";
+import { addressesOf, closed, closedUrl, direct, proxyAgent, proxyOf } from "../outbound.ts";
 
 const badAddress = () =>
   new ShiftError(
@@ -26,18 +25,6 @@ export function webBase(value: string) {
   if (closedUrl(url)) throw badAddress();
   return url.href.replace(/\/+$/, "");
 }
-// Validate at connection time, including on reconnect. No second DNS lookup after validation.
-const direct = new Agent({
-  connect: {
-    autoSelectFamily: false,
-    lookup(name, _, callback) {
-      lookup(name, (error, address, family) => {
-        if (error || closed(address)) callback(error ?? badAddress(), "", 0);
-        else callback(null, address, family);
-      });
-    },
-  },
-});
 /** What the hub looks up itself is checked, also when a proxy connects. */
 async function dispatcherFor(address: string) {
   const url = new URL(address);
