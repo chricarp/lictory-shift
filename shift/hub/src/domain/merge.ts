@@ -17,6 +17,7 @@ import { evidence, jobInput, project, projectMember } from "../db/schema.ts";
 import { projectCapabilitiesOf, type Principal } from "./access.ts";
 import type { Context } from "./changes.ts";
 import { gates } from "./gates.ts";
+import { guardedSetups } from "./setup-paths.ts";
 import { unpublished } from "./work.ts";
 
 type Fact = typeof evidence.$inferSelect;
@@ -113,6 +114,11 @@ export async function mergeFacts(db: Executor, org: string, rows: Context[], loc
     proof,
     authors,
     mergers,
+    setups: await guardedSetups(
+      db,
+      org,
+      heads.map(({ p }) => p),
+    ),
     floor: heads.length ? (await organizationRules(db, org)).floor : null,
   };
 }
@@ -170,6 +176,7 @@ export function mergeReadiness(
     headSha: c.headSha,
     files: c.files,
     policy: p.policy,
+    setup: facts.setups.get(p.id),
     evidence: evidence.map((e) => (e.discounted ? { ...e, conclusion: "neutral" as const } : e)),
   });
   if (p.policy.mergeBy !== "shift") result.automaticBlockers.push("A person merges this change.");

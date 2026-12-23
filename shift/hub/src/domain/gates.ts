@@ -18,6 +18,8 @@ export type GateInput = {
   files: readonly string[];
   evidence: readonly Evidence[];
   policy: ProjectPolicy;
+  /** Patterns of what decides what setup runs, where setup has secrets of its own. */
+  setup?: readonly string[] | undefined;
 };
 export type Gates = {
   checks: "none" | "pending" | "passed" | "failed";
@@ -72,7 +74,7 @@ export function matchesPath(pattern: string, path: string): boolean {
   return offsets.has(path.length);
 }
 
-export function gates({ state, headSha, files, evidence, policy }: GateInput): Gates {
+export function gates({ state, headSha, files, evidence, policy, setup = [] }: GateInput): Gates {
   const newest = new Map<string, Evidence>();
   for (const e of evidence
     .filter((e) => e.headSha === headSha)
@@ -98,7 +100,12 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
   const waiting = people.filter((r) => r.conclusion === "pending");
   const approved = people.some((r) => r.conclusion === "success");
   const agent = of("agent_review").find((e) => e.name === policy.reviewAgentId);
-  const guarded = files.filter((f) => policy.protectedPaths.some((p) => matchesPath(p, f)));
+  const within = (patterns: readonly string[]) =>
+    files.filter((f) => patterns.some((p) => matchesPath(p, f)));
+  const some = (paths: string[]) =>
+    `${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ` and ${paths.length - 3} more` : ""}`;
+  const guarded = within(policy.protectedPaths);
+  const prepares = within(setup).filter((f) => !guarded.includes(f));
 
   const blockers: string[] = [];
   if (state !== "open" || !headSha) blockers.push("There is no open pull request.");
@@ -133,8 +140,10 @@ export function gates({ state, headSha, files, evidence, policy }: GateInput): G
   if (!policy.requiredChecks.length)
     automaticBlockers.push("Shift needs at least one required check.");
   if (guarded.length && !approved)
+    automaticBlockers.push(`Protected files need a person: ${some(guarded)}.`);
+  if (prepares.length && !approved)
     automaticBlockers.push(
-      `Protected files need a person: ${guarded.slice(0, 3).join(", ")}${guarded.length > 3 ? ` and ${guarded.length - 3} more` : ""}.`,
+      `Setup has secrets, so what it may run needs a person: ${some(prepares)}.`,
     );
 
   return {

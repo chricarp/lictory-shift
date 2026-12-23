@@ -5,10 +5,11 @@ import { NODE_API, type Assignment } from "@lictory/shift-contracts/node-protoco
 import type { DiffFile, Publication } from "@lictory/shift-contracts/work";
 import { eq } from "drizzle-orm";
 import { beforeEach, expect, onTestFinished, test } from "vitest";
-import { breaker, change, job, jobWork } from "../db/schema.ts";
+import { breaker, change, job, jobChange, jobWork, project } from "../db/schema.ts";
 import { gitTicket, proxyGit } from "../hosts/git.ts";
 import { addNode, addOrganization, openWorld } from "../test/world.ts";
 import { locked, readiness } from "./changes.ts";
+import { putProjectSecret } from "./environment.ts";
 import { write } from "./core.ts";
 import { messageJob, startJob } from "./jobs.ts";
 import { claim } from "./leases.ts";
@@ -108,6 +109,43 @@ test("a follow-up that takes the change back leaves nothing to merge", async () 
   await finish(await take(), "updated");
   await observed(row.id);
   expect((await gate(row.id)).blockers).toEqual(before);
+});
+
+test("a change to what setup runs waits for a person only where setup has secrets of its own", async () => {
+  await hub.db
+    .update(project)
+    .set({ setupCommand: "./scripts/prepare.sh" })
+    .where(eq(project.id, org.project.id));
+  const { job: row } = await start();
+  const paths = ["one.txt", "scripts/prepare.sh"];
+  const given = await take();
+  await finish(given, "updated", { files: paths });
+  await observed(row.id);
+  const files = paths.map((path) => ({ path }) as DiffFile);
+  await hub.db
+    .insert(jobChange)
+    .values({
+      organizationId: org.organizationId,
+      jobId: row.id,
+      attemptId: given.attemptId,
+      base: C,
+      head: A,
+      files,
+      truncated: false,
+    })
+    .onConflictDoUpdate({ target: jobChange.jobId, set: { files } });
+  const seen = async () => [
+    (await gate(row.id)).automaticBlockers.some((b) => b.includes("prepare.sh")),
+    (await readDiff(hub, org.owner, row.id)).protected,
+  ];
+  const secret = (scope: "agent" | "setup") =>
+    putProjectSecret(hub, org.owner, org.project.id, "TOKEN", { value: "0123456789", scope });
+  expect(await seen()).toEqual([false, []]);
+  await secret("agent");
+  expect(await seen()).toEqual([false, []]);
+  await secret("setup");
+  expect(await seen()).toEqual([true, ["scripts/prepare.sh"]]);
+  expect((await gate(row.id)).blockers.join()).not.toContain("prepare.sh");
 });
 
 test("the agent's checks stay with the commit: after a question, and after the merge", async () => {

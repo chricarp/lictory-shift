@@ -25,6 +25,7 @@ import {
 import { matchesPath } from "./gates.ts";
 import { ProtocolError, withLease, type NodeRow } from "./leases.ts";
 import { policyOf } from "./settings.ts";
+import { guardedSetups } from "./setup-paths.ts";
 
 // The change an agent made: what people read of it, and its commits while the code host does not take them.
 
@@ -61,6 +62,8 @@ export const endedJobs = (hub: Hub, by: NodeRow, lease: Lease, ids: string[]): P
 async function visible(hub: Hub, principal: Principal, id: string) {
   const [found] = await hub.db
     .select({
+      projectId: project.id,
+      setupCommand: project.setupCommand,
       key: project.key,
       number: job.number,
       branch: job.branch,
@@ -101,7 +104,13 @@ export async function readDiff(hub: Hub, principal: Principal, id: string): Prom
       truncated: false,
       protected: [],
     };
-  const { protectedPaths } = await policyOf(hub.db, target);
+  const [policy, setups] = await Promise.all([
+    policyOf(hub.db, target),
+    guardedSetups(hub.db, target.organizationId, [
+      { id: target.projectId, setupCommand: target.setupCommand },
+    ]),
+  ]);
+  const protectedPaths = [...policy.protectedPaths, ...(setups.get(target.projectId) ?? [])];
   return {
     ...found,
     protected: found.files

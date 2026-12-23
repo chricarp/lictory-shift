@@ -1,6 +1,7 @@
 import { projectPolicy } from "@lictory/shift-contracts";
 import { describe, expect, test } from "vitest";
 import { gates, matchesPath, type Evidence, type GateInput } from "./gates.ts";
+import { setupPaths } from "./setup-paths.ts";
 
 const head = "a".repeat(40);
 let clock = 0;
@@ -69,6 +70,28 @@ describe("gates", () => {
         check({ evidence: [good[0]!], files: [file] }, { mergeBy: "shift" }).automaticBlockers,
       ).toHaveLength(1);
   });
+});
+
+test("Shift never merges by itself what setup runs, where setup has secrets of its own", () => {
+  const setup = setupPaths("cd web && ../scripts/setup.sh --fast && make install");
+  const merge = (file: string, evidence = [good[0]!]) =>
+    check({ evidence, files: [file], setup }, { mergeBy: "shift" });
+  for (const file of [
+    ".devcontainer/Dockerfile",
+    "package.json",
+    "web/pnpm-lock.yaml",
+    "scripts/setup.sh",
+    "Makefile",
+  ]) {
+    expect(merge(file).automaticBlockers, file).toEqual([expect.stringContaining(file)]);
+    expect(merge(file).blockers).toEqual([]);
+    expect(merge(file, good).automaticBlockers).toEqual([]);
+  }
+  expect(merge("web/src/install/page.ts").automaticBlockers).toEqual([]);
+  expect(
+    check({ evidence: [good[0]!], files: ["package.json"] }, { mergeBy: "shift" })
+      .automaticBlockers,
+  ).toEqual([]);
 });
 
 test("path patterns", () => {
