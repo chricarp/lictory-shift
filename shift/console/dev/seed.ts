@@ -396,7 +396,6 @@ async function end(
     ...(cause && { cause }),
     pushed: files && { branch: r.branch, headSha: head(r), files },
     publication: files ? "updated" : "none",
-    startSha: sha("base"),
     headSha: files ? head(r) : sha("base"),
     lastSeq: r.seq,
     usage: null,
