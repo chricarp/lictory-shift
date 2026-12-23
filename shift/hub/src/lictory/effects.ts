@@ -508,14 +508,17 @@ async function serve(hub: Hub, org: string, id: string, signal: AbortSignal) {
     while (!signal.aborted) {
       woken = false;
       const began = Date.now();
-      const at = await runConnection(hub, org, id, claimed).catch((error: unknown) => {
+      // The poll may bring the next session while this round is busy with the last one.
+      const given: wire.Assignment | null = claimed;
+      claimed = null;
+      const at = await runConnection(hub, org, id, given).catch((error: unknown) => {
         logError(error, { task: "lictory", connection: id });
         return null;
       });
       let next = RETRY_MS;
-      if (at) {
+      if (!at) claimed ??= given;
+      else {
         next = BEAT_MS;
-        claimed = null;
         const poll = <T>(path: string, data: object, schema: z.ZodType<T>) =>
           wire.post(at.url, at.credential, path, { ...data, wait: POLL_SECONDS }, schema, {
             ms: (POLL_SECONDS + 10) * 1000,
@@ -523,7 +526,7 @@ async function serve(hub: Hub, org: string, id: string, signal: AbortSignal) {
           });
         const held = await hub.db.select().from(session).where(active(org, id));
         jobs = new Set(held.map((s) => s.jobId));
-        if (held.length < MOST)
+        if (held.length < MOST && !claimed)
           void listen("", async () => {
             claimed = await poll("/claim", {}, wire.assignment.nullable());
             return claimed !== null;

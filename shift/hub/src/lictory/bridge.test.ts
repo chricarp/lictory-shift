@@ -986,7 +986,13 @@ test("long polls bring work and words at once, with no rounds while nothing happ
   await links.run();
   try {
     await vi.waitFor(() => expect(remote.claims).toBe(1), { timeout: 5000 });
-    remote.queued = true;
+    // It comes while a round is busy with something else, and is not lost.
+    remote.onBeat = async () => {
+      remote.onBeat = async () => {};
+      remote.queued = true;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    };
+    await allow("git.example.test/acme/payments");
     await vi.waitFor(async () => expect(await jobs()).toHaveLength(1), { timeout: 5000 });
     const work = await claim(hub, machine.node);
     await started(hub, machine.node, work!.attemptId, {

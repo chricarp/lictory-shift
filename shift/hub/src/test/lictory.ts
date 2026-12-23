@@ -202,6 +202,7 @@ export async function server() {
     revocations: 0,
     /** What happens elsewhere while it registers a runner. */
     onRegister: async (): Promise<unknown> => undefined,
+    onBeat: async (): Promise<unknown> => undefined,
     held: true,
     queued: true,
     offline: false,
@@ -295,6 +296,7 @@ export async function server() {
           })
           .parse(body);
         state.beats.push(beat);
+        await state.onBeat();
         return send({
           serverTime: new Date().toISOString(),
           leases: sessions.map((s) => {
