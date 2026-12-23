@@ -55,24 +55,25 @@ async function inside(
   return result.stdout.trim();
 }
 
+/**
+ * The address makes every download of Git LFS fail at once, and a pointer without its object stays one.
+ * An image may have Git LFS on for everything, so this holds before anything is checked out.
+ */
 const PREPARE = `
 bundle=$1 format=$2 base=$3 branch=$4 ours=$5
 git init --quiet --object-format="$format" --initial-branch="$branch" .
 git config user.name "Lictory Shift"
 git config user.email "shift@users.noreply.invalid"
+git config lfs.url http://127.0.0.1:9
+git config lfs.skipDownloadErrors true
+git config lfs.transfer.maxRetries 1
 git fetch --quiet --no-tags "$bundle" "+$ours/*:refs/shift/in/*" "+$ours/tags/*:refs/tags/*"
 rm -f "$bundle"
 git update-ref "refs/remotes/origin/$base" refs/shift/in/base
 `;
-/**
- * Git LFS turns pointers into files during the checkout, from what is here already. The address makes
- * every download fail at once, and a pointer without its object stays one.
- */
+/** Git LFS turns pointers into files during the checkout, from what is here already. */
 const LARGE_FILES = `
 git lfs install --local --skip-repo >/dev/null
-git config lfs.url http://127.0.0.1:9
-git config lfs.skipDownloadErrors true
-git config lfs.transfer.maxRetries 1
 mkdir -p .git/lfs/objects
 tar -xf - -C .git/lfs/objects
 `;
@@ -625,6 +626,7 @@ export class Workspace {
       problem = (error as Error).message;
     }
     // Also without any: what the agent adds has to become a pointer.
+    await mkdir(folder, { recursive: true, mode: 0o700 });
     await this.#inside(LARGE_FILES, [], {
       stdin: pack(folder, there, signal),
       signal,

@@ -1499,6 +1499,8 @@ test("repairing a mirror does not count a hub-only LFS commit as already sent", 
   expect(keeper.head).not.toBeNull();
   const next = await attempt(repo, { keeper, resumeSha: keeper.head });
   await next.workspace.prepare(signal);
+  // Also where the image has Git LFS on for everything, as ours does.
+  expect(next.read("asset.dat")).toBe(pointerTo("missing").text);
   execFileSync("sh", ["-c", 'rm -rf "$1/objects"/*', "sh", next.mirror.dir]);
   await (await attempt(repo, { branch: "shift/other" }, next.mirror)).workspace.prepare(signal);
   await expect(next.publish()).rejects.toThrow(/LFS/);
