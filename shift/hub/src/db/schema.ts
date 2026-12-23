@@ -763,8 +763,6 @@ export const jobChange = pgTable("job_change", {
   base: text("base").notNull(),
   head: text("head").notNull(),
   files: jsonb("files").$type<DiffFile[]>().notNull(),
-  /** Paths of `files` the code host refused. Lists of jobs read this and never the patches. */
-  heldFiles: jsonb("held_files").$type<string[]>().notNull().default([]),
   truncated: boolean("truncated").notNull(),
   /** For `git am`. */
   patch: text("patch"),

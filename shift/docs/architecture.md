@@ -39,9 +39,8 @@ the agent commits them. On a resume setup runs on the saved work, because that s
 it runs on the base branch and the work goes back on top.
 
 **Finished work waits for the host, not the other way round.** Each attempt notes its `publication`. A host that is
-away has the job wait and publish later, without the agent, a model or a budget. One that refuses gets what it takes:
-workflow files it does not accept, for example, are left out of the branch and named. The rest stays in the hub, where
-a person downloads the patch (`GET /jobs/:id/patch`, for `git am`) or publishes again. Such work, and a change the
+away has the job wait and publish later, without the agent, a model or a budget. If the host refuses the push,
+the whole change stays in the hub, where a person downloads the patch (`GET /jobs/:id/patch`, for `git am`) or publishes again. Such work, and a change the
 agent took back, cannot merge. The diff people read is the hub's own (`job_change`), so it needs no code host.
 
 **Failed means the work failed.** Every attempt that ends early names its cause (`contracts/src/causes.ts`).

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { MAX_WORK, type Assignment } from "@lictory/shift-contracts/node-protocol";
 import type { JobDiff, Publication } from "@lictory/shift-contracts/work";
-import { HostError, PART_OF, UNCOMMITTED, type GitCredential, type Mirror } from "./git.ts";
+import { HostError, UNCOMMITTED, type GitCredential, type Mirror } from "./git.ts";
 import { isHubError } from "./hub.ts";
 import {
   fetchObjects,
@@ -196,8 +196,6 @@ export async function chooseStart(
   const undo = uncommitted && parents.length === 1;
   const resumed = { ...from, start: resume, earlier: null, undo };
   if (!branch || (await mirror.contains(resume, branch))) return resumed;
-  const whole = (await mirror.commit(branch)).partOf;
-  if (whole && (await mirror.contains(resume, whole).catch(() => false))) return resumed;
   // The branch has all of it already.
   if (await mirror.contains(branch, resume))
     return { ...from, start: branch, earlier: null, undo: false };
@@ -208,10 +206,7 @@ export type Pushed = { branch: string; headSha: string; files: string[] };
 export type Outcome = {
   publication: Publication;
   pushed: Pushed | null;
-  /** The whole work, also where the host took only a part of it. */
   headSha: string;
-  /** What the host does not have of it, and why. */
-  held: { files: string[]; why: string } | null;
 };
 /** Where work goes that the code host does not take. */
 export type Keeper = {
@@ -219,17 +214,7 @@ export type Keeper = {
   get(file: string): Promise<unknown>;
 };
 
-/** Files the host named, or meant, when it refused a push. The rest it would take. */
-function refused(said: string, files: string[]): string[] {
-  const workflows = /update workflow/i.test(said);
-  const named = new Set(
-    [
-      ...said.matchAll(/\bFile (.+?) is [\d.]+ [KMG]B; this exceeds|^\W*path: (.+?)(?::\d+)?$/gm),
-    ].map((m) => m[1] ?? m[2]),
-  );
-  return files.filter((f) => named.has(f) || (workflows && f.startsWith(".github/workflows/")));
-}
-export const few = (files: string[]) =>
+const few = (files: string[]) =>
   files.slice(0, 5).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
 
 /** One attempt's repository: the agent's folder in the sandbox and the supervisor's side of it. */
@@ -253,7 +238,6 @@ export class Workspace {
   readonly #sent: string[] = [];
   readonly #stamped = new Map<string, string>();
   /** Commits without what the host refused, by the whole one. */
-  readonly #parts = new Map<string, string>();
   #checkpoints = 0;
   /** The host said no to a checkpoint. It is not asked again about every one. */
   #declined = false;
@@ -636,7 +620,7 @@ export class Workspace {
       throw new JobError(
         `The change touches ${files.length} files; Shift publishes up to ${MAX_FILES}. Split the job.`,
       );
-    const none = { pushed: null, headSha, held: null };
+    const none = { pushed: null, headSha };
     if (!files.length) {
       const before = branch && (await mirror.mergeBase(base, branch));
       if (!before || !(await mirror.files(before, branch)).length)
@@ -654,27 +638,11 @@ export class Workspace {
       this.#say(
         `This change moves the submodule ${path} to another commit. Shift does not push submodules: make sure its host has that commit.`,
       );
-    let pushed = headSha;
-    let held: Outcome["held"] = null;
-    try {
-      await this.#push(headSha);
-    } catch (error) {
-      if (!(error instanceof HostError) || !error.refused) throw error;
-      const paths = refused(error.message, files);
-      if (!paths.length || paths.length === files.length) throw error;
-      pushed = await this.#part(headSha, fork, paths);
-      await this.#push(pushed);
-      held = { files: paths, why: error.message };
-    }
+    await this.#push(headSha);
     return {
-      publication: pushed === branch ? "unchanged" : "updated",
+      publication: headSha === branch ? "unchanged" : "updated",
       headSha,
-      pushed: {
-        branch: this.#work.repository.branch,
-        headSha: pushed,
-        files: held ? files.filter((f) => !held.files.includes(f)) : files,
-      },
-      held,
+      pushed: { branch: this.#work.repository.branch, headSha, files },
     };
   }
   /** Saved work, with a commit of its own for what the agent had not committed. */
@@ -696,29 +664,6 @@ export class Workspace {
       throw new JobError(`${name} became the default branch. Choose another branch for the job.`);
     await this.#mirror.push(host, sha, `refs/heads/${name}`, branch, this.#signal);
   }
-  /** One commit with everything but `paths`: the ones the agent made have them in their history. */
-  async #part(head: string, fork: string, paths: string[]): Promise<string> {
-    const known = this.#parts.get(head);
-    if (known) return known;
-    const { branch } = this.#start!;
-    const mirror = this.#mirror;
-    const tree = await mirror.without(head, fork, paths);
-    const parents = !branch
-      ? [fork]
-      : (await mirror.contains(branch, fork))
-        ? [branch]
-        : [branch, fork];
-    if (branch && (await mirror.commit(branch)).tree === tree) return branch;
-    const { title, trailers = [] } = this.#work.job;
-    const sha = await mirror.commitTree(
-      tree,
-      parents,
-      `${title}\n\n${[...trailers, PART_OF + head].join("\n")}`,
-    );
-    this.#parts.set(head, sha);
-    return sha;
-  }
-
   /** Has the hub keep the finished work, for a person or a later attempt to publish. */
   async keep(): Promise<void> {
     if (!this.#sandbox) return;
@@ -728,15 +673,12 @@ export class Workspace {
   /** The whole change up to `head`, for people to read. */
   async change(
     head: string,
-    held: Outcome["held"] = null,
   ): Promise<
     Pick<JobDiff, "files" | "truncated"> & { base: string; head: string; patch: string | null }
   > {
     const { base } = this.#start!;
     const fork = (await this.#mirror.mergeBase(base, head)) ?? base;
     const { files, truncated } = await this.#mirror.diff(fork, head);
-    for (const file of files)
-      if (held?.files.includes(file.path)) file.held = held.why.slice(0, 1000);
     const patch = files.length ? await this.#mirror.patch(fork, head, this.#work.job.title) : null;
     return { base: fork, head, files, truncated, patch };
   }

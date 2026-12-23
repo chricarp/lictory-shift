@@ -24,8 +24,6 @@ export const diffFile = z.object({
   /** Null: too large to show, or binary. */
   patch: z.string().nullable(),
   binary: z.literal(true).optional(),
-  /** Why the host does not have this file's change. */
-  held: z.string().optional(),
 });
 export type DiffFile = z.infer<typeof diffFile>;
 

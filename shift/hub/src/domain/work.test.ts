@@ -5,7 +5,7 @@ import { NODE_API, type Assignment } from "@lictory/shift-contracts/node-protoco
 import type { DiffFile, Publication } from "@lictory/shift-contracts/work";
 import { eq } from "drizzle-orm";
 import { beforeEach, expect, onTestFinished, test } from "vitest";
-import { breaker, change, job, jobWork, outbox } from "../db/schema.ts";
+import { breaker, change, job, jobWork } from "../db/schema.ts";
 import { gitTicket, proxyGit } from "../hosts/git.ts";
 import { addNode, addOrganization, openWorld } from "../test/world.ts";
 import { locked, readiness } from "./changes.ts";
@@ -254,19 +254,17 @@ test("people read the change while the agent works and after, and nobody else do
   expect((await show([], null)).status).toBe(409);
 });
 
-test("files the host held back keep Autopilot away and can be published again", async () => {
+test("a rejected follow-up blocks both merge paths even without a diff", async () => {
   const { job: row } = await start();
-  const a = await take();
-  const files = [file("one.txt"), file("ci.yml", { held: "No workflows." })];
-  await call(a, "diff", { base: C, head: A, files, truncated: false, patch: null });
-  await finish(a, "updated", { held: "Not published: ci.yml." });
+  await finish(await take(), "updated");
   await observed(row.id);
+  const before = await gate(row.id);
+  await followUpJob(hub, org.owner, row.id, "Add CI.");
+  const a = await take();
+  await keep(a, B, "whole");
+  await finish(a, "kept", { pushed: null, head: B, held: "No workflows." });
   const now = await gate(row.id);
-  expect(now.autopilotBlockers.join()).toContain("ci.yml");
-  expect(now.blockers.join()).not.toContain("ci.yml");
-  expect(await view(row.id)).toMatchObject({ change: { problem: "Not published: ci.yml." } });
+  expect(now.blockers.length).toBeGreaterThan(before.blockers.length);
+  expect(now.autopilotBlockers.length).toBeGreaterThan(before.autopilotBlockers.length);
   expect((await view(row.id)).steps).toContain("publish");
-  expect(await hub.db.select().from(outbox).where(eq(outbox.kind, "change.publish"))).not.toEqual(
-    [],
-  );
 });

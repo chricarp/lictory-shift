@@ -165,16 +165,12 @@ export function mergeReadiness(
   if (p.pausedAt || p.archivedAt) reasons.push("Resume the project first.");
   if (jobMachine.allows(j.state, "cancel")) reasons.push("Wait for the job to finish.");
   if (c.mergeIssue) reasons.push(c.mergeIssue);
-  const { blocker, heldFiles = [] } = facts.unpublished.get(j.id) ?? {};
+  const blocker = facts.unpublished.get(j.id);
   if (blocker) reasons.push(blocker);
   result.blockers.unshift(...reasons);
   result.autopilotBlockers.unshift(...reasons);
   if (evidence.some((e) => e.feedbackId && !c.repairs.includes(e.feedbackId)))
     result.autopilotBlockers.push("Review feedback still needs a response.");
-  if (heldFiles.length)
-    result.autopilotBlockers.push(
-      `The code host did not take ${heldFiles.slice(0, 3).join(", ")}.`,
-    );
   if (c.publishedHeadSha !== c.headSha && result.review !== "approved")
     result.autopilotBlockers.push("Someone else changed the branch. Approve the new commit first.");
   const decisions: ChangeDecision[] = [];

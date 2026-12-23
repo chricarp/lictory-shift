@@ -54,11 +54,16 @@ test("an attempt goes on from half-written work, and what setup makes is never p
 });
 
 test("a host that takes nothing leaves a patch, and publishing later needs no agent", async () => {
-  refuse("exit 1");
+  refuse(`while read old head ref; do
+    if git cat-file -e "$head:.github/workflows/ci.yml"; then
+      echo "cannot update workflow without permission" >&2
+      exit 1
+    fi
+  done`);
   const { id } = await factory.start([
     { write: "rounding.txt", text: "half even\n" },
     { commit: "Round half to even" },
-    { write: "notes.txt", text: "left behind\n" },
+    { run: "mkdir -p .github/workflows && echo ci > .github/workflows/ci.yml" },
     { say: "Totals now add up." },
   ]);
   const kept = await completed(factory, id);
@@ -69,13 +74,17 @@ test("a host that takes nothing leaves a patch, and publishing later needs no ag
       startSha: factory.git("rev-parse", "main"),
     },
   ]);
-  expect(kept.change.problem).toBeTruthy();
+  expect(kept.change.problem).toContain("workflow");
+  expect(factory.git("for-each-ref", `refs/heads/${kept.change.branch}`)).toBe("");
   expect(kept.steps).toContain("publish");
   expect(
     factory.git("for-each-ref", "refs/lictory-shift", `refs/heads/${kept.change.branch}`),
   ).not.toContain(id);
   const { live, files, head } = await diff(id);
-  expect([live, files.map((f) => f.path)]).toEqual([false, ["notes.txt", "rounding.txt"]]);
+  expect([live, files.map((f) => f.path)]).toEqual([
+    false,
+    [".github/workflows/ci.yml", "rounding.txt"],
+  ]);
 
   const mail = join(factory.dir, "change.patch");
   writeFileSync(mail, (await readPatch(hub, org.owner, id)).patch);

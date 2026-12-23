@@ -1,6 +1,6 @@
 {
-  "id": "b38dac60-3c64-4bb0-8c1b-39313daa6407",
-  "prevId": "1aa6769a-3f9d-405f-8c3a-7cc467f1eae8",
+  "id": "38311190-5ff3-4afa-9034-3d016831798d",
+  "prevId": "cd26efd9-00e3-4116-b349-6afb98bc0d67",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -3307,13 +3307,6 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": true
-        },
-        "held_files": {
-          "name": "held_files",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "'[]'::jsonb"
         },
         "truncated": {
           "name": "truncated",

@@ -125,7 +125,7 @@ test("work is published on the job's branch, with every path it touches", async 
   // A branch of the agent's own stays with the agent.
   a.git("branch", "other");
   const outcome = await a.publish();
-  expect(outcome).toMatchObject({ publication: "updated", pushed: { branch: BRANCH }, held: null });
+  expect(outcome).toMatchObject({ publication: "updated", pushed: { branch: BRANCH } });
   expect(outcome.pushed!.files.toSorted()).toEqual(["README", "README.md", "one.txt"]);
   expect(repo.has(`refs/heads/${BRANCH}`)).toBe(outcome.headSha);
   expect(git(repo.bare, "branch", "--format=%(refname:short)").split("\n").toSorted()).toEqual([
@@ -470,56 +470,6 @@ test("each attempt says what became of the change", async () => {
   const still = await attempt(repo, { generation: 4 });
   await still.workspace.prepare(signal);
   expect(await still.publish()).toMatchObject({ publication: "none", pushed: null });
-});
-
-test("a host that refuses workflows gets the rest, and the held files stay in the work", async () => {
-  const repo = repository();
-  const flow = ".github/workflows/ci.yml";
-  const guard = join(repo.bare, "hooks/update");
-  writeFileSync(
-    guard,
-    `#!/bin/sh
-case $1 in refs/heads/*) ;; *) exit 0;; esac
-git diff --name-only main "$3" | grep -q ^.github/workflows/ || exit 0
-echo "refusing to allow a GitHub App to create or update workflow \\\`${flow}\\\` without \\\`workflows\\\` permission" >&2
-exit 1
-`,
-    { mode: 0o755 },
-  );
-  const first = await attempt(repo);
-  await first.workspace.prepare(signal);
-  first.commit("one.txt", "1");
-  first.write(flow, "on: push\n");
-  const saved = (await first.workspace.checkpoint())!;
-  const outcome = await first.publish();
-  expect(outcome).toMatchObject({
-    publication: "updated",
-    pushed: { files: ["one.txt"] },
-    held: { files: [flow], why: expect.stringContaining("workflows") },
-  });
-  expect(outcome.headSha).not.toBe(outcome.pushed!.headSha);
-  expect(repo.has(`refs/heads/${BRANCH}`)).toBe(outcome.pushed!.headSha);
-  const { files } = await first.workspace.change(outcome.pushed!.headSha, outcome.held);
-  expect(files.map((f) => f.path)).toEqual(["one.txt"]);
-
-  // The next attempt still has them, and what it publishes joins what is there.
-  const last = (await first.workspace.checkpoint()) ?? saved;
-  const second = await attempt(repo, { resumeRef: last.ref, generation: 2 });
-  const start = await second.workspace.prepare(signal);
-  expect(start.earlier).toBeNull();
-  expect(second.read(flow)).toBe("on: push\n");
-  second.commit("two.txt", "2");
-  const next = await second.publish();
-  expect(next.pushed!.files).toEqual(["one.txt", "two.txt"]);
-  expect(git(repo.bare, "merge-base", "--is-ancestor", outcome.pushed!.headSha, BRANCH)).toBe("");
-
-  // Alone they are nothing to publish.
-  const only = await attempt(repo, { branch: "shift/pay-2" });
-  await only.workspace.prepare(signal);
-  only.write(flow, "on: push\n");
-  await expect(only.publish()).rejects.toMatchObject({ refused: true });
-  await only.workspace.keep();
-  expect(only.keeper.head).toBeTruthy();
 });
 
 test("work the host refused is published later without the agent", async () => {

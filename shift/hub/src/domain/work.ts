@@ -32,8 +32,7 @@ export const saveDiff = (
   withLease(hub, by, { attemptId, leaseToken }, async (w, row) => {
     if (row.sourceKind === "review")
       throw new ProtocolError("invalid", "Review jobs have no change.");
-    const heldFiles = change.files.flatMap((f) => (f.held ? [f.path] : []));
-    const values = { ...change, heldFiles, attemptId, updatedAt: sql`now()` };
+    const values = { ...change, attemptId, updatedAt: sql`now()` };
     await w.tx
       .insert(jobChange)
       .values({ jobId: row.id, organizationId: w.organizationId, ...values })
@@ -184,7 +183,7 @@ export async function recordPublication(
   const { publication = null, startSha = null, headSha = null, held: problem } = input;
   await w.tx
     .update(attempt)
-    .set({ publication, startSha, headSha })
+    .set({ publication: problem ? "kept" : publication, startSha, headSha })
     .where(own(attempt, w.organizationId, held.id));
   if (problem) return void (await updateChange(w, row.id, { problem }));
   if (!publication || publication === "kept") return;
@@ -192,25 +191,19 @@ export async function recordPublication(
   if (gone.length) await saveJob(w, row, { checkpointSha: null });
 }
 
-export type Unpublished = { blocker: string | null; heldFiles: string[] };
 /** Work the code host does not show, by job. What it proves about its own commit is no proof of that. */
 export async function unpublished(
   db: Executor,
   organizationId: string,
   jobIds: string[],
-): Promise<Map<string, Unpublished>> {
+): Promise<Map<string, string>> {
   if (!jobIds.length) return new Map();
   const rows = await db
     .selectDistinctOn([attempt.jobId], {
       jobId: attempt.jobId,
       publication: attempt.publication,
-      heldFiles: sql<string[]>`coalesce(${jobChange.heldFiles}, '[]')`,
     })
     .from(attempt)
-    .leftJoin(
-      jobChange,
-      and(eq(jobChange.organizationId, attempt.organizationId), eq(jobChange.jobId, attempt.jobId)),
-    )
     .where(
       and(
         eq(attempt.organizationId, organizationId),
@@ -220,13 +213,13 @@ export async function unpublished(
     )
     .orderBy(attempt.jobId, desc(attempt.generation));
   return new Map(
-    rows.flatMap(({ jobId, publication, heldFiles }) => {
+    rows.flatMap(({ jobId, publication }) => {
       const blocker = isPublished(publication)
         ? null
         : publication === "emptied"
           ? "The agent took this change back. There is nothing to merge."
           : "The code host does not have the newest work. Publish it again first.";
-      return blocker || heldFiles.length ? [[jobId, { blocker, heldFiles }] as const] : [];
+      return blocker ? [[jobId, blocker] as const] : [];
     }),
   );
 }
@@ -244,8 +237,7 @@ export async function mayPublish(db: Executor, organizationId: string, jobId: st
     )
     .orderBy(desc(attempt.generation))
     .limit(1);
-  if (latest?.publication === "kept") return true;
-  return !!(await unpublished(db, organizationId, [jobId])).get(jobId)?.heldFiles.length;
+  return latest?.publication === "kept";
 }
 
 /** Brings saved work to the host again, without the agent. */

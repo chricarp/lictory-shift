@@ -20,7 +20,7 @@ import { Outbox } from "./outbox.ts";
 import { redactor } from "./redact.ts";
 import type { Needs, Sandbox, SandboxHost } from "./sandbox/sandbox.ts";
 import { DEV_CONTAINER, devContainerImage, forgetSetupSecrets, servicesOf } from "./setup.ts";
-import { few, JobError, Workspace, type Outcome } from "./workspace.ts";
+import { JobError, Workspace, type Outcome } from "./workspace.ts";
 
 /** How an attempt ends. `release` puts the job back in the queue: the cause is this machine, not the job. */
 type Verdict =
@@ -685,9 +685,9 @@ export class Attempt {
   }
 
   /** Lets people read the change as it is. That it fails is no reason to lose anything. */
-  async #show(sha: string, held?: Outcome["held"]) {
+  async #show(sha: string) {
     try {
-      const { files, patch, ...change } = await this.#workspace!.change(sha, held);
+      const { files, patch, ...change } = await this.#workspace!.change(sha);
       await this.#in.hub.diff({
         ...change,
         files: this.#redact
@@ -786,13 +786,8 @@ export class Attempt {
       for (let tries = 1; ; tries++)
         try {
           const outcome = await workspace.publish();
-          const { held, pushed, headSha } = outcome;
-          await this.#show(pushed?.headSha ?? headSha, held);
-          return {
-            ending: { kind: "completed" },
-            outcome,
-            held: held && `Not published: ${few(held.files)}. ${held.why}`,
-          };
+          await this.#show(outcome.headSha);
+          return { ending: { kind: "completed" }, outcome, held: null };
         } catch (error) {
           this.lease.signal.throwIfAborted();
           if (!this.lease.held) {
@@ -825,7 +820,7 @@ export class Attempt {
     const why = reason(problem);
     const outcome = { publication: "kept" as const, ...(this.#head && { headSha: this.#head }) };
     warn("Did not publish", { attempt: this.id, error: why });
-    if (problem instanceof JobError)
+    if (!kept || problem instanceof JobError)
       return { ending: { kind: "failed", error: why, cause: "agent" }, outcome, held: null };
     if (kept && !(problem instanceof HostError && problem.refused))
       return {
@@ -833,6 +828,10 @@ export class Attempt {
         outcome,
         held: null,
       };
-    return { ending: { kind: "completed" }, outcome, held: why };
+    return {
+      ending: { kind: "completed" },
+      outcome,
+      held: `Fix the refusal and publish again. ${why}`,
+    };
   }
 }

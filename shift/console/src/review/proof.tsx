@@ -213,7 +213,6 @@ export function ProofCard({
     />
   );
   const files = diff?.files ?? [];
-  const held = files.filter((f) => f.held);
   const look = files.flatMap((file): [DiffFile, string][] => {
     const why = diff!.protected.includes(file.path) ? "Protected" : unusualFile(file);
     return why ? [[file, why]] : [];
@@ -310,33 +309,31 @@ export function ProofCard({
           </ul>
         </Part>
       )}
-      {(look.length > 0 || held.length > 0) && (
+      {look.length > 0 && (
         <Part title="Look here first">
           <ul className="py-1">
-            {[...held.map((f) => [f, "Held back"] as const), ...look.filter(([f]) => !f.held)]
-              .slice(0, 12)
-              .map(([file, why]) => (
-                <li key={file.path}>
-                  <button
-                    type="button"
-                    onClick={() => openFile(file.path)}
-                    className="-mx-1.5 flex min-h-7 w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 text-left hover:bg-muted touch:min-h-10"
+            {look.slice(0, 12).map(([file, why]) => (
+              <li key={file.path}>
+                <button
+                  type="button"
+                  onClick={() => openFile(file.path)}
+                  className="-mx-1.5 flex min-h-7 w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 text-left hover:bg-muted touch:min-h-10"
+                >
+                  {why === "Protected" ? (
+                    <Shield className="size-4 shrink-0 text-warning" aria-hidden />
+                  ) : (
+                    <FileWarning className="size-4 shrink-0 text-warning" aria-hidden />
+                  )}
+                  <span
+                    className="min-w-0 flex-1 truncate font-mono text-xs"
+                    title={visibleText(file.path)}
                   >
-                    {why === "Protected" ? (
-                      <Shield className="size-4 shrink-0 text-warning" aria-hidden />
-                    ) : (
-                      <FileWarning className="size-4 shrink-0 text-warning" aria-hidden />
-                    )}
-                    <span
-                      className="min-w-0 flex-1 truncate font-mono text-xs"
-                      title={visibleText(file.path)}
-                    >
-                      {visibleText(file.path)}
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">{why}</span>
-                  </button>
-                </li>
-              ))}
+                    {visibleText(file.path)}
+                  </span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{why}</span>
+                </button>
+              </li>
+            ))}
           </ul>
         </Part>
       )}

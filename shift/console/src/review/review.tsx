@@ -549,11 +549,9 @@ const FileCard = memo(function FileCard({
 }) {
   const [letter, color] = statusLetter[file.status];
   const slash = file.path.lastIndexOf("/") + 1;
-  const badge = file.held
-    ? "Held back"
-    : isProtected
-      ? "Protected"
-      : (unusualFile(file) ?? (isGenerated(file.path) ? "Generated" : null));
+  const badge = isProtected
+    ? "Protected"
+    : (unusualFile(file) ?? (isGenerated(file.path) ? "Generated" : null));
   const all = writing ? [...comments, writing] : comments;
   const standing = all.filter((c) => inPlace(hunks, c));
   const moved = all.filter((c) => !inPlace(hunks, c));
@@ -644,11 +642,6 @@ const FileCard = memo(function FileCard({
         <div className="overflow-hidden md:rounded-b-lg">
           {badge && badge !== "Generated" && (
             <p className="border-b px-3 py-1.5 text-xs text-warning sm:hidden">{badge}</p>
-          )}
-          {file.held && (
-            <p className="border-b px-3 py-2 text-warning">
-              Not on the code host: {visibleText(file.held)}
-            </p>
           )}
           {file.previousPath && (
             <p className="border-b px-3 py-1.5 font-mono text-xs wrap-anywhere text-muted-foreground">

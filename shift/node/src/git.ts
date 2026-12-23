@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { join } from "node:path";
@@ -54,12 +54,7 @@ export type Commit = {
   parents: string[];
   tree: string;
   uncommitted: boolean;
-  /** The whole work, when this is only what the host took of it. */
-  partOf: string | null;
 };
-/** In the message of a commit that leaves out what the host refused. */
-export const PART_OF = "Shift-Part-Of: ";
-
 /**
  * A bare copy of one repository that only the supervisor touches. What agents write reaches it as
  * objects through git's transport, never as configuration, hooks or files.
@@ -276,12 +271,6 @@ export class Mirror {
       parents: parents.split(" ").filter(Boolean),
       tree,
       uncommitted: body.split("\n").includes(UNCOMMITTED),
-      partOf:
-        body
-          .split("\n")
-          .find((line) => line.startsWith(PART_OF))
-          ?.slice(PART_OF.length)
-          .trim() ?? null,
     };
   }
   async contains(descendant: string, ancestor: string): Promise<boolean> {
@@ -499,25 +488,6 @@ export class Mirror {
   async #tree(name: string): Promise<string> {
     return (await this.#git(["rev-parse", "--verify", `${name}`])).trim();
   }
-  /** The tree of `to` with some paths as they are in `from`. */
-  async without(to: string, from: string, paths: string[]): Promise<string> {
-    const index = join(this.dir, `held.${randomUUID()}`);
-    const git = (args: string[], stdin?: string) => {
-      const options = this.#options(null, "", { stdin });
-      return must(["git", ...args], { ...options, env: { ...options.env, GIT_INDEX_FILE: index } });
-    };
-    try {
-      await git(["read-tree", to]);
-      const gone = paths.map((path) => `0 ${"0".repeat(from.length)}\t${path}\0`).join("");
-      // `ls-tree` prints what `update-index` reads.
-      const before = await git(["ls-tree", "-r", "-z", from, "--", ...paths]);
-      await git(["update-index", "-z", "--index-info"], gone + before);
-      return (await git(["write-tree"])).trim();
-    } finally {
-      await rm(index, { force: true });
-    }
-  }
-
   /**
    * Ends every new commit with `trailers`, so each says for itself what it came from. The same
    * commit always becomes the same one. `known` ends the history that is not ours to touch, and

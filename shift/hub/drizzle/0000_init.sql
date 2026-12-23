@@ -367,7 +367,6 @@ CREATE TABLE "job_change" (
 	"base" text NOT NULL,
 	"head" text NOT NULL,
 	"files" jsonb NOT NULL,
-	"held_files" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"truncated" boolean NOT NULL,
 	"patch" text,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
