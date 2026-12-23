@@ -16,13 +16,11 @@ import { openBreakers, reportFailure } from "./breaker.ts";
 import { checkConnections, credentialRefused } from "./checks.ts";
 import * as github from "../hosts/github.ts";
 import {
-  checkHost,
+  connectHost,
   finishManifest,
   listConnections,
   listRepositories,
-  removeConnection,
   resumeManifest,
-  saveConnection,
   startManifest,
 } from "./connections.ts";
 import { newId, newSecret, type Hub } from "./core.ts";
@@ -208,22 +206,18 @@ describe("a code host", () => {
             })),
           )
         : json(401, {}))(seen, response);
-  const connect = async (token: string) => {
-    const { id } = await saveConnection(hub, shop.owner, {
+  const connect = (token: string) =>
+    connectHost(hub, shop.owner, {
       name: "GitLab",
       kind: "gitlab",
       config: { baseUrl: provider.url },
       secret: token,
       webhookSecret: null,
     });
-    return checkHost(hub, shop.owner, id);
-  };
-  test("says at once whether it takes the token, and keeps it either way", async () => {
+  test("says at once whether it takes the token, and keeps none it refused", async () => {
     provider.answer = lists(40);
-    expect(await connect("glpat-wrong")).toMatchObject({ problem: expect.any(String) });
-    const [kept] = await listConnections(hub, shop.owner);
-    expect(kept).toMatchObject({ configured: true, problem: expect.any(String) });
-    await removeConnection(hub, shop.owner, kept!.id);
+    await expect(connect("glpat-wrong")).rejects.toThrow(/denied/);
+    expect(await listConnections(hub, shop.owner)).toEqual([]);
     expect(await connect(TOKEN)).toMatchObject({ problem: null, checkedAt: expect.any(String) });
   });
   test("that shows no repository is not ready", async () => {

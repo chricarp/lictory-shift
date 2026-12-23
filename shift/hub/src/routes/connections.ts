@@ -6,6 +6,7 @@ import type { Principal } from "../domain/access.ts";
 import { decideChange } from "../domain/changes.ts";
 import {
   checkHost,
+  connectHost,
   finishManifest,
   resumeManifest,
   manifestOrganization,
@@ -40,8 +41,7 @@ export const connections = router()
   )
   .post("/connections", body(hostInput), async (c) => {
     const { hub, principal } = c.var;
-    const { id } = await saveConnection(hub, principal, c.req.valid("json"));
-    return c.json(await checkHost(hub, principal, id), 201);
+    return c.json(await connectHost(hub, principal, c.req.valid("json")), 201);
   })
   .get("/connections/:id", async (c) =>
     c.json(await readConnection(c.var.hub, c.var.principal, c.req.param("id"))),

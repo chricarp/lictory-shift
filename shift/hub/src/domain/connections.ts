@@ -8,7 +8,7 @@ import { appClient, exchangeManifest, manifestForm, verifyInstallation } from ".
 import { webBase } from "../hosts/http.ts";
 import { actor, refresh, requireCan, type Principal } from "./access.ts";
 import { askHost } from "./checks.ts";
-import { closeBreaker } from "./breaker.ts";
+import { closeBreaker, openBreakers } from "./breaker.ts";
 import {
   hash,
   newId,
@@ -55,7 +55,13 @@ export async function listConnections(hub: Hub, p: Principal) {
       ),
     )
     .orderBy(connection.name);
-  return rows.map((row) => view(hub, row));
+  const down = await openBreakers(hub.db, p.organizationId);
+  return rows.map((row) =>
+    view(hub, {
+      ...row,
+      problem: row.problem ?? down(null, { id: row.id, connectionId: row.id })?.text ?? null,
+    }),
+  );
 }
 async function admin(w: Write, p: Principal) {
   const now = await refresh(w.tx, p);
@@ -167,6 +173,17 @@ export function removeConnection(hub: Hub, p: Principal, id: string) {
 export async function listRepositories(hub: Hub, p: Principal, id: string) {
   requireCan(p, "manageConnections");
   return askHost(hub, await hostRow(hub.db, p.organizationId, id));
+}
+/** Connects a code host for a person: what the host refuses leaves nothing behind but its reason. */
+export async function connectHost(hub: Hub, p: Principal, input: Input) {
+  const { id } = await saveConnection(hub, p, input);
+  try {
+    await listRepositories(hub, p, id);
+  } catch (error) {
+    await removeConnection(hub, p, id);
+    throw error instanceof ShiftError ? new ShiftError("invalid", error.message) : error;
+  }
+  return readConnection(hub, p, id);
 }
 /** Asks the host now and returns the connection with what it said. */
 export async function checkHost(hub: Hub, p: Principal, id: string) {
