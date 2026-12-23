@@ -1,9 +1,26 @@
 import { join } from "node:path";
-import { assignedEnvironment } from "@lictory/shift-contracts/environment";
+import { assignedEnvironment, serviceVariables } from "@lictory/shift-contracts/environment";
 import { expect, test } from "vitest";
 import { processHost } from "./sandbox/process.ts";
 import { devContainerImage, forgetSetupSecrets, servicesOf } from "./setup.ts";
 import { folder } from "./test/host.ts";
+
+test("a job finds a service where its project put it", () => {
+  const { services } = assignedEnvironment.parse({
+    services: [
+      { kind: "postgres", port: 5544, environment: { PGPORT: "5544", POSTGRES_USER: "ada@shop" } },
+      { kind: "mysql", environment: { MYSQL_DATABASE: "shop" } },
+      { kind: "redis" },
+    ],
+  });
+  expect(serviceVariables(services)).toMatchObject({
+    DATABASE_URL: "postgres://ada%40shop:postgres@127.0.0.1:5544/ada%40shop",
+    PGPORT: "5544",
+    PGUSER: "ada@shop",
+    MYSQL_URL: "mysql://root:mysql@127.0.0.1:3306/shop",
+    REDIS_URL: "redis://127.0.0.1:6379",
+  });
+});
 
 test("a dev container's image is found among comments, and nothing else counts as one", () => {
   expect(

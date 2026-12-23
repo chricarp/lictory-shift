@@ -22,6 +22,9 @@ const image = z
     "Use an image name such as registry.example.com/team/image:tag.",
   );
 
+const address = (kind: string, user: string, password: string, port: number, name: string) =>
+  `${kind}://${encodeURIComponent(user)}:${encodeURIComponent(password)}@127.0.0.1:${port}/${encodeURIComponent(name)}`;
+
 /** Services a job reaches on localhost. `gives` is what the setup command and the agent find in their environment. */
 export const serviceKinds = {
   postgres: {
@@ -29,12 +32,15 @@ export const serviceKinds = {
     image: "postgres:17-alpine",
     port: 5432,
     environment: { POSTGRES_PASSWORD: "postgres" },
-    gives: {
-      DATABASE_URL: "postgres://postgres:postgres@127.0.0.1:5432/postgres",
-      PGHOST: "127.0.0.1",
-      PGPORT: "5432",
-      PGUSER: "postgres",
-      PGPASSWORD: "postgres",
+    gives: (port, e) => {
+      const { POSTGRES_USER: user = "postgres", POSTGRES_PASSWORD: password = "" } = e;
+      return {
+        DATABASE_URL: address("postgres", user, password, port, e.POSTGRES_DB ?? user),
+        PGHOST: "127.0.0.1",
+        PGPORT: String(port),
+        PGUSER: user,
+        PGPASSWORD: password,
+      };
     },
   },
   mysql: {
@@ -42,18 +48,18 @@ export const serviceKinds = {
     image: "mysql:8.4",
     port: 3306,
     environment: { MYSQL_ROOT_PASSWORD: "mysql", MYSQL_DATABASE: "app" },
-    gives: {
-      MYSQL_URL: "mysql://root:mysql@127.0.0.1:3306/app",
+    gives: (port, { MYSQL_ROOT_PASSWORD: password = "", MYSQL_DATABASE: name = "" }) => ({
+      MYSQL_URL: address("mysql", "root", password, port, name),
       MYSQL_HOST: "127.0.0.1",
-      MYSQL_PWD: "mysql",
-    },
+      MYSQL_PWD: password,
+    }),
   },
   redis: {
     label: "Redis",
     image: "redis:8-alpine",
     port: 6379,
     environment: {},
-    gives: { REDIS_URL: "redis://127.0.0.1:6379" },
+    gives: (port) => ({ REDIS_URL: `redis://127.0.0.1:${port}` }),
   },
 } as const satisfies Record<
   string,
@@ -62,7 +68,7 @@ export const serviceKinds = {
     image: string;
     port: number;
     environment: Record<string, string>;
-    gives: Record<string, string>;
+    gives: (port: number, environment: Record<string, string>) => Record<string, string>;
   }
 >;
 export type ServiceKind = keyof typeof serviceKinds;
@@ -156,4 +162,11 @@ export type AssignedEnvironment = z.infer<typeof assignedEnvironment>;
 
 /** What the setup command and the agent find in their environment about the services. */
 export const serviceVariables = (services: ProjectService[]): Record<string, string> =>
-  Object.assign({}, ...services.map((s) => (s.kind === "image" ? {} : serviceKinds[s.kind].gives)));
+  Object.assign(
+    {},
+    ...services.map((s) => {
+      if (s.kind === "image") return {};
+      const { port, environment, gives } = serviceKinds[s.kind];
+      return gives(s.port ?? port, { ...environment, ...s.environment });
+    }),
+  );

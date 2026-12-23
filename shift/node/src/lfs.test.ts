@@ -122,3 +122,21 @@ test("pointers are found in a commit and in new history, and nothing that only l
   expect(await oids([head])).toEqual([]);
   expect(readPointer(`${one.text}more`)).toBeNull();
 });
+
+test("a file with a pointer's text is only that where nothing says Git LFS", async () => {
+  const repo = repository();
+  const base = repo.has("refs/heads/main");
+  git(repo.seed, "config", "filter.lfs.required", "false");
+  const example = repo.commit("main", "pointer.example", pointerTo("one").text);
+  repo.commit("main", ".gitattributes", "*.bin filter=lfs\n");
+  const added = repo.commit("main", "two.bin", pointerTo("two").text);
+  // Whoever has these commits still needs the file, though nothing says so any more.
+  const removed = repo.commit("main", ".gitattributes", "");
+  const mirror = new Mirror(join(folder(), "copy.git"));
+  const from = "refs/heads/main";
+  await mirror.fetch({ url: repo.url, credential: null }, [{ from, to: "refs/x/a" }], base, signal);
+  expect(await mirror.pointers(example, [base])).toEqual([]);
+  expect(await mirror.pointers(removed, [added])).toEqual([]);
+  const oids = (await mirror.pointers(removed, [example])).map((p) => p.oid);
+  expect(oids).toEqual([pointerTo("two").oid]);
+});

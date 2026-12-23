@@ -22,7 +22,8 @@ node. Whoever can change the base branch can choose the image.
 ## Services
 
 PostgreSQL, MySQL, Redis, or any image with a port. A service starts with the job, answers before setup begins, is reached
-on `127.0.0.1` by that job alone, and is gone with it. The setup command and the agent find the usual variables:
+on `127.0.0.1` by that job alone, and is gone with it. The setup command and the agent find these variables, with the port and login
+you gave the service:
 
 | Service    | Variables                                                                       |
 | ---------- | ------------------------------------------------------------------------------- |

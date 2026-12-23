@@ -671,6 +671,7 @@ test("commits that only a submodule here has are never published as if others ha
 test("a checkpoint never vouches for missing LFS content", async () => {
   const repo = repository(),
     store = await largeFiles();
+  repo.commit("main", ".gitattributes", "*.dat filter=lfs\n");
   const a = await attempt(await serve(repo.dir, LOGIN, undefined, store.answer));
   await a.workspace.prepare(signal);
   a.write("asset.dat", pointerTo("missing").text);
@@ -683,6 +684,7 @@ test("a checkpoint never vouches for missing LFS content", async () => {
 test("while large files cannot go up the commits are saved, and a later attempt here sends both", async () => {
   const repo = repository(),
     store = await largeFiles();
+  repo.commit("main", ".gitattributes", "*.dat filter=lfs\n");
   git(repo.bare, "config", "http.receivepack", "true");
   let away = true;
   const host = await serve(repo.dir, LOGIN, undefined, (req, res) => {

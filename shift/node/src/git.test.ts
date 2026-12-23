@@ -51,17 +51,11 @@ test("a push only moves a branch that is where it was", async () => {
   await mirror.fetch(host, main, base, signal);
   const theirs = repo.commit("shift/pay-1", "theirs.txt", "1");
   // They made the branch, moved it, and removed it: each time ours is refused.
-  await expect(mirror.push(host, base, "refs/heads/shift/pay-1", null, signal)).rejects.toThrow(
-    "changed",
-  );
-  await expect(mirror.push(host, base, "refs/heads/shift/pay-1", base, signal)).rejects.toThrow(
-    "changed",
-  );
+  expect(await mirror.push(host, base, "refs/heads/shift/pay-1", null, signal)).toBe(false);
+  expect(await mirror.push(host, base, "refs/heads/shift/pay-1", base, signal)).toBe(false);
   expect(repo.has("refs/heads/shift/pay-1")).toBe(theirs);
   git(repo.bare, "update-ref", "-d", "refs/heads/shift/pay-1");
-  await expect(mirror.push(host, base, "refs/heads/shift/pay-1", theirs, signal)).rejects.toThrow(
-    "changed",
-  );
+  expect(await mirror.push(host, base, "refs/heads/shift/pay-1", theirs, signal)).toBe(false);
   expect(repo.has("refs/heads/shift/pay-1")).toBe("");
 });
 
@@ -133,6 +127,7 @@ test("files made to look like pointers cost no time and hide none", async () => 
   for (let i = 0; i < 1500; i++) writeFileSync(join(repo.seed, `f${i}`), `${i}\n${trap}`);
   writeFileSync(join(repo.seed, "bytes"), Buffer.from([0xff, 0xfe, 0, 0xc3, 10]));
   writeFileSync(join(repo.seed, "z-real"), real);
+  writeFileSync(join(repo.seed, ".gitattributes"), "z-real filter=lfs\n");
   git(repo.seed, "add", "--all");
   git(repo.seed, "commit", "--quiet", "--message", "Odd");
   git(repo.seed, "push", "--quiet", "origin", "odd");

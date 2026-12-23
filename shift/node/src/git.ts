@@ -377,6 +377,16 @@ export class Mirror {
   /** Git LFS pointers: all of a commit's files, or with `known` those in history that is new since then. */
   async pointers(sha: string, known?: string[]): Promise<Pointer[]> {
     const big = { keepBytes: 256 * 1024 * 1024 };
+    // Without this word a file that looks like one is only that, as in a test or an example.
+    const [lfs, where] = ["filter=lfs", ["--", ":(glob)**/.gitattributes"]];
+    const used = await run(
+      ["git", "grep", "--quiet", lfs, sha, ...where],
+      this.#options(null, "", {}),
+    );
+    if (used.code !== 0) {
+      const passing = known && ["log", "--format=%h", `-S${lfs}`, sha, "--not", ...known, ...where];
+      if (!passing || !(await this.#git(passing))) return [];
+    }
     let blobs: string[];
     if (known) {
       const names = await this.#git(
@@ -395,11 +405,6 @@ export class Mirror {
         .filter(([type, size]) => type === "blob" && Number(size) <= MAX_POINTER)
         .map(([, , name]) => name!);
     } else {
-      const used = await run(
-        ["git", "grep", "--quiet", "filter=lfs", sha, "--", ":(glob)**/.gitattributes"],
-        this.#options(null, "", {}),
-      );
-      if (used.code !== 0) return [];
       const files = await this.#git(
         ["ls-tree", "-r", "-z", "--format=%(objectsize) %(objectname)", sha],
         big,

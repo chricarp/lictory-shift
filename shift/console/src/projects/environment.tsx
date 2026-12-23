@@ -1,5 +1,6 @@
 import {
   serviceKinds,
+  serviceVariables,
   type McpServer,
   type ProjectEnvironment as Environment,
   type ProjectEnvironmentView,
@@ -191,7 +192,7 @@ function Services({
         <p className="text-xs leading-5 text-muted-foreground">
           The setup command and the agent find{" "}
           {value
-            .flatMap((s) => (s.kind === "image" ? [] : Object.keys(serviceKinds[s.kind].gives)[0]!))
+            .flatMap((s) => Object.keys(serviceVariables([s])).slice(0, 1))
             .map((name, i) => (
               <span key={name}>
                 {i > 0 && ", "}
