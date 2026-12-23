@@ -10,7 +10,6 @@ import {
   report,
   reviewFinished,
   updateChange,
-  type Context,
   type MergeOrder,
   type Snapshot,
 } from "../domain/changes.ts";

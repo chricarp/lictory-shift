@@ -137,6 +137,7 @@ test("a node's credential pushes its job's branch and checkpoints, and no other"
     [`refs/lictory-shift/${job.id}/1/2`, "refs/heads/main"],
   ])
     await expect(push(...refs)).rejects.toThrow("403");
+  await expect(git("-C", "work", "push", remote.href, `:${own}`)).rejects.toThrow("403");
   expect(
     (await git("-C", "acme/demo.git", "for-each-ref", "--format=%(refname)")).split("\n"),
   ).toEqual([own, "refs/heads/main", `refs/lictory-shift/${job.id}/1/1`].toSorted());

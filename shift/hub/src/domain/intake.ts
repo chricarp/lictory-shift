@@ -294,7 +294,7 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
       }
     }
   });
-  for (const [key, { label, user, account }] of accepted) {
+  for (const [key, { label, account }] of accepted) {
     const { number, pull } = refOf(key);
     if (!pull || known.has(key) || down) continue;
     try {
