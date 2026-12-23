@@ -1,23 +1,23 @@
 import { API, type JobDetail } from "@lictory/shift-contracts/api";
-import { fileLink, MAX_FILE, type JobFile } from "@lictory/shift-contracts/files";
+import { fileLink, type JobFile } from "@lictory/shift-contracts/files";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUp, Bot, MessageSquare, Paperclip, Square, X } from "lucide-react";
-import { useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { ArrowUp, Bot, MessageSquare, Square } from "lucide-react";
+import { useState, type FormEvent, type RefObject } from "react";
 import { send } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
-import { plural, visibleText } from "../lib/format.ts";
+import { plural } from "../lib/format.ts";
 import { queries, refreshJob } from "../lib/queries.ts";
 import { useStore, type Store } from "../lib/store.ts";
 import { clearDraft, compose, isEmpty, settle, type Draft } from "../review/draft.ts";
-import { Button, IconButton } from "../ui/button.tsx";
+import { Button } from "../ui/button.tsx";
 import { Select } from "../ui/select.tsx";
 import { act, announce, toast } from "../ui/toast.tsx";
+import { Along, AttachButton, takesFiles, withFiles } from "./attach.tsx";
 import { say, takeStep } from "./steps.ts";
 import { waitsForPerson } from "./workspace.ts";
 
 const touch = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
 const MOST = 50_000;
-const MOST_FILES = 10;
 
 export type Mode = "message" | "back" | "retry";
 /** What a message does to the job now. Null: this person cannot send one. */
@@ -51,7 +51,6 @@ export function Composer({
 }) {
   const now = useStore(draft);
   const { text, quotes, files } = now;
-  const picker = useRef<HTMLInputElement>(null);
   const comments = settle(now).comments.length;
   const [busy, setBusy] = useState(false);
   const [agentId, setAgentId] = useState<string | null>(null);
@@ -87,12 +86,7 @@ export function Composer({
     field.current?.focus();
   };
   const attach = (given: FileList) => {
-    const files = [...given];
-    const large = files.find((f) => f.size > MAX_FILE);
-    if (large) toast(`${large.name} is larger than ${MAX_FILE / 2 ** 20} MB.`, true);
-    const fit = files.filter((f) => f.size && f.size <= MAX_FILE);
-    if (!busy && fit.length)
-      draft.set((d) => ({ ...d, files: [...d.files, ...fit].slice(0, MOST_FILES) }));
+    if (!busy) draft.set((d) => ({ ...d, files: withFiles(d.files, given) }));
   };
   const label = {
     back: "Send back",
@@ -102,14 +96,7 @@ export function Composer({
   return (
     <form
       onSubmit={submit}
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
-      }}
-      onDrop={(e) => {
-        if (!e.dataTransfer.files.length) return;
-        e.preventDefault();
-        attach(e.dataTransfer.files);
-      }}
+      {...takesFiles(attach)}
       className={cn(
         "mx-auto w-full max-w-3xl px-4 pb-3 max-md:pb-[max(0.5rem,env(safe-area-inset-bottom))] md:px-6",
         // A phone with its keyboard open has room for one field.
@@ -130,7 +117,7 @@ export function Composer({
             {quotes.map((q) => (
               <Along
                 key={q.id}
-                name={visibleText(q.title)}
+                name={q.title}
                 remove={() =>
                   draft.set((d) => ({ ...d, quotes: d.quotes.filter((o) => o.id !== q.id) }))
                 }
@@ -139,8 +126,8 @@ export function Composer({
             {files.map((file, i) => (
               <Along
                 key={`${file.name}${i}`}
-                name={visibleText(file.name)}
-                icon={<Paperclip aria-hidden className="mr-1.5 size-3 shrink-0" />}
+                name={file.name}
+                file
                 remove={() =>
                   draft.set((d) => ({ ...d, files: d.files.filter((f) => f !== file) }))
                 }
@@ -149,19 +136,7 @@ export function Composer({
           </ul>
         )}
         <div className="flex items-end gap-1.5 p-1.5 max-md:flex-wrap">
-          <input
-            ref={picker}
-            type="file"
-            multiple
-            hidden
-            onChange={(e) => {
-              attach(e.target.files!);
-              e.target.value = "";
-            }}
-          />
-          <IconButton label="Attach files" disabled={busy} onClick={() => picker.current!.click()}>
-            <Paperclip aria-hidden />
-          </IconButton>
+          <AttachButton take={attach} disabled={busy} />
           <textarea
             ref={field}
             readOnly={busy}
@@ -186,11 +161,6 @@ export function Composer({
             onChange={(e) => {
               const value = e.target.value;
               draft.set((d) => ({ ...d, text: value }));
-            }}
-            onPaste={(e) => {
-              if (!e.clipboardData.files.length) return;
-              e.preventDefault();
-              attach(e.clipboardData.files);
             }}
             onKeyDown={(e) => {
               if (e.key !== "Enter" || e.nativeEvent.isComposing || e.shiftKey) return;
@@ -253,19 +223,6 @@ async function upload(jobId: string, file: File): Promise<string> {
   const link = fileLink(jobId, kept);
   uploaded.set(file, { jobId, link });
   return link;
-}
-
-/** Something that goes along with the message. */
-function Along({ name, icon, remove }: { name: string; icon?: ReactNode; remove: () => void }) {
-  return (
-    <li className="flex max-w-full min-w-0 items-center rounded-full bg-muted pl-3 text-xs shadow-edge">
-      {icon}
-      <span className="truncate">{name}</span>
-      <IconButton label={`Remove: ${name}`} onClick={remove}>
-        <X aria-hidden />
-      </IconButton>
-    </li>
-  );
 }
 
 function OtherAgent({

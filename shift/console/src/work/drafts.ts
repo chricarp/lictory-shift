@@ -4,7 +4,6 @@ import { storage } from "../lib/store.ts";
 // that nothing chosen for one job is silently there for the next.
 
 export type Draft = {
-  title: string;
   task: string;
   branch: string;
   interactive: boolean;
@@ -18,28 +17,29 @@ export type Drafts = {
   by: Readonly<Record<string, Draft>>;
 };
 export const blank: Draft = {
-  title: "",
   task: "",
   branch: "",
   interactive: false,
 };
-const written = (draft: Draft | undefined) => Boolean(draft && (draft.task || draft.title));
+const written = (draft: Draft | undefined) => Boolean(draft?.task);
 
 export const draftFor = ({ by }: Drafts, projectId: string | null): Draft => ({
   ...blank,
   ...by[projectId ?? ""],
 });
 export function write(all: Drafts, projectId: string | null, draft: Draft): Drafts {
-  const { [projectId ?? ""]: _, ...others } = all.by;
-  return written(draft)
-    ? { last: projectId, by: { ...others, [projectId ?? ""]: draft } }
-    : { last: all.last === projectId ? null : all.last, by: others };
+  return { last: projectId, by: { ...all.by, [projectId ?? ""]: draft } };
 }
+/** What is worth keeping when the page goes away: drafts with a task. */
+export const kept = ({ last, by }: Drafts): Drafts => ({
+  last: written(by[last ?? ""]) ? last : null,
+  by: Object.fromEntries(Object.entries(by).filter(([, draft]) => written(draft))),
+});
 /** The words move along to another project, unless a draft waits there already. */
 export function move(all: Drafts, from: string | null, to: string): Drafts {
-  if (written(all.by[to]) || !written(all.by[from ?? ""])) return { ...all, last: to };
-  const { title, task, interactive } = draftFor(all, from);
-  return write(write(all, from, blank), to, { ...blank, title, task, interactive });
+  if (written(all.by[to])) return { ...all, last: to };
+  const { task, interactive } = draftFor(all, from);
+  return write(write(all, from, blank), to, { ...blank, task, interactive });
 }
 
 /**
@@ -55,5 +55,7 @@ export const projectOf = (
 
 export const storedDrafts = (key: string) =>
   storage.read<Drafts>(`job.drafts.${key}`, { last: null, by: {} });
-export const storeDrafts = (key: string, all: Drafts) =>
-  storage.write(`job.drafts.${key}`, Object.keys(all.by).length ? all : null);
+export const storeDrafts = (key: string, all: Drafts) => {
+  const drafts = kept(all);
+  storage.write(`job.drafts.${key}`, Object.keys(drafts.by).length ? drafts : null);
+};

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { blank, draftFor, move, projectOf, write, type Drafts } from "./drafts.ts";
+import { blank, draftFor, kept, move, projectOf, write, type Drafts } from "./drafts.ts";
 
 const none: Drafts = { last: null, by: {} };
 const draft = { ...blank, task: "Refund rounding", branch: "release/2" };
@@ -17,9 +17,10 @@ test("a draft that waits in the other project is shown, and nothing is lost", ()
   expect(all.last).toBe("b");
 });
 
-test("an emptied draft is gone with its choices", () => {
+test("an emptied task keeps its choices while someone writes, and is not kept after that", () => {
   const all = write(write(none, "a", draft), "a", { ...draft, task: "" });
-  expect(all).toEqual(none);
+  expect(draftFor(all, "a").branch).toBe("release/2");
+  expect(kept(all)).toEqual(none);
 });
 
 test("the project is the first known one, and is asked for rather than guessed", () => {

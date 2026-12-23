@@ -27,6 +27,9 @@ export type JobSourceKind = (typeof jobSourceKinds)[number];
  */
 export const jobAuthorities = ["shift", "lictory"] as const;
 
+/** Files that go along with one task or message. */
+export const MOST_FILES = 10;
+
 export const startJobInput = z.object({
   projectId: z.string(),
   title: z.string().trim().min(1).max(200),
@@ -35,6 +38,11 @@ export const startJobInput = z.object({
   baseBranch: z.string().max(250).nullable().default(null),
   /** Kept open: it ends when a person finishes it, not when a turn does. Can change while the job lives. */
   interactive: z.boolean().default(false),
+  /** Linked below the task. Content in base64. */
+  files: z
+    .array(z.object({ name: z.string().min(1).max(300), content: z.base64() }))
+    .max(MOST_FILES)
+    .optional(),
 });
 export const messageInput = z.object({ text: z.string().trim().min(1).max(50_000) });
 /** What a person may change when they run a failed or canceled job again. */

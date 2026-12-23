@@ -8,6 +8,7 @@ import {
   type JobSourceKind,
 } from "@lictory/shift-contracts";
 import { answerInput, retryInput, startJobInput } from "@lictory/shift-contracts/api";
+import { fileLink } from "@lictory/shift-contracts/files";
 import { and, asc, count, eq, gt, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor, Transaction } from "../db/client.ts";
@@ -47,6 +48,7 @@ import {
   own,
 } from "./core.ts";
 import { availability } from "./eligibility.ts";
+import { keepFile } from "./keep-file.ts";
 import { requireOwnCredential } from "./model-access.ts";
 
 export type JobRow = typeof job.$inferSelect;
@@ -348,7 +350,7 @@ export function startJob(
   idempotencyKey?: string,
 ): Promise<{ job: JobRow; created: boolean }> {
   checkKey(idempotencyKey);
-  const input = startJobInput.parse(raw);
+  const { files = [], ...input } = startJobInput.parse(raw);
   return write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
     const target = await requireProject(w.tx, now, input.projectId, "startJob");
@@ -356,12 +358,27 @@ export function startJob(
     const kind = now.kind === "person" && !now.token ? "person" : "api";
     const shared: NewJob = {
       ...input,
-      ...(idempotencyKey && { sourceHash: hash(JSON.stringify(input)) }),
+      ...(idempotencyKey && {
+        sourceHash: hash(JSON.stringify(files.length ? { ...input, files } : input)),
+      }),
       source: { kind, key: idempotencyKey ? `${by.id}:${idempotencyKey}` : null },
       requestedBy: now.kind === "person" ? now.userId : null,
       requestedByToken: now.token?.id ?? null,
     };
-    return createJob(w, target, shared, by);
+    const started = await createJob(w, target, shared, by);
+    if (!started.created || !files.length) return started;
+    // In the same step: a machine that takes the job finds them.
+    const links: string[] = [];
+    for (const { name, content } of files) {
+      const kept = await keepFile(hub, w, started.job.id, name, Buffer.from(content, "base64"));
+      links.push(fileLink(started.job.id, kept));
+    }
+    const task = `${input.task}\n\n${links.join("\n")}`;
+    await w.tx
+      .update(job)
+      .set({ task })
+      .where(own(job, w.organizationId, started.job.id));
+    return { job: { ...started.job, task }, created: true };
   });
 }
 

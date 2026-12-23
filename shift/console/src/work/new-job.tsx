@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { Bot, Box, ChevronRight, CircleAlert, Clock, Play } from "lucide-react";
+import { ChevronDown, CircleAlert, Clock, Play } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { JobView } from "@lictory/shift-contracts/api";
+import { Along, AttachButton, takesFiles, withFiles } from "../job/attach.tsx";
 import { api, messageOf, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { duration } from "../lib/format.ts";
-import { codingToolLabel, runtimeModeLabel } from "../lib/labels.ts";
+import { codingToolLabel } from "../lib/labels.ts";
 import { client, queries, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { storage } from "../lib/store.ts";
@@ -32,7 +33,7 @@ import {
 /** What a person used last: the project, and by project the agent, which seldom fits another. */
 type Used = { projectId: string | null; agents: Record<string, string> };
 
-/** The first line says what the job is about, unless the person writes a title. */
+/** The first line says what the job is about. */
 const titleFrom = (task: string) => {
   const line = task
     .trim()
@@ -81,6 +82,7 @@ export default function NewJob() {
     storage.write(`job.used.${key}`, next);
   };
   const [options, setOptions] = useState(false);
+  const [files, setFiles] = useState<File[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const task = useRef<HTMLTextAreaElement>(null);
@@ -118,13 +120,13 @@ export default function NewJob() {
     if (!agent) return usable.length ? choose("an agent", form) : undefined;
     const json = {
       projectId: project.id,
-      title: draft.title.trim() || titleFrom(draft.task),
+      title: titleFrom(draft.task),
       task: draft.task.trim(),
       agentId: agent.id,
       baseBranch: draft.branch.trim() || null,
       interactive: draft.interactive,
     };
-    const body = JSON.stringify(json);
+    const body = JSON.stringify([json, files.map((f) => [f.name, f.size, f.lastModified])]);
     const sent = draft.sent?.body === body ? draft.sent : { body, key: crypto.randomUUID() };
     // Written before it is sent: the page may be gone before the answer is there.
     storeDrafts(key, write(drafts, projectId, { ...draft, sent }));
@@ -133,7 +135,15 @@ export default function NewJob() {
     setProblem(null);
     try {
       const job = await read(
-        api.jobs.$post({ json }, { headers: { "idempotency-key": sent.key } }),
+        api.jobs.$post(
+          {
+            json: {
+              ...json,
+              ...(files.length && { files: await Promise.all(files.map(encoded)) }),
+            },
+          },
+          { headers: { "idempotency-key": sent.key } },
+        ),
       );
       storeDrafts(key, write(drafts, projectId, blank));
       remember({ projectId: project.id });
@@ -147,11 +157,9 @@ export default function NewJob() {
       setBusy(false);
     }
   };
-  const chosen = [
-    draft.title.trim() && "own title",
-    draft.branch.trim() && `from ${draft.branch.trim()}`,
-    draft.interactive && "stays open",
-  ].filter(Boolean);
+  const attach = (given: FileList) => {
+    if (!busy) setFiles((have) => withFiles(have, given));
+  };
   return (
     <Dialog
       open
@@ -165,6 +173,7 @@ export default function NewJob() {
     >
       <form
         onSubmit={submit}
+        {...takesFiles(attach)}
         onKeyDown={(e) => {
           if (!e.nativeEvent.isComposing && e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -182,109 +191,125 @@ export default function NewJob() {
           placeholder="What should the agent do?"
           className="block field-sizing-content max-h-[46dvh] min-h-36 w-full resize-none bg-transparent px-5 pt-5 pb-3 text-[0.9375rem] leading-6 outline-none! touch:text-base"
         />
-        <div className="space-y-2.5 px-4 pb-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Select
-              disabled={busy}
-              look="pill"
-              label="Project"
-              placeholder="Choose a project"
-              icon={<Box aria-hidden />}
-              value={project?.id ?? null}
-              onChange={(id) => {
-                setDrafts((all) => move(all, projectId, id));
-                setProjectId(id);
-                setProblem(null);
-              }}
-              options={startable.map((p) => ({
-                value: p.id,
-                label: p.name,
-                note: p.repository.fullName,
-                icon: <Box aria-hidden />,
-              }))}
-            />
-            {project && (
+        {files.length > 0 && (
+          <ul aria-label="Goes along" className="flex flex-wrap gap-1.5 px-4 pb-3">
+            {files.map((file, i) => (
+              <Along
+                key={`${file.name}${i}`}
+                name={file.name}
+                file
+                remove={() => setFiles((all) => all.filter((f) => f !== file))}
+              />
+            ))}
+          </ul>
+        )}
+        <div className="space-y-2.5 border-t px-5 py-3">
+          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+            {startable.length === 1 && project ? (
+              <strong className="font-medium">{project.name}</strong>
+            ) : (
               <Select
                 disabled={busy}
                 look="pill"
-                label="Agent"
-                placeholder={agents && !usable.length ? "No agent can run" : "Choose an agent"}
-                icon={<Bot aria-hidden />}
-                value={agent?.id ?? null}
+                label="Project"
+                placeholder="Choose a project"
+                value={project?.id ?? null}
                 onChange={(id) => {
-                  remember({ agents: { ...used.agents, [project.id]: id } });
+                  setDrafts((all) => move(all, projectId, id));
+                  setProjectId(id);
                   setProblem(null);
                 }}
-                options={(agents ?? []).map((p) => ({
+                options={startable.map((p) => ({
                   value: p.id,
                   label: p.name,
-                  note: p.problem ?? p.wait?.text ?? (p.model || codingToolLabel[p.codingTool]),
-                  icon: <Bot aria-hidden />,
-                  disabled: Boolean(p.problem),
+                  note: p.repository.fullName,
                 }))}
               />
             )}
-          </div>
-          {project && agents && <How agent={agent} none={!usable.length} />}
-          <div>
-            <button
-              type="button"
-              aria-expanded={options}
-              aria-controls={optionsId}
-              onClick={() => setOptions(!options)}
-              className="-ml-1 flex min-h-7 max-w-full items-center gap-1.5 rounded-md px-1.5 text-xs font-medium text-muted-foreground hover:text-foreground touch:min-h-10"
-            >
-              <ChevronRight
-                className={cn("size-3.5 shrink-0 transition-transform", options && "rotate-90")}
-                aria-hidden
-              />
-              Options
-              {!options && chosen.length > 0 && (
-                <span className="truncate font-normal text-foreground">{chosen.join(", ")}</span>
-              )}
-            </button>
-            {options && (
-              <div id={optionsId} className="mt-1.5 space-y-2.5 rounded-lg bg-muted px-3.5 py-3">
-                <Option label="Title">
-                  {(id) => (
-                    <TextInput
-                      wiring={{ id, invalid: false }}
-                      readOnly={busy}
-                      value={draft.title}
-                      onChange={(e) => update({ title: e.target.value })}
-                      placeholder={titleFrom(draft.task)}
-                      maxLength={200}
-                    />
-                  )}
-                </Option>
-                <Option label="Base branch">
-                  {(id) => (
-                    <TextInput
-                      wiring={{ id, invalid: false }}
-                      readOnly={busy}
-                      value={draft.branch}
-                      onChange={(e) => update({ branch: e.target.value })}
-                      placeholder={project?.repository.defaultBranch ?? "main"}
-                      maxLength={250}
-                      spellCheck={false}
-                      autoCapitalize="off"
-                      className="font-mono"
-                    />
-                  )}
-                </Option>
-                <Toggle
-                  label="Keep open"
-                  hint="Waits for your messages after each turn, until you finish it"
-                  checked={draft.interactive}
-                  onChange={(interactive) => update({ interactive })}
-                  disabled={busy}
-                />
-              </div>
+            {project && (
+              <>
+                {" from "}
+                <span className="font-mono text-xs wrap-anywhere">
+                  {draft.branch.trim() || project.repository.defaultBranch}
+                </span>
+                {", by "}
+                {agents?.length === 1 && agent ? (
+                  <strong className="font-medium">{agent.name}</strong>
+                ) : (
+                  <Select
+                    disabled={busy}
+                    look="pill"
+                    label="Agent"
+                    placeholder={agents && !usable.length ? "No agent can run" : "Choose an agent"}
+                    value={agent?.id ?? null}
+                    onChange={(id) => {
+                      remember({ agents: { ...used.agents, [project.id]: id } });
+                      setProblem(null);
+                    }}
+                    options={(agents ?? []).map((p) => ({
+                      value: p.id,
+                      label: p.name,
+                      note: p.problem ?? p.wait?.text ?? (p.model || codingToolLabel[p.codingTool]),
+                      disabled: Boolean(p.problem),
+                    }))}
+                  />
+                )}
+              </>
             )}
-          </div>
+            {agent && (
+              <span>
+                {agent.runtimeMode === "full-access"
+                  ? "on its own"
+                  : "which asks before it runs commands"}
+                , {duration(agent.maxMinutes * 60_000)} at most
+                {draft.interactive && ", open until you finish it"}
+              </span>
+            )}
+          </p>
+          {project && agents && <Begins agent={agent} none={!usable.length} />}
+          {options && (
+            <div id={optionsId} className="space-y-2.5 rounded-lg bg-muted px-3.5 py-3">
+              <Option label="Base branch">
+                {(id) => (
+                  <TextInput
+                    wiring={{ id, invalid: false }}
+                    readOnly={busy}
+                    value={draft.branch}
+                    onChange={(e) => update({ branch: e.target.value })}
+                    placeholder={project?.repository.defaultBranch ?? "main"}
+                    maxLength={250}
+                    spellCheck={false}
+                    autoCapitalize="off"
+                    className="font-mono"
+                  />
+                )}
+              </Option>
+              <Toggle
+                label="Keep open"
+                hint="Waits for your messages after each turn, until you finish it"
+                checked={draft.interactive}
+                onChange={(interactive) => update({ interactive })}
+                disabled={busy}
+              />
+            </div>
+          )}
           {problem && <Problem>{problem}</Problem>}
         </div>
-        <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t bg-popover px-4 py-3">
+        <div className="sticky bottom-0 flex items-center gap-2 border-t bg-popover px-4 py-3">
+          <AttachButton take={attach} disabled={busy} />
+          <Button
+            variant="ghost"
+            aria-expanded={options}
+            aria-controls={options ? optionsId : undefined}
+            onClick={() => setOptions(!options)}
+          >
+            Options
+            <ChevronDown
+              className={cn("transition-transform", options && "rotate-180")}
+              aria-hidden
+            />
+          </Button>
+          <span className="flex-1" />
           <Button variant="ghost" disabled={busy} onClick={close}>
             Cancel
           </Button>
@@ -299,6 +324,18 @@ export default function NewJob() {
     </Dialog>
   );
 }
+/** The hub takes a job and its files in one request. */
+const encoded = (file: File) =>
+  new Promise<{ name: string; content: string }>((done, failed) => {
+    const reader = new FileReader();
+    reader.addEventListener("load", () =>
+      done({ name: file.name.slice(-300), content: (reader.result as string).split(",")[1] ?? "" }),
+    );
+    reader.addEventListener("error", () =>
+      failed(new Error(`${file.name} could not be read. Attach it again.`)),
+    );
+    reader.readAsDataURL(file);
+  });
 function Option({ label, children }: { label: string; children: (id: string) => ReactNode }) {
   const id = useId();
   return (
@@ -312,37 +349,26 @@ function Option({ label, children }: { label: string; children: (id: string) => 
 }
 
 type Agent = Awaited<ReturnType<NonNullable<ReturnType<typeof queries.agents>["queryFn"]>>>[number];
-/** How the agent works and whether it can begin: what a person has to know before they walk away. */
-function How({ agent, none }: { agent: Agent | undefined; none: boolean }) {
+/** Whether it can begin: what a person has to know before they walk away. */
+function Begins({ agent, none }: { agent: Agent | undefined; none: boolean }) {
   const { can } = useMe();
-  if (!agent)
-    return none ? (
-      <p role="status" className="flex items-center gap-2 px-1 text-xs text-destructive">
-        <CircleAlert className="size-3.5 shrink-0" aria-hidden />
-        {can("manageAgents")
-          ? "Add an agent in Settings first."
-          : "No agent can run here. Ask an admin to add one."}
-      </p>
-    ) : null;
-  const how = [
-    runtimeModeLabel[agent.runtimeMode],
-    `${duration(agent.maxMinutes * 60_000)} at most`,
-    agent.model || codingToolLabel[agent.codingTool],
-  ].join(" · ");
-  const held = agent.problem ?? agent.wait?.text;
-  const Icon = agent.problem ? CircleAlert : agent.wait ? Clock : Play;
+  if (!agent && !none) return null;
+  const problem = !agent
+    ? can("manageAgents")
+      ? "Add an agent in Settings first."
+      : "No agent can run here. Ask an admin to add one."
+    : agent.problem;
+  const Icon = problem ? CircleAlert : agent?.wait ? Clock : Play;
   return (
-    <div role="status" className="space-y-1 px-1 text-xs">
-      <p className="text-muted-foreground">{how}</p>
-      <p
-        className={cn(
-          "flex items-start gap-1.5",
-          agent.problem ? "text-destructive" : agent.wait ? "text-warning" : "text-success",
-        )}
-      >
-        <Icon className="mt-0.5 size-3 shrink-0" aria-hidden />
-        {held ?? "Starts now"}
-      </p>
-    </div>
+    <p
+      role="status"
+      className={cn(
+        "flex items-start gap-1.5 text-xs",
+        problem ? "text-destructive" : agent?.wait ? "text-muted-foreground" : "text-success",
+      )}
+    >
+      <Icon className="mt-0.5 size-3 shrink-0" aria-hidden />
+      {problem ?? agent?.wait?.text ?? "Starts now"}
+    </p>
   );
 }

@@ -200,7 +200,7 @@ const content = (schema: unknown) => ({ "application/json": { schema } });
 type Route = { method: string; path: string; handler: object };
 function document(routes: Route[]) {
   const paths: Record<string, Record<string, object>> = {};
-  for (const { method, path, handler } of routes) {
+  for (const { method, path } of routes) {
     if (method === "ALL" || path.includes("*")) continue;
     const name = path.replace(/^\/api\/v1/, "").replace(/:(\w+)/g, "{$1}");
     const route = supported[method + " " + name];
@@ -208,7 +208,11 @@ function document(routes: Route[]) {
     const [response, access, description] = route;
     const actions = (paths[name] ??= {});
     if (actions[method.toLowerCase()]) continue;
-    const input = inputs.get(handler);
+    // What checks the input may stand behind something else, such as a limit on the size.
+    const input = routes
+      .filter((r) => r.method === method && r.path === path)
+      .map((r) => inputs.get(r.handler))
+      .find(Boolean);
     const schema = input && z.toJSONSchema(input.schema, { io: "input", unrepresentable: "any" });
     const parameters: object[] = Array.from(name.matchAll(/\{(\w+)\}/g), ([, key]) => ({
       name: key,

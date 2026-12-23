@@ -1,6 +1,6 @@
 import { changeStates, jobStates } from "@lictory/shift-contracts";
 import { answerInput, messageInput, retryInput, startJobInput } from "@lictory/shift-contracts/api";
-import { MAX_FILE } from "@lictory/shift-contracts/files";
+import { MAX_FILE, MAX_START_FILES } from "@lictory/shift-contracts/files";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { ShiftError } from "../domain/core.ts";
@@ -56,13 +56,19 @@ const images: Record<string, string> = {
   gif: "image/gif",
   webp: "image/webp",
 };
-const upTo = (maxSize: number) =>
+const upTo = (maxSize: number, message: string) =>
   bodyLimit({
     maxSize,
     onError: () => {
-      throw new ShiftError("invalid", `Send files up to ${maxSize / 2 ** 20} MB each.`);
+      throw new ShiftError("invalid", message);
     },
   });
+const mb = (bytes: number) => `${bytes / 2 ** 20} MB`;
+/** Files arrive in base64, which makes three bytes four. */
+const start = upTo(
+  MAX_START_FILES * 1.4,
+  `Send files of up to ${mb(MAX_START_FILES)} together with a new job. Send larger ones in a message.`,
+);
 const steps = {
   hold: holdJob,
   resume: resumeJob,
@@ -95,7 +101,7 @@ export const jobs = router()
   .get("/jobs", query(listQuery), async (c) =>
     c.json(await listJobs(c.var.hub, c.var.principal, c.req.valid("query"))),
   )
-  .post("/jobs", body(startJobInput), async (c) => {
+  .post("/jobs", start, body(startJobInput), async (c) => {
     const { job, created } = await startJob(
       c.var.hub,
       c.var.principal,
@@ -128,17 +134,21 @@ export const jobs = router()
     });
   })
   // The file itself is the body.
-  .post("/jobs/:id/files", query(fileQuery), upTo(MAX_FILE), async (c) =>
-    c.json(
-      await addFile(
-        c.var.hub,
-        c.var.principal,
-        c.req.param("id"),
-        c.req.valid("query").name,
-        Buffer.from(await c.req.arrayBuffer()),
+  .post(
+    "/jobs/:id/files",
+    query(fileQuery),
+    upTo(MAX_FILE, `Send files up to ${mb(MAX_FILE)} each.`),
+    async (c) =>
+      c.json(
+        await addFile(
+          c.var.hub,
+          c.var.principal,
+          c.req.param("id"),
+          c.req.valid("query").name,
+          Buffer.from(await c.req.arrayBuffer()),
+        ),
+        201,
       ),
-      201,
-    ),
   )
   .get("/jobs/:id/files/:file", async (c) => {
     const { hub, principal } = c.var;

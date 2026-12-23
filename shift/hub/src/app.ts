@@ -89,7 +89,7 @@ const small = bodyLimit({
   },
 });
 /** Git, webhooks and files carry more, and bound it themselves. */
-const large = new RegExp(`^${API}/(?:(?:git|lictory/git|webhooks)/|jobs/[^/]+/files$)`);
+const large = new RegExp(`^${API}/(?:(?:git|lictory/git|webhooks)/|jobs(?:/[^/]+/files)?$)`);
 
 /** The type the console and the CLI build their client from. */
 export type Api = typeof api;

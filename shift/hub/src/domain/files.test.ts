@@ -1,7 +1,7 @@
-import { MAX_JOB_FILES } from "@lictory/shift-contracts/files";
+import { fileLinks, MAX_JOB_FILES } from "@lictory/shift-contracts/files";
 import { eq } from "drizzle-orm";
 import { expect, test } from "vitest";
-import { jobFile } from "../db/schema.ts";
+import { job, jobFile } from "../db/schema.ts";
 import { addNode, addOrganization, openWorld } from "../test/world.ts";
 import { addFile, fileFor, readFile } from "./files.ts";
 import { startJob } from "./jobs.ts";
@@ -44,4 +44,33 @@ test("what one job keeps is bounded", async () => {
   const { id } = await addFile(hub, owner, job.id, "a.bin", picture);
   await hub.db.update(jobFile).set({ size: MAX_JOB_FILES }).where(eq(jobFile.id, id));
   await expect(addFile(hub, owner, job.id, "b.bin", picture)).rejects.toThrow();
+});
+
+test("a job starts with its files, once for each key", async () => {
+  const { owner, project, node } = await started();
+  const input = {
+    projectId: project.id,
+    title: "Fix the page",
+    task: "See the picture.",
+    files: [{ name: "wrong page.png", content: picture.toString("base64") }],
+  };
+  const { job: made } = await startJob(hub, owner, input, "one");
+  const [[, name, jobId, id]] = [...made.task.matchAll(fileLinks())] as [RegExpMatchArray];
+  expect([name, jobId]).toEqual(["wrong-page.png", made.id]);
+  expect((await readFile(hub, owner, made.id, id!)).content).toEqual(picture);
+  const again = await startJob(hub, owner, input, "one");
+  expect(again).toMatchObject({ created: false, job: { id: made.id, task: made.task } });
+  expect(await hub.db.$count(jobFile, eq(jobFile.jobId, made.id))).toBe(1);
+
+  await claim(hub, node);
+  const lease = (await claim(hub, node))!;
+  expect(await fileFor(hub, node, lease, id!)).toEqual(picture);
+});
+
+test("a job whose file cannot be kept does not start", async () => {
+  const { owner, project } = await started();
+  const files = [{ name: "empty.txt", content: "" }];
+  const input = { projectId: project.id, title: "Never", task: "Never.", files };
+  await expect(startJob(hub, owner, input)).rejects.toThrow();
+  expect(await hub.db.$count(job, eq(job.organizationId, owner.organizationId))).toBe(1);
 });
