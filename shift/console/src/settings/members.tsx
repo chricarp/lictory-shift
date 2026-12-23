@@ -211,7 +211,7 @@ export default function Members() {
                   <>
                     {m.email}
                     {m.made.length > 0 && (
-                      <span className="text-warning"> · {listed(m.made)} still work</span>
+                      <span className="text-warning"> · still working: {listed(m.made)}</span>
                     )}
                   </>
                 }
@@ -328,6 +328,7 @@ const listed = (made: Made) => made.map(({ kind, name }) => `${kind} ${name}`).j
 function Fate(props: { made: Made; keep: boolean; onKeep: (keep: boolean) => void }) {
   return (
     <div className="mt-3 space-y-3 text-foreground">
+      <p>They made these for others:</p>
       <ul className="list-disc pl-4">
         {props.made.map(({ kind, id, name }) => (
           <li key={id} className="wrap-anywhere">
