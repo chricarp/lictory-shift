@@ -305,3 +305,21 @@ test("a rejected follow-up blocks both merge paths even without a diff", async (
   expect(now.automaticBlockers.length).toBeGreaterThan(before.automaticBlockers.length);
   expect((await view(row.id)).steps).toContain("publish");
 });
+
+test("a machine learns which of its jobs are over, and nothing of another organization's", async () => {
+  const other = await addOrganization(hub);
+  const theirs = await startJob(hub, other.owner, {
+    projectId: other.project.id,
+    title: "Theirs",
+    task: "Do it.",
+  });
+  await hub.db.update(job).set({ state: "completed" }).where(eq(job.id, theirs.job.id));
+  const ended = await start();
+  await hub.db.update(job).set({ state: "failed" }).where(eq(job.id, ended.job.id));
+  const waits = await start();
+  const given = await take();
+  const jobs = [theirs, ended, waits].map((s) => s.job.id).concat("job_gone");
+  const { status, body } = await call(given, "ended", { jobs });
+  expect(status).toBe(200);
+  expect(JSON.parse(body.toString())).toEqual({ ended: [ended.job.id] });
+});

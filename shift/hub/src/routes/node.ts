@@ -1,6 +1,7 @@
 import {
   claimRequest,
   diffRequest,
+  endedRequest,
   enrollRequest,
   eventsRequest,
   fileReadRequest,
@@ -34,7 +35,7 @@ import {
   withLease,
 } from "../domain/leases.ts";
 import { keepSession, readSession } from "../domain/sessions.ts";
-import { keepWork, readWork, saveDiff } from "../domain/work.ts";
+import { endedJobs, keepWork, readWork, saveDiff } from "../domain/work.ts";
 import { ticket } from "../lictory/git.ts";
 import { leaseCredential } from "../hosts/git.ts";
 import { body, done, router } from "./kit.ts";
@@ -166,6 +167,11 @@ export const nodeRoutes = router()
     return c.body(new Uint8Array(await readWork(c.var.hub, c.var.node, lease)), 200, {
       "Content-Type": "application/octet-stream",
     });
+  })
+  .post("/attempts/:id/ended", body(endedRequest), async (c) => {
+    const { leaseToken, jobs } = c.req.valid("json");
+    const lease = { attemptId: c.req.param("id"), leaseToken };
+    return c.json({ ended: await endedJobs(c.var.hub, c.var.node, lease, jobs) });
   })
   .post("/attempts/:id/files/read", body(fileReadRequest), async (c) => {
     const { leaseToken, id } = c.req.valid("json");

@@ -40,6 +40,16 @@ export const saveDiff = (
     await w.notify("job", row.id, row.projectId);
   });
 
+/** Which of these jobs are over, so a machine short of room knows whose files may go. */
+export const endedJobs = (hub: Hub, by: NodeRow, lease: Lease, ids: string[]): Promise<string[]> =>
+  withLease(hub, by, lease, async (w) => {
+    const rows = await w.tx
+      .select({ id: job.id, state: job.state })
+      .from(job)
+      .where(and(eq(job.organizationId, w.organizationId), inArray(job.id, ids)));
+    return rows.filter((r) => !jobMachine.allows(r.state, "cancel")).map((r) => r.id);
+  });
+
 async function visible(hub: Hub, principal: Principal, id: string) {
   const [found] = await hub.db
     .select({

@@ -251,6 +251,9 @@ export const workRequest = leased.extend({
   head: commit,
 });
 export const workReadRequest = leased;
+/** Jobs whose files this machine keeps. The answer names those that have ended. */
+export const endedRequest = leased.extend({ jobs: z.array(z.string().max(100)).max(1000) });
+export const endedResponse = z.object({ ended: z.array(z.string()) });
 export const fileReadRequest = leased.extend({ id: z.string().max(100) });
 /**
  * The agents' own files of their conversations: this as one line of JSON, then the archive. An empty

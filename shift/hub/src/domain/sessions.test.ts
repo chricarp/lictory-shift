@@ -69,7 +69,7 @@ test("a conversation is for the job's own agent only, and only as long as it is 
   expect(stored!.archive.includes(archive)).toBe(false);
   const other = await working();
   const theirs = await other.run();
-  await expect(theirs.read()).rejects.toThrow();
+  expect(await theirs.read()).toHaveLength(0);
   // Moved to another job, it does not open.
   await theirs.keep(0);
   await hub.db
@@ -79,8 +79,8 @@ test("a conversation is for the job's own agent only, and only as long as it is 
   await expect(theirs.read()).rejects.toThrow(/key/);
 
   await hub.db.update(jobSession).set({ agentId: "prf_other" }).where(eq(jobSession.jobId, row.id));
-  await expect(first.read()).rejects.toThrow();
+  expect(await first.read()).toHaveLength(0);
   await first.keep(0);
   await first.keep(0, Buffer.alloc(0));
-  await expect(first.read()).rejects.toThrow();
+  expect(await first.read()).toHaveLength(0);
 });

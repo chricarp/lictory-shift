@@ -46,6 +46,7 @@ export async function sessionKnows(w: Write, row: JobRow): Promise<number | null
   return kept && kept.agentId === row.agentId ? kept.inputSeq : null;
 }
 
+/** Empty: nothing is kept for this agent. */
 export const readSession = (
   hub: Hub,
   by: NodeRow,
@@ -53,8 +54,7 @@ export const readSession = (
 ): Promise<Buffer> =>
   withLease(hub, by, lease, async (w, row) => {
     const [kept] = await w.tx.select().from(jobSession).where(of(w, row));
-    if (!kept || kept.agentId !== row.agentId)
-      throw new ProtocolError("invalid", "Nothing is kept for this agent.");
+    if (!kept || kept.agentId !== row.agentId) return Buffer.alloc(0);
     try {
       return unseal(hub.config, w.organizationId, row.id, PURPOSE, kept.archive);
     } catch {
