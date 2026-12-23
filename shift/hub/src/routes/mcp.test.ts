@@ -57,6 +57,16 @@ test("an agent starts a job once, reads it and stops it", async () => {
 });
 test("a refusal is an answer the agent can read", async () => {
   const { rpc, use } = await client(["jobs:read"]);
+  const { result } = (await (await rpc("tools/list")).json()) as {
+    result: { tools: { name: string }[] };
+  };
+  expect(result.tools.map((t) => t.name).sort()).toEqual([
+    "diff_job",
+    "list_jobs",
+    "list_projects",
+    "read_job",
+  ]);
+  expect(await use("list_agents", { projectId: "PAY" })).toMatchObject({ isError: true });
   expect(
     await use("start_job", { projectId: org.project.id, title: "x", task: "x" }),
   ).toMatchObject({ isError: true });

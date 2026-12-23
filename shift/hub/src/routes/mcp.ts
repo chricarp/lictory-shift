@@ -39,14 +39,18 @@ async function projectId(hub: Hub, by: Principal, key: string) {
 }
 
 const tools: Record<string, Tool> = {
-  list_projects: tool("The projects you can start jobs in.", z.object({}), true, async (hub, by) =>
-    (await listProjects(hub, by)).map(({ id, name, key, repository, capabilities }) => ({
-      id,
-      name,
-      key,
-      repository: repository.fullName,
-      canStart: capabilities.includes("startJob"),
-    })),
+  list_projects: tool(
+    "Visible projects and whether you can start jobs in each.",
+    z.object({}),
+    true,
+    async (hub, by) =>
+      (await listProjects(hub, by)).map(({ id, name, key, repository, capabilities }) => ({
+        id,
+        name,
+        key,
+        repository: repository.fullName,
+        canStart: capabilities.includes("startJob"),
+      })),
   ),
   list_agents: tool(
     "Agents and availability for a project key or id.",
@@ -213,15 +217,22 @@ async function answer(
       };
     case "ping":
       return {};
-    case "tools/list":
+    case "tools/list": {
+      const grants = new Set((await listProjects(hub, by)).flatMap((p) => p.capabilities));
       return {
-        tools: Object.entries(tools).map(([name, t]) => ({
-          name,
-          description: t.description,
-          inputSchema: z.toJSONSchema(t.input, { io: "input" }),
-          annotations: { readOnlyHint: t.readOnly, openWorldHint: false },
-        })),
+        tools: Object.entries(tools)
+          .filter(([name, t]) => {
+            if (name === "list_agents" || name === "start_job") return grants.has("startJob");
+            return grants.has(t.readOnly ? "readProject" : "steerJob");
+          })
+          .map(([name, t]) => ({
+            name,
+            description: t.description,
+            inputSchema: z.toJSONSchema(t.input, { io: "input" }),
+            annotations: { readOnlyHint: t.readOnly, openWorldHint: false },
+          })),
       };
+    }
     case "tools/call": {
       const { name, arguments: given } = call.parse(params);
       const chosen = Object.hasOwn(tools, name) ? tools[name]! : null;

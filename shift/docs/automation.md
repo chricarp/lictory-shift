@@ -66,7 +66,7 @@ for payload in '{"event_id":"e42","exception":"TypeError"}' '{"issue":{"key":"PA
 done
 ```
 
-Open `/api` for the HTTP reference or `/openapi.json` for tools. MCP clients POST to `/mcp` with a bearer token. Inspect the head commit and evidence with `read_job`. MCP cannot approve or merge.
+Open `/api` for the HTTP reference or `/openapi.json` for tools. MCP clients POST to `/mcp` with a bearer token. `jobs:read` offers `list_projects`, `list_jobs`, `read_job` and `diff_job`. Inspect head evidence with `read_job`. MCP cannot approve or merge.
 
 ## Notifications
 
