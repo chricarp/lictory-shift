@@ -346,6 +346,21 @@ export class Mirror {
       replaced: body.match(new RegExp(`^${REPLACED}(.*)$`, "m"))?.[1] ?? null,
     };
   }
+  /** The newest commit up to `head` with exactly these files. */
+  async withFiles(head: string, tree: string): Promise<string | null> {
+    const log = await this.#git(["log", "-n", "1000", "--format=%T %H", head]);
+    const line = log.split("\n").find((one) => one.startsWith(tree + " "));
+    return line?.slice(tree.length + 1) ?? null;
+  }
+  /** The commits and edits between two commits, in few words. */
+  async told(from: string, to: string): Promise<string> {
+    const between = `${from}..${to}`;
+    const commits = await this.#git(["log", "-n", "30", "--format=%h %an: %s", between]);
+    const edits = ["diff", "--no-ext-diff", "--no-textconv"];
+    const files = await this.#git([...edits, "--stat=100", "--stat-count=60", between]);
+    const diff = await this.#git([...edits, between], { keepBytes: 40_000 });
+    return [commits, files, diff.length < 20_000 && diff].filter(Boolean).join("\n").trim();
+  }
   async contains(descendant: string, ancestor: string): Promise<boolean> {
     const { code, stderr } = await run(
       ["git", "merge-base", "--is-ancestor", ancestor, descendant],

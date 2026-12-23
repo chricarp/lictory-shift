@@ -1037,6 +1037,16 @@ export class Workspace {
   files(): Promise<string> {
     return this.#inside(TREE, [], { timeoutMs: 30_000 });
   }
+  /** What came on top of the commit with these files. Empty: nothing. Null: there is no such commit. */
+  async since(tree: string): Promise<string | null> {
+    const { start } = this.#start!;
+    if (tree === (await this.tree(start))) return "";
+    const from = await this.#mirror.withFiles(start, tree);
+    return (
+      from &&
+      `\`git diff ${from.slice(0, 12)} HEAD\` shows all of it.\n${await this.#mirror.told(from, start)}`
+    );
+  }
   async tree(head: string | null): Promise<string> {
     return (await this.#mirror.commit(head ?? this.#start!.start)).tree;
   }

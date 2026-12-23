@@ -582,9 +582,31 @@ test("an earlier conversation that cannot be read is said, and one that never wa
   expect((await taken(async () => Buffer.from("wrong tree"))).kept).toBeNull();
   const repo = repository();
   const tree = git(repo.bare, "rev-parse", "main^{tree}");
-  expect((await taken(async () => Buffer.from(tree + "\nx"))).kept).toMatchObject({
+  expect((await taken(async () => Buffer.from(tree + "\nx"))).kept).toEqual({
+    archive: Buffer.from("x"),
     prompt: "Go on.",
   });
+});
+
+test("an agent whose branch a person added commits to keeps its conversation and hears of them", async () => {
+  const start = quietAgent();
+  let tree = "";
+  const a = attempt({
+    continuation: "Go on.",
+    hub: { inputs: silence, keptSession: async () => Buffer.from(tree + "\nx") },
+  });
+  tree = git(a.repo.bare, "rev-parse", "main^{tree}");
+  a.repo.commit("main", "fee.ts", "export const fee = 5;\n");
+  const over = a.running.run();
+  await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
+  a.running.release("Enough.");
+  await over;
+  expect(errors(a)).toEqual([]);
+  const { archive, prompt } = start.mock.calls[0]![4]!;
+  expect(archive).toEqual(Buffer.from("x"));
+  expect(prompt).toContain("Add fee.ts");
+  expect(prompt).toContain("+export const fee = 5;");
+  expect(prompt).toMatch(/Go on\.$/);
 });
 
 test("after its lease is lost an attempt tells the hub nothing", async () => {
