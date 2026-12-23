@@ -3,7 +3,7 @@ import { startJobInput } from "@lictory/shift-contracts/api";
 import { z } from "zod";
 import { auditOnce } from "../auth/audit.ts";
 import { principalOf } from "../auth/principal.ts";
-import type { Principal } from "../domain/access.ts";
+import { tokenAllows, type Principal } from "../domain/access.ts";
 import { ShiftError, type Hub } from "../domain/core.ts";
 import { cancelJob, messageJob, startJob } from "../domain/jobs.ts";
 import { listProjects } from "../domain/projects.ts";
@@ -217,14 +217,12 @@ async function answer(
       };
     case "ping":
       return {};
-    case "tools/list": {
-      const grants = new Set((await listProjects(hub, by)).flatMap((p) => p.capabilities));
+    case "tools/list":
       return {
         tools: Object.entries(tools)
-          .filter(([name, t]) => {
-            if (name === "list_agents" || name === "start_job") return grants.has("startJob");
-            return grants.has(t.readOnly ? "readProject" : "steerJob");
-          })
+          .filter(([name, t]) =>
+            tokenAllows(by, t.readOnly && name !== "list_agents" ? "readProject" : "startJob"),
+          )
           .map(([name, t]) => ({
             name,
             description: t.description,
@@ -232,7 +230,6 @@ async function answer(
             annotations: { readOnlyHint: t.readOnly, openWorldHint: false },
           })),
       };
-    }
     case "tools/call": {
       const { name, arguments: given } = call.parse(params);
       const chosen = Object.hasOwn(tools, name) ? tools[name]! : null;

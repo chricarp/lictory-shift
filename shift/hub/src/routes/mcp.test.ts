@@ -6,7 +6,7 @@ import { addOrganization, openWorld } from "../test/world.ts";
 
 const { hub, app } = await openWorld();
 const org = await addOrganization(hub);
-async function client(scopes: TokenScope[]) {
+async function client(scopes: TokenScope[], projectIds = [org.project.id]) {
   const value = newSecret("shift");
   await hub.db.insert(apiToken).values({
     id: newId("tok"),
@@ -15,7 +15,7 @@ async function client(scopes: TokenScope[]) {
     hash: hash(value),
     userId: null,
     scopes,
-    projectIds: [org.project.id],
+    projectIds,
   });
   const rpc = (method: string, params: object = {}) =>
     app.request("/mcp", {
@@ -54,6 +54,16 @@ test("an agent starts a job once, reads it and stops it", async () => {
     state: "canceled",
     change: { readiness: { state: "unsupported" } },
   });
+});
+test("tools follow the token's scope, also before it has a project", async () => {
+  const names = async (...given: Parameters<typeof client>) =>
+    (
+      (await (await (await client(...given)).rpc("tools/list")).json()) as {
+        result: { tools: { name: string }[] };
+      }
+    ).result.tools.map((t) => t.name);
+  expect(await names(["jobs:write"], [])).toEqual(await names(["jobs:write"]));
+  expect(await names(["machines:read"])).toEqual([]);
 });
 test("a refusal is an answer the agent can read", async () => {
   const { rpc, use } = await client(["jobs:read"]);

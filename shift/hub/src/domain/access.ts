@@ -116,14 +116,17 @@ export function projectCapabilitiesOf(
   return role ? projectGrants[role].filter((c) => !byToken || byToken.has(c)) : [];
 }
 
+/** Whether a token may ever do this in a project. A person's session is not limited. */
+export const tokenAllows = (p: Principal, capability: ProjectCapability) =>
+  !p.token || p.token.scopes.some((s) => scopeProject[s].includes(capability));
+
 /** The projects this principal can read, as a condition for the query itself. Always joined with `project`. */
 export function readableProjects(p: Principal): SQL {
   const mine = eq(project.organizationId, p.organizationId);
   const limit = p.token?.projectIds
     ? inArray(project.id, p.token.projectIds.length ? [...p.token.projectIds] : [""])
     : undefined;
-  if (p.token && !p.token.scopes.some((s) => scopeProject[s].includes("readProject")))
-    return sql`false`;
+  if (!tokenAllows(p, "readProject")) return sql`false`;
   if (p.kind === "service") return and(mine, limit)!;
   if (reachesPrivateProjects.includes(p.role)) return and(mine, limit)!;
   const added = sql`exists (select 1 from ${projectMember} pm where pm.project_id = ${project.id} and pm.user_id = ${p.userId})`;
