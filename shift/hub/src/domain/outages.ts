@@ -197,6 +197,7 @@ export async function outages(
         reach: node.reach,
         machine: node.machine,
         refusing: node.refusing,
+        lastError: node.lastError,
         running: sql<number>`(select count(*)::int from attempt a where a.organization_id=${org} and a.machine_id="machine"."id" and a.state in ('assigned','running','waiting'))`,
         offline,
       })
@@ -222,7 +223,7 @@ export async function outages(
           id: m.id,
           name: m.name,
           text: !m.offline
-            ? "Refusing new jobs."
+            ? `Refusing new jobs.${m.lastError ? ` ${m.lastError.message.split("\n")[0]!.slice(0, 200)}` : ""}`
             : machines.some((other) => covers(other, m))
               ? "Offline. Another machine can take its jobs."
               : "Offline.",

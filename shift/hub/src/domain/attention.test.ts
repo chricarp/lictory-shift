@@ -129,7 +129,11 @@ test("a machine refusing work agrees with the picker and queue, then recovers", 
     task: "Run",
   });
   const beat = { machine: node.machine, attempts: [], lastError: null };
-  await heartbeat(hub, node, { ...beat, refusing: true });
+  const lastError = { message: "Docker is down.\ntrace", at: new Date().toISOString() };
+  await heartbeat(hub, node, { ...beat, refusing: true, lastError });
+  expect((await attention(hub, owner)).outages).toMatchObject([
+    { id: node.id, text: expect.stringMatching(/Docker is down\.$/) },
+  ]);
   expect((await listAgents(hub, owner, false, project.id))[0]?.wait?.on).toBe("machine");
   expect((await readJob(hub, owner, job.id)).wait?.on).toBe("machine");
   expect(await claim(hub, node)).toBeNull();
