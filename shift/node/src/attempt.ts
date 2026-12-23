@@ -181,7 +181,11 @@ export class Attempt {
   }
   /** Kilobytes of disk its files take. What cannot be counted counts as more than all else. */
   async diskUse(): Promise<number> {
-    const sandbox = await this.#sandbox?.catch(() => null);
+    // One that is not open yet holds nothing.
+    const sandbox = await Promise.race([
+      this.#sandbox?.catch(() => null),
+      sleep(1000, null, { ref: false }),
+    ]);
     if (!sandbox) return 0;
     const { paths } = sandbox;
     const counted = await sandbox

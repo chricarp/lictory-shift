@@ -30,6 +30,20 @@ export function folder(): string {
   return dir;
 }
 
+/** An engine that only says its version, with the places Shift changes unless it is from another time. */
+export function engine(dir = folder(), fits = true): string {
+  const places = {
+    orchestrationInstructions:
+      "const t3CodeOrchestrationSections=( <pull_request_linking></pull_request_linking> You can embed images, video</runtime_info>, or optional tools like `preview_*`)",
+    server: "addTool:a(function*(b){",
+    ClaudeAdapter: "function summarizeClaudeToolRequest(a,b){",
+  };
+  for (const [name, text] of Object.entries(places))
+    writeFileSync(join(dir, `${name}-x.mjs`), fits ? text : "");
+  writeFileSync(join(dir, "engine.mjs"), 'console.log("t3 v1.0.0")');
+  return join(dir, "engine.mjs");
+}
+
 /** A bare repository with one commit on `main`, and a clone to add more from. */
 export function repository(dir = folder()) {
   const seed = join(dir, "seed");

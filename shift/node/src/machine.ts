@@ -3,27 +3,31 @@ import { NODE_PROTOCOL, type MachineReport } from "@lictory/shift-contracts/node
 import type { CodingTool as Harness } from "@lictory/shift-contracts/profiles";
 import type { Config } from "./config.ts";
 import { programs } from "./engine/harness.ts";
+import { preload } from "./engine/upstream.ts";
 import { release } from "./release.ts";
+import type { RunResult } from "./proc.ts";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
 
 /** What jobs can use here: looked up where they will run, so the hub never sends one that cannot start. */
 export async function inspect(
   host: SandboxHost,
-  engine: string[],
+  [node, ...engine]: [string, ...string[]],
 ): Promise<Pick<MachineReport, "engineVersion" | "harnesses">> {
-  const version = async (argv: string[]) => {
-    const result = await host.probe(argv).catch(() => null);
-    if (!result || result.code !== 0) return null;
-    const text = `${result.stdout}\n${result.stderr}`;
-    return (text.match(/\d+\.\d+(?:[\w.+-]*\w)?/)?.[0] ?? "unknown").slice(0, 80);
-  };
-  const engineVersion = await version([...engine, "--version"]);
-  if (!engineVersion) throw new Error("The engine does not start.");
+  const versionIn = ({ stdout, stderr }: RunResult) =>
+    (`${stdout}\n${stderr}`.match(/\d+\.\d+(?:[\w.+-]*\w)?/)?.[0] ?? "unknown").slice(0, 80);
+  // As in a job, so an image that does not fit this version ends the start, and an update goes back.
+  const changes = `data:text/javascript;base64,${Buffer.from(preload()).toString("base64")}`;
+  const started = await host.probe([node, `--import=${changes}`, ...engine, "--version"]);
+  if (started.code !== 0)
+    throw new Error(
+      `The engine does not start. ${started.stderr.match(/^Error: (.*)$/m)?.[1] ?? started.stderr.trim().slice(-300)}`,
+    );
+  const engineVersion = versionIn(started);
   const harnesses: MachineReport["harnesses"] = [];
   // One after another: each may start a container.
   for (const [id, program] of Object.entries(programs) as [Harness, string][]) {
-    const found = await version([program, "--version"]);
-    if (found) harnesses.push({ id, version: found });
+    const found = await host.probe([program, "--version"]).catch(() => null);
+    if (found?.code === 0) harnesses.push({ id, version: versionIn(found) });
   }
 
   return { engineVersion, harnesses };

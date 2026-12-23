@@ -7,7 +7,7 @@ import { expect, onTestFinished, test, vi } from "vitest";
 import { Attempt } from "./attempt.ts";
 import { readConfig } from "./config.ts";
 import { Supervisor } from "./supervisor.ts";
-import { folder, repository } from "./test/host.ts";
+import { engine as fakeEngine, folder, repository } from "./test/host.ts";
 
 type Call = { path: string; body: Record<string, unknown> };
 async function node(
@@ -47,8 +47,7 @@ async function node(
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   onTestFinished(() => void server.close());
   const dir = folder();
-  const engine = join(dir, "engine.mjs");
-  writeFileSync(engine, 'console.log("t3 v1.0.0")');
+  const engine = fakeEngine(dir);
   const config = readConfig({
     SHIFT_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     SHIFT_NODE_DIR: join(dir, "node"),

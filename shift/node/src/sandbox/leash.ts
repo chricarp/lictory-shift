@@ -14,6 +14,9 @@ export const leashCommand = (node: string) => [
   source,
 ];
 
+/** A runtime that hangs would otherwise hold its slot for ever. */
+const READY_MS = 180_000;
+
 export type Exit = { code: number | null; signal: string | null; error?: string };
 
 /** The supervisor's end of the leash. */
@@ -39,7 +42,11 @@ export class Leash {
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.child = child;
-    this.#ready.promise.catch(() => {});
+    const late = setTimeout(() => {
+      this.#output += `\nThe sandbox was not ready after ${READY_MS / 60_000} minutes.`;
+      killGroup(child);
+    }, READY_MS);
+    this.#ready.promise.catch(() => {}).finally(() => clearTimeout(late));
     child.stdin!.on("error", () => {});
     child.stderr!.on("data", (chunk: Buffer) => {
       this.#output = (this.#output + chunk.toString("utf8")).slice(-8000);

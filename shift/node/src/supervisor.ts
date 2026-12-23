@@ -112,7 +112,7 @@ export class Supervisor {
         config.SHIFT_NODE_ISOLATION === "container"
           ? containerHost({ config, nodeId })
           : processHost({ dir: state.attempts, nodeId, engine: config.SHIFT_ENGINE });
-      const engine =
+      const engine: [string, string] =
         config.SHIFT_NODE_ISOLATION === "container"
           ? ["node", ENGINE_IN_IMAGE]
           : [process.execPath, config.SHIFT_ENGINE];
