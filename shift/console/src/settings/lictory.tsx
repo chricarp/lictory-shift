@@ -236,13 +236,14 @@ function HandOver({ id, project, onClose }: { id: string; project: Own; onClose:
     enabled: can("manageOrganization"),
   });
   if ([detail, schedules, triggers, open, rules].some((q) => q.isLoading)) return null;
-  const { mergeBy, intake, reviewAgentId } = detail.data?.effectivePolicy ?? {};
+  const { mergeBy, intake, repairLabel, reviewAgentId } = detail.data?.effectivePolicy ?? {};
   const stops = [
     schedules.data?.length && plural(schedules.data.length, "schedule"),
     triggers.data?.length && plural(triggers.data.length, "trigger"),
     intake?.enabled &&
       intake.labels.length &&
       `jobs from issues labeled ${intake.labels.join(", ")}`,
+    repairLabel && `repairs of pull requests labeled ${repairLabel}`,
     mergeBy === "shift" && "automatic merges",
   ].filter((one) => !!one);
   const ends = detail.data

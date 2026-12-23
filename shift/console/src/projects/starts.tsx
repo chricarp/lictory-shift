@@ -18,6 +18,8 @@ type Draft = Pick<Policy, "repairDefaultBranch" | "maxFollowUps"> & {
   /** Which label starts a job, and for which agent. Null: the project's own. */
   issues: boolean;
   labels: { name: string; agent: string | null }[];
+  pulls: boolean;
+  repairLabel: string;
 };
 
 /** What starts work here when something happens on the code host. */
@@ -34,16 +36,21 @@ export function Starts() {
           name,
           agent: policy.intake.agents?.[name] ?? null,
         })),
+        pulls: policy.repairLabel !== null,
+        repairLabel: policy.repairLabel ?? "",
       }}
-      save={async ({ issues, labels, ...rest }) => {
+      save={async ({ issues, labels, pulls, repairLabel, ...rest }) => {
         const named = labels.flatMap((l) => (l.name.trim() ? [{ ...l, name: l.name.trim() }] : []));
         if (issues && !named.length)
           throw new Failure("invalid", "Add an issue label or turn off starts from issues.");
+        if (pulls && !repairLabel.trim())
+          throw new Failure("invalid", "Add a pull request label or turn off its repairs.");
         await save({
           ...inputOf(project),
           policy: {
             ...policy,
             ...rest,
+            repairLabel: pulls ? repairLabel.trim() : null,
             intake: {
               enabled: issues,
               labels: [...new Set(named.map((l) => l.name))],
@@ -72,7 +79,7 @@ export function Starts() {
             </div>
             {policy.repairDefaultBranch && <Runs runs={project.runs} />}
           </Panel>
-          <Panel title="Changes and issues">
+          <Panel title="Changes, issues and pull requests">
             <div className="space-y-4 p-4">
               <Toggle
                 label="Repair the change when checks fail or a reviewer asks for changes"
@@ -109,6 +116,25 @@ export function Starts() {
                   value={draft.labels}
                   onChange={(labels) => change({ labels })}
                 />
+              )}
+              <Toggle
+                label="Repair labeled pull requests"
+                hint="The agent adds commits to the branch until the checks pass."
+                checked={draft.pulls}
+                onChange={(pulls) => change({ pulls })}
+              />
+              {draft.pulls && (
+                <Field label="Pull request label">
+                  {(wiring) => (
+                    <TextInput
+                      wiring={wiring}
+                      placeholder="repair"
+                      maxLength={100}
+                      value={draft.repairLabel}
+                      onChange={(e) => change({ repairLabel: e.target.value })}
+                    />
+                  )}
+                </Field>
               )}
             </div>
           </Panel>

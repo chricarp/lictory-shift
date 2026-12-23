@@ -138,8 +138,13 @@ export function Review({
     () => (since ? all.filter((f) => !since.prints.includes(print(f))) : []),
     [all, since],
   );
-  const [onlyNews, setOnlyNews] = useState(false);
-  const files = onlyNews && news.length ? news : all;
+  // On a pull request of people the rest is theirs.
+  const agents = useMemo(() => all.filter((f) => f.byAgent), [all]);
+  const mixed = agents.length > 0 && agents.length < all.length;
+  const updated = since !== null && news.length > 0 && news.length < all.length;
+  const [only, setOnly] = useState<"news" | "agents" | null>(null);
+  const some = only === "news" ? news : only === "agents" ? agents : all;
+  const files = some.length ? some : all;
   const isWide = useWide();
   const [ignoring, setIgnoring] = useState(() => storage.read("diff.space", false));
   const [splitting, setSplitting] = useState(() => storage.read("diff.split", false));
@@ -370,8 +375,14 @@ export function Review({
             style={{ height: BAR }}
           >
             <h2 className="flex min-w-0 flex-1 items-center gap-2 font-semibold">
-              {files.length ? plural(files.length, "file") : "Files"}
-              {files.length > 0 && <Lines added={totals[0]} deleted={totals[1]} />}
+              <span className="shrink-0">
+                {files.length ? plural(files.length, "file") : "Files"}
+              </span>
+              {files.length > 0 && (
+                <span className={cn("contents", (mixed || updated) && "max-md:hidden")}>
+                  <Lines added={totals[0]} deleted={totals[1]} />
+                </span>
+              )}
               {seen > 0 && (
                 <span className="truncate text-xs font-normal text-muted-foreground">
                   {seen} viewed
@@ -379,13 +390,27 @@ export function Review({
               )}
               {diff?.live && <Chip tone="info">Last checkpoint</Chip>}
             </h2>
-            {since && news.length > 0 && news.length < all.length && (
+            {mixed && (
               <Button
                 size="sm"
                 variant="ghost"
-                aria-pressed={onlyNews}
+                aria-pressed={only === "agents"}
                 className="aria-pressed:bg-accent aria-pressed:text-foreground"
-                onClick={() => setOnlyNews(!onlyNews)}
+                onClick={() => setOnly(only === "agents" ? null : "agents")}
+              >
+                {agents.length} by the agent
+              </Button>
+            )}
+            {updated && (
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-pressed={only === "news"}
+                className={cn(
+                  "aria-pressed:bg-accent aria-pressed:text-foreground",
+                  mixed && "max-md:hidden",
+                )}
+                onClick={() => setOnly(only === "news" ? null : "news")}
               >
                 {news.length} changed since <span className="font-mono">{short(since.head)}</span>
               </Button>
@@ -404,7 +429,7 @@ export function Review({
                   aria-pressed={ignoring}
                   className={cn(
                     "aria-pressed:bg-accent aria-pressed:text-foreground",
-                    deciding && "max-md:hidden",
+                    (deciding || mixed || updated) && "max-md:hidden",
                   )}
                   onClick={() => {
                     storage.write("diff.space", !ignoring);
@@ -434,7 +459,7 @@ export function Review({
             )}
             {(!shown.includes("take") || past) && (
               <span className={cn("contents", deciding && "max-md:hidden")}>
-                <TakeAlong job={job} main={past && shown[0] === "take"} />
+                <TakeAlong size="sm" job={job} main={past && shown[0] === "take"} />
               </span>
             )}
           </div>
@@ -642,7 +667,8 @@ const FileCard = memo(function FileCard({
   const slash = file.path.lastIndexOf("/") + 1;
   const badge = isProtected
     ? "Protected"
-    : (unusualFile(file) ?? (isGenerated(file.path) ? "Generated" : null));
+    : (unusualFile(file) ??
+      (isGenerated(file.path) ? "Generated" : file.byAgent ? "By the agent" : null));
   const all = writing ? [...comments, writing] : comments;
   const standing = all.filter((c) => inPlace(hunks, c));
   const moved = all.filter((c) => !inPlace(hunks, c));
