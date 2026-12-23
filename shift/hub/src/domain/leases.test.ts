@@ -201,6 +201,27 @@ test("a harness crossing UTC midnight reports only the new tokens today", async 
   expect((await readUsage(hub, shop.owner)).groups.map((g) => g.inputTokens)).toEqual([10, 5]);
 });
 
+test("preparation stops the deadline until the first turn", async () => {
+  const a = await run();
+  const phase = async (seq: number, phase: string) =>
+    appendEvents(
+      hub,
+      shop.node,
+      a.attemptId,
+      eventsRequest.parse({
+        leaseToken: a.leaseToken,
+        events: [{ seq, type: "status", at: new Date().toISOString(), data: { phase } }],
+      }),
+    );
+  await phase(1, "preparing");
+  const [before] = await hub.db.select().from(attempt).where(eq(attempt.id, a.attemptId));
+  expect(before!.clockStoppedAt).not.toBeNull();
+  await phase(2, "working");
+  const [after] = await hub.db.select().from(attempt).where(eq(attempt.id, a.attemptId));
+  expect(after!.clockStoppedAt).toBeNull();
+  expect(after!.deadline.getTime()).toBeGreaterThan(before!.deadline.getTime());
+});
+
 test("a stalled node cannot keep an attempt past its deadline by renewing", async () => {
   const given = await run();
   await hub.db

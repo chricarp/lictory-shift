@@ -258,6 +258,8 @@ function read(event: JobEventView, task: string): Entry | null {
         `${attemptText[reason] ?? "Started"} on ${text(data.node) || "a machine"}${generation > 1 ? ` · attempt ${generation}` : ""}${without(data.missingHelpers)}`,
       );
     }
+    case "status":
+      return data.phase === "working" ? marker(text(data.message)) : null;
     case "interrupted":
       return marker(`${who(data)} interrupted the agent`);
     case "undelivered":

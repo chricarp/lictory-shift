@@ -713,7 +713,7 @@ async function followEvents(
 ): Promise<void> {
   const set: Partial<JobRow> = {};
   let turn: "idle" | "done" | "failed" | "working" | null = null;
-  let publishing = false;
+  let stopped = false;
   for (const event of events) {
     if (event.type === "checkpoint") {
       const data = event.data as { ref: string; sha: string };
@@ -738,7 +738,7 @@ async function followEvents(
       };
       if (phase === "idle") turn = failed ? "failed" : done === undefined ? "idle" : "done";
       if (phase === "working") turn = "working";
-      publishing = phase === "publishing";
+      stopped = phase === "publishing" || phase === "preparing" || phase === "setup";
     }
     if (event.type === "undelivered") await undelivered(w, row, held, Number(event.data.input));
     // The engine no longer wants an answer. Never infer approval from a node event.
@@ -816,10 +816,10 @@ async function followEvents(
         : turn === "idle" || turn === "failed"
           ? "Waiting for a message."
           : null;
-  if (publishing)
+  if (stopped || (turn === "working" && !waits && held.clockStoppedAt))
     await w.tx
       .update(attempt)
-      .set(clockStops)
+      .set(stopped ? clockStops : clockRuns)
       .where(own(attempt, w.organizationId, held.id));
   if (waits && jobMachine.allows(row.state, "wait")) {
     await w.tx

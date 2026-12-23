@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { MAX_WORK, type Assignment } from "@lictory/shift-contracts/node-protocol";
@@ -255,7 +255,7 @@ const few = (files: string[]) =>
 export class Workspace {
   readonly #mirror: Mirror;
   /** Null: the agent was done before, and only its work is left. */
-  readonly #sandbox: Sandbox | null;
+  #sandbox: Sandbox | null;
   readonly #work: Assignment;
   readonly #credential: (purpose: "read" | "publish") => Promise<GitCredential>;
   readonly #keeper: Keeper;
@@ -310,14 +310,8 @@ export class Workspace {
   }
 
   /** The first of these files that the base branch has. No sandbox is needed, and no agent wrote it. */
-  async baseFile(paths: string[], signal: AbortSignal): Promise<string | null> {
-    const from = `refs/heads/${this.#work.repository.baseBranch}`;
-    const host = await this.#host("read");
-    const { refs } = await this.#mirror.look(host, [from], signal);
-    const sample = refs.get(from);
-    if (!sample) return null;
-    const to = `${this.#ours}/base`;
-    await this.#mirror.fetch(host, [{ from, to }], sample, signal);
+  async baseFile(paths: string[]): Promise<string | null> {
+    const to = this.#start!.base;
     for (const path of paths) {
       const text = await this.#mirror.file(to, path);
       if (text !== null) return text;
@@ -326,7 +320,7 @@ export class Workspace {
   }
 
   /** Fetches the repository and what an earlier attempt left, and checks it out for the agent. */
-  async prepare(signal: AbortSignal): Promise<Start> {
+  async prepare(signal: AbortSignal, open?: () => Promise<Sandbox>): Promise<Start> {
     const { baseBranch, branch, resumeRef, resumeSha } = this.#work.repository;
     const [base, own] = [`refs/heads/${baseBranch}`, `refs/heads/${branch}`];
     const mirror = this.#mirror;
@@ -404,6 +398,7 @@ export class Workspace {
       );
     this.#sent.push(start.base);
     if (start.branch) this.#sent.push(start.branch);
+    if (open) this.#sandbox = await open();
     if (!this.#sandbox) {
       if (missing || start.earlier)
         throw new JobError(

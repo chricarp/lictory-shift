@@ -121,6 +121,30 @@ async function attempt(
   };
 }
 
+test("image discovery and checkout see the same fetch even if the base moves", async () => {
+  const repo = repository();
+  const a = await attempt(repo);
+  const fetch = vi.spyOn(a.mirror, "fetch");
+  const ready = await a.workspace.prepare(signal, async () => {
+    expect(await a.workspace.baseFile(["README.md"])).toBe("# Payments\n");
+    repo.commit("main", "README.md", "other");
+    return a.sandbox;
+  });
+  expect(ready.base).not.toBe(repo.has("refs/heads/main"));
+  expect(a.read("README.md")).toBe("# Payments\n");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  writeFileSync(join(a.mirror.dir, "stores.tar"), "cached");
+  await expect(
+    a.mirror.fetch(
+      { url: repo.url, credential: null },
+      [{ from: "refs/heads/gone", to: "refs/x/gone" }],
+      ready.base,
+      signal,
+    ),
+  ).rejects.toThrow();
+  expect(readFileSync(join(a.mirror.dir, "stores.tar"), "utf8")).toBe("cached");
+});
+
 test("work is published on the job's branch, with every path it touches", async () => {
   const repo = repository();
   const a = await attempt(repo);

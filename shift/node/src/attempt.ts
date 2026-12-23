@@ -113,6 +113,7 @@ export class Attempt {
         cause: "time_limit",
       }),
     );
+    this.#clock.stop("preparing");
     const known = [
       leaseToken,
       profile.gateway?.key,
@@ -294,53 +295,68 @@ export class Attempt {
     const signal = AbortSignal.any([lease.signal, this.#over.signal]);
     this.#outbox.add("status", { phase: "preparing" });
     signal.throwIfAborted();
-    const open = (sandbox: Sandbox | null) =>
-      (this.#workspace = new Workspace({
-        mirror,
-        sandbox,
-        assignment,
-        credential: this.#credential,
-        keeper: {
-          // First what was said before: an older checkpoint on the host must not replace this.
-          put: async (at, file) => {
-            await this.#outbox.flush();
-            return hub.keepWork(at, await readFile(file));
-          },
-          get: async (file) => writeFile(file, await hub.keptWork(), { mode: 0o600 }),
+    const workspace = (this.#workspace = new Workspace({
+      mirror,
+      sandbox: null,
+      assignment,
+      credential: this.#credential,
+      keeper: {
+        // First what was said before: an older checkpoint on the host must not replace this.
+        put: async (at, file) => {
+          await this.#outbox.flush();
+          return hub.keepWork(at, await readFile(file));
         },
-        dir: join(config.SHIFT_NODE_DIR, "kept"),
-        get signal() {
-          return lease.holding;
-        },
-        say: (message) => this.#outbox.add("error", { message }),
-      }));
+        get: async (file) => writeFile(file, await hub.keptWork(), { mode: 0o600 }),
+      },
+      dir: join(config.SHIFT_NODE_DIR, "kept"),
+      get signal() {
+        return lease.holding;
+      },
+      say: (message) => this.#outbox.add("error", { message }),
+    }));
     if (job.publishOnly) {
-      const { base, branch } = await open(null).prepare(signal);
+      const { base, branch } = await workspace.prepare(signal);
       this.#startSha = branch ?? base;
       await hub.start({ baseSha: base });
       return this.#end({ kind: "completed" });
     }
     const egress = this.#wayOut();
-    const needs = await this.#needs(() => open(null), signal);
-    this.#clean = false;
-    this.#unfit = this.#opening = true;
-    this.#sandbox = host.open(this.id, egress, needs);
-    const sandbox = await this.#sandbox;
-    this.#unfit = this.#opening = false;
-    signal.throwIfAborted();
-    const workspace = open(sandbox);
-    const start = await workspace.prepare(signal);
+    const times: string[] = [];
+    let since = performance.now();
+    const timed = (what: string) => {
+      const now = performance.now();
+      times.push(what + " " + ((now - since) / 1000).toFixed(1) + "s");
+      since = now;
+    };
+    const start = await workspace.prepare(signal, async () => {
+      timed("Fetch");
+      const needs = await this.#needs(workspace);
+      signal.throwIfAborted();
+      this.#clean = false;
+      this.#unfit = this.#opening = true;
+      this.#sandbox = host.open(this.id, egress, needs);
+      const sandbox = await this.#sandbox;
+      this.#unfit = this.#opening = false;
+      signal.throwIfAborted();
+      timed("Sandbox");
+      return sandbox;
+    });
+    timed("Copy");
+    const sandbox = await this.#sandbox!;
     this.#startSha = start.branch ?? start.base;
     await hub.start({ baseSha: start.base });
 
     const { setupCommand } = repository;
-    if (setupCommand)
+    if (setupCommand) {
+      since = performance.now();
       await workspace.setup(async () => {
         await this.#setup(sandbox, setupCommand, signal).finally(async () => {
           const said = await forgetSetupSecrets(sandbox, environment, signal);
           if (said) this.#outbox.add("error", { message: said.slice(0, 4000) });
         });
       });
+      timed("Setup");
+    }
     signal.throwIfAborted();
 
     const engine = new Engine({
@@ -359,9 +375,14 @@ export class Attempt {
       this.#waits();
       this.#outbox.add("status", { phase: "working" });
     };
-    engine.onIdle = (result) =>
+    engine.onIdle = (result) => {
+      if (times.length) {
+        timed("First turn");
+        this.#outbox.add("status", { phase: "working", message: times.join(" · ") });
+        times.length = 0;
+      }
       void this.#idle(result).catch((error) => this.#end(this.#failure(error)));
-    this.#outbox.add("status", { phase: "working" });
+    };
     const notes = [
       start.earlier &&
         "Work of an earlier attempt no longer fits on this branch. It is on the local branch shift-earlier-work: take over what is still useful.",
@@ -375,15 +396,17 @@ export class Attempt {
     const shared = pick(config.SHIFT_NODE_PASS_ENV);
     // A region or a profile name is no secret; keys and tokens are longer.
     this.#redact.add(...Object.values(shared).filter((v) => v.length >= 16));
+    const prompt = say(await this.#files(job.prompt));
+    const continuation = kept && {
+      archive: kept,
+      prompt: say(await this.#files(job.continuation!)),
+    };
+    signal.throwIfAborted();
+    since = performance.now();
+    this.#clock.goOn("preparing");
+    this.#outbox.add("status", { phase: "working" });
     this.#unfit = true;
-    await engine.start(
-      assignment,
-      // Also for a conversation that goes on: it knows the files of earlier messages by these paths.
-      say(await this.#files(job.prompt)),
-      shared,
-      signal,
-      kept && { archive: kept, prompt: say(await this.#files(job.continuation!)) },
-    );
+    await engine.start(assignment, prompt, shared, signal, continuation);
     this.#unfit = false;
     this.#worked = true;
     await this.#listen(engine);
@@ -440,14 +463,14 @@ export class Attempt {
   }
 
   /** The project's own image and services. Without a word about an image, its dev container's counts. */
-  async #needs(open: () => Workspace, signal: AbortSignal): Promise<Needs> {
+  async #needs(workspace: Workspace): Promise<Needs> {
     const { host, assignment } = this.#in;
     const { environment } = assignment;
     const say = (message: string) => this.#outbox.add("error", { message });
     const needs: Needs = { image: null, services: servicesOf(environment), say };
     if (environment.image) needs.image = { name: environment.image, optional: false };
     else if (host.isolation === "container") {
-      const described = await open().baseFile(DEV_CONTAINER, signal);
+      const described = await workspace.baseFile(DEV_CONTAINER);
       const name = described && devContainerImage(described);
       if (name) needs.image = { name, optional: true };
     }
@@ -828,10 +851,9 @@ export class Attempt {
         outcome,
         held: null,
       };
-    return {
-      ending: { kind: "completed" },
-      outcome,
-      held: `Fix the refusal and publish again. ${why}`,
-    };
+    const message = `Fix the refusal and publish again. ${why}`;
+    // A later poll can replace the problem on an existing pull request. Keep the refusal in the job log.
+    this.#outbox.add("error", { message: message.slice(0, 4000) });
+    return { ending: { kind: "completed" }, outcome, held: message };
   }
 }

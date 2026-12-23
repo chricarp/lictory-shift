@@ -12,6 +12,15 @@ const command = (itemId: string, status: string, output = "", generation = 1) =>
   event("command", { itemId, command: itemId, status, output }, generation);
 const say = (itemId: string, text = itemId) => event("message", { itemId, text });
 
+test("timing appears once alongside the first turn", () => {
+  const times = "Fetch 2s · Copy 4s · First turn 3s";
+  const entries = createReader("")([
+    event("status", { phase: "working" }),
+    event("status", { phase: "working", message: times }),
+  ]);
+  expect(entries).toMatchObject([{ kind: "marker", text: times }]);
+});
+
 test("an item that is written again changes in place and keeps its first time", () => {
   const events = [command("test", "running"), say("a"), command("test", "completed", "ok")];
   const entries = createReader("")(events);

@@ -120,12 +120,10 @@ test("a setup command that fails ends the job and shows its output without secre
   expect(existsSync(a.sandbox)).toBe(false);
 });
 
-test("the time limit ends whatever runs, and the job with it", async () => {
-  const a = attempt({ setup: "sleep 120", deadlineMs: 1500 });
-  const started = Date.now();
+test("setup does not spend the agent time limit", async () => {
+  const a = attempt({ setup: "sleep 1; echo ready", deadlineMs: 200 });
   await a.running.run();
-  expect(Date.now() - started).toBeLessThan(15_000);
-  expect(a.ends).toMatchObject([["finish", { outcome: "failed" }]]);
+  expect(a.said.some((e) => e.data.output === "ready\n")).toBe(true);
 });
 
 test("a machine that cannot do the job gives it back", async () => {
