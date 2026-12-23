@@ -57,18 +57,14 @@ test("a lead hands work to a helper of its own, and the job is over when both ar
     { say: "Handed over." },
   ]);
   // The lead's turn is over long before the helper's.
-  await until(
-    "the lead to finish its turn",
-    async () => JSON.stringify(await factory.events(id)).includes("Handed over."),
-    20_000,
+  await until("the lead to finish its turn", async () =>
+    JSON.stringify(await factory.events(id)).includes("Handed over."),
   );
   await new Promise((resolve) => setTimeout(resolve, 3000));
   expect((await factory.job(id)).state).toBe("running");
   writeFileSync(go, "");
-  const open = await until(
-    "the helper's request",
-    async () => (await listRequests(hub, org.owner)).find((r) => r.jobId === id),
-    15_000,
+  const open = await until("the helper's request", async () =>
+    (await listRequests(hub, org.owner)).find((r) => r.jobId === id),
   );
   await answerRequest(hub, org.owner, open.id, { decision: "approve" });
   const job = await ended(id);
