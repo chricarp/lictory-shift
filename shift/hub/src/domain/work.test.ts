@@ -46,13 +46,13 @@ const keep = (a: Assignment, head: string, bundle: string) =>
   );
 const start = () =>
   startJob(hub, org.owner, { projectId: org.project.id, title: "Pay", task: "Do it." });
-async function take() {
+async function take(branchSha: string | null = null) {
   await hub.db
     .update(job)
     .set({ notBefore: null })
     .where(eq(job.organizationId, org.organizationId));
   const given = (await claim(hub, on.node))!;
-  expect((await call(given, "start", { baseSha: C })).status).toBe(200);
+  expect((await call(given, "start", { baseSha: C, branchSha })).status).toBe(200);
   return given;
 }
 async function finish(
@@ -66,7 +66,6 @@ async function finish(
     summary: "Done.",
     error: null,
     publication,
-    startSha: C,
     headSha: head,
     held,
     pushed: pushed === null ? null : { branch: a.repository.branch, headSha: head, files },
@@ -91,7 +90,7 @@ test("a follow-up that takes the change back leaves nothing to merge", async () 
   await observed(row.id);
   const before = (await gate(row.id)).blockers;
   await messageJob(hub, org.owner, row.id, "Take it back.");
-  await finish(await take(), "emptied", { head: B, files: [] });
+  await finish(await take(A), "emptied", { head: B, files: [] });
   // Whatever the host still says about the old commit or the new one.
   for (const head of [A, B]) {
     await observed(row.id, head);
@@ -101,7 +100,7 @@ test("a follow-up that takes the change back leaves nothing to merge", async () 
   }
   expect((await view(row.id)).attempts.at(-1)).toMatchObject({
     publication: "emptied",
-    startSha: C,
+    startSha: A,
     headSha: B,
   });
   // New work makes it a change again.
@@ -139,6 +138,28 @@ test("work the host refuses is kept, and published later without a model or a bu
   expect(await hub.db.select().from(jobWork).where(eq(jobWork.jobId, row.id))).toEqual([]);
   expect((await view(row.id)).steps).not.toContain("publish");
   await expect(publishJob(hub, org.owner, row.id)).rejects.toMatchObject({ kind: "conflict" });
+});
+
+test("a retry holds the machine to the branch as Shift last saw it, until a person sends the job back", async () => {
+  const { job: row } = await start();
+  const back = (a: Assignment, done?: object) =>
+    call(a, "release", { reason: "Restart.", cause: "node", lastSeq: 0, ...done });
+  const first = await take(C);
+  expect(first.repository.branchSha).toBeNull();
+  await keep(first, B, "one");
+  await back(first, { done: { summary: null } });
+  // This one never got as far as to look.
+  const second = (await claim(hub, on.node))!;
+  expect(second).toMatchObject({ job: { publishOnly: true }, repository: { branchSha: C } });
+  await back(second);
+  const third = await take(C);
+  expect(third.repository.branchSha).toBe(C);
+  await finish(third, "updated", { head: B });
+  await messageJob(hub, org.owner, row.id, "One more thing.");
+  const fourth = await take(B);
+  expect(fourth.repository.branchSha).toBeNull();
+  await back(fourth);
+  expect((await take(B)).repository.branchSha).toBe(B);
 });
 
 test("a host that is away has the job wait, then publish what the agent finished", async () => {
@@ -279,7 +300,6 @@ test("a follow-up that failed on the way is not merged automatically", async () 
     error: "The job reached its time limit.",
     cause: "time_limit",
     pushed: null,
-    startSha: C,
     headSha: null,
     held: null,
     lastSeq: 0,

@@ -84,7 +84,7 @@ import { continuation, firstPrompt, type Answered } from "./prompt.ts";
 import { giveBack, park, reconcile, stopped } from "./recovery.ts";
 import { bundleIn, offerUpdate } from "./releases.ts";
 import { addUsage } from "./usage.ts";
-import { dropWork, recordPublication, savedWork, trailers } from "./work.ts";
+import { dropWork, lastBranch, recordPublication, savedWork, trailers } from "./work.ts";
 
 export type NodeRow = typeof node.$inferSelect;
 type AttemptRow = typeof attempt.$inferSelect;
@@ -519,6 +519,7 @@ async function assign(
         !row.readOnly &&
         row.sourceKind !== "review" && { fresh: true }),
       ...(await savedWork(w, row)),
+      branchSha: await lastBranch(w, row),
       setupCommand: target.setupCommand,
     },
     profile: { harness: codingTool, model, options, runtimeMode, helpers, ...access },
@@ -637,7 +638,7 @@ export const started = (
     if (!jobMachine.allows(row.state, "start")) return;
     await w.tx
       .update(attempt)
-      .set({ state: "running", startedAt: sql`now()` })
+      .set({ state: "running", startedAt: sql`now()`, startSha: input.branchSha ?? null })
       .where(own(attempt, w.organizationId, held.id));
     await moveJob(w, row, "start", "running", {
       startedAt: row.startedAt ?? new Date(),

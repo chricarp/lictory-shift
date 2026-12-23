@@ -25,6 +25,7 @@ function attempt(over: {
   prompt?: string;
   continuation?: string;
   deadlineMs?: number;
+  parkSeconds?: number;
   environment?: Record<string, string>;
   secrets?: Assignment["environment"]["secrets"];
   hub?: Partial<AttemptHub>;
@@ -75,6 +76,7 @@ function attempt(over: {
       inputCursor: 0,
       // A clock that is wrong by days says nothing about the time a job has.
       deadline: new Date(0).toISOString(),
+      parkSeconds: over.parkSeconds ?? 300,
       maxSeconds: (over.deadlineMs ?? 60_000) / 1000,
       job: {
         id: "job1",
@@ -226,6 +228,40 @@ describe("an engine that does not answer", () => {
     a.running.release("Restarting.");
     await a.over;
   });
+});
+
+test("an agent that began again while its work was saved is not parked", async () => {
+  const start = quietAgent();
+  const [message, told, saving] = [0, 0, 0].map(() => Promise.withResolvers<void>());
+  const heard = vi.spyOn(Engine.prototype, "message").mockImplementation(async function () {
+    (start.mock.contexts[0] as Engine).onWorking();
+    told!.resolve();
+  });
+  const checkpoint = vi.spyOn(Workspace.prototype, "checkpoint").mockImplementationOnce(() => {
+    saving!.resolve();
+    return told!.promise.then(() => null);
+  });
+  onTestFinished(() => (heard.mockRestore(), checkpoint.mockRestore()));
+  const a = attempt({
+    parkSeconds: 0.1,
+    hub: {
+      inputs: async (body, stop) => {
+        if (body.after) return silence(body, stop);
+        await message!.promise;
+        return { inputs: [{ seq: 1, kind: "message", text: "More.", from: "Ada" }] };
+      },
+    },
+  });
+  const over = a.running.run();
+  await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
+  (start.mock.contexts[0] as Engine).onIdle({ outcome: "interrupted", error: null });
+  await saving!.promise;
+  message!.resolve();
+  await told!.promise;
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  a.running.release("Enough.");
+  await over;
+  expect(a.ends).toEqual([["release", "Enough."]]);
 });
 
 test("a machine whose disk is full gives finished work back and never says that the job failed", async () => {

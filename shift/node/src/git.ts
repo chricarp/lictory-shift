@@ -36,6 +36,8 @@ export const diskFailed = (said: string) =>
 export class HostError extends Error {
   /** It answered no, and would again. Otherwise it is away, and trying later helps. */
   readonly refused: boolean;
+  /** It has no such commit any more. */
+  readonly gone: boolean;
   constructor(message: string, said: string) {
     const lines = said.split("\n").filter((line) => !line.startsWith("! ["));
     // Git's own line names commits and refs. It helps only when the host gave no reason.
@@ -44,6 +46,7 @@ export class HostError extends Error {
       /\[remote rejected\]|returned error: (?:40[134]|413)|terminal prompts disabled|could not read Username|Authentication failed|not found/i.test(
         said,
       );
+    this.gone = /not our ref|unadvertised object|couldn't find remote ref/i.test(said);
   }
 }
 /** What git printed, without its own lines around what the host said. */
@@ -602,8 +605,25 @@ export class Mirror {
   async save(ref: string, base: string, file: string): Promise<void> {
     await this.#git(["bundle", "create", "--quiet", file, ref, "--not", base]);
   }
-  /** Takes the one ref of such a file, which has to be `sha`. */
-  async receive(file: string, sha: string, to: string, signal: AbortSignal): Promise<void> {
+  /**
+   * Takes the one ref of such a file, which has to be `sha`. The base it builds on may be gone from
+   * the branches since: then the commit itself is asked for.
+   */
+  async receive(
+    host: Host,
+    file: string,
+    sha: string,
+    to: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const named = await run(
+      ["sed", "-n", "-e", "/^$/q", "-e", "s/^-\\([0-9a-f]*\\).*/\\1/p", file],
+      { env: { ...plainEnvironment(), LC_ALL: "C" }, signal },
+    );
+    const lacks: { from: string; to: string }[] = [];
+    for (const from of named.stdout.split("\n").filter((name) => SHA.test(name)))
+      await this.resolve(from).catch(() => lacks.push({ from, to: `${to}/base-${lacks.length}` }));
+    if (lacks.length) await this.fetch(host, lacks, sha, signal);
     await must(
       [
         "git",
@@ -652,7 +672,8 @@ export class Mirror {
 
   /**
    * Moves one ref of the host from exactly `expected` (null: it must not exist) to `sha`. A push
-   * whose answer was lost counts as done when the host shows its result.
+   * whose answer was lost counts as done when the host shows its result. False: someone else moved it,
+   * and it is as they left it.
    */
   async push(
     host: Host,
@@ -660,7 +681,7 @@ export class Mirror {
     ref: string,
     expected: string | null,
     signal: AbortSignal,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (!SHA.test(sha)) throw new Error("Not a commit.");
     const result = await this.#remote(
       [
@@ -676,14 +697,11 @@ export class Mirror {
       host,
       signal,
     );
-    if (result.code === 0) return;
+    if (result.code === 0) return true;
     signal.throwIfAborted();
     const now = (await this.look(host, [ref], signal)).refs.get(ref) ?? null;
-    if (now === sha) return;
-    if (now !== expected)
-      throw new Error(
-        `${ref.replace(/^refs\/heads\//, "")} changed on the host while the job ran, so Shift did not overwrite it.`,
-      );
+    if (now === sha) return true;
+    if (now !== expected) return false;
     throw new HostError("The code host did not take the push.", saying(result.stderr, 900));
   }
 

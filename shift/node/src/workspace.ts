@@ -12,6 +12,7 @@ import {
   MirrorError,
   UNCOMMITTED,
   type GitCredential,
+  type Host,
   type Mirror,
 } from "./git.ts";
 import { isHubError } from "./hub.ts";
@@ -93,6 +94,7 @@ done
 const SUBMODULE = `
 export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https:http
 git submodule --quiet update --init --recursive --depth 1 -- "$1" || git submodule --quiet update --init --recursive -- "$1"
+git -C "$1" update-ref "refs/shift/seen/$(git -C "$1" rev-parse HEAD)" HEAD
 `;
 /**
  * Shell functions around an index of ours, so the agent's own index and branch stay as they are.
@@ -102,16 +104,26 @@ const FILES = `
 tab=$(printf '\\t')
 GIT_INDEX_FILE=$(git rev-parse --git-path index); theirs=$GIT_INDEX_FILE
 mine=$(mktemp); notes=$(mktemp)
-trap 'rm -f "$mine"* "$notes"' EXIT
+trap 'rm -rf "$mine"* "$notes"' EXIT
 # Git's words are read below.
 export GIT_INDEX_FILE="$mine" LANGUAGE=C; : > "$mine.left"; at=
 
-# The edits to a submodule's own files that none of its commits has, as one hash. Empty: none. Files
-# that came on top are what builds and tests leave.
+# What of a submodule its own host does not have: edits to its files and the commit it is at, as one
+# hash, then the names of new files, which may also be what builds and tests leave.
 edits() {
-  (unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE; cd "$1"
+  (unset GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE; cd "$1"; at=$2
     git diff --binary --submodule=diff --ignore-submodules=untracked HEAD > "$mine.edits" || exit 1
-    [ ! -s "$mine.edits" ] || git hash-object --stdin < "$mine.edits")
+    head=$(git rev-parse HEAD)
+    if [ -z "$(git for-each-ref --count=1 --contains "$head" refs/remotes refs/shift/seen)" ]; then
+      # In an empty repository, or git would find it here and not ask.
+      rm -rf "$mine.ask"; git init --quiet --bare "$mine.ask"
+      if url=$(git remote get-url origin 2>/dev/null) && GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https:http:file \
+        timeout 60 git -C "$mine.ask" fetch --quiet --depth 1 -- "$url" "$head" 2>/dev/null
+      then git update-ref "refs/shift/seen/$head" "$head"; else echo "$head" >> "$mine.edits"; fi
+    fi
+    [ ! -s "$mine.edits" ] || echo "submodule: $(git hash-object --stdin < "$mine.edits") $at"
+    git ls-files --others --exclude-standard --directory --no-empty-directory | head -n 1000 |
+      while IFS= read -r file; do printf 'added: - %s/%s\\n' "$at" "$file"; done)
 }
 # Adds every file as it is. Git makes a repository inside a folder a link to commits nobody else has,
 # so its files go in instead. A worktree of this repository is the agent's own business.
@@ -134,8 +146,7 @@ everything() {
     git ls-files --stage | sed -n "s/^160000 [0-9a-f]* 0$tab//p"; } | while IFS= read -r folder; do
     [ -e "$folder/.git" ] || continue
     if [ -f .gitmodules ] && git config --file .gitmodules --get-regexp '[.]path$' | cut -d' ' -f2- | grep -qxF -- "$folder"; then
-      left=$(edits "$folder") || left=unreadable
-      if [ -n "$left" ]; then echo "submodule: $left $at$folder" >> "$mine.left"; fi
+      edits "$folder" "$at$folder" >> "$mine.left" || echo "submodule: unreadable $at$folder" >> "$mine.left"
       continue
     fi
     git rm -r -f --cached --quiet --ignore-unmatch -- ":(literal)$folder"
@@ -255,22 +266,21 @@ export type Start = {
   earlier: string | null;
   /** The start is a snapshot of uncommitted work, to be uncommitted again. */
   undo: boolean;
-  /** Why the work of an earlier attempt is not here, though there was some. */
-  missing: string | null;
 };
 
 /** Chooses where an attempt begins, so that neither pushed nor checkpointed work is lost. */
 export async function chooseStart(
   mirror: Pick<Mirror, "commit" | "contains">,
-  at: { base: string; branch: string | null; resume: string | null },
-): Promise<Omit<Start, "missing">> {
-  const { base, branch, resume } = at;
+  at: { base: string; branch: string | null; resume: string | null; rewound?: boolean },
+): Promise<Start> {
+  const { base, branch, resume, rewound } = at;
   const from = { branch, base };
   if (!resume) return { ...from, start: branch ?? base, earlier: null, undo: false };
   const { parents, uncommitted } = await mirror.commit(resume);
   const undo = uncommitted && parents.length === 1;
   const resumed = { ...from, start: resume, earlier: null, undo };
-  if (!branch || (await mirror.contains(resume, branch))) return resumed;
+  // What a person took off the branch does not return with the work that was built on it.
+  if (!branch || (!rewound && (await mirror.contains(resume, branch)))) return resumed;
   // The branch has all of it already.
   if (await mirror.contains(branch, resume))
     return { ...from, start: branch, earlier: null, undo: false };
@@ -290,6 +300,12 @@ export type Keeper = {
   /** Which of these jobs are over. */
   ended(jobs: string[]): Promise<string[]>;
 };
+
+// Only a person's retry goes on from what a person did to the branch.
+const deleted = (branch: string) =>
+  `${branch} was deleted on the code host, so Shift did not push to it. Retry to create it again with this work.`;
+const moved = (branch: string) =>
+  `${branch} moved on the code host, so Shift did not overwrite it. Retry, and the agent brings both together.`;
 
 const few = (files: string[]) =>
   files.slice(0, 5).join(", ") + (files.length > 5 ? ` and ${files.length - 5} more` : "");
@@ -380,7 +396,7 @@ export class Workspace {
 
   /** Fetches the repository and what an earlier attempt left, and checks it out for the agent. */
   async prepare(signal: AbortSignal, open?: () => Promise<Sandbox>): Promise<Start> {
-    const { baseBranch, branch, resumeRef, resumeSha } = this.#work.repository;
+    const { baseBranch, branch, resumeRef, resumeSha, branchSha } = this.#work.repository;
     const [base, own] = [`refs/heads/${baseBranch}`, `refs/heads/${branch}`];
     const mirror = this.#mirror;
     const host = await this.#host("read");
@@ -412,62 +428,47 @@ export class Workspace {
     const at = async (name: string) =>
       found.includes(name) ? mirror.resolve(`${this.#ours}/${name}`) : null;
     await mirror.keep(baseBranch, (await at("base"))!);
-    let missing: string | null = null;
     const saved = `${this.#ours}/resume`;
     if (resumeSha && !resumeRef) {
-      missing = await this.#fromHub(resumeSha, signal);
-      if (!missing) found.push("resume");
+      await this.#fromHub(host, resumeSha, signal);
+      found.push("resume");
     } else if (
       resumeRef &&
       (!found.includes("resume") || (resumeSha && (await at("resume")) !== resumeSha))
     ) {
-      missing = refs.has(resumeRef)
+      const why = refs.has(resumeRef)
         ? "Someone changed it on the code host."
         : "The code host no longer has it.";
-      if (found.includes("resume")) found.splice(found.indexOf("resume"), 1);
-      if (resumeSha) {
-        // The advertised ref can move during fetch. Accept only the recorded object.
-        try {
-          await mirror
-            .point(saved, resumeSha)
-            .catch(() => mirror.fetch(host, [{ from: resumeSha, to: saved }], sample, signal));
-          if ((await mirror.resolve(saved)) === resumeSha) {
-            found.push("resume");
-            this.#say(`${missing} Using the saved commit ${resumeSha.slice(0, 7)}.`);
-            missing = null;
-          }
-        } catch {
-          signal.throwIfAborted();
-        }
-      }
+      if (!resumeSha) throw this.#lost(why);
+      // The advertised ref can move during fetch. Accept only the recorded object.
+      await mirror
+        .point(saved, resumeSha)
+        .catch(() => mirror.fetch(host, [{ from: resumeSha, to: saved }], sample, signal))
+        .catch((error) => {
+          throw error instanceof HostError && error.gone ? this.#lost(why) : error;
+        });
+      if (!found.includes("resume")) found.push("resume");
+      this.#say(`${why} Using the saved commit ${resumeSha.slice(0, 7)}.`);
     }
-    const start = {
-      ...(await chooseStart(mirror, {
-        base: (await at("base"))!,
-        branch: await at("branch"),
-        resume: await at("resume"),
-      })),
-      missing,
-    };
+    const now = await at("branch");
+    if (branchSha && !now) throw new JobError(deleted(branch));
+    const start = await chooseStart(mirror, {
+      base: (await at("base"))!,
+      branch: now,
+      resume: await at("resume"),
+      // A commit that is not even here is not on the branch.
+      rewound: !!branchSha && !!now && !(await mirror.contains(now, branchSha).catch(() => false)),
+    });
     if (this.#work.job.reviewHeadSha && start.start !== this.#work.job.reviewHeadSha)
       throw new JobError(
         "The review commit is no longer on the branch. Refresh the change and run a new review.",
       );
     this.#start = start;
-    if (missing)
-      this.#say(
-        `The saved work of the earlier attempt${resumeSha ? ` (${resumeSha.slice(0, 7)})` : ""} is missing. ${missing} This attempt starts from ${start.branch ? "what is on its branch" : baseBranch}.`,
-      );
     this.#sent.push(start.base);
     if (start.branch) this.#sent.push(start.branch);
     if (open) this.#sandbox = await open();
     if (!this.#sandbox) {
-      if (missing || start.earlier)
-        throw new JobError(
-          missing
-            ? "There is nothing left to publish. Run the job again."
-            : `${branch} moved on the code host. Send the job back, so the agent brings both together.`,
-        );
+      if (start.earlier) throw new JobError(moved(branch));
       return start;
     }
 
@@ -504,23 +505,35 @@ export class Workspace {
     await this.#submodules(signal);
     return start;
   }
-  /** Null when it is here now, else why not. */
-  async #fromHub(sha: string, signal: AbortSignal): Promise<string | null> {
+  /** The next checkpoint would replace what is saved, so without it nothing starts. */
+  #lost(why: string): JobError {
+    const { resumeSha } = this.#work.repository;
+    return new JobError(
+      `The saved work${resumeSha ? ` (${resumeSha.slice(0, 7)})` : ""} cannot be opened, so the job stops here and keeps it. ${why} Start a new job with its patch, or bring back what is missing and retry.`,
+    );
+  }
+  async #fromHub(host: Host, sha: string, signal: AbortSignal): Promise<void> {
     // Beside the copy, which another job may make again meanwhile.
     const file = `${this.#mirror.dir}.${randomUUID()}`;
     try {
       await this.#keeper.get(file);
       const ref = `${this.#ours}/resume`;
-      if ((await stat(file)).size) await this.#mirror.receive(file, sha, ref, signal);
-      else await this.#mirror.point(ref, sha);
-      return null;
+      if ((await stat(file)).size) await this.#mirror.receive(host, file, sha, ref, signal);
+      else
+        await this.#mirror
+          .point(ref, sha)
+          .catch(() => this.#mirror.fetch(host, [{ from: sha, to: ref }], sha, signal));
     } catch (error) {
       signal.throwIfAborted();
-      if (isHubError(error, "lease_lost")) throw error;
-      // The hub has it. Starting without it would replace it there.
+      if (isHubError(error) && !isHubError(error, "invalid")) throw error;
+      if (error instanceof MirrorError || (error instanceof HostError && !error.gone)) throw error;
       if (this.#mirror.version !== this.#version || diskFailed((error as Error).message))
         throw new MirrorError("The machine could not store the saved work.", { cause: error });
-      return (error as Error).message;
+      throw this.#lost(
+        error instanceof HostError
+          ? "The code host no longer has the commit it was built on."
+          : (error as Error).message.slice(-300),
+      );
     } finally {
       await rm(file, { force: true });
     }
@@ -737,12 +750,14 @@ export class Workspace {
       said.flatMap((line) =>
         line.startsWith(`${what}: `) ? [line.split(" ").slice(2).join(" ")] : [],
       );
-    const [files, folders] = [named("unread"), named("submodule")];
-    if (!files.length && !folders.length) return null;
+    const [files, folders, added] = [named("unread"), named("submodule"), named("added")];
+    if (!files.length && !folders.length && !added.length) return null;
     return [
       files.length && `Git could not add ${few(files)}. Everything else is saved.`,
       folders.length &&
-        `Uncommitted work in submodule ${few(folders)}. Shift saves and publishes only the parent repository.`,
+        `Work in submodule ${few(folders)} that its own host does not have. Shift saves and publishes only the parent repository.`,
+      added.length &&
+        `New in a submodule, so not in this change: ${few(added)}. Shift saves and publishes only the parent repository.`,
       await this.archive(),
     ]
       .filter(Boolean)
@@ -797,8 +812,8 @@ export class Workspace {
         await this.#sendLargeFiles(sha);
         // A number is never used twice: the push before may have arrived without us knowing.
         const ref = `refs/lictory-shift/${this.#work.job.id}/${this.#work.generation}/${++this.#checkpoints}`;
-        await this.#mirror.push(await this.#host("publish"), sha, ref, null, this.#patience);
-        return ref;
+        const host = await this.#host("publish");
+        if (await this.#mirror.push(host, sha, ref, null, this.#patience)) return ref;
       } catch (error) {
         this.#signal.throwIfAborted();
         if (isHubError(error)) throw error;
@@ -844,7 +859,9 @@ export class Workspace {
     if (setup.length)
       this.#say(`Left out, because only the setup command changed it: ${few(setup)}.`);
     const left = await this.#leftOut(said);
-    if (left) throw new JobError(left);
+    if (left && said.some((line) => /^(?:unread|submodule): /.test(line))) throw new JobError(left);
+    if (left && !this.#warned) this.#say(left);
+    this.#warned = !!left;
     return true;
   }
 
@@ -905,11 +922,21 @@ export class Workspace {
     const name = this.#work.repository.branch;
     // Asking for the credential is also the last look at the lease.
     const host = await this.#host("publish");
-    if (sha === branch) return;
-    const { defaultBranch } = await this.#mirror.look(host, [], this.#patience);
+    const ref = `refs/heads/${name}`;
+    const { defaultBranch, refs } = await this.#mirror.look(host, [ref], this.#patience);
+    const now = refs.get(ref) ?? null;
+    if (sha === branch) {
+      // Nothing to bring, and others may have added to it. But it has to be there.
+      if (now === sha) return;
+      const to = `${this.#ours}/now`;
+      if (now) await this.#mirror.fetch(host, [{ from: ref, to }], sha, this.#patience);
+      if (now && (await this.#mirror.contains(to, sha))) return;
+      throw new JobError(now ? moved(name) : deleted(name));
+    }
     if (name === defaultBranch)
       throw new JobError(`${name} became the default branch. Choose another branch for the job.`);
-    await this.#mirror.push(host, sha, `refs/heads/${name}`, branch, this.#patience);
+    if (!(await this.#mirror.push(host, sha, ref, branch, this.#patience)))
+      throw new JobError(branch && !now ? deleted(name) : moved(name));
   }
   /** Has the hub keep the finished work, for a person or a later attempt to publish. */
   async keep(): Promise<void> {

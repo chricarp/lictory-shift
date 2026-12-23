@@ -165,6 +165,30 @@ export async function savedWork(w: Write, row: JobRow) {
     : { resumeRef: row.checkpointRef, resumeSha: row.checkpointSha };
 }
 
+/**
+ * What the job's branch held when Shift last looked. Null: nothing to hold on to, or a person sent
+ * the job back since, who decides about the branch as it is now.
+ */
+export async function lastBranch(w: Write, row: JobRow): Promise<string | null> {
+  if (row.nextReason === "retry" || (row.nextReason === "follow_up" && !row.followUps)) return null;
+  const [last] = await w.tx
+    .select({
+      sha: sql<string>`case when ${attempt.publication} in ('updated','unchanged','emptied')
+        then coalesce(${attempt.headSha}, ${attempt.startSha}) else ${attempt.startSha} end`,
+    })
+    .from(attempt)
+    .where(
+      and(
+        eq(attempt.organizationId, w.organizationId),
+        eq(attempt.jobId, row.id),
+        isNotNull(attempt.startedAt),
+      ),
+    )
+    .orderBy(desc(attempt.generation))
+    .limit(1);
+  return last?.sha ?? null;
+}
+
 /** What every commit of this attempt says it came from. */
 export async function trailers(
   w: Write,
@@ -188,12 +212,12 @@ export async function recordPublication(
   w: Write,
   row: JobRow,
   held: AttemptRow,
-  input: Pick<z.output<typeof finishRequest>, "publication" | "startSha" | "headSha" | "held">,
+  input: Pick<z.output<typeof finishRequest>, "publication" | "headSha" | "held">,
 ): Promise<void> {
-  const { publication = null, startSha = null, headSha = null, held: problem } = input;
+  const { publication = null, headSha = null, held: problem } = input;
   await w.tx
     .update(attempt)
-    .set({ publication: problem ? "kept" : publication, startSha, headSha })
+    .set({ publication: problem ? "kept" : publication, headSha })
     .where(own(attempt, w.organizationId, held.id));
   if (problem) return void (await updateChange(w, row.id, { problem }));
   if (!publication || publication === "kept") return;

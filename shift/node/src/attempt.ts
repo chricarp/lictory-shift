@@ -78,7 +78,6 @@ export class Attempt {
   /** Kept as a promise: the attempt may be over before its sandbox is there. */
   #sandbox: Promise<Sandbox> | null = null;
   #workspace: Workspace | null = null;
-  #startSha: string | null = null;
   #engine: Engine | null = null;
   returned = false;
   #egress: Egress | null = null;
@@ -97,6 +96,8 @@ export class Attempt {
   #open: boolean;
   /** The agent is quiet and waits for a message. */
   #quiet = false;
+  /** Counts its turns, so that what follows one does not speak for the next. */
+  #turns = 0;
   /** This machine has to let go of the job soon. */
   readonly #hurry = new AbortController();
   /** The same for conversations, which come after the work. */
@@ -365,8 +366,7 @@ export class Attempt {
     }));
     if (job.publishOnly) {
       const { base, branch } = await workspace.prepare(signal);
-      this.#startSha = branch ?? base;
-      await hub.start({ baseSha: base });
+      await hub.start({ baseSha: base, branchSha: branch });
       return this.#end({ kind: "completed" });
     }
     const egress = this.#wayOut();
@@ -392,9 +392,9 @@ export class Attempt {
     });
     timed("Copy");
     const sandbox = await this.#sandbox!;
-    this.#startSha = start.branch ?? start.base;
     await hub.start({
       baseSha: start.base,
+      branchSha: start.branch,
       ...(start.start === repository.resumeSha && { resumeSha: start.start }),
     });
 
@@ -437,6 +437,7 @@ export class Attempt {
     this.#engine = engine;
     engine.onLost = (error) => this.#end(this.#failure(error));
     engine.onWorking = () => {
+      this.#turns++;
       this.#quiet = false;
       this.#waits();
       this.#outbox.add("status", { phase: "working" });
@@ -452,8 +453,6 @@ export class Attempt {
     const notes = [
       start.earlier &&
         "Work of an earlier attempt no longer fits on this branch. It is on the local branch shift-earlier-work: take over what is still useful.",
-      start.missing &&
-        "The saved work of the earlier attempt is missing, whatever was said above. Look at what is here before you go on.",
     ];
     const say = (first: string) => [first, ...notes].filter(Boolean).join("\n\n");
     // Without them, or when the hub keeps none of this agent, the prompt tells it everything.
@@ -663,32 +662,40 @@ export class Attempt {
   }
 
   async #idle(result: Result) {
+    const turn = this.#turns;
     if (result.outcome === "failed" && !this.#interrupted) {
       const starved = this.#starved();
       if (this.#hubWasAway)
         return this.#end({ kind: "release", reason: "The hub was away.", cause: "hub" });
       if (!this.#open || (await starved))
         return this.#end({ kind: "failed", error: result.error ?? "The agent failed." });
-      return this.#stay({ message: result.error, failed: true });
+      return this.#stay({ turn, message: result.error, failed: true });
     }
     if (!this.#open && !this.#interrupted && result.outcome === "completed") {
-      if (this.#in.assignment.job.awaitsVerdict) return this.#stay({ done: this.#heard });
+      if (this.#in.assignment.job.awaitsVerdict) return this.#stay({ turn, done: this.#heard });
       this.#closing = true;
       this.#wake();
       return;
     }
-    await this.#stay(this.#interrupted ? { message: "Interrupted." } : {});
+    await this.#stay({ turn, ...(this.#interrupted && { message: "Interrupted." }) });
   }
   /** The agent is quiet and its job stays: until a person speaks, or it is parked. */
   async #stay({
+    turn = this.#turns,
     message,
     failed,
     done,
-  }: { message?: string | null; failed?: true; done?: number } = {}) {
+  }: {
+    turn?: number;
+    message?: string | null;
+    failed?: true;
+    done?: number;
+  }) {
     this.#closing = false;
     // Saved first, so whoever sees the job waiting sees its work kept too.
     await this.#save();
     this.#report();
+    if (turn !== this.#turns) return;
     this.#outbox.add("status", {
       phase: "idle",
       ...(message && { message: this.#redact.text(message).slice(0, 1000) }),
@@ -907,7 +914,6 @@ export class Attempt {
           ...(ending.kind === "failed" && ending.cause && { cause: ending.cause }),
           pushed: outcome.pushed ?? null,
           ...(outcome.publication && { publication: outcome.publication }),
-          startSha: this.#startSha,
           headSha: outcome.headSha ?? null,
           held: held && this.#redact.text(held).slice(0, 1000),
           lastSeq: this.#outbox.lastSeq,

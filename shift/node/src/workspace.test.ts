@@ -49,6 +49,7 @@ async function attempt(
     fresh?: boolean;
     resumeRef?: string | null;
     resumeSha?: string | null;
+    branchSha?: string | null;
     secrets?: Assignment["environment"]["secrets"];
     trailers?: string[];
     keeper?: ReturnType<typeof hub>;
@@ -99,6 +100,7 @@ async function attempt(
         fresh: over.fresh,
         resumeRef: over.resumeRef ?? null,
         resumeSha: over.resumeSha ?? null,
+        branchSha: over.branchSha ?? null,
       },
     } as Assignment,
   });
@@ -285,7 +287,7 @@ test("a branch that moved on wins over an old checkpoint, which stays beside it"
   first.commit("mine.txt", "1");
   const saved = (await first.workspace.checkpoint())!;
   const theirs = repo.commit(BRANCH, "theirs.txt", "2");
-  await expect(first.publish()).rejects.toThrow("changed on the host");
+  await expect(first.publish()).rejects.toThrow(JobError);
   expect(repo.has(`refs/heads/${BRANCH}`)).toBe(theirs);
 
   const second = await attempt(repo, { resumeRef: saved.ref, generation: 2 });
@@ -609,7 +611,7 @@ async function withSubmodule(over: Parameters<typeof attempt>[1] = {}) {
   await a.workspace.prepare(signal);
   a.git("clone", "-q", sub.bare, "vendor");
   a.said.length = 0;
-  return { repo, a };
+  return { repo, a, sub };
 }
 
 test("edits in a submodule are named and stay on the machine, and the rest is saved", async () => {
@@ -632,14 +634,30 @@ test("what setup builds in a submodule is not the agent's work, and what comes o
     a.write("vendor/README.md", "patched");
   });
   a.write("code.ts", "mine");
-  // As a test run does.
   a.write("vendor/build/out.o", "again");
-  a.write("vendor/report.xml", "ok");
   expect(await a.workspace.checkpoint()).not.toBeNull();
   expect(a.said).toEqual([]);
+  // The agent's, or what a test run left. Nobody can tell, so it stops nothing and is said.
+  a.write("vendor/feature.ts", "new");
   expect((await a.publish()).pushed!.files).toEqual(["code.ts"]);
+  expect(a.said).toEqual([expect.stringMatching(/vendor\/feature\.ts.*tar\.gz/)]);
+  expect(execFileSync("tar", ["-xOzf", a.archive, "vendor/feature.ts"]).toString()).toBe("new");
   a.write("vendor/README.md", "the agent's");
   await expect(a.publish()).rejects.toThrow("vendor");
+});
+
+test("commits that only a submodule here has are never published as if others had them", async () => {
+  const { a, sub } = await withSubmodule();
+  a.git("-C", "vendor", "checkout", "--quiet", "-B", "mine");
+  a.write("vendor/feature.ts", "new");
+  a.git("-C", "vendor", "add", "--all");
+  a.git("-C", "vendor", "commit", "--quiet", "--message", "Only here");
+  a.write("consumer.ts", "uses it");
+  await expect(a.publish()).rejects.toThrow("vendor");
+  expect(execFileSync("tar", ["-xOzf", a.archive, "vendor/feature.ts"]).toString()).toBe("new");
+  // Someone brought them there. The clone here never looked again.
+  git(sub.bare, "fetch", "--quiet", join(a.dir, "vendor"), "+mine:mine");
+  expect((await a.publish()).pushed!.files).toEqual(["consumer.ts", "vendor"]);
 });
 
 test("a checkpoint never vouches for missing LFS content", async () => {
@@ -804,7 +822,7 @@ test("returning to base replaces the old bundle, even across machines", async ()
   expect(await first.workspace.checkpoint()).toEqual({ sha: base, ref: "hub" });
   expect(keeper.head).toBe(base);
   const next = await attempt(repo, { keeper, resumeSha: keeper.head });
-  expect(await next.workspace.prepare(signal)).toMatchObject({ start: base, missing: null });
+  expect(await next.workspace.prepare(signal)).toMatchObject({ start: base });
   expect(next.has("discard")).toBe(false);
 });
 
@@ -842,12 +860,12 @@ test("a ref moved during fetch cannot replace the recorded checkpoint", async ()
     git(repo.bare, "update-ref", saved.ref, "main");
     return fetch(...args);
   });
-  expect(await next.workspace.prepare(signal)).toMatchObject({ start: saved.sha, missing: null });
+  expect(await next.workspace.prepare(signal)).toMatchObject({ start: saved.sha });
   expect(next.read("keep")).toBe("mine");
   expect(next.said.join()).toContain(saved.sha.slice(0, 7));
 });
 
-test("saved work that is gone or not what it was is said, never taken", async () => {
+test("saved work that cannot be had stops the job, and nothing takes its place", async () => {
   const repo = repository();
   const first = await attempt(repo);
   await first.workspace.prepare(signal);
@@ -860,11 +878,9 @@ test("saved work that is gone or not what it was is said, never taken", async ()
       generation: 2,
       keeper,
     });
-    const start = await a.workspace.prepare(signal);
-    expect(start.missing).toBeTruthy();
-    expect(start.start).toBe(start.base);
-    expect(a.said).toEqual([expect.stringContaining(saved.sha.slice(0, 7))]);
-    expect(a.has("one.txt")).toBe(false);
+    const refused = a.workspace.prepare(signal);
+    await expect(refused).rejects.toThrow(JobError);
+    await expect(refused).rejects.toThrow(saved.sha.slice(0, 7));
   };
   git(repo.bare, "update-ref", saved.ref, "main");
   git(repo.bare, "prune", "--expire=now");
@@ -878,6 +894,98 @@ test("saved work that is gone or not what it was is said, never taken", async ()
   git(repo.seed, "bundle", "create", "--quiet", file, "else", "--not", "main");
   await other.put({ head: "else" }, file);
   await again(other);
+});
+
+test("work saved on a base that was rewritten comes back while the host still has the old one", async () => {
+  const repo = repository(),
+    keeper = hub();
+  writeFileSync(join(repo.bare, "hooks/pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const first = await attempt(repo, { keeper });
+  await first.workspace.prepare(signal);
+  first.write("only-here.txt", "mine");
+  const { sha } = (await first.workspace.checkpoint())!;
+  const old = git(repo.bare, "rev-parse", "main");
+  git(repo.seed, "checkout", "--quiet", "--orphan", "rewritten");
+  git(repo.seed, "commit", "--quiet", "--message", "Rewritten");
+  git(repo.bare, "fetch", "--quiet", repo.seed, "+rewritten:main");
+
+  // On another machine, which has never seen the old base.
+  const second = await attempt(repo, { keeper, resumeSha: sha, generation: 2 });
+  await second.workspace.prepare(signal);
+  expect(second.read("only-here.txt")).toBe("mine");
+  const back = hub();
+  const empty = join(folder(), "empty.bundle");
+  writeFileSync(empty, "");
+  await back.put({ head: old }, empty);
+  const undone = await attempt(repo, { keeper: back, resumeSha: old, generation: 2 });
+  expect(await undone.workspace.prepare(signal)).toMatchObject({ start: old });
+
+  git(repo.bare, "reflog", "expire", "--expire=now", "--all");
+  git(repo.bare, "prune", "--expire=now");
+  const third = await attempt(repo, { keeper, resumeSha: sha, generation: 3 });
+  await expect(third.workspace.prepare(signal)).rejects.toThrow(JobError);
+  expect(keeper.head).toBe(sha);
+
+  // A host that is away has not lost it.
+  const away = await attempt(repo, { keeper, resumeSha: sha, generation: 4 });
+  const fetch = away.mirror.fetch.bind(away.mirror);
+  vi.spyOn(away.mirror, "fetch").mockImplementation((host, ...rest) => {
+    git(repo.bare, "config", "core.repositoryformatversion", "99");
+    return fetch(host, ...rest);
+  });
+  await expect(away.workspace.prepare(signal)).rejects.not.toThrow(JobError);
+});
+
+test("a branch that was deleted or moved meanwhile is left as it is, now and at every retry", async () => {
+  const repo = repository(),
+    keeper = hub(),
+    ref = `refs/heads/${BRANCH}`;
+  const before = git(repo.seed, "rev-parse", "main");
+  const tip = repo.commit(BRANCH, "drop-me", "a person drops this");
+  for (const now of [null, before]) {
+    git(repo.bare, "update-ref", ref, tip);
+    const first = await attempt(repo, { keeper });
+    await first.workspace.prepare(signal);
+    first.commit("changed", "new");
+    if (now) git(repo.bare, "update-ref", ref, now);
+    else git(repo.bare, "update-ref", "-d", ref);
+    await expect(first.publish()).rejects.toThrow(JobError);
+    await first.workspace.keep();
+    const last = { keeper, resumeSha: keeper.head, branchSha: tip };
+    const again = await attempt(repo, { ...last, publishOnly: true });
+    await expect(again.workspace.prepare(signal)).rejects.toThrow(JobError);
+    expect(repo.has(ref)).toBe(now ?? "");
+    const agent = await attempt(repo, last);
+    if (now) {
+      // The agent sees what the person made of it, and its own work beside that.
+      expect(await agent.workspace.prepare(signal)).toMatchObject({
+        start: now,
+        earlier: keeper.head,
+      });
+    } else await expect(agent.workspace.prepare(signal)).rejects.toThrow(JobError);
+  }
+});
+
+test("a job that changed nothing does not vouch for a branch that is gone", async () => {
+  const repo = repository(),
+    ref = `refs/heads/${BRANCH}`;
+  const before = git(repo.seed, "rev-parse", "main");
+  const tip = repo.commit(BRANCH, "one.txt", "1");
+  for (const move of [
+    ["-d", ref],
+    [ref, before],
+  ]) {
+    git(repo.bare, "update-ref", ref, tip);
+    const a = await attempt(repo);
+    await a.workspace.prepare(signal);
+    git(repo.bare, "update-ref", ...move);
+    await expect(a.publish()).rejects.toThrow(JobError);
+  }
+  git(repo.bare, "update-ref", ref, tip);
+  const a = await attempt(repo);
+  await a.workspace.prepare(signal);
+  repo.commit(BRANCH, "theirs.txt", "1", BRANCH);
+  expect(await a.publish()).toMatchObject({ publication: "unchanged" });
 });
 
 test("each attempt says what became of the change", async () => {

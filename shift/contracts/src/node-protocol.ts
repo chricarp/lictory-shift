@@ -143,6 +143,8 @@ export const assignment = z.object({
     resumeRef: z.string().nullable(),
     /** What it has to be. Without a ref the hub itself has it. */
     resumeSha: z.string().nullable().optional(),
+    /** What Shift last saw on the branch. A person who took it off since then has the say. */
+    branchSha: z.string().nullish(),
     setupCommand: z.string().nullable(),
   }),
   profile: assignedAgent.extend({
@@ -176,6 +178,8 @@ export const startRequest = leased.extend({
     .regex(/^[0-9a-f]{40,64}$/)
     .optional(),
   baseSha: z.string().regex(/^[0-9a-f]{40,64}$/),
+  /** What the job's branch held. Null: there was none. */
+  branchSha: commit.nullish(),
 });
 /** A short-lived credential for this repository only. Held by the node's supervisor, never by the engine. */
 export const gitCredentialRequest = leased.extend({ purpose: z.enum(["read", "publish"]) });
@@ -233,8 +237,6 @@ export const finishRequest = leased.extend({
     .nullable(),
   /** Absent: an older node. */
   publication: z.enum(publications).optional(),
-  /** The job's branch when the attempt began, or its base. */
-  startSha: commit.nullish(),
   /** The work's own head, wherever it is now. */
   headSha: commit.nullish(),
   /** Why the host does not have the work, or not all of it. */

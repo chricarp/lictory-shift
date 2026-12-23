@@ -87,7 +87,7 @@ test("a host that takes nothing leaves a patch, and publishing later needs no ag
     {
       publication: "kept",
       headSha: (await diff(id)).head,
-      startSha: factory.git("rev-parse", "main"),
+      startSha: null,
     },
   ]);
   expect(kept.change.problem).toContain("workflow");
