@@ -23,6 +23,10 @@ test("a machine that works has no trouble, also while it waits for its update", 
   );
 });
 
+test("a machine that was taken out of service may be off", () => {
+  expect(fixes({ online: false, state: "draining" })).toEqual([]);
+});
+
 test("every cause is said once, with its own remedy", () => {
   const lastError = { message: "The disk is full.", at: healthy.lastSeenAt };
   expect(fixes({ online: false, lastError })).toEqual(["restart"]);

@@ -110,7 +110,9 @@ export function FleetPage() {
                 {behind > 0 && ` · ${behind} not on version ${data.release}`}
               </p>
             )}
-            {wide && bars.size > 0 && <BandKey />}
+            {wide && band && (bars.size > 0 || band.outages.length > 0) && (
+              <BandKey outages={band.outages.length > 0} />
+            )}
             {data.machines.length > MANY && (
               <div className="relative w-full sm:w-60">
                 <Search

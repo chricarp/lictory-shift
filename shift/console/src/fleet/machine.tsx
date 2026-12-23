@@ -4,7 +4,7 @@ import { getRouteApi, Link } from "@tanstack/react-router";
 import { Server } from "lucide-react";
 import { useState } from "react";
 import { cn } from "../lib/cn.ts";
-import { duration, gigabytes, plural, visibleText } from "../lib/format.ts";
+import { clock, duration, gigabytes, plural, visibleText } from "../lib/format.ts";
 import { causeLabel, codingToolLabel } from "../lib/labels.ts";
 import { queries } from "../lib/queries.ts";
 import { BackLink, Column, Page } from "../shell/page.tsx";
@@ -15,7 +15,7 @@ import { Fact } from "../ui/rows.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
 import { BandKey, barWords, Lanes, waitsNow } from "../work/band.tsx";
 import { useFleet, type Node, type Pool } from "./fleet.tsx";
-import { MachineChips, MachineMenu, Slots, Troubles } from "./parts.tsx";
+import { MachineChips, MachineMenu, Troubles } from "./parts.tsx";
 
 const route = getRouteApi("/machines/$nodeId");
 
@@ -81,16 +81,23 @@ function Machine({
   const live = bars.filter((b) => !b.to);
   const past = bars.filter((b) => b.to);
   const failed = past.filter((b) => b.outcome === "failed").length;
-  const lost = past.filter((b) => b.cause === "node" || b.cause === "memory").length;
+  const lost = past.filter((b) => b.outcome === "lost").length;
+  const outages = band.data?.outages ?? [];
+  const hidden = Math.max(0, node.running - live.length);
   return (
     <Column wide>
       <Troubles node={node} release={release} />
       <Panel title={`Slots: ${node.running} of ${machine.slots} in use`}>
-        <div className="px-4 py-3">
-          <Slots node={node} bars={bars} />
-        </div>
+        {hidden + live.length === 0 && (
+          <p className="px-4 py-3 text-muted-foreground">No job runs here now.</p>
+        )}
+        {hidden > 0 && (
+          <p className="px-4 py-3 text-muted-foreground">
+            {plural(hidden, "job")} of projects you cannot see
+          </p>
+        )}
         {live.length > 0 && (
-          <ul className="border-t">
+          <ul className={cn(hidden > 0 && "border-t")}>
             {live.map((b) => {
               const at = doing?.find((d) => d.jobId === b.jobId);
               return (
@@ -132,7 +139,7 @@ function Machine({
           ) : (
             <RowsLoading rows={3} label="Loading runs" />
           )
-        ) : bars.length ? (
+        ) : bars.length || outages.length ? (
           <>
             <div className="px-4 pt-3 pb-1">
               <Lanes
@@ -146,17 +153,32 @@ function Machine({
                 {plural(bars.length, "run")}
                 {band.data.more && " and older ones"}
                 {failed > 0 && ` · ${failed} failed`}
-                {lost > 0 && ` · ${lost} lost here`}
+                {lost > 0 && ` · ${lost} lost`}
               </p>
-              <BandKey />
+              <BandKey outages={outages.length > 0} />
             </div>
+            {outages.length > 0 && (
+              <ul aria-label="Times offline" className="border-b px-4 py-2.5">
+                {outages.map((o) => (
+                  <li key={o.from} className="flex justify-between gap-3">
+                    <span>Offline from {clock(o.from)}</span>
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {o.to ? "" : "still, "}
+                      {duration((o.to ? Date.parse(o.to) : now) - Date.parse(o.from))}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
             <ul>
               {past.slice(0, most).map((b) => (
                 <Run key={b.id} bar={b}>
                   <span
                     className={cn(
                       "ml-auto text-right text-xs whitespace-nowrap",
-                      b.outcome === "failed" ? "text-destructive" : "text-muted-foreground",
+                      b.outcome === "failed" || b.outcome === "lost"
+                        ? "text-destructive"
+                        : "text-muted-foreground",
                       b.outcome === "merged" && "text-merged",
                     )}
                   >

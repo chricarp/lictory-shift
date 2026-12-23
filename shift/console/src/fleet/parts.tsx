@@ -168,52 +168,31 @@ export function Troubles({
   );
 }
 
-/** More empty places than this say nothing more. */
-const EMPTY = 8;
-/** One cell for each place, the job that has it inside. */
+/** The jobs on it now, and how many of its places they take. */
 export function Slots({ node, bars }: { node: Node; bars: readonly Bar[] }) {
   const live = bars.filter((b) => !b.to);
-  const hidden = Math.max(0, node.running - live.length);
-  const free = Math.max(0, node.machine.slots - live.length - hidden);
-  const cell =
-    "grid h-6 min-w-6 place-items-center rounded-[4px] font-mono text-[0.6875rem] touch:h-9";
   return (
-    <ul aria-label={`Slots of ${node.name}`} className="flex flex-wrap gap-1">
+    <div className="flex flex-wrap items-center gap-1">
       {live.map((b) => (
-        <li key={b.id}>
-          <Link
-            to="/jobs/$jobId"
-            params={{ jobId: b.jobId }}
-            title={visibleText(b.title)}
-            aria-label={`${b.name} ${visibleText(b.title)}${waitsNow(b) ? ", waits for a person" : ""}`}
-            className={cn(
-              cell,
-              "px-1.5 font-medium hover:brightness-95",
-              waitsNow(b) ? "tone [--tone:var(--warning)]" : "tone [--tone:var(--ring)]",
-            )}
-          >
-            {b.name}
-          </Link>
-        </li>
+        <Link
+          key={b.id}
+          to="/jobs/$jobId"
+          params={{ jobId: b.jobId }}
+          title={visibleText(b.title)}
+          aria-label={`${b.name} ${visibleText(b.title)}${waitsNow(b) ? ", waits for a person" : ""}`}
+          className={cn(
+            "grid h-6 place-items-center rounded-[4px] px-1.5 font-mono text-[0.6875rem] font-medium hover:brightness-95 touch:h-9",
+            waitsNow(b) ? "tone [--tone:var(--warning)]" : "tone [--tone:var(--ring)]",
+          )}
+        >
+          {b.name}
+        </Link>
       ))}
-      {hidden > 0 && (
-        <li className={cn(cell, "bg-muted px-1.5 text-muted-foreground")}>
-          {hidden}
-          <span className="sr-only">
-            {` ${hidden === 1 ? "job" : "jobs"} of projects you cannot see`}
-          </span>
-        </li>
-      )}
-      {Array.from({ length: Math.min(free, EMPTY) }, (_, i) => (
-        <li key={i} aria-hidden className={cn(cell, "w-6 border border-dashed border-input/70")} />
-      ))}
-      {free > EMPTY && (
-        <li aria-hidden className={cn(cell, "px-1 text-muted-foreground")}>
-          +{free - EMPTY}
-        </li>
-      )}
-      <li className="sr-only">{plural(free, "slot")} free</li>
-    </ul>
+      <span className="px-0.5 text-xs text-muted-foreground tabular-nums">
+        {node.running} of {node.machine.slots}
+        <span className="xl:sr-only"> slots in use</span>
+      </span>
+    </div>
   );
 }
 
