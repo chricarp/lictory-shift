@@ -42,10 +42,18 @@ limit, no rights, a read-only system. An image you name yourself may also start 
 A secret is a variable. It is stored encrypted, never shown again, and hidden in logs.
 
 - **Setup only** (default) gives the variable to the setup command, which then runs only on the project's base branch.
-  Shift ends everything setup left running before it puts the job's own work on top. Setup and the agent share files,
-  so let tools read a token from the variable and do not write it to a file.
+  Shift ends everything setup left running and looks through every file the job can reach. If the value is in one, the
+  agent does not start, and the job names the file. So let tools read the variable: npm and pnpm take
+  `_authToken=${NPM_TOKEN}` in `.npmrc` as it is written there, and others have variables of their own, such as
+  `PIP_INDEX_URL`, `BUNDLE_…`, `COMPOSER_AUTH` or `CARGO_REGISTRIES_…_TOKEN`. Where a tool needs a file, end the setup
+  command with `rm`.
 - **Setup and agent**: the agent and everything it runs can read it, and send it wherever the job may connect. Use a key
   that can do little, and name the [hosts](../node/README.md#network) the job may reach.
+
+**In the agent's work.** Shift pushes no commit with the value of a secret of the job, also not one that an earlier commit
+holds and a later one removed. The agent is told once and can correct its commits. If it does not, the job fails and
+names the file and the secret. What it saves meanwhile, and at the end, has the secret's name where the value was,
+as one commit. A value that the base branch has already is not looked for.
 
 **What that costs:** dependencies the work itself adds or changes are not installed on a retry, a follow-up or a review.
 The agent is told which command ran, and can install them without the secret. If your registry has them only with it,

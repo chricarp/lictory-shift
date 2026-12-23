@@ -217,7 +217,11 @@ function Services({
 }
 
 const scopes = [
-  { value: "setup", label: "Setup only", note: "The agent never sees it" },
+  {
+    value: "setup",
+    label: "Setup only",
+    note: "Not given to the agent. Setup may not leave it in a file",
+  },
   { value: "agent", label: "Setup and agent", note: "The agent can read it" },
 ] as const;
 function Secrets({

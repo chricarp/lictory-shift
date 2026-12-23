@@ -11,6 +11,7 @@ machine is trusted with the code of every job that runs there.
 | Risk                               | Answer                                                                                                        |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | An agent takes a model key         | It gets a key of the gateway for its own attempt, which dies with it. [Subscriptions differ](#what-does-not). |
+| An agent pushes a secret           | The machine looks for the job's secrets in every new commit and pushes none that has one.                     |
 | An agent pushes elsewhere          | It has no git credential. The machine pushes one branch, from its own mirror.                                 |
 | An agent attacks the machine       | One container per attempt: no root, no capabilities, read-only system, limits.                                |
 | An agent attacks the network       | Its only way out is a proxy that refuses private, loopback and metadata addresses.                            |
@@ -29,7 +30,11 @@ machine is trusted with the code of every job that runs there.
   the job as it is, because only that agent can use it. A hostile repository can take it. Use API keys for code you do
   not trust, and turn off personal connections under **Settings, Rules**. [What its vendor allows](#subscriptions).
 - **A project's secrets for the agent are readable by its jobs** too. Give them only what a test needs. Those for
-  [setup only](environment.md#secrets) meet no code but that of the project's base branch, and what it installs.
+  [setup only](environment.md#secrets) meet no code but that of the project's base branch, and what it installs. When Shift
+  merges by itself, a person has to approve changes to what setup may run: `.devcontainer`, package manifests, lockfiles
+  and the files the setup command names, but not those that these call. Lictory's Autopilot does not know this rule.
+- **Shift finds a secret by its value**, as it is and in base64, URL and JSON form, in files setup leaves and in work
+  before it is pushed. It cannot see one in an archive, in a commit setup made, encrypted or otherwise changed.
 - **Transcripts, instructions and diffs are not encrypted by Shift.** Whoever reads the database or a backup reads them,
   and some of the code with them. Encrypt the disks of the hub, of PostgreSQL and of the backups, and keep them for a
   shorter time under **Settings, Rules**. Credentials, files given to jobs and saved conversations are encrypted.
