@@ -92,6 +92,26 @@ test("the public reference describes validated requests and the job result", asy
       });
   expect((await app.request("/api")).status).toBe(200);
 });
+test("project automation keys survive replacing a service token and stay separate from personal starts", async () => {
+  const { projectId, owner, request } = await setup();
+  const writer = async (name: string) =>
+    (
+      await createToken(hub, owner, {
+        name,
+        service: true,
+        scopes: ["jobs:write"],
+        projectIds: [projectId],
+      })
+    ).token;
+  const first = await writer("CI"),
+    next = await writer("replacement");
+  const body = { projectId, title: "Build", task: "Check" };
+  const start = (key: string, token?: string) => request("/jobs", body, key, "POST", token);
+  const { id } = (await (await start("ci/42", first)).json()) as { id: string };
+  expect(await (await start("ci/42", next)).json()).toMatchObject({ id });
+  expect((await start("other/42", next)).status).toBe(201);
+  expect((await start("ci/42")).status).toBe(201);
+});
 test("start and steer keys bind the input, even across a lost response and a state change", async () => {
   const { projectId, request, organizationId } = await setup();
   const body = { title: "title", task: "task", projectId };

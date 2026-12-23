@@ -14,7 +14,7 @@ const help = `Lictory Shift
   start <title> [task|-]          Use - to read stdin (50,000 characters)
       -p, --project <key>  --agent <name>  --base <branch>
       --interactive  --watch
-      --once <key>                Replay safely. Retry a failed job with the same input
+      --once <key>                Replay safely, even after failure. Use retry to run again
   jobs [--all] [--search text]    Lists accept --mine -p KEY --limit N --cursor ID
   attention | report --since <date>
   show | diff | checkout <job>
@@ -301,7 +301,7 @@ async function main() {
             "a listed agent",
           )
         : null;
-      let job = await read(
+      const job = await read(
         api.jobs.$post(
           {
             json: {
@@ -316,11 +316,6 @@ async function main() {
           once,
         ),
       );
-      if (f.once && job.state === "failed" && job.steps.includes("retry")) {
-        const param = { id: job.id };
-        await read(api.jobs[":id"].retry.$post({ param, json: {} }));
-        job = await read(api.jobs[":id"].$get({ param }));
-      }
       show({ type: "receipt", jobId: job.id, ...job }, `${job.name}  ${client.url}/jobs/${job.id}`);
       if (f.watch) return watch(client, job.id, f);
       break;

@@ -34,15 +34,15 @@ Use `--timeout` and `--exit-on-request` with `watch` or `start --watch`. An unsu
 
 Use `lictory-shift watch PAY-1 --until ready --timeout 3600` to wait through publication, checks and repairs. Read `change.readiness` alongside `change.headSha` in the HTTP response, JSON result or MCP `read_job`. Watch continues for `waiting` and `repairing`. It exits 0 for `ready`, 3 for `needs_person` with a reason, or 6 for `unsupported` (for example, no host). Failed and canceled work still exits 1 and 2. Readiness follows project policy. It never approves or merges.
 
-Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Keep the same input on retry. Changed input returns 409. Repeating a failed CLI start retries the job. For pages, pass the returned `next` to `--cursor`.
+Starts and messages accept `--once` (HTTP `Idempotency-Key`, up to 200 characters). Changed input returns 409. Replaying a start returns the job even after failure. Use `retry JOB` to rerun it. For pages, pass the returned `next` to `--cursor`.
 
 ## Queue several jobs
 
-Give each task a stable key. Rerun the loop after an interruption. Each start returns its own job and branch. Project and organization budgets still apply.
+Service tokens share start keys per project across rotation. Prefix keys by service. Personal keys stay separate. Rerun interrupted loops safely.
 
 ```sh
 for area in ledger webhooks; do
-  lictory-shift start "Check $area" "Review the $area tests" -p PAY --once "build-27-$area" --json || exit
+  lictory-shift start "Check $area" "Review the $area tests" -p PAY --once "ci/build-27-$area" --json || exit
 done
 ```
 

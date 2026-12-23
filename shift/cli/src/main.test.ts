@@ -216,7 +216,11 @@ test("watch recovers from an unavailable hub and collects its final result", asy
     expect(tries).toBeGreaterThan(2);
     const again = await cli(["start", "Proxy", "--once", "proxy", "--json"]);
     expect(again.code).toBe(0);
-    expect(JSON.parse(again.out)).toMatchObject({ name: job.name, state: "queued" });
+    expect(JSON.parse(again.out)).toMatchObject({ id: job.id, state: "failed" });
+    expect((await cli(["retry", job.name])).code).toBe(0);
+    expect(JSON.parse((await cli(["show", job.name, "--json"])).out)).toMatchObject({
+      state: "queued",
+    });
   } finally {
     proxy.close();
   }

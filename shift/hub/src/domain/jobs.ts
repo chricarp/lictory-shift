@@ -364,7 +364,12 @@ export function startJob(
       ...(idempotencyKey && {
         sourceHash: hash(JSON.stringify(files.length ? { ...input, files } : input)),
       }),
-      source: { kind, key: idempotencyKey ? `${by.id}:${idempotencyKey}` : null },
+      source: {
+        kind,
+        key: idempotencyKey
+          ? `${now.kind === "service" ? "service" : by.id}:${idempotencyKey}`
+          : null,
+      },
       requestedBy: now.kind === "person" ? now.userId : null,
       requestedByToken: now.token?.id ?? null,
     };
