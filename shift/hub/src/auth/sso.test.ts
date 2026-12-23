@@ -50,6 +50,8 @@ const call = (path: string, cookie?: string, body?: unknown, method = body ? "PO
 const cookieOf = (response: Response) => response.headers.getSetCookie().at(-1)!.split(";")[0]!;
 const passwordLogin = (address: string) =>
   call("/api/auth/sign-in/email", undefined, { email: address, password });
+const secondFactor = (twoFactorEnabled: boolean) =>
+  hub.db.update(user).set({ twoFactorEnabled }).where(eq(user.email, email));
 const tokenOf = (link: string) => new URLSearchParams(new URL(link).hash.slice(1)).get("token")!;
 const roleOf = async (address: string) => {
   const [row] = await hub.db
@@ -316,8 +318,13 @@ test("sign-on is required only after a real sign-in worked with these settings",
   await save({ enforce: true });
   expect((await call("me", local)).status).toBe(403);
   expect((await passwordLogin("local@company.test")).status).toBe(403);
-  // The provider can fail, so an owner's password still works.
-  expect((await call("me", cookieOf(await passwordLogin(email)))).status).toBe(200);
+  // The provider can fail, so an owner's password still works, with a second factor.
+  const byPassword = cookieOf(await passwordLogin(email));
+  const half = await call("me", byPassword);
+  expect([half.status, (await half.json()).error.kind]).toEqual([403, "second_factor"]);
+  await secondFactor(true);
+  expect((await call("me", byPassword)).status).toBe(200);
+  await secondFactor(false);
 });
 
 test("a token and a schedule stop when their owner stops signing in, and a session when it is old", async () => {
@@ -343,6 +350,7 @@ test("a token and a schedule stop when their owner stops signing in, and a sessi
   expect((await bearer()).status).toBe(200);
 
   const byPassword = cookieOf(await passwordLogin(email));
+  await secondFactor(true);
   await updateSettings(hub, owner, { sessionHours: 8 });
   expect((await call("me", cookie)).status).toBe(200);
   await sql`update session set created_at = now() - interval '9 hours' where user_id = ${person.id}`;
@@ -353,6 +361,7 @@ test("a token and a schedule stop when their owner stops signing in, and a sessi
   await sql`update session set created_at = now() - interval '13 hours'`;
   expect((await call("me", cookie)).status).toBe(401);
   expect((await call("me", byPassword)).status).toBe(200);
+  await secondFactor(false);
 });
 
 // ---------------------------------------------------------------- directory

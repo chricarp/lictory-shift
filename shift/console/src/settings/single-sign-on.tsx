@@ -226,7 +226,7 @@ export default function SingleSignOn() {
                     label="Require single sign-on"
                     hint={
                       data.test?.ok
-                        ? "Owners can still sign in with a password."
+                        ? "Owners can still sign in with a password and a second factor."
                         : "Test the sign-in first."
                     }
                     checked={draft.enforce}

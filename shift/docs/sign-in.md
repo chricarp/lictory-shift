@@ -34,8 +34,10 @@ In Shift: the issuer is `https://<company>.okta.com`. A group in **Roles from cl
 1. List your email domains and save. Only addresses in them come in, and only verified ones.
 2. Then **Test sign-in**. It signs you in for real at the provider and shows who you are and which role you would
    get. Nobody else notices.
-3. Turn on **Require single sign-on**. Passwords then work for owners only, so a broken provider locks nobody out for
-   good. Give owners a second factor.
+3. Every owner with a password sets up a second factor under **Settings, Account**. From the next step on it is asked
+   for, and whoever has none sets it up with nothing but the password.
+4. Turn on **Require single sign-on**. Passwords then work for owners only, so a broken provider locks nobody out for
+   good.
 
 If somebody cannot sign in, the page says why.
 

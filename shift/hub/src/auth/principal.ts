@@ -60,10 +60,14 @@ export async function sessionPerson(hub: Hub, session: Session): Promise<Person>
   const hours = bound ? Math.min(rules.sessionHours, SSO_HOURS) : rules.sessionHours;
   if (session.createdAt.getTime() + hours * 3_600_000 < Date.now()) throw signIn();
   if (bound) return { ...person, federated: true };
-  // The provider can be down or set up wrong, so owners keep a way in.
+  // The provider can be down or set up wrong, so owners keep a way in: a password and a second factor.
   if (rules.enforced && !can(person, "manageOwners"))
     throw new ShiftError("forbidden", "Use single sign-on for this organization.");
-  if (rules.requireSecondFactor && can(person, "manageMembers") && !row.secondFactor)
+  if (
+    (rules.enforced || rules.requireSecondFactor) &&
+    can(person, "manageMembers") &&
+    !row.secondFactor
+  )
     throw new ShiftError("second_factor", "Set up a second factor to continue.");
   return person;
 }
