@@ -11,7 +11,17 @@ const asked = z.object({
 });
 const action = z.object({
   href: z.url({ protocol: /^https?$/ }),
-  header: z.record(z.string(), z.string()).default({}),
+  header: z
+    .record(z.string(), z.string())
+    .default({})
+    // GitLab names "Transfer-Encoding: chunked". How the bytes travel is up to who sends them.
+    .transform((all) =>
+      Object.fromEntries(
+        Object.entries(all).filter(
+          ([name]) => !/^(?:transfer-encoding|content-length)$/i.test(name),
+        ),
+      ),
+    ),
 });
 const answer = z.object({
   objects: z.array(

@@ -16,7 +16,17 @@ export const objectPath = (oid: string) => `${oid.slice(0, 2)}/${oid.slice(2, 4)
 const TYPE = "application/vnd.git-lfs+json";
 const action = z.object({
   href: z.url({ protocol: /^https?$/ }),
-  header: z.record(z.string(), z.string()).default({}),
+  header: z
+    .record(z.string(), z.string())
+    .default({})
+    // GitLab names "Transfer-Encoding: chunked". How the bytes travel is up to who sends them.
+    .transform((all) =>
+      Object.fromEntries(
+        Object.entries(all).filter(
+          ([name]) => !/^(?:transfer-encoding|content-length)$/i.test(name),
+        ),
+      ),
+    ),
 });
 type Action = z.infer<typeof action>;
 const answer = z.object({
@@ -164,16 +174,15 @@ export class LfsHost {
   async upload(object: Pointer, actions: Asked["actions"], content: Readable): Promise<void> {
     const to = actions.upload!;
     const body = new Verified(object);
+    const headers = new Headers({ "content-type": "application/octet-stream" });
+    for (const [name, value] of Object.entries(await this.#headers(to))) headers.set(name, value);
+    // Storage wants to know before it takes anything.
+    headers.set("content-length", String(object.size));
     const feeding = pipeline(content, body);
     feeding.catch(() => {});
     const res = await fetch(await this.#storage(to.href), {
       method: "PUT",
-      headers: {
-        "content-type": "application/octet-stream",
-        ...(await this.#headers(to)),
-        // Storage wants to know before it takes anything.
-        "content-length": String(object.size),
-      },
+      headers,
       body: Readable.toWeb(body) as ReadableStream,
       duplex: "half",
       redirect: "error",

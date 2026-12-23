@@ -58,7 +58,13 @@ const host = createServer(async (req, res) => {
           : operation === "upload" && !stored.has(oid)
             ? {
                 actions: {
-                  upload: { href: `${at(storage)}/${oid}` },
+                  upload: {
+                    href: `${at(storage)}/${oid}`,
+                    header: {
+                      "Content-Type": "application/octet-stream",
+                      "Transfer-Encoding": "chunked",
+                    },
+                  },
                   verify: { href: `${at(host)}/verify`, header },
                 },
               }

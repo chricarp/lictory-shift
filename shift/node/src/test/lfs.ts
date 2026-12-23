@@ -75,7 +75,15 @@ export async function largeFiles() {
                   : { error: { code: 404, message: "Not here." } }
                 : !files.has(oid) && {
                     actions: {
-                      upload: { href: `${at}/${oid}`, header },
+                      // As GitLab says it.
+                      upload: {
+                        href: `${at}/${oid}`,
+                        header: {
+                          ...header,
+                          "Content-Type": "application/octet-stream",
+                          "Transfer-Encoding": "chunked",
+                        },
+                      },
                       verify: { href: `${at}/${oid}/verify` },
                     },
                   }),
