@@ -688,3 +688,37 @@ test("a message released behind Interrupt reaches the quiet agent once, even dur
     await over;
   }
 });
+
+test("a container exit racing session issue reports one release and no follow-on errors", async () => {
+  const ended = Promise.withResolvers<{ code: number; signal: null }>();
+  const alive = vi.spyOn(Engine.prototype, "alive").mockResolvedValue(true);
+  const sessions = vi.spyOn(Engine.prototype, "sessions").mockRejectedValue(new Error("lost"));
+  const save = vi.spyOn(Workspace.prototype, "checkpoint").mockRejectedValue(new Error("gone"));
+  onTestFinished(() => {
+    alive.mockRestore();
+    sessions.mockRestore();
+    save.mockRestore();
+  });
+  const a = attempt({
+    host: (host) => ({
+      ...host,
+      open: async (...args) => {
+        const sandbox = await host.open(...args);
+        return {
+          ...sandbox,
+          start: async () => "http://127.0.0.1:1",
+          ended: ended.promise,
+          run: async (argv, opts) => {
+            if (!argv.includes("issue")) return sandbox.run(argv, opts);
+            setImmediate(() => ended.resolve({ code: 137, signal: null }));
+            return { code: 1, stdout: "", stderr: "" };
+          },
+        };
+      },
+    }),
+  });
+  await a.running.run();
+  expect(a.ends).toMatchObject([["release", expect.any(String)]]);
+  expect(a.running.unfit).toBe(false);
+  expect(errors(a)).toEqual([]);
+});

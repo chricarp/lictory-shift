@@ -209,9 +209,13 @@ export async function recoverLost(hub: Hub, limit = 50): Promise<number> {
       organizationId: attempt.organizationId,
       node: node.name,
       stopped: sql<boolean>`${stopped}`,
+      online: sql<boolean>`${node.lastSeenAt} > now() - make_interval(secs => ${ONLINE_SECONDS})`,
     })
     .from(attempt)
-    .innerJoin(node, eq(node.id, attempt.nodeId))
+    .innerJoin(
+      node,
+      and(eq(node.id, attempt.nodeId), eq(node.organizationId, attempt.organizationId)),
+    )
     .where(and(live, lt(attempt.leaseExpiresAt, sql`now()`), away ? stopped : undefined))
     .limit(limit);
   let recovered = 0;
@@ -221,20 +225,30 @@ export async function recoverLost(hub: Hub, limit = 50): Promise<number> {
       const [still] = await w.tx
         .select()
         .from(attempt)
-        .where(and(eq(attempt.id, found.id), live, lt(attempt.leaseExpiresAt, sql`now()`)))
+        .where(
+          and(
+            eq(attempt.organizationId, w.organizationId),
+            eq(attempt.id, found.id),
+            live,
+            lt(attempt.leaseExpiresAt, sql`now()`),
+          ),
+        )
         .for("update");
       if (!still) return;
-      await log(w, row, [{ type: "lost", data: { machine: found.node, attemptId: found.id } }]);
+      if (!found.online && !found.stopped)
+        await log(w, row, [{ type: "lost", data: { machine: found.node, attemptId: found.id } }]);
       await giveBack(hub, w, row, still, {
         state: "lost",
         text: found.stopped
           ? `${found.node} was taken out of service.`
-          : `${found.node} stopped responding.`,
+          : found.online
+            ? `${found.node} no longer has this job.`
+            : `${found.node} stopped responding.`,
         cause: found.stopped ? "node" : null,
       });
       recovered++;
       const { organizationId, jobId, node: machine } = found;
-      logLine("warn", "Job lost its machine", { organizationId, jobId, machine });
+      logLine("warn", "Job lease expired", { organizationId, jobId, machine });
     });
   }
   return recovered;

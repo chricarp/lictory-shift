@@ -29,7 +29,7 @@ import {
 } from "./leases.ts";
 import { MAX_RECOVERIES, recoverLost } from "./recovery.ts";
 import { storeSecret } from "./secrets.ts";
-import { listJobs, listRequests, readJob } from "./views.ts";
+import { listJobs, listRequests, readJob, readJobEvents } from "./views.ts";
 
 const { hub } = await openWorld();
 let org: Awaited<ReturnType<typeof addOrganization>>;
@@ -616,4 +616,14 @@ test("recovery tells both kinds of agent about later commands and warns the next
   const [repeat] = await listRequests(hub, org.owner, { open: true });
   expect(repeat!.detail).toContain("0");
   expect(repeat!.action).toEqual(request.action);
+});
+
+test("an expired lease on a machine still reporting does not announce a machine loss", async () => {
+  const row = await start();
+  const given = await run(row.id);
+  await expire(given.attemptId);
+  await recoverLost(hub);
+  const events = await readJobEvents(hub, org.owner, row.id, {});
+  expect(events.some((e) => e.type === "lost")).toBe(false);
+  expect((await status(row.id)).state).toBe("queued");
 });

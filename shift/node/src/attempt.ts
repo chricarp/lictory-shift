@@ -125,6 +125,7 @@ export class Attempt {
   #problem: string | null = null;
   #worked = false;
   #unfit = false;
+  #killed = false;
   #opening = false;
   #clean = true;
   /** What makes the redactors forget this attempt's secrets, its git credentials apart. */
@@ -243,7 +244,11 @@ export class Attempt {
 
     if (isHubError(error, "lease_lost")) this.lease.lose(said);
     if (this.lease.signal.aborted) return { kind: "release", reason: said };
-    if (error instanceof EngineKilled) this.#unfit = false;
+    if (error instanceof EngineKilled) {
+      this.#unfit = false;
+      this.#killed = true;
+      return { kind: "release", reason: said };
+    }
     if (error instanceof JobError) {
       if (error.cause instanceof Error)
         this.#outbox.add("error", { message: said, detail: error.cause.message.slice(-600) });
@@ -846,7 +851,7 @@ export class Attempt {
       .catch((error) => {
         this.#engine?.unkept();
         // Without the hub nothing is saved, and everything is once it is back.
-        if (!this.lease.held || this.#away?.frozen) return false;
+        if (!this.lease.held || this.#away?.frozen || this.#killed) return false;
         this.#problem = "The machine could not save the latest work.";
         warn("Checkpoint failed", { attempt: this.id, error: reason(error) });
         if (!this.#unsaved)
@@ -880,7 +885,7 @@ export class Attempt {
     }
   }
   #lost(why: string) {
-    if (this.#forgotten) return;
+    if (this.#forgotten || this.#killed) return;
     this.#forgotten = true;
     warn("Could not keep the conversation", { attempt: this.id, error: why });
     const next = this.#remembered ? "goes on from an earlier point of it" : "starts from this log";

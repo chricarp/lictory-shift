@@ -309,23 +309,32 @@ export class Engine {
     });
     await this.#ready(signal);
 
-    const issued = await this.#sandbox.run(
-      [
-        ...engine,
-        "auth",
-        "session",
-        "issue",
-        "--base-dir",
-        paths.data,
-        "--token-only",
-        "--label",
-        "Lictory Shift",
-      ],
-      { cwd: paths.home, timeoutMs: 60_000, signal },
-    );
-    this.#token = issued.stdout.trim();
-    if (issued.code !== 0 || !this.#token)
-      throw new Error("The agent could not sign in.", { cause: new Error(said(issued.stderr)) });
+    try {
+      const issued = await this.#sandbox.run(
+        [
+          ...engine,
+          "auth",
+          "session",
+          "issue",
+          "--base-dir",
+          paths.data,
+          "--token-only",
+          "--label",
+          "Lictory Shift",
+        ],
+        { cwd: paths.home, timeoutMs: 60_000, signal },
+      );
+      this.#token = issued.stdout.trim();
+      if (issued.code !== 0 || !this.#token)
+        throw new Error("The engine could not start a session.", {
+          cause: new Error(said(issued.stderr)),
+        });
+    } catch (error) {
+      // Docker exec can fail just before the container's exit reaches its watcher.
+      const exit = await Promise.race([this.#sandbox.ended, sleep(1000, null, { ref: false })]);
+      if (exit) throw ended(exit, this.#sandbox.output());
+      throw error;
+    }
     this.#redact.add(this.#token);
 
     await this.#connect();
