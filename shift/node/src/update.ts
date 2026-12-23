@@ -34,6 +34,8 @@ export class Installation {
   readonly #enabled: boolean;
   /** A version that did not come up here. */
   failed: string | null = null;
+  /** This version has yet to prove itself: where it cannot start, the one before comes back. */
+  onTrial = false;
   /** After a failure on the way, so a broken download is not repeated at every heartbeat. */
   #notBefore = 0;
   constructor(dir: string, config: Config) {
@@ -58,7 +60,8 @@ export class Installation {
   async open(): Promise<void> {
     await rm(join(this.#dir, "ready"), { force: true });
     this.failed = await this.#read("failed");
-    if ((await this.#read("pending")) !== release.version) return;
+    this.onTrial = (await this.#read("pending")) === release.version;
+    if (!this.onTrial) return;
     setTimeout(() => {
       // Only a hub that answers can say that this version does not work with it.
       fetch(`${this.#hub}/healthz`, { signal: AbortSignal.timeout(10_000) }).then(

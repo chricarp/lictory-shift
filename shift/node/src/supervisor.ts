@@ -34,6 +34,33 @@ async function known(url: string, { url: joined, credential }: Identity, machine
   }
 }
 
+const forgotten = (error: Error) =>
+  new Error(
+    `The hub no longer knows this node: ${error.message} Add a machine in Shift and run the installer again with its token.`,
+    { cause: error },
+  );
+
+/** How long a machine that cannot run jobs waits until it looks again. */
+const LOOK_AGAIN_MS = 15_000;
+/** Looks until jobs can run here, and tells the hub why they cannot: silent, it would only count as offline. */
+async function untilFit<T>(look: () => Promise<T>, tell: (error: Error) => Promise<unknown>) {
+  for (let said = ""; ;)
+    try {
+      return await look();
+    } catch (cause) {
+      const message = `Jobs cannot run here: ${reason(cause)}`;
+      if (message !== said) warn("Jobs cannot run here", { error: reason(cause) });
+      said = message;
+      const until = performance.now() + LOOK_AGAIN_MS;
+      while (performance.now() < until) {
+        await tell(new Error(message)).catch((error) => {
+          if (isHubError(error, "unauthorized")) throw forgotten(error);
+        });
+        await sleep(Math.min(HEARTBEAT_SECONDS * 1000, LOOK_AGAIN_MS));
+      }
+    }
+}
+
 /** Keeps one machine working: takes jobs while there is room and holds their leases. */
 export class Supervisor {
   readonly #config: Config;
@@ -118,9 +145,32 @@ export class Supervisor {
           : [process.execPath, config.SHIFT_ENGINE];
       const host = hostFor(identity?.nodeId ?? "new");
       // Before the one-time token is used, so a machine that cannot work does not spend it.
-      if (identity) await host.sweep().then((n) => n && info("Ended leftovers", { count: n }));
-      await host.check();
-      const found = await inspect(host, engine);
+      const look = async () => {
+        if (identity) await host.sweep().then((n) => n && info("Ended leftovers", { count: n }));
+        await host.check();
+        return inspect(host, engine);
+      };
+      const joined = identity?.url === config.SHIFT_URL ? identity : null;
+      const beats = joined && new HubClient(joined.url, joined.credential);
+      if (joined) secrets.add(joined.credential);
+      const found =
+        beats && !installation?.onTrial
+          ? await untilFit(look, async ({ message }) =>
+              beats.heartbeat(
+                {
+                  machine: report(
+                    config,
+                    joined.found ?? { engineVersion: "unknown", harnesses: [] },
+                    await state.freeDiskMb(),
+                  ),
+                  attempts: [],
+                  refusing: true,
+                  lastError: { message: message.slice(0, 1000), at: new Date().toISOString() },
+                },
+                {},
+              ),
+            )
+          : await look();
       const token =
         config.SHIFT_NODE_TOKEN ??
         (SHIFT_NODE_TOKEN_FILE &&
@@ -149,6 +199,7 @@ export class Supervisor {
         await state.saveIdentity(identity);
         info("Joined", { organization: joined.organization, pool: joined.pool });
       }
+      await state.saveIdentity({ ...identity, found });
       if (SHIFT_NODE_TOKEN_FILE) await rm(SHIFT_NODE_TOKEN_FILE, { force: true });
       secrets.add(identity.credential);
       if (host.isolation === "process")
@@ -342,10 +393,7 @@ export class Supervisor {
       } catch (error) {
         if (isHubError(error, "unauthorized")) {
           for (const { attempt } of this.#attempts.values()) attempt.lease.lose();
-          throw new Error(
-            `The hub no longer knows this node: ${error.message} Add a machine in Shift and run the installer again with its token.`,
-            { cause: error },
-          );
+          throw forgotten(error);
         }
         this.#hubAway(true, error);
       }

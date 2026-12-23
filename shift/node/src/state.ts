@@ -13,9 +13,16 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import type { MachineReport } from "@lictory/shift-contracts/node-protocol";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
 
-const identity = z.object({ url: z.string(), nodeId: z.string(), credential: z.string() });
+const identity = z.object({
+  url: z.string(),
+  nodeId: z.string(),
+  credential: z.string(),
+  /** What the last good start found here, to say while a start does not find it. */
+  found: z.custom<Pick<MachineReport, "engineVersion" | "harnesses">>().optional(),
+});
 export type Identity = z.infer<typeof identity>;
 const lease = z.object({ attemptId: z.string(), leaseToken: z.string() });
 export type LeaseRecord = z.infer<typeof lease>;

@@ -236,6 +236,30 @@ test("a machine that lost its engine does not take one job after another and los
   await over;
 });
 
+test("a machine whose engine is gone when it starts says so, and works once it is back", async () => {
+  const { supervisor, calls, config, engine } = await node({}, fine);
+  const first = supervisor.run();
+  await expect.poll(() => count(calls, "claim")).toBeGreaterThan(0);
+  supervisor.drain();
+  await first;
+  rmSync(engine);
+  calls.length = 0;
+  const opening = Supervisor.open({ ...config, SHIFT_NODE_TOKEN: undefined });
+  await expect
+    .poll(() => calls[0]?.body, { timeout: 5000 })
+    .toMatchObject({
+      refusing: true,
+      machine: { engineVersion: "1.0.0" },
+      lastError: { message: expect.stringContaining("Jobs cannot run here") },
+    });
+  writeFileSync(engine, 'console.log("t3 v1.0.0")');
+  const again = await opening;
+  const over = again.run();
+  await expect.poll(() => count(calls, "claim")).toBeGreaterThan(0);
+  again.drain();
+  await over;
+}, 40_000);
+
 test("a repository nobody can read does not hold up the work of others", async () => {
   let given = 0;
   const { supervisor, calls } = await node({ SHIFT_NODE_SLOTS: "1" }, fine, () =>
