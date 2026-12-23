@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { HostError, diskFailed, type GitCredential, Mirror, MirrorError } from "./git.ts";
 import { objectPath } from "./lfs.ts";
 import { processHost } from "./sandbox/process.ts";
@@ -47,6 +47,7 @@ async function attempt(
   over: {
     branch?: string;
     fresh?: boolean;
+    shared?: boolean;
     resumeRef?: string | null;
     resumeSha?: string | null;
     branchSha?: string | null;
@@ -105,6 +106,7 @@ async function attempt(
         setupCommand: "install",
         branch: over.branch ?? BRANCH,
         fresh: over.fresh,
+        shared: over.shared,
         resumeRef: over.resumeRef ?? null,
         resumeSha: over.resumeSha ?? null,
         branchSha: over.branchSha ?? null,
@@ -1056,6 +1058,88 @@ test("a branch that was deleted or moved meanwhile is left as it is, now and at 
       });
     } else await expect(agent.workspace.prepare(signal)).rejects.toThrow(JobError);
   }
+});
+
+describe("on a branch of people", () => {
+  const theirs = { shared: true, trailers: ["Shift-Job: PAY-2"] };
+
+  test("commits are only added, and the change says which files the agent touched", async () => {
+    const repo = repository();
+    repo.commit(BRANCH, "theirs.txt", "1");
+    const tip = repo.commit(BRANCH, "both.txt", "1", BRANCH);
+    const a = await attempt(repo, theirs);
+    expect(await a.workspace.prepare(signal)).toMatchObject({ start: tip });
+    a.commit("both.txt", "2");
+    const { headSha } = await a.publish();
+    expect(git(repo.bare, "rev-parse", `${BRANCH}^`)).toBe(tip);
+    const { files } = await a.workspace.change(headSha);
+    expect(files.map((f) => [f.path, f.byAgent])).toEqual([
+      ["both.txt", true],
+      ["theirs.txt", undefined],
+    ]);
+  });
+
+  test.each(["squash", "rebase", "drop"])(
+    "what the agent rewrote with a %s goes on top, also when it was cut off",
+    async (how) => {
+      const repo = repository();
+      repo.commit(BRANCH, "one.txt", "1");
+      const tip = repo.commit(BRANCH, "two.txt", "2", BRANCH);
+      const main = repo.commit("main", "base.txt", "new");
+      const rewrite = (a: Awaited<ReturnType<typeof attempt>>) => {
+        if (how === "rebase") a.git("rebase", "--quiet", "origin/main");
+        else a.git("reset", "--quiet", how === "drop" ? "--hard" : "--soft", "HEAD~1");
+        a.write("fix.txt", "fixed");
+      };
+      const lost = await attempt(repo, theirs);
+      await lost.workspace.prepare(signal);
+      rewrite(lost);
+      const { ref, sha } = (await lost.workspace.checkpoint())!;
+      expect(git(repo.bare, "merge-base", tip, sha)).toBe(tip);
+
+      const a = await attempt(repo, {
+        ...theirs,
+        generation: 2,
+        resumeRef: ref,
+        resumeSha: sha,
+        branchSha: tip,
+      });
+      expect(await a.workspace.prepare(signal)).toMatchObject({ start: sha });
+      expect(a.has("fix.txt")).toBe(true);
+      const outcome = await a.publish();
+      expect(await a.workspace.publish()).toEqual(outcome);
+
+      const once = await attempt(repo, { ...theirs, branch: "again" });
+      git(repo.bare, "update-ref", "refs/heads/again", tip);
+      await once.workspace.prepare(signal);
+      rewrite(once);
+      await once.publish();
+      for (const branch of [BRANCH, "again"]) {
+        expect(git(repo.bare, "merge-base", tip, branch)).toBe(tip);
+        expect(git(repo.bare, "log", "--format=%B", branch)).not.toContain("Work in progress");
+        const files = ["README.md", "fix.txt", "one.txt"]
+          .concat(how === "rebase" ? ["base.txt"] : [], how === "drop" ? [] : ["two.txt"])
+          .toSorted();
+        expect(git(repo.bare, "ls-tree", "--name-only", branch).split("\n")).toEqual(files);
+        if (how === "rebase") expect(git(repo.bare, "merge-base", main, branch)).toBe(main);
+      }
+    },
+  );
+
+  test("a branch they deleted is not made again, whoever asks", async () => {
+    const repo = repository(),
+      ref = `refs/heads/${BRANCH}`;
+    repo.commit(BRANCH, "one.txt", "1");
+    const a = await attempt(repo, theirs);
+    await a.workspace.prepare(signal);
+    a.commit("two.txt", "2");
+    git(repo.bare, "update-ref", "-d", ref);
+    await expect(a.publish()).rejects.toThrow("Restore it there");
+    await a.workspace.keep();
+    const again = await attempt(repo, { ...theirs, keeper: a.keeper, resumeSha: a.keeper.head });
+    await expect(again.workspace.prepare(signal)).rejects.toThrow("Restore it there");
+    expect(repo.has(ref)).toBe("");
+  });
 });
 
 test("a job that changed nothing does not vouch for a branch that is gone", async () => {

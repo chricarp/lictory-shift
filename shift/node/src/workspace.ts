@@ -305,8 +305,8 @@ export type Keeper = {
 };
 
 // Only a person's retry goes on from what a person did to the branch.
-const deleted = (branch: string) =>
-  `${branch} was deleted on the code host, so Shift did not push to it. Retry to create it again with this work.`;
+const deleted = ({ branch, shared }: Assignment["repository"]) =>
+  `${branch} was deleted on the code host, so Shift did not push to it. ${shared ? "Restore it there and retry." : "Retry to create it again with this work."}`;
 const moved = (branch: string) =>
   `${branch} moved on the code host, so Shift did not overwrite it. Retry, and the agent brings both together.`;
 
@@ -346,6 +346,7 @@ export class Workspace {
   /** Commits whose large files the host has. */
   readonly #sent: string[] = [];
   readonly #stamped = new Map<string, string>();
+  readonly #added = new Map<string, string>();
   /** Which copy of the repository holds what this attempt started from. */
   #version = 0;
   #checkpoints = 0;
@@ -480,7 +481,8 @@ export class Workspace {
     if (mirror.version !== this.#version)
       throw new MirrorError("The machine could not read its copy of the repository.");
     const now = await at("branch");
-    if (branchSha && !now) throw new JobError(deleted(branch));
+    if ((branchSha || this.#work.repository.shared) && !now)
+      throw new JobError(deleted(this.#work.repository));
     const start = await chooseStart(mirror, {
       base: (await at("base"))!,
       branch: now,
@@ -828,11 +830,35 @@ export class Workspace {
   async #resumable(name: string): Promise<string> {
     const sha = await this.#take(name);
     const { branch } = this.#start!;
-    if (!branch || sha === branch || !(await this.#mirror.contains(branch, sha))) return sha;
+    if (!branch || sha === branch || !(await this.#mirror.contains(branch, sha)))
+      return this.#onTop(name, sha, DRAFT);
     const { tree } = await this.#mirror.commit(sha);
     const back = await this.#mirror.commitTree(tree, [branch], DRAFT);
     await this.#mirror.point(`${this.#ours}/${name}`, back);
     return back;
+  }
+  /** People's commits stay: where the agent rewrote them, its files become one more commit on top. */
+  async #onTop(name: string, sha: string, message = this.#message): Promise<string> {
+    const { branch } = this.#start!;
+    if (!this.#work.repository.shared || !branch || (await this.#mirror.contains(sha, branch)))
+      return sha;
+    // Asked again after a lost answer, it is the same commit.
+    const at = `${sha} ${message}`;
+    let on = this.#added.get(at);
+    if (!on) {
+      const { tree, parents, uncommitted } = await this.#mirror.commit(sha);
+      const head = uncommitted && parents.length === 1 ? parents[0]! : sha;
+      const back = await this.#mirror.contains(branch, head);
+      on = await this.#mirror.commitTree(
+        tree,
+        // What else it is built on, such as a newer base, stays in history.
+        back ? [branch] : [branch, head],
+        back ? message : this.#message,
+      );
+      this.#added.set(at, on);
+    }
+    await this.#mirror.point(`${this.#ours}/${name}`, on);
+    return on;
   }
 
   async tree(head: string | null): Promise<string> {
@@ -927,7 +953,7 @@ export class Workspace {
     const { base, branch } = this.#start!;
     const mirror = this.#mirror;
     const headSha = this.#sandbox
-      ? await this.#take("head")
+      ? await this.#onTop("head", await this.#take("head"))
       : (this.#saved ??= await this.#whole());
     const fork = await mirror.mergeBase(base, headSha);
     if (!fork)
@@ -979,8 +1005,12 @@ export class Workspace {
     const { start, undo } = this.#start!;
     if (!undo) return start;
     const { tree, parents } = await this.#mirror.commit(start);
+    return this.#mirror.commitTree(tree, parents, this.#message);
+  }
+  /** For a commit nobody wrote one for. */
+  get #message(): string {
     const { title, trailers = [] } = this.#work.job;
-    return this.#mirror.commitTree(tree, parents, [title, trailers.join("\n")].join("\n\n").trim());
+    return [title, trailers.join("\n")].join("\n\n").trim();
   }
   async #push(sha: string) {
     const { branch } = this.#start!;
@@ -998,12 +1028,12 @@ export class Workspace {
       if (now && (await this.#mirror.contains(to, sha))) return;
       // An unchanged turn made no checkpoint. A person's retry still needs the deleted tip.
       if (!now && this.#sandbox) await this.#keep(sha, "head");
-      throw new JobError(now ? moved(name) : deleted(name));
+      throw new JobError(now ? moved(name) : deleted(this.#work.repository));
     }
     if (name === defaultBranch)
       throw new JobError(`${name} became the default branch. Choose another branch for the job.`);
     if (!(await this.#mirror.push(host, sha, ref, branch, this.#patience)))
-      throw new JobError(branch && !now ? deleted(name) : moved(name));
+      throw new JobError(branch && !now ? deleted(this.#work.repository) : moved(name));
   }
   /** Has the hub keep the finished work, for a person or a later attempt to publish. */
   async keep(): Promise<void> {
@@ -1021,6 +1051,14 @@ export class Workspace {
     const fork = (await this.#mirror.mergeBase(base, head)) ?? base;
     const { files, truncated } = await this.#mirror.diff(fork, head);
     const patch = files.length ? await this.#mirror.patch(fork, head, this.#work.job.title) : null;
+    const { job, repository } = this.#work;
+    if (repository.shared) {
+      const own = job.trailers?.filter((line) => line.startsWith("Shift-Job: ")) ?? [];
+      const touched = await this.#mirror.touched(fork, head, [...own, UNCOMMITTED]);
+      for (const file of files)
+        if (touched.has(file.path) || (file.previousPath && touched.has(file.previousPath)))
+          file.byAgent = true;
+    }
     return { base: fork, head, files, truncated, patch };
   }
 

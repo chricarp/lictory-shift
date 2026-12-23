@@ -24,6 +24,8 @@ export const diffFile = z.object({
   /** Null: too large to show, or binary. */
   patch: z.string().nullable(),
   binary: z.literal(true).optional(),
+  /** On a pull request of people: the agent changed this file too. */
+  byAgent: z.literal(true).optional(),
 });
 export type DiffFile = z.infer<typeof diffFile>;
 

@@ -141,6 +141,8 @@ export const assignment = z.object({
     baseBranch: z.string(),
     branch: z.string(),
     fresh: z.boolean().optional(),
+    /** The branch belongs to people: it has to be there, and commits are only added to it. */
+    shared: z.boolean().optional(),
     /** Start here instead of the base branch: what an earlier attempt left on the host. */
     resumeRef: z.string().nullable(),
     /** What it has to be. Without a ref the hub itself has it. */

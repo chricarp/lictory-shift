@@ -375,6 +375,17 @@ export class Mirror {
     return names.split("\0").filter(Boolean);
   }
 
+  /** The files of the commits after `from` whose message has one of these lines. */
+  async touched(from: string, to: string, lines: string[]): Promise<Set<string>> {
+    const names = await this.#git(
+      ["log", "--format=", "-c", "--name-only", "--no-renames", "--no-ext-diff", "-z"]
+        .concat("--fixed-strings", ...lines.map((line) => `--grep=${line}`))
+        .concat(`${from}..${to}`, "--"),
+      { keepBytes: 64 * 1024 * 1024 },
+    );
+    return new Set(names.split("\0").map((name) => name.replace(/^\n+/, "")));
+  }
+
   /** Git LFS pointers: all of a commit's files, or with `known` those in history that is new since then. */
   async pointers(sha: string, known?: string[]): Promise<Pointer[]> {
     const big = { keepBytes: 256 * 1024 * 1024 };
