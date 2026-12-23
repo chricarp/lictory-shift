@@ -1,3 +1,4 @@
+import { lazy } from "../lib/code.ts";
 import type { OrganizationCapability } from "@lictory/shift-contracts";
 import {
   Bell,
@@ -17,7 +18,7 @@ import {
 } from "lucide-react";
 import { useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
-import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import type { ComponentType } from "react";
 
 export type SettingsSection = {
   /** Its address: /settings/<id>. */
@@ -29,7 +30,7 @@ export type SettingsSection = {
   /** For tables and charts. */
   wide?: boolean;
   /** Loaded when opened. Build it from `Panel`, `Rows`, `FormDialog` and `SettingsForm`. */
-  page: LazyExoticComponent<ComponentType>;
+  page: ComponentType;
 };
 export type SettingsGroup = { title: string; sections: readonly SettingsSection[] };
 
@@ -86,7 +87,7 @@ export const settingsGroups: readonly SettingsGroup[] = [
         title: "Channels",
         icon: MessagesSquare,
         needs: "manageOrganization",
-        page: lazy(() => import("./notifications.tsx").then((m) => ({ default: m.Channels }))),
+        page: lazy(() => import("./notifications.tsx"), "Channels"),
       },
       {
         id: "lictory",
@@ -120,7 +121,7 @@ export const settingsGroups: readonly SettingsGroup[] = [
         title: "Service accounts",
         icon: ServerCog,
         needs: "manageApiTokens",
-        page: lazy(() => import("./tokens.tsx").then((m) => ({ default: m.ServiceAccounts }))),
+        page: lazy(() => import("./tokens.tsx"), "ServiceAccounts"),
       },
     ],
   },

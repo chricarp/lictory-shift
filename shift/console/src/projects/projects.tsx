@@ -1,9 +1,10 @@
+import { lazy } from "../lib/code.ts";
 import type { ProjectInput } from "@lictory/shift-contracts";
 import { projectPolicy } from "@lictory/shift-contracts/projects";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Boxes, Lock, Plus } from "lucide-react";
-import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
 import { api, Failure, messageOf, read } from "../lib/api.ts";
 import { client, queries, type Project } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
@@ -17,9 +18,7 @@ import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
 import { fullNameFrom, keyFrom, leave, leftAt, nameFrom } from "./form.ts";
 import { AgentField, RepositoryFields } from "./repository-fields.tsx";
 
-const EditHost = lazy(() =>
-  import("../settings/code-hosts.tsx").then((m) => ({ default: m.EditHost })),
-);
+const EditHost = lazy(() => import("../settings/code-hosts.tsx"), "EditHost");
 
 export function ProjectsPage() {
   const { can } = useMe();

@@ -1,3 +1,5 @@
+import { lazyRouteComponent } from "@tanstack/react-router";
+
 // A page's code is fetched when it is first needed, or a little before. The hub can be away just
 // then, and then the page waits for it: a reload would only bring the browser's own error page.
 
@@ -30,3 +32,11 @@ export const patient =
       }
     }
   };
+
+/** The router retries when a release replaced the asset, including for panels inside a page. */
+export function lazy<T extends Record<string, unknown>, K extends keyof T = "default">(
+  load: () => Promise<T>,
+  name?: K,
+) {
+  return lazyRouteComponent(patient(load), name);
+}

@@ -1,8 +1,9 @@
+import { lazy } from "../lib/code.ts";
 import { sample } from "@lictory/shift-contracts/sample";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { Check, X } from "lucide-react";
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { Suspense, useState, type ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
 import { nodeStateLabel } from "../lib/labels.ts";
 import { queries, useProjects } from "../lib/queries.ts";
@@ -17,14 +18,10 @@ import { Failed, RowsLoading } from "../ui/states.tsx";
 
 // Most visits to Work never need these.
 const codeHosts = () => import("../settings/code-hosts.tsx");
-const AddNode = lazy(() => import("../fleet/dialogs.tsx").then((m) => ({ default: m.AddNode })));
-const NewProject = lazy(() =>
-  import("../projects/projects.tsx").then((m) => ({ default: m.NewProject })),
-);
-const EditHost = lazy(() => codeHosts().then((m) => ({ default: m.EditHost })));
-const EditConnection = lazy(() =>
-  import("../settings/models.tsx").then((m) => ({ default: m.EditConnection })),
-);
+const AddNode = lazy(() => import("../fleet/dialogs.tsx"), "AddNode");
+const NewProject = lazy(() => import("../projects/projects.tsx"), "NewProject");
+const EditHost = lazy(codeHosts, "EditHost");
+const EditConnection = lazy(() => import("../settings/models.tsx"), "EditConnection");
 
 /** Whether this person can bring an empty organization to its first job. */
 export function useMaySetUp() {

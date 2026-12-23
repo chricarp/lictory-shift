@@ -1,8 +1,8 @@
 import { useBadge } from "./badge.ts";
 import { useQuery } from "@tanstack/react-query";
-import { lazyRouteComponent, Outlet, useRouter, useRouterState } from "@tanstack/react-router";
+import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { Suspense, useEffect, useState } from "react";
-import { patient } from "../lib/code.ts";
+import { lazy } from "../lib/code.ts";
 import { meQuery, signOut } from "../lib/session.ts";
 import { Failure } from "../lib/api.ts";
 import { useStore } from "../lib/store.ts";
@@ -17,12 +17,12 @@ import { ShortcutHelp } from "./shortcut-help.tsx";
 import { Stopped } from "./stopped.tsx";
 import { useGlobalShortcuts } from "./shortcuts.ts";
 
-const SignIn = lazyRouteComponent(patient(() => import("../auth/sign-in.tsx")));
-const SecondFactorGate = lazyRouteComponent(patient(() => import("../auth/second-factor.tsx")));
-const LinkPage = lazyRouteComponent(patient(() => import("../auth/links.tsx")));
+const SignIn = lazy(() => import("../auth/sign-in.tsx"));
+const SecondFactorGate = lazy(() => import("../auth/second-factor.tsx"));
+const LinkPage = lazy(() => import("../auth/links.tsx"));
 // Not React's `lazy`: that holds back also what is loaded already, and with it the first letters.
-const NewJob = lazyRouteComponent(patient(() => import("../work/new-job.tsx")));
-const Palette = lazyRouteComponent(patient(() => import("./palette.tsx")));
+const NewJob = lazy(() => import("../work/new-job.tsx"));
+const Palette = lazy(() => import("./palette.tsx"));
 
 /** The app for whoever is signed in, or the sign-in page at the same address. */
 export function Root() {
