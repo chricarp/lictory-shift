@@ -2,17 +2,18 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { fileLink } from "@lictory/shift-contracts/files";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { Attempt } from "./attempt.ts";
 import { readConfig } from "./config.ts";
 import { Engine } from "./engine/engine.ts";
-import { Mirrors } from "./git.ts";
+import { MirrorError, Mirrors } from "./git.ts";
 import { HubError, type AttemptHub } from "./hub.ts";
 import { Lease } from "./lease.ts";
 import { reason } from "./log.ts";
 import { processHost } from "./sandbox/process.ts";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
 import { folder, git, repository } from "./test/host.ts";
+import { Workspace } from "./workspace.ts";
 
 /** Processes are found by it on the whole machine, where the same test may run twice. */
 const ID = `att-${process.pid}`;
@@ -186,24 +187,60 @@ const silence: AttemptHub["inputs"] = (_, stop) =>
 const errors = (a: ReturnType<typeof attempt>) =>
   a.said.filter((e) => e.type === "error").map((e) => e.data.message);
 
-test("a silent engine gets three chances before a checkpoint and restart", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  const alive = vi.spyOn(Engine.prototype, "alive").mockResolvedValue(false);
-  onTestFinished(() => {
-    alive.mockRestore();
-    vi.useRealTimers();
+describe("an engine that does not answer", () => {
+  const started = async (alive: () => Promise<boolean>) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const probe = vi.spyOn(Engine.prototype, "alive").mockImplementation(alive);
+    onTestFinished(() => {
+      probe.mockRestore();
+      vi.useRealTimers();
+    });
+    const start = quietAgent();
+    const a = attempt({ hub: { inputs: silence } });
+    const over = a.running.run();
+    await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
+    return { ...a, over };
+  };
+  const minutes = (n: number) => vi.advanceTimersByTimeAsync(n * 60_000);
+
+  test("for minutes ends in a checkpoint and a restart", async () => {
+    const a = await started(async () => false);
+    writeFileSync(join(a.sandbox, "workspace/refund.ts"), "still here");
+    await minutes(4);
+    expect(a.ends).toHaveLength(0);
+    await minutes(2);
+    await a.over;
+    expect(a.ends).toEqual([["release", expect.stringContaining("stopped responding")]]);
+    expect(a.said.some((e) => e.type === "checkpoint")).toBe(true);
   });
-  const start = quietAgent();
-  const a = attempt({ hub: { inputs: silence } });
-  const over = a.running.run();
-  await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
-  writeFileSync(join(a.sandbox, "workspace/refund.ts"), "still here");
-  await vi.advanceTimersByTimeAsync(90_000);
-  expect(a.ends).toHaveLength(0);
-  await vi.advanceTimersByTimeAsync(45_000);
-  await over;
-  expect(a.ends).toEqual([["release", expect.stringContaining("stopped responding")]]);
-  expect(a.said.some((e) => e.type === "checkpoint")).toBe(true);
+
+  test("before a heavy build lets it is left alone", async () => {
+    const asked: ((answered: boolean) => void)[] = [];
+    const a = await started(() => new Promise((resolve) => asked.push(resolve)));
+    for (let i = 0; i < 10; i++) {
+      await minutes(3);
+      asked[0]!(true);
+      asked.length = 0;
+    }
+    expect(a.ends).toHaveLength(0);
+    a.running.release("Restarting.");
+    await a.over;
+  });
+});
+
+test("a machine whose disk is full gives finished work back and never says that the job failed", async () => {
+  quietAgent().mockImplementation(async function (this: Engine) {
+    setTimeout(() => this.onIdle({ outcome: "completed", error: null }));
+  });
+  const full = new MirrorError("The machine could not read the agent's work.", {
+    cause: new Error("fatal: write error: No space left on device"),
+  });
+  const publish = vi.spyOn(Workspace.prototype, "publish").mockRejectedValue(full);
+  const keep = vi.spyOn(Workspace.prototype, "keep").mockRejectedValue(full);
+  onTestFinished(() => (publish.mockRestore(), keep.mockRestore()));
+  const a = attempt({});
+  await a.running.run();
+  expect(a.ends).toEqual([["release", expect.stringContaining("could not be published")]]);
 });
 
 test("an edit known to a conversation is in the checkpoint before the hub accepts it", async () => {
@@ -227,6 +264,46 @@ test("an edit known to a conversation is in the checkpoint before the hub accept
   a.running.release("Restarting.");
   await over;
   expect(present).toBe(true);
+});
+
+test("a conversation is not kept when Git could not take an edit it may know of", async () => {
+  const start = quietAgent();
+  const kept = vi.fn(async () => ({}));
+  const a = attempt({ hub: { inputs: silence, keepSession: kept } });
+  const over = a.running.run();
+  await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
+  writeFileSync(join(a.sandbox, "workspace/refund.ts"), "edited");
+  writeFileSync(join(a.sandbox, "workspace/secret.ts"), "edited", { mode: 0o000 });
+  a.running.release("Restarting.");
+  await over;
+  expect(a.said.some((e) => e.type === "checkpoint")).toBe(true);
+  expect(kept).not.toHaveBeenCalled();
+});
+
+test("a conversation that cannot be read in time does not keep a leaving machine from saving the files", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => void vi.useRealTimers());
+  const start = quietAgent();
+  vi.mocked(Engine.prototype.sessions).mockImplementation(
+    (hurry) =>
+      new Promise((_, reject) =>
+        hurry!.addEventListener("abort", () => reject(hurry!.reason as Error)),
+      ),
+  );
+  const a = attempt({ hub: { inputs: silence } });
+  const over = a.running.run();
+  await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
+  writeFileSync(join(a.sandbox, "workspace/refund.ts"), "edited");
+  a.running.release("The node is shutting down.");
+  let done = false;
+  void over.then(() => (done = true));
+  for (let s = 0; s < 45 && !done; s++) {
+    await vi.advanceTimersByTimeAsync(1000);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await over;
+  expect(a.said.some((e) => e.type === "checkpoint")).toBe(true);
+  expect(a.ends).toEqual([["release", "The node is shutting down."]]);
 });
 
 test("a conversation that is lost is said on the job, and holds nothing up", async () => {

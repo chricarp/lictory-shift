@@ -15,7 +15,14 @@ import { Clock } from "./clock.ts";
 import type { Config } from "./config.ts";
 import { Egress } from "./egress.ts";
 import { Engine, type Result } from "./engine/engine.ts";
-import { authorization, HostError, MirrorError, type GitCredential, type Mirrors } from "./git.ts";
+import {
+  authorization,
+  diskFailed,
+  HostError,
+  MirrorError,
+  type GitCredential,
+  type Mirrors,
+} from "./git.ts";
 import { isHubError, type AttemptHub } from "./hub.ts";
 import { HubAway, type Lease } from "./lease.ts";
 import { info, reason, secrets, warn } from "./log.ts";
@@ -35,6 +42,13 @@ type Verdict =
 
 /** A turn that failed this soon after the hub was away failed because of that. */
 const AWAY_MS = 120_000;
+
+/**
+ * How often the engine is asked whether it still answers, and how many looks in a row without any
+ * answer mean that it stalled. A heavy build beside it can delay an answer by more than a minute.
+ */
+const LOOK_MS = 45_000;
+const STALLED = 6;
 
 /** An agent's first work is saved this soon. After that the interval decides. */
 const FIRST_CHECKPOINT_SECONDS = 15;
@@ -234,6 +248,8 @@ export class Attempt {
         retryable: true,
       });
     this.#problem = said;
+    // Until its disk is in order, the next job would fare no better here.
+    if (error instanceof MirrorError && !this.#engine) this.#unfit = true;
     return {
       kind: "release",
       reason: said,
@@ -460,17 +476,19 @@ export class Attempt {
     this.#unfit = false;
     this.#worked = true;
     signal.throwIfAborted();
-    let misses = 0;
-    const watch = setInterval(async () => {
-      if (this.#away?.frozen || (await engine.alive()) || this.#away?.frozen || signal.aborted) {
-        misses = 0;
-      } else if (++misses === 3) {
+    let silent = 0;
+    const watch = setInterval(() => {
+      // Counted in looks, not by the clock: a laptop that slept does not blame the engine.
+      if (this.#away?.frozen) silent = 0;
+      else if (++silent > STALLED)
         this.#end({
           kind: "release",
           reason: "The agent stopped responding. Shift will restart it from the last saved work.",
         });
-      }
-    }, 45_000);
+      void engine.alive(STALLED * LOOK_MS).then((answered) => {
+        if (answered) silent = 0;
+      });
+    }, LOOK_MS);
     signal.addEventListener("abort", () => clearInterval(watch), { once: true });
     await this.#listen(engine);
   }
@@ -732,7 +750,7 @@ export class Attempt {
         const inputSeq = this.#heard;
         const archive = this.#in.assignment.job.reviewHeadSha
           ? null
-          : await this.#engine.sessions().catch((error) => {
+          : await this.#engine.sessions(this.#hurry.signal).catch((error) => {
               if (this.lease.held && !this.#away?.frozen) this.#lost(reason(error));
               return null;
             });
@@ -746,7 +764,9 @@ export class Attempt {
           await this.#show(done.sha);
         }
         // Slow uploads are ordered, but do not delay the next checkpoint.
-        if (archive) {
+        // It may know of an edit that Git could not take. The one before does not.
+        if (archive && !this.#workspace.whole) this.#engine.unkept();
+        else if (archive) {
           const head = this.#head;
           this.#remembering = this.#remembering.then(() => this.#remember(inputSeq, archive, head));
         }
@@ -913,6 +933,8 @@ export class Attempt {
     this.#outbox.add("status", { phase: "publishing" });
     let kept = false;
     let problem: unknown = null;
+    /** This machine could not even take the work out of the sandbox. */
+    let unread = false;
     try {
       const { title } = this.#in.assignment.job;
       // Also when that fails: the rest of the work is still worth keeping.
@@ -952,10 +974,12 @@ export class Attempt {
             retryable: retry,
           });
           if (!retry) {
-            if (!kept)
+            if (!kept) {
+              unread = error instanceof MirrorError && diskFailed(reason(error.cause));
               problem = new JobError(
                 `The work could not be published or saved. ${await workspace.archive()}`,
               );
+            }
             break;
           }
           await sleep(2000 * 2 ** (tries - 1), undefined, {
@@ -977,6 +1001,9 @@ export class Attempt {
           : "The machine could not publish the work.";
     const outcome = { publication: "kept" as const, ...(this.#head && { headSha: this.#head }) };
     warn("Did not publish", { attempt: this.id, error: why });
+    // Its last checkpoint is the newest that is safe, so the agent goes on from there. That counts, or it
+    // could do the same work for ever.
+    if (unread) return { ending: { kind: "release", reason: why }, outcome: {}, held: null };
     if (!kept || problem instanceof JobError)
       return { ending: { kind: "failed", error: why, cause: "agent" }, outcome, held: null };
     if (kept && !(problem instanceof HostError && problem.refused))

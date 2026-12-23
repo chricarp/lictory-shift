@@ -69,10 +69,15 @@ const call = (sandbox: Sandbox, script: string, about: About) => [
 ];
 
 /** Null: too large to keep. */
-export async function packSession(sandbox: Sandbox, about: About): Promise<Buffer | null> {
+export async function packSession(
+  sandbox: Sandbox,
+  about: About,
+  signal?: AbortSignal,
+): Promise<Buffer | null> {
   const { code, stdout, stderr } = await sandbox.run(call(sandbox, pack, about), {
     cwd: sandbox.paths.root,
     timeoutMs: 120_000,
+    ...(signal && { signal }),
     keepBytes: MAX_SESSION + 1,
     encoding: "latin1",
   });

@@ -395,12 +395,13 @@ export class Engine {
   /**
    * The agents' conversations as they are now, for a later attempt to go on with. Null: nothing is new.
    * Empty: they are too large, and what was kept before them is out of date.
+   * `hurry` aborts when there is no more time for them: the files come after.
    */
-  async sessions(): Promise<Buffer | null> {
+  async sessions(hurry?: AbortSignal): Promise<Buffer | null> {
     if (!this.#about || !this.#news) return null;
     this.#news = false;
     try {
-      return (await packSession(this.#sandbox, this.#about)) ?? Buffer.alloc(0);
+      return (await packSession(this.#sandbox, this.#about, hurry)) ?? Buffer.alloc(0);
     } catch (error) {
       this.#news = true;
       throw error;
@@ -408,9 +409,9 @@ export class Engine {
   }
 
   /** Probe the engine itself. A tool or model can be quiet for a long time. */
-  async alive() {
+  async alive(patience = 3000) {
     return fetch(`${this.#url}/.well-known/t3/environment`, {
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(patience),
     }).then(
       async (res) => {
         void res.body?.cancel().catch(() => {});
