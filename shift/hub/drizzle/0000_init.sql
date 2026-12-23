@@ -480,6 +480,8 @@ CREATE TABLE "model_call" (
 	"project_id" text NOT NULL,
 	"tokens" bigint NOT NULL,
 	"micro_usd" bigint NOT NULL,
+	"estimate" jsonb,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"expires_at" timestamp with time zone NOT NULL
 );
 --> statement-breakpoint

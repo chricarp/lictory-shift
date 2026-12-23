@@ -4,7 +4,15 @@ import type { BudgetView } from "@lictory/shift-contracts/usage";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
-import { budget, modelCall, modelConnection, agent, project, usageTotal } from "../db/schema.ts";
+import {
+  budget,
+  modelCall,
+  modelConnection,
+  agent,
+  project,
+  usageRecord,
+  usageTotal,
+} from "../db/schema.ts";
 import {
   actor,
   can,
@@ -14,6 +22,7 @@ import {
   requireProject,
   type Principal,
 } from "./access.ts";
+import { addUsage } from "./usage.ts";
 import { newId, notFound, ShiftError, write, type Hub, type Write, own } from "./core.ts";
 
 type Budget = typeof budget.$inferSelect;
@@ -167,7 +176,12 @@ export type Reservation = { refused: string; until?: Date } | { wait: true } | {
  */
 export async function reserve(
   hub: Pick<Hub, "db">,
-  call: { id: string; organizationId: string; projectId: string },
+  call: {
+    id: string;
+    organizationId: string;
+    projectId: string;
+    estimate?: typeof modelCall.$inferSelect.estimate;
+  },
   most: Estimate,
 ): Promise<Reservation> {
   const scope = appliesTo(call.organizationId, call.projectId);
@@ -179,8 +193,7 @@ export async function reserve(
       .where(scope)
       .orderBy(budget.id)
       .for("update");
-    if (!locked.length) return { held: false };
-    const all = await spending(tx, scope);
+    const all = locked.length ? await spending(tx, scope) : [];
     const spent = all.find((s) => reached(s));
     if (spent) return { refused: spentText(spent), until: new Date(resetsAt(spent.budget.period)) };
     if ("unknown" in most && all.some((s) => s.budget.limitMicroUsd !== null))
@@ -195,14 +208,42 @@ export async function reserve(
     return { held: true };
   });
 }
-/** Keeps what calls in flight hold, and drops what a hub that died left behind. */
+/** Keeps what calls in flight hold. */
 export async function renewHolds(hub: Pick<Hub, "db">, ids: string[]): Promise<void> {
   if (ids.length)
     await hub.db
       .update(modelCall)
       .set({ expiresAt: sql`now() + ${sql.raw(`interval '${HOLD_SECONDS} seconds'`)}` })
       .where(inArray(modelCall.id, ids));
-  await hub.db.delete(modelCall).where(sql`${modelCall.expiresAt} < now() - interval '1 hour'`);
+}
+
+/** The gateway vanished without a final meter reading. Record the request once, even without a budget. */
+export async function recoverCalls(hub: Pick<Hub, "db">) {
+  await hub.db.transaction(async (tx) => {
+    const expired = await tx
+      .delete(modelCall)
+      .where(sql`${modelCall.expiresAt}<now()`)
+      .returning();
+    for (const { id, organizationId, projectId, estimate, microUsd, createdAt } of expired) {
+      if (!estimate) continue;
+      const spent = { ...estimate, cachedInputTokens: 0, outputTokens: 0 };
+      const [added] = await tx
+        .insert(usageRecord)
+        .values({
+          id,
+          organizationId,
+          projectId,
+          ...spent,
+          source: "gateway",
+          estimated: true,
+          at: createdAt,
+          unpricedMicroUsd: estimate.costMicroUsd === null ? microUsd : 0,
+        })
+        .onConflictDoNothing()
+        .returning({ id: usageRecord.id });
+      if (added) await addUsage(tx, { organizationId, projectId, jobId: estimate.jobId }, spent);
+    }
+  });
 }
 export const releaseHold = (tx: Executor, id: string) =>
   tx.delete(modelCall).where(eq(modelCall.id, id));

@@ -323,7 +323,15 @@ export const modelCall = pgTable(
     projectId: text("project_id").notNull(),
     tokens: bigint("tokens", { mode: "number" }).notNull(),
     microUsd: bigint("micro_usd", { mode: "number" }).notNull(),
-    /** Renewed by the hub that serves the call, so one that dies frees what it held. */
+    /** What a hub that dies after forwarding the request could account for without the reply. */
+    estimate: jsonb("estimate").$type<{
+      jobId: string;
+      attemptId: string;
+      model: string;
+      inputTokens: number;
+      costMicroUsd: number | null;
+    }>(),
+    createdAt: created(),
     expiresAt: at("expires_at").notNull(),
   },
   (t) => [index("model_call_org").on(t.organizationId)],

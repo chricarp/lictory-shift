@@ -36,7 +36,6 @@ import {
   jobSession,
   jobWork,
   lictorySession,
-  modelCall,
   notification,
   outbox,
   pool,
@@ -162,7 +161,6 @@ export async function cleanUp({ db, ...hub }: Hub): Promise<void> {
         ),
     ),
   );
-  await db.delete(modelCall).where(lt(modelCall.expiresAt, ago(1)));
   await db.delete(authLimit).where(lt(authLimit.expiresAt, sql`now()`));
   await db.delete(session).where(lt(session.expiresAt, past));
   await db.delete(verification).where(lt(verification.expiresAt, past));

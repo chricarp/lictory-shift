@@ -3,6 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { generateKeyPairSync } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
 import { attempt, gatewayKey, job, jobEvent, modelCall, modelConnection } from "../db/schema.ts";
+import { recoverCalls } from "../domain/budgets.ts";
 import { checkConnection } from "../domain/checks.ts";
 import { cancelJob } from "../domain/jobs.ts";
 import { finished } from "../domain/leases.ts";
@@ -383,6 +384,30 @@ describe("requests", () => {
     expect(cost).toMatchObject({ model: "other", costMicroUsd: null });
     expect((await jobRow(at.jobId)).costMicroUsd).toBeNull();
   });
+  test("a reply that finishes in the grace period reaches the client and the meter", async () => {
+    provider.answer = stream(events["anthropic-messages"](), { everyMs: 25 });
+    const at = await openAt();
+    const rest = (await call(at.key, "anthropic-messages")).text();
+    await closeGateway(hub, 2000);
+    expect(await rest).toContain("Hello");
+    expect(await recordsOf(hub, at.jobId)).toMatchObject([{ estimated: false, outputTokens: 40 }]);
+  });
+
+  test("a vanished hub leaves an estimate even without a budget, once across workers and late settlement", async () => {
+    provider.answer = stream([], { end: "hang" });
+    const at = await openAt();
+    const rest = (await call(at.key, "anthropic-messages")).text().catch(() => "cut");
+    await hub.db.update(modelCall).set({ expiresAt: sql`now()-interval '1 second'` });
+    await Promise.all([recoverCalls(hub), recoverCalls(hub)]);
+    const [record] = await recordsOf(hub, at.jobId);
+    expect(record).toMatchObject({ estimated: true, model: "big", outputTokens: 0 });
+    expect(record!.inputTokens).toBeGreaterThan(0);
+    await closeGateway(hub);
+    await rest;
+    expect(await recordsOf(hub, at.jobId)).toHaveLength(1);
+    expect((await jobRow(at.jobId)).inputTokens).toBe(record!.inputTokens);
+  });
+
   test("a stopping hub writes down the calls it cuts off", async () => {
     provider.answer = stream(events["anthropic-messages"]().slice(0, 2), { end: "hang" });
     const at = await openAt();

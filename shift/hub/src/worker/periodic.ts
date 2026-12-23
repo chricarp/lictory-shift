@@ -1,3 +1,4 @@
+import { recoverCalls } from "../domain/budgets.ts";
 import { scanNotifications } from "../domain/notify.ts";
 import { deliverAudit } from "../auth/audit.ts";
 import { checkConnections } from "../domain/checks.ts";
@@ -8,6 +9,7 @@ import type { Hub } from "../domain/core.ts";
 
 /** Work done by the clock: schedules, reconciling with code hosts, cleaning up. Each takes its own rows and may run on several workers. */
 export const periodic: { name: string; everyMs: number; run: (hub: Hub) => Promise<unknown> }[] = [
+  { name: "model calls", everyMs: 30000, run: recoverCalls },
   { name: "schedules", everyMs: 15000, run: runSchedules },
   { name: "hosts", everyMs: 120000, run: pollHosts },
   { name: "connections", everyMs: 60000, run: checkConnections },

@@ -1,5 +1,5 @@
 {
-  "id": "80c5d583-c03c-4b63-b860-bed83a176e4b",
+  "id": "eaca3b20-3372-40c1-a3c9-50118844cc88",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -4225,6 +4225,19 @@
           "type": "bigint",
           "primaryKey": false,
           "notNull": true
+        },
+        "estimate": {
+          "name": "estimate",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         },
         "expires_at": {
           "name": "expires_at",

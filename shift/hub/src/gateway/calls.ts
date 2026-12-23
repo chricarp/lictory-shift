@@ -1,7 +1,7 @@
 import { liveAttemptStates } from "@lictory/shift-contracts";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { member } from "../db/auth-schema.ts";
-import { attempt, budget, gatewayKey, job, modelConnection, usageRecord } from "../db/schema.ts";
+import { attempt, gatewayKey, job, modelConnection, usageRecord } from "../db/schema.ts";
 import { releaseHold, renewHolds } from "../domain/budgets.ts";
 import { hash, logError, write, type Hub } from "../domain/core.ts";
 import { lockJob, log } from "../domain/jobs.ts";
@@ -24,7 +24,6 @@ export type Grant = {
   attemptId: string;
   models: string[];
   hostsLimited: boolean;
-  budgeted: boolean;
   connection: typeof modelConnection.$inferSelect;
 };
 
@@ -52,9 +51,6 @@ const keys = (hub: Hub) =>
       jobId: attempt.jobId,
       projectId: job.projectId,
       connection: modelConnection,
-      budgeted: sql<boolean>`exists (select 1 from ${budget} b
-        where b.organization_id = ${gatewayKey.organizationId}
-        and (b.project_id is null or b.project_id = ${job.projectId}))`,
     })
     .from(gatewayKey)
     .innerJoin(attempt, eq(attempt.id, gatewayKey.attemptId))
@@ -97,7 +93,6 @@ export async function grantOf(hub: Hub, key: string): Promise<Grant | null> {
         attemptId: found.key.attemptId,
         models: found.key.models,
         hostsLimited: found.key.hostsLimited,
-        budgeted: found.budgeted,
         jobId: found.jobId,
         projectId: found.projectId,
         connection: found.connection,
@@ -228,7 +223,10 @@ class Calls {
     this.#settling.add(done);
     return done.finally(() => this.#settling.delete(done));
   }
-  async close(): Promise<void> {
+  async close(graceMs: number): Promise<void> {
+    const until = performance.now() + graceMs;
+    while (this.#open.size && performance.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 50));
     for (const call of this.#open) call.end.abort(new AttemptEnded("The hub is restarting."));
     // Ending a call begins its settlement in a later turn.
     await new Promise((resolve) => setImmediate(resolve));
@@ -256,6 +254,7 @@ async function record(
   };
   const { organizationId, projectId, jobId, attemptId } = grant;
   await hub.db.transaction(async (tx) => {
+    await releaseHold(tx, id);
     const [added] = await tx
       .insert(usageRecord)
       .values({
@@ -274,7 +273,6 @@ async function record(
       .onConflictDoNothing()
       .returning({ id: usageRecord.id });
     if (added) await addUsage(tx, { organizationId, projectId, jobId }, spent);
-    await releaseHold(tx, id);
   });
 }
 
@@ -285,4 +283,4 @@ export function callsOf(hub: Hub): Calls {
   return calls;
 }
 /** Ends every call in flight and waits until what it used is written down. For a hub that stops. */
-export const closeGateway = (hub: Hub): Promise<void> => callsOf(hub).close();
+export const closeGateway = (hub: Hub, graceMs = 0): Promise<void> => callsOf(hub).close(graceMs);

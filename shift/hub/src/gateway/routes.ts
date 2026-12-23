@@ -10,7 +10,7 @@ import { logError, newId, ShiftError, type Hub } from "../domain/core.ts";
 import { GATEWAY_KEY } from "../domain/model-access.ts";
 import { router, type Env } from "../routes/kit.ts";
 import { AttemptEnded, callsOf, gatewayTimes, grantOf, type Grant } from "./calls.ts";
-import { Meter, mostOf } from "./meter.ts";
+import { costOf, Meter, mostOf } from "./meter.ts";
 import {
   endpointOf,
   redactStream,
@@ -164,13 +164,28 @@ async function holdBudget(
   grant: Grant,
   id: string,
   most: Estimate,
+  request: ModelRequest,
   signal: AbortSignal,
 ): Promise<boolean> {
   const until = Date.now() + gatewayTimes.waitMs;
+  const { jobId, attemptId, connection } = grant;
+  const empty = new Meter(
+    connection.wires[0]!,
+    false,
+    request.body.length,
+    request.premium !== null,
+  ).read();
+  const estimate = {
+    jobId,
+    attemptId,
+    model: request.model,
+    inputTokens: empty.parts[0]!.input,
+    costMicroUsd: costOf(empty, request.model, connection),
+  };
   for (let pause = 250; ; pause = Math.min(2000, pause * 1.5)) {
     signal.throwIfAborted();
     const { organizationId, projectId } = grant;
-    const answer = await reserve(hub, { id, organizationId, projectId }, most);
+    const answer = await reserve(hub, { id, organizationId, projectId, estimate }, most);
     if ("held" in answer) return answer.held;
     // Neither client retries a 402, and both show its message.
     if ("refused" in answer) {
@@ -277,14 +292,14 @@ async function forward(c: Context<Env>, wire: ModelWire, path: Path): Promise<Re
           : request.premium &&
             `The price of the ${request.premium} tier is unknown. Turn it off in the agent.`;
       if (
-        current.budgeted &&
-        (await holdBudget(
+        await holdBudget(
           hub,
           grant,
           id,
           unknown ? { tokens, unknown } : { tokens, microUsd: atMost },
+          request,
           signal,
-        ))
+        )
       )
         call.holdId = id;
     }

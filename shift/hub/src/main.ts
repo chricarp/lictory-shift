@@ -42,19 +42,14 @@ let stopping = false;
 async function stop() {
   if (stopping) return;
   stopping = true;
-  // Open streams and long polls would hold the server forever; their clients reconnect.
-  setTimeout(() => process.exit(0), 10_000).unref();
-  await presence?.();
-  await stopWorker?.();
-  if (server)
-    await new Promise(
-      (resolve) => (
-        server.close(resolve),
-        "closeAllConnections" in server && server.closeAllConnections()
-      ),
-    );
-  // Calls cut off here still have their use recorded.
-  await closeGateway(hub);
+  // Compose gives us 20 seconds. Stop accepting requests, let model replies finish,
+  // then cut the long polls and leave time to book any interrupted calls.
+  setTimeout(() => process.exit(0), 19_000).unref();
+  server.close();
+  const stopped = Promise.all([presence?.(), stopWorker?.()]);
+  await closeGateway(hub, 15_000);
+  if ("closeAllConnections" in server) server.closeAllConnections();
+  await stopped;
   await hub.bus.close();
   await connection.close();
   process.exit(0);
