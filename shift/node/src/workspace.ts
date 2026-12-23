@@ -232,6 +232,8 @@ if setup=$(git rev-parse --quiet --verify refs/shift/setup) && [ "$setup" != "$(
     git diff --name-only --no-renames refs/shift/before refs/shift/setup > "$mine.setup"
     git log --format= -c --name-only --no-renames "$parent..HEAD" --not "$base" > "$mine.history"
     if grep -Fxf "$mine.setup" "$mine.history" >/dev/null; then
+      # Filtering setup output must not turn a rewrite into a fast-forward.
+      if [ -n "$4" ] && ! git merge-base --is-ancestor "$4" HEAD; then heads=$fork; fi
       committed=$(apply refs/shift/setup HEAD "$before")
       out=$heads
       if [ "$heads" = "$parent $fork" ] || [ "$committed" != "$(git rev-parse "$out^{tree}")" ]; then
@@ -766,7 +768,14 @@ export class Workspace {
   async #snapshot(message: string, final: string): Promise<string[]> {
     try {
       const { baseBranch } = this.#work.repository;
-      return (await this.#inside(COMMIT, [message, final, baseBranch])).split("\n");
+      return (
+        await this.#inside(COMMIT, [
+          message,
+          final,
+          baseBranch,
+          this.#work.repository.shared ? this.#start!.branch! : "",
+        ])
+      ).split("\n");
     } catch (error) {
       this.#signal.throwIfAborted();
       throw new JobError(`Could not save all the work. ${await this.archive()}`, { cause: error });

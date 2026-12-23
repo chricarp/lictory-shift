@@ -1532,3 +1532,16 @@ test("the next attempt cannot overwrite the only local recovery bundle", async (
   await next.workspace.checkpoint();
   expect(readFileSync(file)).toEqual(bytes);
 });
+
+test("filtering setup output cannot hide an agent's reset of a shared branch", async () => {
+  const repo = repository();
+  const tip = repo.commit(BRANCH, "theirs.txt", "still here");
+  const a = await attempt(repo, { shared: true });
+  await a.workspace.prepare(signal);
+  await a.workspace.setup(async () => a.write("generated.txt", "setup"));
+  a.git("reset", "--quiet", "--hard", "HEAD~1");
+  a.write("generated.txt", "setup");
+  a.commit("fix.txt", "fixed");
+  await expect(a.publish()).rejects.toThrow(JobError);
+  expect(git(repo.bare, "rev-parse", BRANCH)).toBe(tip);
+});
