@@ -17,6 +17,7 @@ import {
 import { actor, loadPerson, refresh, requireCan, type Principal } from "../domain/access.ts";
 import {
   hash,
+  logLine,
   newId,
   newSecret,
   notFound,
@@ -541,15 +542,7 @@ export async function finishSso(
     return { name: context.authCookies.sessionToken.name, value: `${token}.${signature}` };
   } catch (error) {
     const reason = reasonOf(error);
-    console.warn(
-      JSON.stringify({
-        level: "warn",
-        time: new Date().toISOString(),
-        message: "Single sign-on failed",
-        organizationId: id,
-        reason,
-      }),
-    );
+    logLine("warn", "Sign-in refused", { organizationId: id, action: "sso.login", reason });
     const email = found?.email ?? (typeof claims.email === "string" ? claims.email : null);
     if (data.test) return recordTest(hub, data, found, reason);
     const name = email ?? "Somebody";

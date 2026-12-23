@@ -15,6 +15,7 @@ import { attempt, enrollmentToken, job, node, pool, profile, project } from "../
 import { actor, can, loadPerson, refresh, requireCan, type Principal } from "./access.ts";
 import {
   hash,
+  logLine,
   newId,
   newSecret,
   notFound,
@@ -437,6 +438,7 @@ export const emergencyStop = (hub: Hub, principal: Principal) =>
       { kind: "organization", id: w.organizationId },
       { projects: paused.length, jobs: stopped },
     );
+    logLine("warn", "Everything stopped", { organizationId: w.organizationId, jobs: stopped });
     for (const { id } of paused) await w.notify("project", id, id);
     return { projects: paused.length, jobs: stopped };
   });
@@ -462,6 +464,7 @@ export const resumeEverything = (hub: Hub, principal: Principal) =>
       { kind: "organization", id: w.organizationId },
       { projects: projects.length, jobs: resumed },
     );
+    logLine("info", "Everything resumed", { organizationId: w.organizationId, jobs: resumed });
     for (const { id } of projects) await w.notify("project", id, id);
     await w.notify("work", w.organizationId);
     return { projects: projects.length, jobs: resumed };

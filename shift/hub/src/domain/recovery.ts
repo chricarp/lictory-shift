@@ -2,6 +2,7 @@ import {
   jobMachine,
   liveAttemptStates,
   nodeMachine,
+  ONLINE_SECONDS,
   passes,
   type Cause,
 } from "@lictory/shift-contracts";
@@ -10,7 +11,7 @@ import { and, asc, eq, gt, inArray, isNull, lt, notInArray, or, sql } from "driz
 import type { z } from "zod";
 import { attempt, job, jobInput, node, project, workerPass } from "../db/schema.ts";
 import { backoffMs, hostKey, reportFailure } from "./breaker.ts";
-import { hash, sameHash, write, type Hub, type Write } from "./core.ts";
+import { hash, logLine, sameHash, write, type Hub, type Write } from "./core.ts";
 import { endAttempt, lockJob, log, moveJob, saveJob, wakeParked, type JobRow } from "./jobs.ts";
 import { executionAuthorized } from "./leases.ts";
 
@@ -182,6 +183,7 @@ export async function recoverLost(hub: Hub, limit = 50): Promise<number> {
   // Stopped nodes are no longer waited for, whatever happened to the hub.
   const stopped = notInArray(node.state, [...nodeMachine.steps.quarantine.from]);
   const away = await hubWasAway(hub);
+  if (!away) await noticeSilent(hub);
   const rows = await hub.db
     .select({
       id: attempt.id,
@@ -213,9 +215,48 @@ export async function recoverLost(hub: Hub, limit = 50): Promise<number> {
         cause: found.stopped ? "node" : null,
       });
       recovered++;
+      const { organizationId, jobId, node: machine } = found;
+      logLine("warn", "Job lost its machine", { organizationId, jobId, machine });
     });
   }
   return recovered;
+}
+/** Says once of each machine in service that it went silent. */
+async function noticeSilent(hub: Hub): Promise<void> {
+  // As above, `before` is what was there. Not while the hub was away: this then looks back over that time.
+  const rows = await hub.db.execute<{
+    organizationId: string;
+    machine: string;
+  }>(sql`with looked as (
+      insert into worker_pass (id, at) values ('machines', now())
+      on conflict (id) do update set at = now()
+      returning (select p.at from worker_pass p where p.id = 'machines') as before)
+    select n.organization_id as "organizationId", n.name as machine from node n, looked
+    where n.state = 'active' and n.last_seen_at + make_interval(secs => ${ONLINE_SECONDS}) <= now()
+      and n.last_seen_at + make_interval(secs => ${ONLINE_SECONDS}) > before`);
+  for (const row of rows) logLine("warn", "Machine lost", row);
+}
+async function noticeBack(hub: Hub, by: NodeRow): Promise<void> {
+  const silent = by.lastSeenAt.getTime() + ONLINE_SECONDS * 1000;
+  if (silent > Date.now()) return;
+  const [looked] = await hub.db.select().from(workerPass).where(eq(workerPass.id, "machines"));
+  if (looked && looked.at.getTime() >= silent)
+    logLine("info", "Machine back", { organizationId: by.organizationId, machine: by.name });
+}
+
+/** The nightly backup counts as failed once it is this late, whatever became of it. */
+export const BACKUP_HOURS = 36;
+/** What backup.sh noted. No age: it never made a nightly one here, and may not be how this is saved. */
+export async function lastBackup(hub: Pick<Hub, "db">) {
+  const rows = await hub.db
+    .select({
+      id: workerPass.id,
+      age: sql<number>`extract(epoch from now() - ${workerPass.at})::int`,
+    })
+    .from(workerPass)
+    .where(inArray(workerPass.id, ["backup", "backup-failed"]));
+  const age = rows.find((r) => r.id === "backup")?.age ?? null;
+  return { age, failed: rows.some((r) => r.id === "backup-failed") };
 }
 
 type Listed = z.output<typeof heartbeatRequest>["attempts"];
@@ -229,6 +270,7 @@ export async function reconcile(
   listed: Listed,
   held: ReadonlySet<string>,
 ): Promise<string[]> {
+  await noticeBack(hub, by);
   if (!nodeMachine.allows(by.state, "quarantine")) return [];
   const mine = and(eq(attempt.organizationId, by.organizationId), eq(attempt.nodeId, by.id));
   const ids = listed.map((a) => a.attemptId);

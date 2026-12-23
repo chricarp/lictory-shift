@@ -1,7 +1,8 @@
 import { ONLINE_SECONDS } from "@lictory/shift-contracts";
 import { sql } from "drizzle-orm";
 import { workerPass } from "../db/schema.ts";
-import { hash, sameHash, type Hub } from "../domain/core.ts";
+import { hash, logLine, sameHash, type Hub } from "../domain/core.ts";
+import { lastBackup } from "../domain/recovery.ts";
 import { router } from "../routes/kit.ts";
 
 const providers = new WeakMap<Hub, Map<string, number>>();
@@ -9,15 +10,7 @@ export function providerFailure(hub: Hub, connection: string, status: number) {
   const counts = providers.get(hub) ?? new Map<string, number>();
   counts.set(connection, (counts.get(connection) ?? 0) + 1);
   providers.set(hub, counts);
-  console.error(
-    JSON.stringify({
-      time: new Date().toISOString(),
-      level: "error",
-      message: "Model provider failed",
-      connection,
-      status,
-    }),
-  );
+  logLine("error", "Model provider failed", { connection, status });
 }
 
 const localPass = new WeakMap<Hub, number>();
@@ -39,47 +32,85 @@ async function ready(hub: Hub) {
   );
 }
 
-// Operator-only, across the instance. Never export job, machine or error text.
+type Sample = [value: unknown, labels?: Record<string, string>];
+// For whoever runs the instance, across organizations. Never export job, machine or error text.
+// `deploy/prometheus-rules.yml` uses most of it: change the two together.
 async function metrics(hub: Hub) {
   const lines: string[] = [];
-  function emit(name: string, value: unknown, labels: Record<string, string> = {}) {
-    const fields = Object.entries(labels).map(([k, v]) => k + "=" + JSON.stringify(v));
-    lines.push(
-      `shift_${name}${fields.length ? "{" + fields.join(",") + "}" : ""} ${Number(value)}`,
-    );
+  /** A family without samples is left out: `absent()` finds that, and nothing pretends to be zero. */
+  function emit(name: string, help: string, samples: Sample[], type = "gauge") {
+    if (!samples.length) return;
+    lines.push(`# HELP shift_${name} ${help}`, `# TYPE shift_${name} ${type}`);
+    for (const [value, labels = {}] of samples) {
+      const fields = Object.entries(labels).map(([k, v]) => k + "=" + JSON.stringify(v));
+      lines.push(
+        `shift_${name}${fields.length ? "{" + fields.join(",") + "}" : ""} ${Number(value)}`,
+      );
+    }
   }
-  const [sizes] = await hub.db.execute(sql`select pg_database_size(current_database()) bytes,
+  const [one] = await hub.db.execute(sql`select pg_database_size(current_database()) bytes,
  (select extract(epoch from now()-at) from worker_pass where id='recover') worker_age,
  (select extract(epoch from now()-min(state_since)) from job where state='queued') queue_age,
  (select extract(epoch from now()-min(run_at)) from outbox where state in ('queued','running') and run_at<=now()) outbox_age,
  (select count(*) from outbox where state='failed') failed`);
-  emit("database_bytes", sizes!.bytes);
-  emit("worker_pass_age_seconds", sizes!.worker_age ?? "NaN");
-  emit("queue_age_seconds", sizes!.queue_age);
-  emit("outbox_age_seconds", sizes!.outbox_age);
-  emit("outbox_failed", sizes!.failed);
-  for (const row of await hub.db.execute(sql`select state,count(*) n from job group by state`))
-    emit("jobs", row.n, { state: String(row.state) });
-  const [fleet] = await hub.db.execute(
-    sql`select count(*) online,count(*) filter(where refusing) refusing from node where state<>'removed' and last_seen_at>now()-make_interval(secs=>${ONLINE_SECONDS})`,
+  emit("database_bytes", "Size of the database.", [[one!.bytes]]);
+  emit("worker_pass_age_seconds", "Since a worker last looked for lost jobs.", [
+    [one!.worker_age ?? "NaN"],
+  ]);
+  emit("queue_age_seconds", "How long the job that waits longest has waited.", [[one!.queue_age]]);
+  emit("outbox_age_seconds", "How late the oldest delivery is.", [[one!.outbox_age]]);
+  emit("outbox_failed", "Deliveries Shift gave up on. Settings, Code hosts lists them.", [
+    [one!.failed],
+  ]);
+  const jobs = await hub.db.execute(sql`select state,count(*) n from job group by state`);
+  emit(
+    "jobs",
+    "Jobs by state.",
+    jobs.map((r) => [r.n, { state: String(r.state) }]),
   );
-  emit("machines_online", fleet!.online);
-  emit("machines_refusing", fleet!.refusing);
-  for (const [connection, n] of providers.get(hub) ?? [])
-    emit("provider_errors_total", n, { connection });
-  for (const row of await hub.db
+  const [fleet] = await hub.db.execute(
+    sql`select count(*) filter(where online) online,count(*) filter(where online and refusing) refusing,count(*) filter(where not online and state='active') offline
+ from (select state,refusing,last_seen_at>now()-make_interval(secs=>${ONLINE_SECONDS}) online from node where state<>'removed') n`,
+  );
+  emit("machines", "Machines in service, by whether they answer.", [
+    [fleet!.online, { state: "online" }],
+    [fleet!.offline, { state: "offline" }],
+  ]);
+  emit("machines_refusing", "Machines that answer and take no work.", [[fleet!.refusing]]);
+  const [down] = await hub.db.execute(
+    sql`select (select count(*) from model_connection c where enabled and removed_at is null and (problem is not null or ${open("model")})) model,
+ (select count(*) from connection c where kind<>'lictory' and secret_id is not null and (problem is not null or ${open("host")})) host`,
+  );
+  emit("connections_failing", "Model connections and code hosts that do not work now.", [
+    [down!.model, { kind: "model" }],
+    [down!.host, { kind: "code_host" }],
+  ]);
+  emit(
+    "provider_errors_total",
+    "Refusals and outages of model providers, seen by this process.",
+    [...(providers.get(hub) ?? [])].map(([connection, n]) => [n, { connection }]),
+    "counter",
+  );
+  const budgets = await hub.db
     .execute(sql`select b.id,b.limit_tokens,b.limit_micro_usd,sum(u.tokens) tokens,sum(u.micro_usd) micro_usd
  from budget b left join usage_day u on u.organization_id=b.organization_id and (b.project_id is null or u.project_id=b.project_id)
- and u.day>=date_trunc(b.period,now() at time zone 'utc')::date group by b.id`)) {
-    const labels = { budget: String(row.id) };
-    for (const unit of ["tokens", "micro_usd"])
-      if (row["limit_" + unit] !== null) {
-        emit("budget_limit_" + unit, row["limit_" + unit], labels);
-        emit("budget_spent_" + unit, row[unit], labels);
-      }
+ and u.day>=date_trunc(b.period,now() at time zone 'utc')::date group by b.id`);
+  for (const unit of ["tokens", "micro_usd"]) {
+    const limited = budgets.filter((b) => b["limit_" + unit] !== null);
+    const of = (column: string) =>
+      limited.map((b): Sample => [b[column], { budget: String(b.id) }]);
+    const what = unit === "tokens" ? "tokens" : "millionths of a dollar";
+    emit("budget_limit_" + unit, `What a budget allows, in ${what}.`, of("limit_" + unit));
+    emit("budget_spent_" + unit, `What is spent of it, in ${what}.`, of(unit));
   }
+  const backup = await lastBackup(hub);
+  if (backup.age !== null)
+    emit("backup_age_seconds", "Since backup.sh last made the nightly backup.", [[backup.age]]);
+  emit("backup_failed", "1 when the nightly backup failed since then.", [[backup.failed ? 1 : 0]]);
   return lines.join("\n") + "\n";
 }
+const open = (kind: string) =>
+  sql`exists(select 1 from breaker b where b.organization_id=c.organization_id and b.kind=${kind} and b.key=c.id and b.until is not null)`;
 
 export const health = router()
   .get("/healthz", (c) => c.json({ ok: true }))

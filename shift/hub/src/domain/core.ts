@@ -161,7 +161,6 @@ export function rootCause(error: unknown): Error {
   while (cause instanceof Error && cause.cause instanceof Error) cause = cause.cause;
   return cause instanceof Error ? cause : new Error(String(cause));
 }
-/** Logs a failure we did not expect. */
 /** One row of an organization, or the join to it: an ID alone never finds another tenant's. */
 export const own = (
   table: { id: PgColumn; organizationId: PgColumn },
@@ -169,9 +168,15 @@ export const own = (
   id: string | PgColumn,
 ) => and(eq(table.organizationId, organizationId), eq(table.id, id));
 
+/** One line for whoever runs the hub. IDs, machines and fixed words: no names of people, no text of a job. */
+export const logLine = (
+  level: "info" | "warn" | "error",
+  message: string,
+  facts: Record<string, unknown> = {},
+): void =>
+  console[level](JSON.stringify({ time: new Date().toISOString(), level, message, ...facts }));
+/** Logs a failure we did not expect. */
 export function logError(error: unknown, facts: Record<string, unknown>): void {
   const { message, stack } = rootCause(error);
-  console.error(
-    JSON.stringify({ time: new Date().toISOString(), level: "error", message, ...facts, stack }),
-  );
+  logLine("error", message, { ...facts, stack });
 }

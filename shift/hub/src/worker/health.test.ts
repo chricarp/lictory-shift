@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { createApp } from "../app.ts";
 import { addOrganization, addMember, openWorld } from "../test/world.ts";
@@ -53,6 +54,19 @@ test("only organization managers can requeue a failed delivery; metrics never di
   expect(metrics.status).toBe(200);
   const text = await metrics.text();
   expect(text).toContain("shift_outbox_failed 1");
+  // Nobody ever made a backup here: no age that looks like one.
+  expect(text).toContain("shift_backup_failed 0");
+  expect(text).not.toContain("shift_backup_age_seconds");
+  // Each family is described once, and every one the shipped rules ask for exists.
+  const families = [...text.matchAll(/^# TYPE (\S+) \w+$/gm)].map((m) => m[1]!);
+  expect(new Set(families).size).toBe(families.length);
+  const rules = readFileSync(
+    new URL("../../../deploy/prometheus-rules.yml", import.meta.url),
+    "utf8",
+  );
+  const asked = new Set([...rules.matchAll(/\bshift_\w+/g)].map((m) => m[0]));
+  for (const name of asked)
+    if (!/^shift_(?:budget|backup_age)_/.test(name)) expect(families).toContain(name);
   expect(text).not.toContain("confidential");
   const retry = async (p: Principal) =>
     (await by(p).request("/deliveries/one/retry", { method: "POST" })).status;

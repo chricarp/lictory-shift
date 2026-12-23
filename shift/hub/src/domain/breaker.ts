@@ -3,7 +3,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { Config } from "../config.ts";
 import type { Executor } from "../db/client.ts";
 import { attempt, breaker, job, profile, project } from "../db/schema.ts";
-import { write, type Hub, type Write } from "./core.ts";
+import { logLine, write, type Hub, type Write } from "./core.ts";
 
 // A model connection or code host that keeps failing is left alone. Jobs that need it wait in the
 // queue instead of failing one by one, one of them tries it again from time to time, and the first
@@ -80,6 +80,9 @@ export async function reportFailure(
       probeUntil: null,
     })
     .where(where(service));
+  const { organizationId, kind, key } = service;
+  if (down && !row.until)
+    logLine("warn", "Connection down", { organizationId, kind, key, cause: failure.cause });
 }
 
 /** It works. Whoever waited for it goes on. */
@@ -88,7 +91,9 @@ export async function closeBreaker(w: Write, kind: Service["kind"], key: string)
     .delete(breaker)
     .where(where({ organizationId: w.organizationId, kind, key }))
     .returning({ until: breaker.until });
-  if (closed?.until) await w.notify("work", key);
+  if (!closed?.until) return;
+  logLine("info", "Connection back", { organizationId: w.organizationId, kind, key });
+  await w.notify("work", key);
 }
 export const reportSuccess = (hub: Pick<Hub, "db">, s: Service): Promise<void> =>
   write(hub, s.organizationId, (w) => closeBreaker(w, s.kind, s.key));

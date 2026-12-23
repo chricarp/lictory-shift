@@ -8,6 +8,7 @@ import { connect } from "./db/client.ts";
 import { migrateDatabase } from "./db/migrate.ts";
 import { openBus } from "./live/bus.ts";
 import { closeGateway } from "./gateway/calls.ts";
+import { logLine } from "./domain/core.ts";
 import { setupLink } from "./domain/organizations.ts";
 import { startPresence, startWorker } from "./worker/worker.ts";
 
@@ -30,16 +31,11 @@ const server = (api ? workspaceServer(hub, auth, listener) : createServer(listen
   config.SHIFT_PORT,
   config.SHIFT_HOST,
   () =>
-    console.log(
-      JSON.stringify({
-        time: new Date().toISOString(),
-        level: "info",
-        message: "Lictory Shift is ready",
-        url: config.SHIFT_URL,
-        port: config.SHIFT_PORT,
-        role: config.SHIFT_ROLE,
-      }),
-    ),
+    logLine("info", "Lictory Shift is ready", {
+      url: config.SHIFT_URL,
+      port: config.SHIFT_PORT,
+      role: config.SHIFT_ROLE,
+    }),
 );
 
 let stopping = false;

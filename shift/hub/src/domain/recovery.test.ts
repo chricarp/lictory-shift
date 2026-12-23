@@ -1,12 +1,13 @@
-import type { Cause } from "@lictory/shift-contracts";
+import { ONLINE_SECONDS, type Cause } from "@lictory/shift-contracts";
 import { eq, sql } from "drizzle-orm";
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { member } from "../db/auth-schema.ts";
 import {
   attempt,
   breaker,
   job,
   modelConnection,
+  node,
   profile,
   project,
   workerPass,
@@ -476,6 +477,37 @@ describe("a hub or a node that was away", () => {
       .set({ at: sql`now() - interval '1 hour'` })
       .where(eq(workerPass.id, "hub-back"));
     expect(await recoverLost(hub)).toBe(1);
+  });
+
+  test("the log says once that a machine went silent, and that it is back", async () => {
+    const said: string[] = [];
+    for (const level of ["info", "warn"] as const)
+      vi.spyOn(console, level).mockImplementation((line: string) => {
+        const { message, organizationId, machine } = JSON.parse(line);
+        if (organizationId === org.organizationId) said.push(`${message} ${machine}`);
+      });
+    onTestFinished(() => void vi.restoreAllMocks());
+    const quiet = (seconds: number) =>
+      hub.db
+        .update(node)
+        .set({ lastSeenAt: sql`now() - make_interval(secs => ${seconds})` })
+        .where(eq(node.id, first.id));
+    const seen = async () =>
+      (await hub.db.select().from(node).where(eq(node.id, first.id)))[0]! as NodeRow;
+    await recoverLost(hub);
+    await hub.db.update(workerPass).set({ at: sql`now() - interval '20 seconds'` });
+    await quiet(ONLINE_SECONDS + 10);
+    // While the hub was away nobody was lost, and what happened then is still found afterwards.
+    await hub.db.insert(workerPass).values({ id: "hub-back" });
+    await recoverLost(hub);
+    expect(said).toEqual([]);
+    await hub.db.delete(workerPass).where(eq(workerPass.id, "hub-back"));
+    await recoverLost(hub);
+    await recoverLost(hub);
+    expect(said).toEqual(["Machine lost node-1"]);
+    await beat(await seen());
+    await beat(await seen());
+    expect(said).toEqual(["Machine lost node-1", "Machine back node-1"]);
   });
 
   test("a node declared lost has its attempt again while nobody else began", async () => {

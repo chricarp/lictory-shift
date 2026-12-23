@@ -6,7 +6,7 @@ import { getCookie } from "hono/cookie";
 import { member, organization, session, user, verification } from "../db/auth-schema.ts";
 import { sessionPerson } from "./principal.ts";
 import { authLimit } from "../db/schema.ts";
-import { hash, ShiftError, write, type Hub } from "../domain/core.ts";
+import { hash, logLine, ShiftError, write, type Hub } from "../domain/core.ts";
 import { body, done, router, type Env } from "../routes/kit.ts";
 
 function checkOrigin(c: Context<Env>) {
@@ -96,6 +96,10 @@ async function record(
   if (!organizationId) return;
   const subject = known ?? { id: "unknown", name: "email" in who ? who.email : "Somebody" };
   const person = { kind: "person" as const, id: subject.id, name: subject.name };
+  if (refusal) {
+    const { outcome: _, reason } = refusal;
+    logLine("warn", "Sign-in refused", { organizationId, action, userId: subject.id, reason });
+  }
   await write(hub, organizationId, (w) =>
     w.audit(person, action, person, refusal && { reason: refusal.reason }, refusal?.outcome),
   );
