@@ -32,6 +32,7 @@ import {
 import { Avatar } from "../ui/bits.tsx";
 import { Button } from "../ui/button.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
+import { planSteps } from "../review/evidence.ts";
 import { markWords, parsePatch } from "../review/diff.ts";
 import { FileDiff } from "../review/file-diff.tsx";
 import { Markdown } from "./markdown.tsx";
@@ -558,13 +559,20 @@ function EntryView({
     case "agent":
       return (
         <div className="py-2.5">
-          <From name={entry.from} />
+          {entry.from ? <From name={entry.from} /> : <h3 className="sr-only">The agent</h3>}
           <Markdown text={entry.text} />
         </div>
       );
     case "plan":
       return (
-        <section aria-label="Plan" className="my-2.5 rounded-xl px-4 py-3 shadow-edge">
+        <section
+          aria-label="Plan"
+          className={cn(
+            "my-2.5 rounded-xl px-4 py-3 shadow-edge",
+            // It stands beside the transcript, always as it is now.
+            !entry.from && planSteps(entry.text).length > 0 && "lg:hidden",
+          )}
+        >
           <p className="mb-1.5 flex items-center gap-2 text-xs font-semibold text-muted-foreground">
             <ListTodo className="size-3.5" aria-hidden />
             Plan
@@ -617,9 +625,11 @@ function EntryView({
             />
             <div className="min-w-0 flex-1 space-y-1.5">
               <From name={entry.from} />
-              <p className="font-medium whitespace-pre-wrap wrap-anywhere">
-                {visibleText(entry.title)}
-              </p>
+              {!entry.code?.startsWith(entry.title.replace(/…$/, "")) && (
+                <p className="font-medium whitespace-pre-wrap wrap-anywhere">
+                  {visibleText(entry.title)}
+                </p>
+              )}
               {entry.detail && (
                 <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground">
                   {visibleText(entry.detail)}

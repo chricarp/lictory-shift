@@ -10,6 +10,7 @@ export const shortcutList: readonly [string, string][] = [
   ["mod+K", "Search and commands"],
   ["N", "New job"],
   ["/", "Search"],
+  ["M", "Message the agent"],
   ["J", "Next job, or file in a review"],
   ["K", "Previous job, or file"],
   ["N P", "Next and previous change in a review"],

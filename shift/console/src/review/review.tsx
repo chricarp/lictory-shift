@@ -375,7 +375,7 @@ export function Review({
                 )}
               </>
             )}
-            {!shown.includes("take") && <TakeAlong job={job} files={files.length > 0} />}
+            {!shown.includes("take") && <TakeAlong job={job} />}
           </div>
           {!diff ? (
             error ? (

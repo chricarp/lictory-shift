@@ -4,6 +4,7 @@ import { useId, useState, type MouseEvent } from "react";
 import { api } from "../lib/api.ts";
 import { visibleText } from "../lib/format.ts";
 import { cn } from "../lib/cn.ts";
+import { refocus } from "../lib/focus.ts";
 import { refreshJob, useProjects } from "../lib/queries.ts";
 import { storage } from "../lib/store.ts";
 import { Button } from "../ui/button.tsx";
@@ -95,12 +96,15 @@ export const Moved = () => (
 export function RequestAnswer({
   request,
   elsewhere = false,
+  titled = false,
   className,
   onAnswered,
 }: {
   request: RequestView;
   /** Only shown here: it is answered in Lictory. */
   elsewhere?: boolean;
+  /** With what is asked. Absent: it stands above already. */
+  titled?: boolean;
   className?: string;
   /** Where the person goes on. Absent: the page's heading, when nothing else has the focus. */
   onAnswered?: () => void;
@@ -117,7 +121,7 @@ export function RequestAnswer({
   };
   const { send, busy, missed, steady } = useAnswer<HTMLDivElement>(request);
   const allow = once(request.options);
-  const { code } = details(request);
+  const code = titled ? requestedAction(request.action) : details(request).code;
   const { reason, options } = choicesOf(request);
   const [read, setRead] = useState(!code || question || !isLong(code));
   const answer =
@@ -126,8 +130,7 @@ export function RequestAnswer({
       if (!(await send(event, decision, optionId, text))) return;
       setText("");
       if (onAnswered) onAnswered();
-      else if (document.activeElement === document.body)
-        document.querySelector<HTMLElement>("#main h1")?.focus({ preventScroll: true });
+      else refocus();
     };
   const allowed = may(request.projectId, "answerRequest");
   const choices = question ? options : [];
@@ -137,22 +140,27 @@ export function RequestAnswer({
       onPointerDownCapture={steady.onPointerDownCapture}
       className={cn("space-y-3", className)}
     >
-      {reason && (
-        <p className="whitespace-pre-wrap break-words text-muted-foreground">
-          {visibleText(reason)}
+      {titled && !code?.startsWith(request.title.replace(/…$/, "")) && (
+        <p className="font-medium whitespace-pre-wrap wrap-anywhere">
+          {visibleText(request.title)}
         </p>
       )}
       {code && !question && (
         <pre
           tabIndex={0}
-          aria-label="Details"
+          aria-label="Asks to run"
           className={cn(
-            "wrap-anywhere rounded-md bg-code px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap break-words shadow-edge",
+            "rounded-md bg-code px-3 py-2 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere shadow-edge",
             read ? "max-h-[60dvh] overflow-auto" : "max-h-32 overflow-hidden",
           )}
         >
           {visibleText(code)}
         </pre>
+      )}
+      {reason && (
+        <p className="whitespace-pre-wrap break-words text-muted-foreground">
+          {visibleText(reason)}
+        </p>
       )}
       {!read && (
         <Button size="sm" onClick={() => setRead(true)}>

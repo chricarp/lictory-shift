@@ -11,8 +11,9 @@ import { useStore, type Store } from "../lib/store.ts";
 import { clearDraft, compose, isEmpty, settle, type Draft } from "../review/draft.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Select } from "../ui/select.tsx";
-import { act, toast } from "../ui/toast.tsx";
+import { act, announce, toast } from "../ui/toast.tsx";
 import { say, takeStep } from "./steps.ts";
+import { waitsForPerson } from "./workspace.ts";
 
 const touch = globalThis.matchMedia?.("(pointer: coarse)").matches ?? false;
 const MOST = 50_000;
@@ -35,6 +36,7 @@ export function Composer({
   mode,
   draft,
   field,
+  denies,
   onSent,
   showComments,
 }: {
@@ -42,6 +44,8 @@ export function Composer({
   mode: Mode;
   draft: Store<Draft>;
   field: RefObject<HTMLTextAreaElement | null>;
+  /** A message now answers what the agent asks to do: with no. */
+  denies: boolean;
   onSent: () => void;
   showComments: () => void;
 }) {
@@ -51,7 +55,11 @@ export function Composer({
   const comments = settle(now).comments.length;
   const [busy, setBusy] = useState(false);
   const [agentId, setAgentId] = useState<string | null>(null);
-  const nothing = isEmpty(settle(now));
+  const [baseBranch, setBaseBranch] = useState("");
+  // The same once more is a wish too.
+  const nothing = mode !== "retry" && isEmpty(settle(now));
+  // Work already stands on its branch.
+  const movable = mode === "retry" && job.attempts.every((a) => !a.headSha);
 
   const submit = async (event?: FormEvent) => {
     event?.preventDefault();
@@ -67,10 +75,11 @@ export function Composer({
       const links: string[] = [];
       for (const file of draft.get().files) links.push(await upload(job.id, file));
       const message = compose(settle(draft.get()), job.change.headSha, links);
-      return say(job.id, mode, message, agentId);
+      return say(job.id, mode, message, { agentId, baseBranch: baseBranch.trim() || null });
     });
     if (worked) {
       clearDraft(draft);
+      announce(mode === "retry" ? "Back in the queue" : "Sent to the agent");
       onSent();
     }
     await refreshJob(job.id);
@@ -85,7 +94,11 @@ export function Composer({
     if (!busy && fit.length)
       draft.set((d) => ({ ...d, files: [...d.files, ...fit].slice(0, MOST_FILES) }));
   };
-  const label = { back: "Send back", message: "Send", retry: "Try again" }[mode];
+  const label = {
+    back: "Send back",
+    message: denies ? "Deny and send" : "Send",
+    retry: "Try again",
+  }[mode];
   return (
     <form
       onSubmit={submit}
@@ -135,7 +148,7 @@ export function Composer({
             ))}
           </ul>
         )}
-        <div className="flex items-end gap-1.5 p-1.5">
+        <div className="flex items-end gap-1.5 p-1.5 max-md:flex-wrap">
           <input
             ref={picker}
             type="file"
@@ -162,9 +175,11 @@ export function Composer({
             placeholder={
               {
                 back: "What should change?",
-                message: ["queued", "held"].includes(job.state)
-                  ? "Read when the job starts"
-                  : "Message the agent",
+                message: denies
+                  ? "What it should do instead"
+                  : ["queued", "held"].includes(job.state)
+                    ? "Read when the job starts"
+                    : "Message the agent",
                 retry: "What should be different this time?",
               }[mode]
             }
@@ -183,19 +198,31 @@ export function Composer({
               if ((touch || mode !== "message") && !e.metaKey && !e.ctrlKey) return;
               void submit(e);
             }}
-            className="field-sizing-content max-h-52 min-h-8 min-w-0 flex-1 resize-none bg-transparent px-2 py-1 text-sm leading-6 outline-none! touch:text-base"
+            className="field-sizing-content max-h-52 min-h-8 min-w-0 flex-1 resize-none max-md:order-first max-md:basis-full bg-transparent px-2 py-1 text-sm leading-6 outline-none! touch:text-base"
           />
-          {mode === "retry" && !nothing && (
-            <OtherAgent job={job} value={agentId} onChange={setAgentId} />
+          {movable && (
+            <input
+              value={baseBranch}
+              onChange={(e) => setBaseBranch(e.target.value)}
+              aria-label="Base branch"
+              title="Base branch"
+              placeholder={job.baseBranch}
+              maxLength={250}
+              spellCheck={false}
+              autoCapitalize="off"
+              className="field h-7 w-32! shrink-0 font-mono text-xs! touch:h-10"
+            />
           )}
-          {job.steps.includes("interrupt") && (
+          {mode === "retry" && <OtherAgent job={job} value={agentId} onChange={setAgentId} />}
+          <span className="flex-1 md:hidden" />
+          {job.steps.includes("interrupt") && !waitsForPerson(job) && (
             <Button
               onClick={() => takeStep(job.id, "interrupt")}
               title="Stops what the agent does now. The job stays open."
               className="px-3"
             >
               <Square aria-hidden className="fill-current" />
-              <span className="max-sm:sr-only">Interrupt</span>
+              Interrupt
             </Button>
           )}
           <Button

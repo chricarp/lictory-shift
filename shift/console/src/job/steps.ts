@@ -1,4 +1,5 @@
 import { api, read } from "../lib/api.ts";
+import { refocus } from "../lib/focus.ts";
 import { refreshJob } from "../lib/queries.ts";
 import { act } from "../ui/toast.tsx";
 import type { Mode } from "./composer.tsx";
@@ -17,6 +18,8 @@ const done: Record<PlainStep, string> = {
 async function tell(id: string, run: () => Promise<unknown>, said: string) {
   const worked = await act(run, said);
   await refreshJob(id);
+  // The button that did it is gone once the page shows what became of the job.
+  requestAnimationFrame(refocus);
   return worked;
 }
 export const takeStep = (id: string, step: PlainStep) =>
@@ -36,12 +39,13 @@ export const keepOpen = (id: string, open: boolean) =>
   );
 type Retry = { message: string | null; agentId?: string | null; baseBranch?: string | null };
 /** Runs a failed or canceled job again, as it was or with something changed. */
-export const retry = (id: string, json: Retry) =>
+const retry = (id: string, json: Retry) =>
   read(api.jobs[":id"].retry.$post({ param: { id }, json }));
+export type Otherwise = { agentId: string | null; baseBranch: string | null };
 /** Says something to the agent, whatever that does to the job now. */
-export const say = (id: string, mode: Mode, message: string, agentId: string | null = null) =>
+export const say = (id: string, mode: Mode, message: string, otherwise?: Otherwise) =>
   mode === "retry"
-    ? retry(id, { message, agentId })
+    ? retry(id, { message: message || null, ...otherwise })
     : read(api.jobs[":id"].messages.$post({ param: { id }, json: { text: message } }));
 export const sayAgain = (id: string, mode: Mode, message: string) =>
   tell(id, () => say(id, mode, message), "Sent again");
