@@ -33,8 +33,8 @@ test("a killed node's job is finished elsewhere and the node can publish nothing
 
   const { branch } = job.change;
   const [lost, won] = job.attempts;
-  expect(lost).toMatchObject({ node: "first", state: "lost" });
-  expect(won).toMatchObject({ node: "second", state: "completed", reason: "recovery" });
+  expect(lost).toMatchObject({ machine: "first", state: "lost" });
+  expect(won).toMatchObject({ machine: "second", state: "completed", reason: "recovery" });
   expect(factory.file(branch, "part-1.txt")).toBe(lost!.id);
   expect(factory.file(branch, "draft.txt")).toBe(lost!.id);
   expect(factory.file(branch, "part-2.txt")).toBe(won!.id);
@@ -87,6 +87,6 @@ test("a killed node's job is finished elsewhere and the node can publish nothing
   // And it works again.
   const { id: next } = await factory.start([{ write: "next.txt", text: "{attempt}\n" }]);
   expect((await completed(factory, next)).attempts).toMatchObject([
-    { node: "first", state: "completed" },
+    { machine: "first", state: "completed" },
   ]);
 });
