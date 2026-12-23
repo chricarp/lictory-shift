@@ -2,7 +2,29 @@
 
 Lictory Shift includes an unofficial fork of T3 Code. It is independent of T3 Tools, Inc., which does not endorse, maintain or sponsor it.
 
-The workspace includes third-party software. The engine serves the web build's license inventory at `/third-party-licenses.json`. Agent CLIs and models have their own terms.
+The workspace includes third-party software. The engine serves the web build's license inventory at `/third-party-licenses.json`. Models have their own terms.
+
+## Agents in the engine image
+
+They are installed unmodified from npm, in the versions `deploy/engine/Dockerfile` names. The licence is the one the
+package carries in the image.
+
+| Agent              | npm package                       | Version set by | Licence                    |
+| ------------------ | --------------------------------- | -------------- | -------------------------- |
+| Claude Code        | `@anthropic-ai/claude-code`       | `CLAUDE`       | Not an open one            |
+| Codex              | `@openai/codex`                   | `CODEX`        | Apache-2.0                 |
+| GitHub Copilot CLI | `@github/copilot`                 | `COPILOT`      | GitHub Copilot CLI License |
+| OpenCode           | `@opencode/cli`                   | `OPENCODE`     | MIT                        |
+| Pi                 | `@earendil-works/pi-coding-agent` | `PI`           | MIT                        |
+
+**Claude Code** is not under an open licence. Its `LICENSE.md` says "All rights reserved" and points to
+[Anthropic's legal agreements](https://code.claude.com/docs/en/legal-and-compliance). Read on 2026-12-23, they ask
+whoever preinstalls it in a product to agree to the Commercial Terms of Service first and to keep further conditions.
+Shipping it in a public image needs that agreement with Anthropic first, and it is not settled. An image without it:
+`--build-arg CLAUDE=`.
+
+**GitHub Copilot CLI** is not open source either. Its `LICENSE.md` allows passing on unmodified copies as part of a
+product that does more than the CLI itself, with that licence included. The image keeps the file beside the program.
 
 ## Engine source license
 
