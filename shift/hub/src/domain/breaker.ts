@@ -1,5 +1,5 @@
 import type { Cause, Wait } from "@lictory/shift-contracts";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gt, sql } from "drizzle-orm";
 import type { Config } from "../config.ts";
 import type { Executor } from "../db/client.ts";
 import { attempt, breaker, job, agent, project } from "../db/schema.ts";
@@ -87,6 +87,22 @@ export async function reportFailure(
 
 /** It works. Whoever waited for it goes on. */
 export async function closeBreaker(w: Write, kind: Service["kind"], key: string): Promise<void> {
+  // Also the jobs that ran into it and remember when to come back.
+  const freed = await w.tx
+    .update(job)
+    .set({ notBefore: null, wait: null })
+    .where(
+      and(
+        eq(job.organizationId, w.organizationId),
+        eq(job.state, "queued"),
+        gt(job.notBefore, sql`now()`),
+        kind === "host"
+          ? sql`(${job.wait}->>'connectionId' = ${key} or (${job.projectId} = ${key} and ${job.wait}->>'on' = 'host'))`
+          : sql`${job.wait}->>'connectionId' = ${key}`,
+      ),
+    )
+    .returning({ id: job.id });
+  if (freed.length) await w.notify("work", key);
   const [closed] = await w.tx
     .delete(breaker)
     .where(where({ organizationId: w.organizationId, kind, key }))

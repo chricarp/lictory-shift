@@ -13,7 +13,8 @@ import {
   workerPass,
 } from "../db/schema.ts";
 import { addMember, addNode, addOrganization, openWorld } from "../test/world.ts";
-import { callFailed, callWorked } from "./breaker.ts";
+import { callFailed, callWorked, closeBreaker } from "./breaker.ts";
+import { write } from "./core.ts";
 import { emergencyStop, readStop, resumeEverything, setNode } from "./fleet.ts";
 import {
   answerRequest,
@@ -263,6 +264,10 @@ describe("a connection that is down", () => {
       on: "rate_limit",
       until: until.toISOString(),
     });
+    expect(await claim(hub, first)).toBeNull();
+    // Somebody looked and it answers again: nobody waits for the rest of that time.
+    await write(hub, org.organizationId, (w) => closeBreaker(w, "model", connection.id));
+    expect(await claim(hub, first)).toMatchObject({ attemptId: expect.any(String) });
   });
 
   test("a call that works again leaves the failure to the agent", async () => {
