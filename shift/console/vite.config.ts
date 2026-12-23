@@ -32,7 +32,8 @@ const precompress = (): Plugin => {
 const hub = process.env.SHIFT_DEV_HUB ?? "http://127.0.0.1:4800";
 export default defineConfig({
   plugins: [react(), tailwindcss(), precompress()],
-  build: { target: "es2023", reportCompressedSize: true },
+  // One stylesheet: a page whose own came too late would stay without it.
+  build: { cssCodeSplit: false, target: "es2023", reportCompressedSize: true },
   // Set the hub's SHIFT_URL to this address in development: it accepts writes only from its own pages.
   server: { proxy: { "/api": { target: hub, changeOrigin: false } } },
 });

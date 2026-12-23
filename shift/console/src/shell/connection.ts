@@ -1,6 +1,6 @@
 import { useRouterState } from "@tanstack/react-router";
 import { useEffect } from "react";
-import { Failure, send } from "../lib/api.ts";
+import { Failure, onSilence, send } from "../lib/api.ts";
 import { openLive, type LiveState } from "../lib/live.ts";
 import { applyLive, refetchAll } from "../lib/queries.ts";
 import { createStore } from "../lib/store.ts";
@@ -40,6 +40,8 @@ export function useConnection() {
       });
     let live = document.hidden ? null : start();
     const back = () => live?.restart();
+    // What nobody answered is read again when the stream is back.
+    onSilence.run = back;
     const visible = () => {
       if (document.hidden) {
         live?.close();
@@ -54,6 +56,7 @@ export function useConnection() {
     window.addEventListener("offline", lost);
     document.addEventListener("visibilitychange", visible);
     return () => {
+      onSilence.run = () => {};
       live?.close();
       window.removeEventListener("online", back);
       window.removeEventListener("offline", lost);

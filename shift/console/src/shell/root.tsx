@@ -1,7 +1,8 @@
 import { useBadge } from "./badge.ts";
 import { useQuery } from "@tanstack/react-query";
-import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazyRouteComponent, Outlet, useRouter, useRouterState } from "@tanstack/react-router";
+import { Suspense, useEffect, useState } from "react";
+import { patient } from "../lib/code.ts";
 import { meQuery, signOut } from "../lib/session.ts";
 import { Failure } from "../lib/api.ts";
 import { useStore } from "../lib/store.ts";
@@ -16,13 +17,12 @@ import { ShortcutHelp } from "./shortcut-help.tsx";
 import { Stopped } from "./stopped.tsx";
 import { useGlobalShortcuts } from "./shortcuts.ts";
 
-const SignIn = lazy(() => import("../auth/sign-in.tsx"));
-const SecondFactorGate = lazy(() => import("../auth/second-factor.tsx"));
-const LinkPage = lazy(() => import("../auth/links.tsx"));
-const loadNewJob = () => import("../work/new-job.tsx");
-const loadPalette = () => import("./palette.tsx");
-const NewJob = lazy(loadNewJob);
-const Palette = lazy(loadPalette);
+const SignIn = lazyRouteComponent(patient(() => import("../auth/sign-in.tsx")));
+const SecondFactorGate = lazyRouteComponent(patient(() => import("../auth/second-factor.tsx")));
+const LinkPage = lazyRouteComponent(patient(() => import("../auth/links.tsx")));
+// Not React's `lazy`: that holds back also what is loaded already, and with it the first letters.
+const NewJob = lazyRouteComponent(patient(() => import("../work/new-job.tsx")));
+const Palette = lazyRouteComponent(patient(() => import("./palette.tsx")));
 
 /** The app for whoever is signed in, or the sign-in page at the same address. */
 export function Root() {
@@ -74,11 +74,17 @@ function Shell() {
   useBadge();
   useConnection();
   useGlobalShortcuts();
-  // Fetched before they are asked for: who types right after the shortcut loses no letter.
+  // Fetched before they are asked for: who types right after the shortcut loses no letter, and who
+  // opens a job in a tunnel gets its page.
+  const router = useRouter();
   useEffect(() => {
-    const timer = setTimeout(() => void Promise.allSettled([loadNewJob(), loadPalette()]), 1500);
+    const timer = setTimeout(() => {
+      void NewJob.preload?.();
+      void Palette.preload?.();
+      void router.loadRouteChunk(router.routesByPath["/jobs/$jobId"]);
+    }, 1500);
     return () => clearTimeout(timer);
-  }, []);
+  }, [router]);
   const composing = useStore(newJob);
   const searching = useStore(palette);
   return (

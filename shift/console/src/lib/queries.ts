@@ -422,15 +422,18 @@ export async function saveOrganizationSettings(json: Partial<OrganizationSetting
   await read(api.organization.settings.$patch({ json }));
   await Promise.all([refreshSettings(), invalidate(["project"])]);
 }
-/** After a person's own act: what they see next must already include it. */
+/** After a person's own act: what they see next must already include it, unless the hub is gone. */
 export const refreshJob = (id: string) => {
   watchers.get(id)?.forEach((run) => run());
-  return Promise.all([
-    invalidate(["job", id]),
-    invalidate(["diff", id]),
-    invalidate(["requests"]),
-    invalidate(["attention"]),
-    invalidate(["jobs"]),
-    invalidate(["band"]),
+  return Promise.race([
+    Promise.all([
+      invalidate(["job", id]),
+      invalidate(["diff", id]),
+      invalidate(["requests"]),
+      invalidate(["attention"]),
+      invalidate(["jobs"]),
+      invalidate(["band"]),
+    ]),
+    new Promise((resolve) => setTimeout(resolve, 5000)),
   ]);
 };
