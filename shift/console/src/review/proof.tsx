@@ -10,7 +10,7 @@ import {
   MessageSquareCheck,
   Shield,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
 import { visibleText, webLink } from "../lib/format.ts";
 import { useStore, type Store } from "../lib/store.ts";
@@ -38,6 +38,11 @@ const outcome = {
   not_run: icons.neutral,
 };
 
+/** What went wrong is said last. */
+const toEnd = (element: HTMLElement | null) => {
+  if (element) element.scrollTop = element.scrollHeight;
+};
+
 /** Failures first: they decide. */
 const weight = { failure: 0, pending: 1, neutral: 2, success: 3 };
 
@@ -60,6 +65,7 @@ function Item({
   note,
   url,
   detail,
+  folded,
   quote,
   draft,
 }: {
@@ -68,21 +74,38 @@ function Item({
   note?: ReactNode;
   url?: string | null;
   detail?: string | null;
+  /** The excerpt opens from the title. */
+  folded?: boolean;
   quote?: Quote;
   draft?: Store<Draft> | null;
 }) {
+  const [open, setOpen] = useState(!folded);
+  const excerpt = useId();
   return (
     <li className="py-1.5">
       <div className="flex items-start gap-2 [&>svg]:mt-0.5 [&>svg]:size-4 [&>svg]:shrink-0">
         {icon}
         <div className="min-w-0 flex-1 wrap-anywhere">
           {url ? <HostLink href={url}>{title}</HostLink> : title}
+          {folded && detail && (
+            <button
+              type="button"
+              aria-expanded={open}
+              aria-controls={excerpt}
+              onClick={() => setOpen(!open)}
+              className="ml-2 text-xs text-muted-foreground underline decoration-input underline-offset-3 hover:text-foreground touch:-my-2 touch:py-2"
+            >
+              Output
+            </button>
+          )}
           {note && <span className="block text-xs leading-4 text-muted-foreground">{note}</span>}
         </div>
         {quote && draft && <Pick quote={quote} draft={draft} />}
       </div>
-      {detail && (
+      {detail && open && (
         <pre
+          id={excerpt}
+          ref={toEnd}
           tabIndex={0}
           aria-label="Excerpt"
           className="mt-1.5 max-h-44 overflow-auto rounded-md bg-code px-2.5 py-1.5 font-mono text-xs leading-5 whitespace-pre-wrap wrap-anywhere shadow-edge"
@@ -214,18 +237,19 @@ export function Proof({
   const command = (r: AgentRun) => (
     <Item
       key={r.command}
-      icon={outcome[r.result]}
+      icon={r.result === "passed" && r.beforeLastEdit ? icons.neutral : outcome[r.result]}
       title={<span className="font-mono text-xs">{visibleText(r.command.split("\n")[0]!)}</span>}
       note={
         {
-          passed: null,
-          failed: null,
+          passed: r.beforeLastEdit ? "Passed before the last edit" : null,
+          failed: r.beforeLastEdit ? "Before the last edit" : null,
           denied: "Not allowed",
           not_run: "Not run",
           unclear: "Result unclear",
         }[r.result]
       }
-      detail={["failed", "unclear"].includes(r.result) ? (r.output?.slice(-1500) ?? null) : null}
+      detail={r.output?.slice(-1500) || null}
+      folded={!["failed", "unclear"].includes(r.result)}
       {...(r.result === "failed" && {
         quote: {
           id: `ran:${r.command}`,

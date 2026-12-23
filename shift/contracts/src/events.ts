@@ -15,6 +15,7 @@ export const nodeEventTypes = [
   "status",
   "undelivered",
   "checkpoint",
+  "checked",
 ] as const;
 export const hubEventTypes = [
   "created",
@@ -126,6 +127,11 @@ export const nodeEventData = {
   /** The engine refused what a person sent, by its sequence. The hub opens the question again. */
   undelivered: z.object({ input: z.number().int().positive(), message: z.string().max(1000) }),
   checkpoint: z.object({ ref: z.string().max(400), sha: z.string().regex(/^[0-9a-f]{40,64}$/) }),
+  /** At the end: the checks after which the files were as they are now, and those after which not. */
+  checked: z.object({
+    same: z.array(z.string().max(300)).max(500),
+    changed: z.array(z.string().max(300)).max(500),
+  }),
 } satisfies Record<NodeEventType, z.ZodType>;
 
 export const nodeEvent = z.object({

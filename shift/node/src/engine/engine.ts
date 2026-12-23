@@ -68,7 +68,7 @@ export class Engine {
   readonly #sandbox: Sandbox;
   readonly #redact: Redactor;
   #threadId = "";
-  readonly #emit: (type: NodeEventType, data: Record<string, unknown>) => boolean;
+  readonly emit: (type: NodeEventType, data: Record<string, unknown>) => boolean;
   /** Every conversation of the job. An engine serves one job, so all of its threads are the job's. */
   readonly #threads = new Map<string, Thread>();
   #helpers: Setup["helpers"] = new Map();
@@ -112,7 +112,7 @@ export class Engine {
   }) {
     this.#sandbox = input.sandbox;
     this.#redact = input.redact;
-    this.#emit = input.emit;
+    this.emit = input.emit;
   }
 
   #open(id: string, shell: ThreadShell | null, metered: boolean, past = false): Thread {
@@ -125,7 +125,7 @@ export class Engine {
       emit: (type, data) => {
         // It is at work: going on where it is beats starting over.
         if (type !== "error") this.#afresh = null;
-        return this.#emit(type, agent ? { ...data, agent } : data);
+        return this.emit(type, agent ? { ...data, agent } : data);
       },
       partial: (text) => this.#redact.partial(text),
       item: async (itemId) =>
@@ -367,7 +367,7 @@ export class Engine {
       this.#read(this.#threadId);
     };
     const lost = () =>
-      this.#emit("error", {
+      this.emit("error", {
         message: "The earlier conversation did not open. The agent starts from this log.",
       });
     if (!resumed) {

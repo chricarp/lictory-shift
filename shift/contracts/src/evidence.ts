@@ -9,6 +9,8 @@ export const agentRun = z.object({
   result: z.enum(["passed", "failed", "unclear", "denied", "not_run"]),
   at: z.string(),
   output: z.string().nullable(),
+  /** The files changed since, so it says nothing about the commit. */
+  beforeLastEdit: z.boolean(),
 });
 export type AgentRun = z.infer<typeof agentRun>;
 
@@ -57,11 +59,20 @@ const hidden = (command: string) =>
 const emptySuite = /^(?:[ℹ#]\s*tests 0|no tests (?:found|ran)|ran 0 tests?)\b/im;
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
+const ids = (value: unknown) => (Array.isArray(value) ? (value as string[]) : []);
 /** The last run of each check in the log of attempts that are over. */
 export function agentRuns(events: readonly JobEventView[], codingTool?: string): AgentRun[] {
-  const runs = new Map<string, AgentRun>();
+  const runs = new Map<string, AgentRun & { itemId: unknown; generation: number }>();
   const denied = new Map<string, number>();
   for (const { type, data, at, generation } of events) {
+    const mine = () => [...runs.values()].filter((run) => run.generation === generation);
+    if (type === "file_change") for (const run of mine()) run.beforeLastEdit = true;
+    // The machine compared the files. That also sees what a command wrote, and an edit taken back.
+    if (type === "checked")
+      for (const run of mine()) {
+        if (ids(data.same).includes(text(run.itemId))) run.beforeLastEdit = false;
+        if (ids(data.changed).includes(text(run.itemId))) run.beforeLastEdit = true;
+      }
     if (type === "request_answered" && data.decision === "deny")
       denied.set(text(data.title), generation);
     if (type !== "command" || data.itemId === "setup") continue;
@@ -90,10 +101,15 @@ export function agentRuns(events: readonly JobEventView[], codingTool?: string):
         result = "passed";
       else result = "unclear";
     }
+    const { itemId } = data;
+    const before = runs.get(command);
+    // It ran while something was edited.
+    const beforeLastEdit =
+      before?.itemId === itemId && before?.generation === generation && before.beforeLastEdit;
     runs.delete(command);
-    runs.set(command, { command, result, at, output });
+    runs.set(command, { command, result, at, output, beforeLastEdit, itemId, generation });
   }
-  return [...runs.values()];
+  return [...runs.values()].map(({ itemId: _, generation: __, ...run }) => run);
 }
 
 export const planSteps = (plan: string) =>

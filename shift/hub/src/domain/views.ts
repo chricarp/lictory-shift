@@ -285,7 +285,7 @@ async function runsOn(hub: Hub, organizationId: string, view: JobView): Promise<
       data: sql<Record<string, unknown>>`case when ${jobEvent.type} = 'command'
         then (${jobEvent.data} - 'output') ||
           jsonb_build_object('output', right(${jobEvent.data}->>'output', 1500))
-        else ${jobEvent.data} end`,
+        else ${jobEvent.data} - 'diff' end`,
     })
     .from(jobEvent)
     .innerJoin(
@@ -302,7 +302,7 @@ async function runsOn(hub: Hub, organizationId: string, view: JobView): Promise<
       and(
         eq(jobEvent.organizationId, organizationId),
         eq(jobEvent.jobId, view.id),
-        inArray(jobEvent.type, ["command", "request_answered"]),
+        inArray(jobEvent.type, ["command", "request_answered", "file_change", "checked"]),
       ),
     )
     .orderBy(asc(jobEvent.seq));

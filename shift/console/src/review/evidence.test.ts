@@ -62,6 +62,23 @@ test("a hidden or missing exit code is not a pass", () => {
   expect(results(events).map(([, result]) => result)).toEqual(["unclear", "unclear", "unclear"]);
 });
 
+test("a check that ran before the last edit is no proof for the commit", () => {
+  const stale = (events: JobEventView[]) => agentRuns(events).map((r) => r.beforeLastEdit);
+  const edit = () => event("file_change", { itemId: "e", files: [{ path: "a.ts" }] });
+  const run = ran("npm test", 0, { itemId: "t" });
+  expect(stale([edit(), run])).toEqual([false]);
+  expect(stale([run, edit()])).toEqual([true]);
+  // Run again after the edit.
+  expect(stale([run, edit(), ran("npm test", 0)])).toEqual([false]);
+  // Edited while it ran.
+  expect(stale([ran("npm test", null, { itemId: "t", status: "running" }), edit(), run])).toEqual([
+    true,
+  ]);
+  // The machine compared the files: a shell command wrote one, or an edit was taken back.
+  expect(stale([run, event("checked", { same: [], changed: ["t"] })])).toEqual([true]);
+  expect(stale([run, edit(), event("checked", { same: ["t"], changed: [] })])).toEqual([false]);
+});
+
 test("ticked and open steps of a plan", () => {
   expect(planSteps("- [x] One\n- [ ] Two\n  * [ ] Three").map((s) => s.done)).toEqual([
     true,

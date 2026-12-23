@@ -172,9 +172,13 @@ test("the agent's checks stay with the commit: after a question, and after the m
   await messageJob(hub, org.owner, row.id, "Shorter.");
   const third = await take(A);
   await checked(third, "npm run lint", 1);
-  await finish(third, "updated", { head: B, lastSeq: 1 });
+  const edit = { files: [{ path: "a.ts", kind: "modify" }], diff: "+a" };
+  const events = [{ seq: 2, at: new Date().toISOString(), type: "file_change", data: edit }];
+  expect((await call(third, "events", { events })).status).toBe(200);
+  await finish(third, "updated", { head: B, lastSeq: 2 });
   await observed(row.id, B);
   expect(await runs()).toEqual([["npm run lint", "failed"]]);
+  expect((await view(row.id)).change.agentRuns).toMatchObject([{ beforeLastEdit: true }]);
 });
 
 test("work the host refuses is kept, and published later without a model or a budget", async () => {
