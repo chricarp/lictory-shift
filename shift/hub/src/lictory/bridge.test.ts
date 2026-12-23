@@ -407,6 +407,7 @@ test("Lictory hears each thing once, whole, and in its own words", async () => {
     ["tool", { ...tool, status: "running" }],
     ["tool", { ...tool, status: "completed", output: "x" }],
     ["command", { itemId: "c", command: "npm test", status: "running" }],
+    ["error", { message: "The model is busy.", retryable: true }],
     [
       "file_change",
       { files: [{ path: "a.ts", kind: "modify" }], diff: "diff --git a/a.ts b/a.ts\n" },
@@ -426,6 +427,7 @@ test("Lictory hears each thing once, whole, and in its own words", async () => {
     { type: "message", data: { text: "I will read it." } },
     { type: "tool_call", data: { callId: "t" } },
     { type: "tool_result", data: { callId: "t" } },
+    { type: "status", data: { phase: "retrying", message: "The model is busy." } },
     {
       type: "file_change",
       data: { changes: [{ path: "a.ts" }], diff: "diff --git a/a.ts b/a.ts\n" },
