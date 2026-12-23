@@ -46,7 +46,10 @@ export async function current(hub: Hub, p: Person, c: Channel) {
     add(kind, key, { name, link: url(hub, path) });
   let count: number | undefined;
   if (wants("question", "permission", "change_ready", "change_blocked")) {
-    const a = await attention(hub, p, { ...scope(c), notifications: true });
+    const a = await attention(hub, p, {
+      ...scope(c),
+      notifications: personal(c.method) || "channel",
+    });
     count = a.total;
     for (const i of a.items) {
       const j = i.job;
@@ -280,7 +283,7 @@ export async function morning(
   const filter = scope(c);
   const [s, a, rows] = await Promise.all([
     summary(hub, p, { ...filter, since: since.toISOString() }),
-    attention(hub, p, { ...filter, notifications: true }),
+    attention(hub, p, { ...filter, notifications: personal(c.method) || "channel" }),
     outcomes(hub, p, c, since, true),
   ]);
   const waiting = a.counts.question + a.counts.message + a.counts.permission;

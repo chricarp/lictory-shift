@@ -347,3 +347,20 @@ test("delivery failures go to another channel once and disappear on recovery", a
   expect(received).toHaveLength(before + 3);
   for (const { id } of [observer, slack]) await changeChannel(hub, owner, id, "remove");
 });
+
+test("the company channel survives its creator, from scan through delivery and test", async () => {
+  const { owner, organizationId, poolId } = await addOrganization(hub);
+  const admin = await addMember(hub, organizationId, "admin");
+  const { node } = await addNode(hub, owner, poolId);
+  const { id } = await addChannel(hub, admin, webhook, { ...prefs, kinds: ["machine"] });
+  await changeMember(hub, owner, admin.userId, "member");
+  const start = received.length;
+  await sql`update machine set refusing=true where id=${node.id}`;
+  await scan();
+  await changeMember(hub, owner, admin.userId, null);
+  await drain();
+  expect(received).toHaveLength(start + 1);
+  await changeChannel(hub, owner, id, "test");
+  expect(received).toHaveLength(start + 2);
+  await changeChannel(hub, owner, id, "remove");
+});

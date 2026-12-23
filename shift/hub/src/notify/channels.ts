@@ -5,6 +5,7 @@ import { user, member } from "../db/auth-schema.ts";
 import { notification as channel, project } from "../db/schema.ts";
 import {
   actor,
+  loadPerson,
   can,
   refresh,
   requireCan,
@@ -16,10 +17,29 @@ import {
 import { ShiftError, write, own, hash, newId, notFound, type Hub } from "../domain/core.ts";
 import { requireSession } from "../domain/organizations.ts";
 import { readSecret, deleteSecret, storeSecret } from "../domain/secrets.ts";
+import { signOnProblem } from "../domain/settings.ts";
 import { send, type Notice } from "./send.ts";
 
 export type Channel = typeof channel.$inferSelect;
 export const personal = (method: Channel["method"]) => method === "push" || method === "email";
+// Shared destinations read organization projects, or just the one explicitly
+// authorized at creation. They inherit no personal memberships or sign-in.
+export async function recipient(hub: Hub, c: Channel): Promise<Person | null> {
+  const { organizationId, userId } = c;
+  if (c.runAt.getFullYear() === 9999) return null;
+  if (!personal(c.method))
+    return {
+      kind: "person",
+      organizationId,
+      userId: "",
+      name: "Shift",
+      role: c.projectId ? "owner" : "admin",
+      token: null,
+    };
+  if (!userId || (await signOnProblem(hub.db, organizationId, userId))) return null;
+  return loadPerson(hub.db, organizationId, userId);
+}
+
 const visible = (db: Executor, p: Person) =>
   and(
     eq(channel.organizationId, p.organizationId),
@@ -92,7 +112,7 @@ export function addChannel(hub: Hub, p: Principal, to: Receiver, preferences: Pr
         organizationId,
         projectId,
         method: to.method,
-        userId: person.userId,
+        userId: personal(to.method) ? person.userId : null,
         secretId,
         fingerprint,
         preferences,
@@ -151,13 +171,16 @@ export async function changeChannel(
     if (!personal(row.method)) await w.notify("settings", w.organizationId);
     return row;
   });
-  if (update === "test")
+  if (update === "test") {
+    if (!(await recipient(hub, row)))
+      throw new ShiftError("invalid", "This destination is inactive. Sign in again or replace it.");
     await deliverNotice(hub, row, newId("test"), {
       kind: "test",
       title: "Test from Lictory Shift",
       link: new URL("/settings/notifications", hub.config.SHIFT_URL).href,
       items: [],
     });
+  }
 }
 
 export async function deliverNotice(hub: Hub, row: Channel, key: string, notice: Notice) {
@@ -166,7 +189,7 @@ export async function deliverNotice(hub: Hub, row: Channel, key: string, notice:
     JSON.parse(await readSecret(hub.db, hub.config, org, "notification:" + id, row.secretId)),
   );
   const [address] =
-    to.method === "email"
+    to.method === "email" && row.userId
       ? await hub.db
           .select({ email: user.email })
           .from(user)

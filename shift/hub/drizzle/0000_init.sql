@@ -523,7 +523,7 @@ CREATE TABLE "machine" (
 CREATE TABLE "notification" (
 	"id" text PRIMARY KEY NOT NULL,
 	"organization_id" text NOT NULL,
-	"user_id" text NOT NULL,
+	"user_id" text,
 	"project_id" text,
 	"method" text NOT NULL,
 	"fingerprint" text NOT NULL,

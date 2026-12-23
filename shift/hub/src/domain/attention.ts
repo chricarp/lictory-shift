@@ -51,7 +51,7 @@ const scope = (p: Principal, f: Filter) =>
 export async function attention(
   hub: Hub,
   p: Principal,
-  f: Filter & { cursor?: string; limit?: number; notifications?: boolean } = {},
+  f: Filter & { cursor?: string; limit?: number; notifications?: boolean | "channel" } = {},
 ): Promise<Attention> {
   const org = p.organizationId;
   const user = p.kind === "person" ? p.userId : "";
@@ -213,13 +213,21 @@ export async function attention(
         continue;
       }
       const gate = view.change;
-      if (!problem && gate.decisions?.includes("merge")) {
+      // A shared channel has no vote. Report the gate without choosing a reviewer.
+      const channelReview =
+        f.notifications === "channel" &&
+        c.observedAt &&
+        changeMachine.allows(c.state, "requestMerge");
+      if (
+        !problem &&
+        (gate.decisions?.includes("merge") || (channelReview && !gate.blockers.length))
+      ) {
         add("change_ready", "review", c.updatedAt, null);
         continue;
       }
       const red = gate.checks === "failed" || gate.review === "changes_requested" || c.mergeIssue;
       if (!problem && (c.state !== "open" || (!red && gate.checks === "pending"))) continue;
-      if (!red && !problem && gate.decisions?.includes("approve")) {
+      if (!red && !problem && (gate.decisions?.includes("approve") || channelReview)) {
         add("change_blocked", "review", c.updatedAt, gate.blockers.join(" "));
         continue;
       }

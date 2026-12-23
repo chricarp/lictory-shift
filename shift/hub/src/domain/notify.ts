@@ -2,12 +2,10 @@ import { CronExpressionParser } from "cron-parser";
 import { and, eq, lte, sql } from "drizzle-orm";
 import type { Preferences } from "@lictory/shift-contracts/notifications";
 import { notification } from "../db/schema.ts";
-import { deliverNotice, personal, type Channel } from "../notify/channels.ts";
+import { deliverNotice, recipient } from "../notify/channels.ts";
 import { current, message, morning } from "../notify/events.ts";
 import { PermanentError, type Effect } from "../worker/outbox.ts";
-import { can, loadPerson } from "./access.ts";
 import { databaseNow, hash, logError, own, ShiftError, write, type Hub } from "./core.ts";
-import { signOnProblem } from "./settings.ts";
 
 export function localTime(now: Date, { zone, quiet, report }: Preferences) {
   const clock = new Intl.DateTimeFormat("sv-SE", {
@@ -25,17 +23,6 @@ export function localTime(now: Date, { zone, quiet, report }: Preferences) {
       ? time >= quiet.start && time < quiet.end
       : time >= quiet.start || time < quiet.end);
   return { silent, day, due: !!report && time >= report };
-}
-
-async function recipient(hub: Hub, c: Channel) {
-  const p = await loadPerson(hub.db, c.organizationId, c.userId);
-  if (
-    !p ||
-    (!personal(c.method) && !can(p, "manageOrganization")) ||
-    (await signOnProblem(hub.db, c.organizationId, c.userId))
-  )
-    return null;
-  return p;
 }
 
 // Scan only configured destinations. A fresh lease owns the cursor and the set of still-open
@@ -109,7 +96,7 @@ export async function notify(hub: Hub, effect: Effect) {
     .select()
     .from(notification)
     .where(own(notification, effect.organizationId, pending.id));
-  if (!row || row.runAt.getFullYear() === 9999) return;
+  if (!row) return;
   const person = await recipient(hub, row);
   if (!person) return;
   const now = await databaseNow(hub.db);

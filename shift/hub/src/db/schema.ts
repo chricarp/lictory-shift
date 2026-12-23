@@ -1080,9 +1080,8 @@ export const notification = pgTable(
   {
     id: text("id").primaryKey(),
     organizationId: org(),
-    userId: text("user_id")
-      .notNull()
-      .references(() => user.id, { onDelete: "cascade" }),
+    /** Only personal destinations belong to a user. */
+    userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
     projectId: text("project_id").references(() => project.id, { onDelete: "cascade" }),
     method: text("method").$type<Method>().notNull(),
     fingerprint: text("fingerprint").notNull().unique(),

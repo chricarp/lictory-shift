@@ -77,8 +77,7 @@ and access to the browser’s push service. To enable email, set `SHIFT_SMTP_URL
 credentials in the deployment secrets.
 
 Administrators can add a Slack or Teams incoming webhook or a signed JSON webhook. Choose one
-project or all projects the person setting it up can read. A channel follows that person’s access.
-Removing the person removes the channel. Test it with **Send a test**. Quiet hours defer alerts
+project or all non-private projects. Channels stay with the organization. Test it with **Send a test**. Quiet hours defer alerts
 until the end of the interval. The daily report skips days without activity. Links take you to Shift
 to read and answer questions or inspect commands.
 
