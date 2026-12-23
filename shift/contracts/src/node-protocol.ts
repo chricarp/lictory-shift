@@ -118,6 +118,8 @@ export const assignment = z.object({
     id: z.string(),
     name: z.string(),
     title: z.string(),
+    /** False: `title` is only cut from the task, and the agent gives a better one at the end. */
+    named: z.boolean().default(true),
     /** The first message of the engine's thread, complete: project instructions, task, handoff. */
     prompt: z.string(),
     /**
@@ -238,6 +240,8 @@ export const inputsResponse = z.object({ inputs: z.array(jobInput) });
 export const finishRequest = leased.extend({
   outcome: z.enum(["completed", "failed"]),
   summary: said(eventLimits.text).nullable(),
+  /** How the agent names its change. */
+  title: said(200).nullish(),
   error: said(4000).nullable(),
   /** With `failed`. Absent: `agent`. */
   cause: z.enum(causes).optional(),
@@ -295,7 +299,9 @@ export const releaseRequest = leased.extend({
   /** What this node knows about the reason. Absent: nobody knows, and the job counts it as a loss. */
   cause: z.enum(causes).optional(),
   /** The agent was done, and this is what it said: only publishing is left. */
-  done: z.object({ summary: said(eventLimits.text).nullable() }).optional(),
+  done: z
+    .object({ summary: said(eventLimits.text).nullable(), title: said(200).nullish() })
+    .optional(),
   /** Nothing happens until a person says something. The job keeps its question and waits without a node. */
   parked: z.boolean().optional(),
   lastSeq: z.number().int().nonnegative(),

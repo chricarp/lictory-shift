@@ -347,6 +347,7 @@ export async function readJob(hub: Hub, principal: Principal, id: string): Promi
         })
       : [];
   const offered = new Set<string>(may.includes("steerJob") ? jobMachine.available(j.state) : []);
+  if (may.includes("steerJob")) offered.add("rename");
   if (p.archivedAt)
     for (const step of ["retry", "resume", "followUp", "publish"]) offered.delete(step);
   if (

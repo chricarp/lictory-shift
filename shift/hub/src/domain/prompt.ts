@@ -51,6 +51,7 @@ export function firstPrompt(input: {
   job: Pick<
     JobRow,
     | "title"
+    | "named"
     | "task"
     | "branch"
     | "baseBranch"
@@ -101,6 +102,9 @@ export function firstPrompt(input: {
       (job.sourceKind === "pull"
         ? `You are on branch ${job.branch} of a pull request into ${job.baseBranch}. It belongs to the people who made it: add commits, never rewrite, squash or rebase theirs. Shift pushes the branch, so do not. End with a short summary of what changed and how you checked it, or of why you could not repair it.`
         : `You are on branch ${job.branch}, based on ${job.baseBranch}. Commit your work here. Shift pushes the branch and opens the pull request, so do neither. End with a short summary of what changed and how you checked it.`),
+    job.authority === "shift" &&
+      !job.named &&
+      'Begin the summary with a line that names the change in a few words, as the subject of a commit does: "Title: Round every line of a statement".',
     job.authority === "shift" && job.sourceKind === "pipeline" && VERDICT,
   ]
     .filter(Boolean)

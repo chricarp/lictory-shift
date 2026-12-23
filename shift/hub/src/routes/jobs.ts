@@ -3,6 +3,7 @@ import {
   jobStep,
   answerInput,
   messageInput,
+  titleInput,
   retryInput,
   startJobInput,
 } from "@lictory/shift-contracts/api";
@@ -21,6 +22,7 @@ import {
   runNext,
   messageJob,
   resumeJob,
+  renameJob,
   retryJob,
 } from "../domain/jobs.ts";
 import { start } from "../domain/adopt.ts";
@@ -194,6 +196,10 @@ export const jobs = router()
       c.req.valid("json"),
       c.req.header("idempotency-key"),
     );
+    return c.json(done);
+  })
+  .put("/jobs/:id/title", body(titleInput), async (c) => {
+    await renameJob(c.var.hub, c.var.principal, c.req.param("id"), c.req.valid("json").title);
     return c.json(done);
   })
   .put("/jobs/:id/run-next", body(z.object({ next: z.boolean() })), async (c) => {

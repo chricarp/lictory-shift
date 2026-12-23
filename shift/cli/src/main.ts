@@ -11,7 +11,7 @@ import { question, timeout, watch } from "./watch.ts";
 const help = `Lictory Shift
   login <hub> | logout
   projects | agents | machines [drain|resume <id>]
-  start <title> [task|-]          Use - to read stdin (50,000 characters)
+  start [title] <task|->          Use - to read stdin (50,000 characters)
       -p, --project <key>  --agent <name>  --base <branch>
       --pull <number>             Repair that pull request on its branch. Title and task optional
       --interactive  --watch
@@ -317,8 +317,7 @@ async function main() {
       if (f.pull !== undefined && !/^[1-9]\d{0,8}$/.test(f.pull))
         throw new UserError("Give --pull the number of a pull request.", 64);
       const pull = f.pull ? Number(f.pull) : undefined;
-      const title = pull ? args[0] : need(args[0], "title"),
-        text = await task(args[1] ?? title ?? "");
+      const text = await task(args[1] ?? (pull ? (args[0] ?? "") : need(args[0], "task")));
       const p = await project();
       const agent = f.agent;
       const agentId = agent
@@ -334,7 +333,8 @@ async function main() {
           {
             json: {
               projectId: p.id,
-              title,
+              // One text alone is the task. Its change gets a name from the agent.
+              ...(args.length > 1 && { title: args[0] }),
               task: text,
               agentId,
               baseBranch: f.base ?? null,

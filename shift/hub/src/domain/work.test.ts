@@ -13,7 +13,7 @@ import { putProjectSecret } from "./environment.ts";
 import { attention, dismissJob } from "./attention.ts";
 import { saveConnection } from "./connections.ts";
 import { write, type Hub } from "./core.ts";
-import { messageJob, startJob } from "./jobs.ts";
+import { messageJob, renameJob, startJob } from "./jobs.ts";
 import { claim } from "./leases.ts";
 import { readJob } from "./views.ts";
 import { publishJob, readDiff, readPatch } from "./work.ts";
@@ -61,12 +61,20 @@ async function take(branchSha: string | null = null) {
 async function finish(
   a: Assignment,
   publication: Publication,
-  over: { head?: string; files?: string[]; pushed?: null; held?: string; lastSeq?: number } = {},
+  over: {
+    head?: string;
+    files?: string[];
+    pushed?: null;
+    held?: string;
+    lastSeq?: number;
+    title?: string;
+  } = {},
 ) {
-  const { head = A, files = ["one.txt"], pushed, held = null, lastSeq = 0 } = over;
+  const { head = A, files = ["one.txt"], pushed, held = null, lastSeq = 0, title } = over;
   const { status } = await call(a, "finish", {
     outcome: "completed",
     summary: "Done.",
+    title,
     error: null,
     publication,
     headSha: head,
@@ -181,6 +189,36 @@ test("the agent's checks stay with the commit: after a question, and after the m
   await observed(row.id, B);
   expect(await runs()).toEqual([["npm run lint", "failed"]]);
   expect((await view(row.id)).change.agentRuns).toMatchObject([{ beforeLastEdit: true }]);
+});
+
+test("the agent names a job once, and a person's name stays", async () => {
+  const task =
+    "We have a problem in the way that statements are rounded for customers in several countries.";
+  const create = () => startJob(hub, org.owner, { projectId: org.project.id, task });
+  const named = async (id: string) => (await view(id)).title;
+  const { job: first } = await create();
+  expect(await named(first.id)).toMatch(/^We have a problem .{20,60}…$/);
+  let given = await take();
+  expect(given.job).toMatchObject({ named: false, prompt: expect.stringContaining('"Title: ') });
+  await finish(given, "updated", { title: "Round every line" });
+  expect(await named(first.id)).toBe("Round every line");
+  await observed(first.id);
+  await messageJob(hub, org.owner, first.id, "Shorter.");
+  given = await take(A);
+  expect(given.job.prompt).not.toContain('"Title: ');
+  await finish(given, "updated", { head: B, title: "Make it shorter" });
+  expect(await named(first.id)).toBe("Round every line");
+  await renameJob(hub, org.owner, first.id, "Statements round per line");
+  expect(await named(first.id)).toBe("Statements round per line");
+
+  const { job: second } = await create();
+  given = await take();
+  await renameJob(hub, org.owner, second.id, "Mine");
+  await finish(given, "updated", { title: "The agent's" });
+  expect(await named(second.id)).toBe("Mine");
+  const { job: third } = await start();
+  await finish(await take(), "updated", { title: "The agent's" });
+  expect(await named(third.id)).toBe("Pay");
 });
 
 test("work the host refuses is kept, and published later without a model or a budget", async () => {

@@ -24,6 +24,7 @@ import {
   type GitCredential,
   type Mirrors,
 } from "./git.ts";
+import { titled } from "./title.ts";
 import { isHubError, type AttemptHub } from "./hub.ts";
 import { HubAway, type Lease } from "./lease.ts";
 import { info, reason, secrets, warn } from "./log.ts";
@@ -113,6 +114,8 @@ export class Attempt {
   #forgotten = false;
   /** What the agent asked and nobody answered yet. */
   readonly #asked = new Set<string>();
+  /** What the agent calls its change. */
+  #title: string | null = null;
   /** The files as a check left them, by its command. */
   readonly #checked = new Map<string, string>();
   #checking: Promise<void> = Promise.resolve();
@@ -905,6 +908,7 @@ export class Attempt {
   }
 
   #report() {
+    this.#title = this.#words().title ?? this.#title;
     const usage = this.#engine?.usage;
     if (usage) this.#outbox.usage(usage);
   }
@@ -1074,7 +1078,7 @@ export class Attempt {
           lastSeq: this.#outbox.lastSeq,
           ...(ending.cause && { cause: ending.cause }),
           ...(ending.parked && { parked: true }),
-          ...(ending.done && { done: { summary: this.#summary() } }),
+          ...(ending.done && { done: { summary: this.#words().summary, title: this.#title } }),
         },
         { retry: ending.cause !== "node" },
       );
@@ -1085,7 +1089,8 @@ export class Attempt {
       try {
         await hub.finish({
           outcome: ending.kind,
-          summary: this.#summary(),
+          summary: this.#words().summary,
+          title: this.#title,
           error: ending.kind === "failed" ? this.#redact.text(ending.error).slice(0, 4000) : null,
           ...(ending.kind === "failed" && ending.cause && { cause: ending.cause }),
           ...(ending.kind === "failed" && ending.moved && { moved: true }),
@@ -1104,9 +1109,15 @@ export class Attempt {
     }
   }
 
-  #summary(): string | null {
+  /** What the agent said last, and the name it gave its change. */
+  #words(): { summary: string | null; title: string | null } {
     const said = this.#engine?.summary;
-    return said ? this.#redact.text(said).slice(0, 12_000) : null;
+    if (!said) return { summary: null, title: null };
+    // Lictory names its own work, and reads what the agent said as it is.
+    const { title, rest } = this.#in.assignment.job.awaitsVerdict
+      ? { title: null, rest: said }
+      : titled(this.#redact.text(said));
+    return { summary: rest.slice(0, 12_000), title };
   }
 
   /** The agent is done. Its work goes to the host, or stays where a later attempt or a person finds it. */
@@ -1120,10 +1131,12 @@ export class Attempt {
     /** This machine could not even take the work out of the sandbox. */
     let unread = false;
     try {
-      const { title } = this.#in.assignment.job;
+      const { job } = this.#in.assignment;
+      // Every commit and the patch carry it.
+      if (!job.named && this.#title) job.title = this.#title;
       // Also when that fails: the rest of the work is still worth keeping.
       const clean = await workspace
-        .commitRest(title.slice(0, 200) || "Work")
+        .commitRest(job.title.slice(0, 200) || "Work")
         .finally(() => this.#save());
       if (!clean)
         throw new JobError("The agent stopped in the middle of a merge. Retry to let it finish.");

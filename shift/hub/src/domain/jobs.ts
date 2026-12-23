@@ -213,6 +213,8 @@ export async function requesterProblem(
 
 export type NewJob = {
   title: string;
+  /** False: nobody gave it this title, and the agent may give a better one. */
+  named?: boolean;
   task: string;
   agentId: string | null;
   baseBranch: string | null;
@@ -231,6 +233,12 @@ export type NewJob = {
   sourceHash?: string;
   /** A change that is on the code host already. */
   change?: Partial<typeof change.$inferInsert>;
+};
+/** The first words of a task, until its job has a name. */
+const titleFrom = (task: string) => {
+  const lines = task.split("\n").map((line) => line.replace(/^[#>*\-\s]+/, "").trim());
+  const line = lines.find(Boolean) ?? "Job";
+  return line.length > 80 ? `${line.slice(0, 79).replace(/\s+\S*$/, "")}…` : line;
 };
 /** What a job on a pull request takes from it. */
 export type OnPull = Pick<
@@ -315,6 +323,7 @@ export async function createJob(
       projectId: target.id,
       number,
       title: input.title,
+      named: input.named ?? true,
       task: input.task,
       interactive: input.interactive,
       authority,
@@ -385,8 +394,7 @@ export async function startJob(
 ): Promise<{ job: JobRow; created: boolean }> {
   checkKey(idempotencyKey);
   const { files = [], ...input } = startJobInput.parse(raw);
-  if (!pull && !(input.title && input.task))
-    throw new ShiftError("invalid", "Give the job a title and a task.");
+  if (!pull && !input.task) throw new ShiftError("invalid", "Give the job a task.");
   const key = idempotencyKey && `${keyOwner(actor(principal))}:${idempotencyKey}`;
   const hashed = JSON.stringify(files.length ? { ...input, files } : input);
   // A pull request is its own key, so there the caller's goes into the hash.
@@ -416,6 +424,8 @@ export async function startJob(
     const kind = now.kind === "person" && !now.token ? "person" : "api";
     const shared: NewJob = {
       ...input,
+      title: input.title || titleFrom(input.task),
+      named: !!pull || !!input.title,
       ...(sourceHash && { sourceHash }),
       source: { kind, key: key ?? null },
       ...on,
@@ -725,6 +735,12 @@ export const runNext = (hub: Hub, principal: Principal, jobId: string, next: boo
     if (row.runNext === next) return;
     await saveJob(w, row, { runNext: next });
     await w.audit(by, "job.run_next", { kind: "job", id: row.id }, { next });
+  });
+export const renameJob = (hub: Hub, principal: Principal, jobId: string, title: string) =>
+  steer(hub, principal, jobId, async (w, row, by) => {
+    if (row.named && row.title === title) return;
+    await saveJob(w, row, { title, named: true });
+    await w.audit(by, "job.rename", { kind: "job", id: row.id }, { from: row.title, to: title });
   });
 export const holdJob = (hub: Hub, principal: Principal, jobId: string) =>
   steer(hub, principal, jobId, async (w, row, by) => {

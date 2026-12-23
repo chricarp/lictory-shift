@@ -316,6 +316,7 @@ CREATE TABLE "job" (
 	"project_id" text NOT NULL,
 	"number" integer NOT NULL,
 	"title" text NOT NULL,
+	"named" boolean DEFAULT true NOT NULL,
 	"task" text NOT NULL,
 	"interactive" boolean DEFAULT false NOT NULL,
 	"run_next" boolean DEFAULT false NOT NULL,

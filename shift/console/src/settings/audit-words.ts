@@ -35,6 +35,7 @@ const deeds: Record<string, string> = {
   "job.run_next": "changed the queue order for *",
   "job.keep_open": "kept * open",
   "job.publish": "published * again",
+  "job.rename": "renamed *",
   "job.resume": "resumed *",
   "job.retry": "tried * again",
   "job.start": "started *",

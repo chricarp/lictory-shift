@@ -540,6 +540,7 @@ async function assign(
       id: row.id,
       name: jobName(target.key, row.number),
       title: row.title,
+      named: row.named,
       ...(row.sourceKind === "review" && {
         readOnly: true,
         reviewHeadSha: row.sourceKey!.split(":")[1]!,
@@ -1188,6 +1189,7 @@ export const finished = (
       if (input.pushed) await recordPushed(w, row, input.pushed, input.publication);
       await recordPublication(w, row, held, input);
       const done = await moveJob(w, row, "finish", input.outcome, {
+        ...namedBy(row, input.title),
         summary: row.sourceKind === "review" ? input.summary : (input.summary ?? row.summary),
         error: input.error,
         cause,
@@ -1232,6 +1234,10 @@ export const finished = (
       held.state === input.outcome || held.stopping ? (null as unknown as void) : undefined,
   );
 
+/** The first name an agent gives stays, so a change keeps its name. One a person gave always does. */
+const namedBy = (row: JobRow, title: string | null | undefined) =>
+  !row.named && title?.trim() ? { title: title.trim(), named: true } : {};
+
 export const released = (
   hub: Hub,
   by: NodeRow,
@@ -1252,7 +1258,10 @@ export const released = (
       }
       if (input.done) {
         await recordPublication(w, row, held, { publication: "kept" });
-        row = await saveJob(w, row, { summary: input.done.summary ?? row.summary });
+        row = await saveJob(w, row, {
+          ...namedBy(row, input.done.title),
+          summary: input.done.summary ?? row.summary,
+        });
       }
       await giveBack(hub, w, row, held, {
         state: "released",

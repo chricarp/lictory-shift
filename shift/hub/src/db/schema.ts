@@ -561,6 +561,8 @@ export const job = pgTable(
       .references(() => project.id, { onDelete: "cascade" }),
     number: integer("number").notNull(),
     title: text("title").notNull(),
+    /** A person or the agent gave it its title. Until then the title is cut from the task. */
+    named: boolean("named").notNull().default(true),
     task: text("task").notNull(),
     interactive: boolean("interactive").notNull().default(false),
     runNext: boolean("run_next").notNull().default(false),

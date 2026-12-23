@@ -33,7 +33,7 @@ export const MOST_FILES = 10;
 
 export const startJobInput = z.object({
   projectId: z.string(),
-  title: z.string().trim().max(200).default("").describe("Required without pull."),
+  title: z.string().trim().max(200).default("").describe("Without it the agent names its change."),
   task: z.string().trim().max(50_000).default("").describe("Required without pull."),
   agentId: z.string().nullable().default(null),
   baseBranch: z.string().max(250).nullable().default(null),
@@ -52,6 +52,7 @@ export const startJobInput = z.object({
     .max(MOST_FILES)
     .optional(),
 });
+export const titleInput = z.object({ title: z.string().trim().min(1).max(200) });
 export const messageInput = z.object({ text: z.string().trim().min(1).max(50_000) });
 /** What a person may change when they run a failed or canceled job again. */
 export const retryInput = z.object({
@@ -165,7 +166,14 @@ export const jobStep = z.enum([
   "finish",
   "publish",
 ]);
-export const jobAction = z.enum(["runNext", "keepOpen", "message", "followUp", "openWorkspace"]);
+export const jobAction = z.enum([
+  "rename",
+  "runNext",
+  "keepOpen",
+  "message",
+  "followUp",
+  "openWorkspace",
+]);
 export const jobDetail = jobView.extend({
   task: z.string(),
   /** When task, transcript and diffs were deleted because the organization keeps them no longer. */

@@ -2703,6 +2703,13 @@
           "primaryKey": false,
           "notNull": true
         },
+        "named": {
+          "name": "named",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
         "task": {
           "name": "task",
           "type": "text",

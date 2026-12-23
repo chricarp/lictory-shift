@@ -498,6 +498,23 @@ test("the machine tells which checks were about the files as they are at the end
   });
 });
 
+test("the work carries the name its agent gave it, and the summary goes without it", async () => {
+  const summary = vi
+    .spyOn(Engine.prototype, "summary", "get")
+    .mockReturnValue("Title: Round every line\n\nChanged refund.ts.");
+  onTestFinished(() => summary.mockRestore());
+  quietAgent().mockImplementation(async function (this: Engine) {
+    writeFileSync(join(a.sandbox, "workspace/refund.ts"), "edited");
+    setTimeout(() => this.onIdle({ outcome: "completed", error: null }));
+  });
+  const a = attempt({ job: { title: "We have a problem in…", named: false } });
+  await a.running.run();
+  expect(a.ends).toMatchObject([
+    ["finish", { title: "Round every line", summary: "Changed refund.ts." }],
+  ]);
+  expect(git(a.repo.bare, "log", "-1", "--format=%s", "shift/pay-1")).toBe("Round every line");
+});
+
 test("a conversation is not kept when Git could not take an edit it may know of", async () => {
   const start = quietAgent();
   const kept = vi.fn(async () => ({}));

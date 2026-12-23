@@ -24,6 +24,11 @@ async function tell(id: string, run: () => Promise<unknown>, said: string) {
 }
 export const takeStep = (id: string, step: PlainStep) =>
   tell(id, () => read(api.jobs[":id"].steps.$post({ param: { id }, json: { step } })), done[step]);
+/** Throws when refused: the form stays open. */
+export async function rename(id: string, title: string) {
+  await read(api.jobs[":id"].title.$put({ param: { id }, json: { title } }));
+  await refreshJob(id);
+}
 export const runNext = (id: string, next: boolean) =>
   tell(
     id,

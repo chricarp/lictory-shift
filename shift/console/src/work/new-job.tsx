@@ -34,15 +34,6 @@ import {
 /** What a person used last: the project, and by project the agent, which seldom fits another. */
 type Used = { projectId: string | null; agents: Record<string, string> };
 
-/** The first line says what the job is about. */
-const titleFrom = (task: string) => {
-  const line = task
-    .trim()
-    .split("\n")[0]!
-    .replace(/^[#>*\-\s]+/, "")
-    .trim();
-  return line.length > 80 ? `${line.slice(0, 79).replace(/\s+\S*$/, "")}…` : line;
-};
 /** The project of the page behind the dialog. */
 const useProjectHere = () =>
   useRouterState({
@@ -118,7 +109,6 @@ export default function NewJob() {
     if (!agent) return usable.length ? choose("an agent", form) : undefined;
     const json = {
       projectId: project.id,
-      title: titleFrom(draft.task),
       task: draft.task.trim(),
       agentId: agent.id,
       ...(pull ? { pull: Number(pull) } : { baseBranch: draft.branch.trim() || null }),

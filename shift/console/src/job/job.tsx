@@ -13,6 +13,7 @@ import {
   Link2,
   LockOpen,
   MessageCircleReply,
+  Pencil,
   SquareArrowOutUpRight,
   Terminal,
   Upload,
@@ -42,6 +43,8 @@ import { BackLink, Page, PageLoading, useTitle } from "../shell/page.tsx";
 import { useNow } from "../ui/bits.tsx";
 import { Button, buttonClass, IconButton } from "../ui/button.tsx";
 import { Confirm, Dialog } from "../ui/dialog.tsx";
+import { FormDialog } from "../ui/form-dialog.tsx";
+import { Field, TextInput } from "../ui/form.tsx";
 import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { Failed } from "../ui/states.tsx";
 import { copy } from "../ui/toast.tsx";
@@ -52,7 +55,7 @@ import { NextOne } from "./next.tsx";
 import { doingNow } from "./now.ts";
 import { Pinned } from "./pinned.tsx";
 import { Progress } from "./progress.tsx";
-import { runNext, keepOpen, sayAgain, takeStep } from "./steps.ts";
+import { runNext, keepOpen, rename, sayAgain, takeStep } from "./steps.ts";
 import { Transcript } from "./transcript.tsx";
 import { openWorkspace } from "./workspace.ts";
 
@@ -452,10 +455,39 @@ function Announcer({ job, requests }: { job: JobDetail; requests: readonly Reque
   );
 }
 
+function Rename({ job, onClose }: { job: JobDetail; onClose: () => void }) {
+  const [title, setTitle] = useState(job.title);
+  return (
+    <FormDialog
+      title={`Rename ${job.name}`}
+      action="Rename"
+      ready={title.trim() !== ""}
+      onClose={onClose}
+      run={async () => {
+        await rename(job.id, title);
+        onClose();
+      }}
+    >
+      <Field label="Name">
+        {(wiring) => (
+          <TextInput
+            wiring={wiring}
+            autoFocus
+            required
+            maxLength={200}
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+        )}
+      </Field>
+    </FormDialog>
+  );
+}
 function JobMenu({ job, offered }: { job: JobDetail; offered: readonly Action[] }) {
   const [asking, setAsking] = useState(false);
   const [details, setDetails] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const origin = useProjects().byId(job.projectId)?.repository.cloneUrl;
   const has = (step: JobDetail["steps"][number]) => job.steps.includes(step);
   const active = has("cancel");
@@ -480,6 +512,11 @@ function JobMenu({ job, offered }: { job: JobDetail; offered: readonly Action[] 
         <MenuItem icon={<Link2 aria-hidden />} onSelect={() => copy(location.href, "Link copied")}>
           Copy link
         </MenuItem>
+        {job.actions.includes("rename") && (
+          <MenuItem icon={<Pencil aria-hidden />} onSelect={() => setRenaming(true)}>
+            Rename…
+          </MenuItem>
+        )}
         {canCheckOut(job, origin) && (
           <MenuItem icon={<Terminal aria-hidden />} onSelect={() => setCheckingOut(true)}>
             Check out…
@@ -530,6 +567,7 @@ function JobMenu({ job, offered }: { job: JobDetail; offered: readonly Action[] 
       <Dialog open={details} onClose={() => setDetails(false)} title="Details">
         <Details job={job} />
       </Dialog>
+      {renaming && <Rename job={job} onClose={() => setRenaming(false)} />}
       {checkingOut && <CheckOut job={job} onClose={() => setCheckingOut(false)} />}
       <Confirm
         open={asking && active && jobMachine.allows(job.state, "cancel")}
