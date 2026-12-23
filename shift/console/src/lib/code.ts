@@ -38,5 +38,5 @@ export function lazy<T extends Record<string, unknown>, K extends keyof T = "def
   load: () => Promise<T>,
   name?: K,
 ) {
-  return lazyRouteComponent(patient(load), name);
+  return lazyRouteComponent<T, K>(patient<T>(load), name);
 }
