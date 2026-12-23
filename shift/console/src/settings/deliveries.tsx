@@ -67,7 +67,7 @@ export default function Deliveries() {
                         {visibleText(error)}
                       </span>
                     )}
-                    Gave up after {plural(attempts, "try", "tries")}, <Time at={failedAt} /> ago
+                    Gave up after {plural(attempts, "try", "tries")} · <Time at={failedAt} />
                   </>
                 }
               >

@@ -393,10 +393,10 @@ function Job({
                 api.jobs[":id"].steps.$post({ ...forJob(item), json: { step: "publish" } }),
               );
               await refreshJob(job.id);
-            }, "Publishing again")
+            }, "Publishing")
           }
         >
-          Publish again
+          Publish
           <Of job={job} />
         </Act>
       ) : (
