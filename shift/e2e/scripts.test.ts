@@ -92,7 +92,10 @@ test("the first start pins the version, makes keys only their owner reads, and e
   expect(status).toBe(0);
   expect(said).toContain("https://shift.example.com/setup#token=t0k");
   expect(asked()).toContain("enable --now lictory-shift-backup.timer");
-  expect(readFileSync(join(root, "lictory-shift-backup.service"), "utf8")).toContain(home);
+  const unit = readFileSync(join(root, "lictory-shift-backup.service"), "utf8");
+  expect(unit).toContain(home);
+  // A copy that hangs must not be the last backup there ever is.
+  expect(unit).toMatch(/^TimeoutStartSec=\d+h$/m);
   expect(env()).toMatchObject({
     SHIFT_URL: "https://shift.example.com",
     SHIFT_DOMAIN: "shift.example.com",
