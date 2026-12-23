@@ -114,6 +114,9 @@ export class Attempt {
   #parking: NodeJS.Timeout | null = null;
   #delivering = false;
   #interrupted = false;
+  #cutting: Promise<void> | null = null;
+  /** A steer can be accepted by the engine before the agent sees it. */
+  readonly #unanswered: { text: string; seq: number }[] = [];
   /** The hub is away since, or was until, this time. */
   #away: { frozen: boolean; at: number } | null = null;
   #freezing: Promise<void> = Promise.resolve();
@@ -441,6 +444,13 @@ export class Attempt {
           });
           return true;
         }
+        if (
+          !data.agent &&
+          !data.partial &&
+          !this.#interrupted &&
+          ["message", "request", "command", "tool", "file_change"].includes(type)
+        )
+          this.#unanswered.length = 0;
         const fits = this.#outbox.add(type, data);
         if (type === "request" && fits) this.#ask(String(data.requestId), true);
         if (type === "request_withdrawn") this.#ask(String(data.requestId), false);
@@ -661,8 +671,13 @@ export class Attempt {
     id: string,
   ) {
     if (input.kind === "message") {
+      const text = await this.#files(input.text);
+      // The hub releases held messages behind the interrupt that closed their request.
+      await this.#cutting;
+      this.#over.signal.throwIfAborted();
       this.#closing = this.#interrupted = false;
-      await engine.message(await this.#files(input.text), id);
+      await engine.message(text, id);
+      this.#unanswered.push({ text, seq: input.seq });
     } else if (input.kind === "answer") {
       const text = input.text && (await this.#files(input.text));
       await engine.answer({ ...input, text }, id);
@@ -670,7 +685,7 @@ export class Attempt {
     } else if (input.kind === "interrupt") {
       this.#interrupted = true;
       // It may be between two turns, or starting its first: until it is quiet, it is told again.
-      void this.#interrupt(engine);
+      this.#cutting = this.#interrupt(engine);
     } else {
       this.#open = input.open;
       if (!input.open && this.#quiet && !this.#asked.size) this.#end({ kind: "completed" });
@@ -687,6 +702,23 @@ export class Attempt {
   }
 
   async #idle(result: Result) {
+    const pending = this.#unanswered.splice(0);
+    if (this.#interrupted && pending.length && result.outcome !== "completed") {
+      this.#interrupted = false;
+      let delivered = false;
+      for (const { text, seq } of pending)
+        try {
+          await this.#engine!.message(text, `shift:${this.id}:${seq}:resume`);
+          delivered = true;
+        } catch (error) {
+          this.#outbox.add("undelivered", {
+            input: seq,
+            message: `Could not reach the agent: ${reason(error)}`.slice(0, 1000),
+          });
+        }
+      if (delivered) return;
+      this.#interrupted = true;
+    }
     const turn = this.#turns;
     if (result.outcome === "failed" && !this.#interrupted) {
       const starved = this.#starved();

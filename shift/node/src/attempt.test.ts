@@ -586,3 +586,105 @@ test("an engine killed at startup leaves the machine available", async () => {
   expect(a.ends).toMatchObject([["release", expect.any(String)]]);
   expect(a.running.unfit).toBe(false);
 });
+
+test("interrupt gives the unanswered message a turn after the cut", async () => {
+  const start = quietAgent();
+  const messages: string[] = [];
+  const heard = vi.spyOn(Engine.prototype, "message").mockImplementation(async function (
+    this: Engine,
+    text,
+  ) {
+    messages.push(text);
+    if (messages.length === 2) this.onWorking();
+  });
+  const stop = vi.spyOn(Engine.prototype, "interrupt").mockImplementation(async function (
+    this: Engine,
+  ) {
+    this.onIdle({ outcome: "interrupted", error: null });
+    return true;
+  });
+  onTestFinished(() => {
+    heard.mockRestore();
+    stop.mockRestore();
+  });
+  const a = attempt({
+    hub: {
+      inputs: async (body, signal) =>
+        body.after
+          ? silence(body, signal)
+          : {
+              inputs: [
+                { seq: 1, kind: "message", text: "Change direction", from: "Ada" },
+                { seq: 2, kind: "interrupt" },
+              ],
+            },
+    },
+  });
+  const over = a.running.run();
+  try {
+    await vi.waitUntil(
+      () =>
+        start.mock.calls.length &&
+        (messages.length > 1 || a.said.some((e) => e.data.phase === "idle")),
+      { timeout: 10000 },
+    );
+    expect(messages).toEqual(["Change direction", "Change direction"]);
+    expect(heard.mock.calls[0]![1]).not.toBe(heard.mock.calls[1]![1]);
+    expect(a.said.some((e) => e.data.phase === "idle")).toBe(false);
+  } finally {
+    a.running.release("Enough");
+    await over;
+  }
+});
+
+test("a message released behind Interrupt reaches the quiet agent once, even during its save", async () => {
+  quietAgent();
+  const checkpoint = Promise.withResolvers<void>();
+  const sent = vi.spyOn(Engine.prototype, "message").mockImplementation(async function (
+    this: Engine,
+  ) {
+    this.onWorking();
+  });
+  const save = vi.spyOn(Workspace.prototype, "checkpoint").mockImplementationOnce(async () => {
+    await checkpoint.promise;
+    return null;
+  });
+  const stop = vi.spyOn(Engine.prototype, "interrupt").mockImplementation(async function (
+    this: Engine,
+  ) {
+    this.onIdle({ outcome: "interrupted", error: null });
+    return true;
+  });
+  onTestFinished(() => {
+    sent.mockRestore();
+    stop.mockRestore();
+    save.mockRestore();
+  });
+  const a = attempt({
+    hub: {
+      inputs: async (body, signal) =>
+        body.after
+          ? silence(body, signal)
+          : {
+              inputs: [
+                { seq: 1, kind: "interrupt" },
+                { seq: 2, kind: "message", text: "Use blue", from: "Ada" },
+              ],
+            },
+    },
+  });
+  const over = a.running.run();
+  try {
+    await vi.waitUntil(() => save.mock.calls.length, { timeout: 10000 });
+    checkpoint.resolve();
+    await vi.waitUntil(
+      () => sent.mock.calls.length || a.said.some((e) => e.data.phase === "idle"),
+      { timeout: 10000 },
+    );
+    expect(sent).toHaveBeenCalledTimes(1);
+  } finally {
+    checkpoint.resolve();
+    a.running.release("Enough");
+    await over;
+  }
+});
