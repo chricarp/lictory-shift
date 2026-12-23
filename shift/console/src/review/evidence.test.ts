@@ -102,3 +102,22 @@ test("Codex distinguishes an empty suite from a failure", () => {
     [b.command, "failed"],
   ]);
 });
+
+test("OpenCode shell exits belong to the attempt that ran them", () => {
+  const events = [
+    event("request_answered", { decision: "deny", title: "npm test" }),
+    { ...ran("npm test", 0), generation: 2 },
+    ran("npm run lint", 2, { status: "completed" }),
+    ran("npm run build", null),
+    ran("npm test\necho ok", 0),
+    ran("test -f package.json", 0),
+    ran("npm ci", 0),
+    ran("npm run verify", 0, { itemId: "setup" }),
+  ];
+  expect(results(events, "opencode")).toEqual([
+    ["npm test", "passed"],
+    ["npm run lint", "failed"],
+    ["npm run build", "unclear"],
+    ["npm test\necho ok", "unclear"],
+  ]);
+});

@@ -30,6 +30,7 @@ export function isCheck(command: string): boolean {
     /^(?:\S*\/)?(?:ba|z)?sh\s+-l?c\s+(['"])([\s\S]*)\1\s*$/.exec(command)?.[2] ?? command;
   for (const part of inner.split(/&&|\|\||[;|\n]/)) {
     const words = part.trim().split(/\s+/);
+    if (/^(?:test(?:\s|$)|npm\s+ci(?:\s|$))/.test(part.trim())) continue;
     let value = false;
     for (const [i, raw] of words.entries()) {
       if (value) value = false;
@@ -51,24 +52,31 @@ export function isCheck(command: string): boolean {
 }
 /** The exit code belongs to something else than the check. */
 const hidden = (command: string) =>
-  (/(?<!\|)\|(?!\|)/.test(command) && !command.includes("pipefail")) || /\|\||;\s*\S/.test(command);
+  (/(?<!\|)\|(?!\|)/.test(command) && !command.includes("pipefail")) ||
+  /\|\||[;\n]\s*\S/.test(command);
 const emptySuite = /^(?:[ℹ#]\s*tests 0|no tests (?:found|ran)|ran 0 tests?)\b/im;
 
 const text = (value: unknown) => (typeof value === "string" ? value : "");
 /** The last run of each check in the log of attempts that are over. */
 export function agentRuns(events: readonly JobEventView[], codingTool?: string): AgentRun[] {
   const runs = new Map<string, AgentRun>();
-  const denied = new Set<string>();
-  for (const { type, data, at } of events) {
-    if (type === "request_answered" && data.decision === "deny") denied.add(text(data.title));
-    if (type !== "command") continue;
+  const denied = new Map<string, number>();
+  for (const { type, data, at, generation } of events) {
+    if (type === "request_answered" && data.decision === "deny")
+      denied.set(text(data.title), generation);
+    if (type !== "command" || data.itemId === "setup") continue;
     const command = text(data.command).trim();
     if (!isCheck(command)) continue;
     // What nobody reported on again was cut off, or never allowed.
     let result: AgentRun["result"] = "not_run";
     const output = text(data.output) || null;
     if (data.status !== "running") {
-      if (denied.delete(command) || output === "Error: User declined tool execution.")
+      const declined = denied.get(command) === generation;
+      denied.delete(command);
+      if (
+        (declined && data.status === "failed") ||
+        output === "Error: User declined tool execution."
+      )
         result = "denied";
       else if (data.status === "failed" || (typeof data.exitCode === "number" && data.exitCode))
         result = "failed";
