@@ -366,12 +366,16 @@ const Outages = ({ all }: { all: NonNullable<Attention["outages"]> }) => (
   <div role="status">
     {all.map(({ id, name, kind, text, until }) => (
       <p key={kind + id} className="px-4 pt-2 wrap-anywhere md:px-5">
-        <Link
-          to={placeOf({ kind, id })}
-          className="rounded-sm font-semibold text-destructive underline underline-offset-3"
-        >
-          {name}
-        </Link>
+        {kind === "hub" ? (
+          <strong className="text-destructive">{name}</strong>
+        ) : (
+          <Link
+            to={placeOf({ kind, id })}
+            className="rounded-sm font-semibold text-destructive underline underline-offset-3"
+          >
+            {name}
+          </Link>
+        )}
         {text.startsWith(name) && /^(?:[ :,.]|$)/.test(text.slice(name.length))
           ? text.slice(name.length)
           : " · " + text}
