@@ -2,7 +2,8 @@ import { sample } from "@lictory/shift-contracts/sample";
 import { and, eq } from "drizzle-orm";
 import { enrollmentToken, pool } from "../db/schema.ts";
 import type { Person } from "./access.ts";
-import { hash, newId, write, type Hub } from "./core.ts";
+import { saveConnection } from "./connections.ts";
+import { hash, newId, newSecret, write, type Hub } from "./core.ts";
 import { createProject } from "./projects.ts";
 
 /**
@@ -31,12 +32,19 @@ export async function prepareTrial(hub: Hub, owner: Person): Promise<void> {
         name: first!.name,
       });
     });
-  if (cloneUrl)
-    await createProject(hub, owner, {
-      name: sample.name,
-      key: sample.key,
-      repository: { connectionId: null, fullName: sample.fullName, cloneUrl },
-    });
+  if (!cloneUrl) return;
+  // The sample speaks enough of GitLab to be a code host like any other. It asks for no token.
+  const { id: connectionId } = await saveConnection(hub, owner, {
+    name: sample.name,
+    kind: "gitlab",
+    config: { baseUrl: new URL(cloneUrl).origin },
+    secret: newSecret("sample"),
+  });
+  await createProject(hub, owner, {
+    name: sample.name,
+    key: sample.key,
+    repository: { connectionId, fullName: sample.fullName, cloneUrl },
+  });
 }
 
 export async function trialMachine(hub: Hub, org: string) {

@@ -155,6 +155,10 @@ export async function databaseNow(tx: Executor): Promise<Date> {
   return new Date(row!.now);
 }
 
+/** Whether Shift can push to a project's repository. Otherwise each of its jobs ends with a patch. */
+export const takesPush = (hub: Hub, p: { connectionId: string | null }) =>
+  p.connectionId !== null || hub.config.SHIFT_LOCAL_REPOSITORIES;
+
 /** The message of a failed query repeats its parameters, credentials among them. Its cause does not. */
 export function rootCause(error: unknown): Error {
   let cause = error;

@@ -62,6 +62,7 @@ async function attempt(
     /** The agent was done before. */
     publishOnly?: boolean;
     readOnly?: boolean;
+    patchOnly?: boolean;
     reviewHeadSha?: string;
     generation?: number;
     hurry?: AbortSignal;
@@ -111,6 +112,7 @@ async function attempt(
         setupCommand: "install",
         branch: over.branch ?? BRANCH,
         fresh: over.fresh,
+        patchOnly: over.patchOnly,
         ...(over.baseSha && { baseSha: over.baseSha }),
         shared: over.shared,
         resumeRef: over.resumeRef ?? null,
@@ -342,6 +344,30 @@ test("a read-only job never asks for the right to publish, and what it wrote sta
   await review.workspace.prepare(signal);
   review.commit("mine.txt", "1");
   expect(await review.workspace.checkpoint()).toBeNull();
+});
+
+test("where Shift may not push, the hub has the change, and a code host connected later gets it", async () => {
+  const repo = repository();
+  const keeper = hub();
+  const first = await attempt(repo, { keeper, patchOnly: true });
+  await first.workspace.prepare(signal);
+  first.write("one.txt", "1");
+  expect(await first.workspace.checkpoint()).toMatchObject({ ref: "hub" });
+  const kept = await first.publish();
+  expect(kept).toMatchObject({ publication: "kept", pushed: { files: ["one.txt"] } });
+  expect(keeper.head).toBe(kept.headSha);
+
+  // A person asks for less, until nothing is left.
+  const second = await attempt(repo, { keeper, patchOnly: true, resumeSha: kept.headSha });
+  await second.workspace.prepare(signal);
+  second.remove("one.txt");
+  expect(await second.publish()).toMatchObject({ publication: "emptied", pushed: { files: [] } });
+  expect([...first.asked, ...second.asked]).toEqual(["read", "read"]);
+
+  const later = await attempt(repo, { keeper, resumeSha: kept.headSha, publishOnly: true });
+  await later.workspace.prepare(signal);
+  expect(await later.workspace.publish()).toMatchObject({ publication: "updated" });
+  expect(repo.has(`refs/heads/${BRANCH}`)).toBe(kept.headSha);
 });
 
 /** Installs what `needs` names, and notes it in a lockfile as package managers do. */

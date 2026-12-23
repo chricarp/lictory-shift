@@ -30,6 +30,9 @@ const entriesOf = (p: Branch) =>
   Object.entries(p.pipelines).filter(([key]) => key.startsWith(keyOf(p, "").slice(0, -3)));
 /** The workflows of the branch that is the default one now. */
 export const branchRuns = (p: Branch): BranchRun[] => entriesOf(p).map(([, run]) => run);
+/** By rule, or because somebody asked for a repair and wants to know what became of the branch. */
+export const watched = (p: Branch & Pick<ProjectRow, "policy">) =>
+  p.policy.repairDefaultBranch || branchRuns(p).some((run) => run.jobId);
 const STOPPED_MS = 60 * 60_000;
 /** Default branches that no agent can repair: a person has to look outside the code. */
 export async function branchTroubles(db: Executor, where: SQL | undefined) {
@@ -142,7 +145,7 @@ async function settle(hub: Hub, org: string, p: ProjectRow, host: Host, runs: Ru
         target.pausedAt ||
         target.archivedAt ||
         target.lictoryConnectionId ||
-        !target.policy.repairDefaultBranch ||
+        !watched(target) ||
         target.policyVersion !== p.policyVersion ||
         keyOf(target, runs[0]!.workflow) !== key ||
         !isDeepStrictEqual(target.pipelines[key], seen)
@@ -221,6 +224,8 @@ async function settle(hub: Hub, org: string, p: ProjectRow, host: Host, runs: Ru
     await save({ ...seen!, id, revision, head, url, canceled: stopped });
     return;
   }
+  // Nobody asked for the next one.
+  if (!p.policy.repairDefaultBranch) return;
   const waiting = waits ? seen!.rerun! : null;
   const waited = waiting ? Date.now() - Date.parse(waiting.at) : 0;
   if (waiting?.answer === "sent" && waited < TAKEN_MS) return;
@@ -340,6 +345,8 @@ export async function repairLast(hub: Hub, principal: Principal, id: string) {
     );
   const { run, failures } = found;
   const key = keyOf(p, run.workflow);
+  const before = p.pipelines[key]?.jobId;
+  const over = !!before && (await mergedBefore(hub, principal.organizationId, before, run));
   const replay = runs.some(
     (r) => r.workflow === run.workflow && r.state === "passed" && r.id > run.id,
   );
@@ -352,7 +359,8 @@ export async function repairLast(hub: Hub, principal: Principal, id: string) {
       throw new ShiftError("conflict", "The repository was changed. Try again.");
     const seen = target.pipelines[key];
     const viewed = (row: JobRow) => ({ id: row.id, name: jobName(target.key, row.number) });
-    if (!replay && seen?.jobId) return viewed(await lockJob(w.tx, w.organizationId, seen.jobId));
+    if (!replay && seen?.jobId && !(over && seen.jobId === before))
+      return viewed(await lockJob(w.tx, w.organizationId, seen.jobId));
     const task = order(p, run, failures, { rerun: "none", flakes: seen?.flakes ?? [], replay });
     const { job: made } = await createJob(
       w,

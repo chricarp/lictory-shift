@@ -6,7 +6,7 @@ const sha = z.string().regex(/^[0-9a-f]{40,64}$/);
 
 /**
  * What became of an attempt's work on the host. `emptied`: a change that was there before is taken
- * back, so its old head must not merge. `kept`: the host did not take it and the hub or node has it.
+ * back, so its old head must not merge. `kept`: the host does not have it, the hub or node does.
  */
 export const publications = ["updated", "unchanged", "emptied", "none", "kept"] as const;
 export type Publication = (typeof publications)[number];

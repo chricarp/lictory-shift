@@ -332,6 +332,26 @@ test.each(kinds)(
   },
 );
 
+test("a repair somebody asked for is followed until the branch passes, and starts no other", async () => {
+  const t = await setup("gitlab", false);
+  t.ci.runs = [{ id: 8, head: A, tries: [[unit]] }];
+  await t.poll();
+  expect(await t.jobs()).toHaveLength(0);
+  const first = await repairLast(hub, t.owner, t.p.id);
+  await hub.db
+    .update(change)
+    .set({ state: "merged", mergedAt: sql`now()`, mergedSha: B })
+    .where(eq(change.jobId, first.id));
+  t.ci.runs.unshift({ id: 9, head: B, tries: [[unit]] });
+  await t.poll();
+  expect(await t.jobs()).toHaveLength(1);
+  expect((await repairLast(hub, t.owner, t.p.id)).id).not.toBe(first.id);
+  t.ci.runs.unshift({ id: 10, head: C, tries: [[green]] });
+  await t.poll();
+  expect(await t.branch()).toMatchObject({ state: "passed", jobId: null });
+  expect((await t.jobs())[1]).toMatchObject({ state: "canceled" });
+});
+
 test("a failure that is over is replayed on the commit that failed", async () => {
   const t = await setup("gitlab", false);
   t.ci.runs = [

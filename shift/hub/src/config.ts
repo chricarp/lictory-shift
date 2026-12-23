@@ -76,7 +76,7 @@ export const configSchema = z.object({
       "Name under which a hub in a container reaches its own machine. Model servers entered as localhost are asked there.",
     ),
   SHIFT_LOCAL_REPOSITORIES: flag.describe(
-    "Accepts `file://` repositories. For development and tests.",
+    "Accepts `file://` repositories, and pushes to those without a code host. For development and tests.",
   ),
   SHIFT_SETUP_TOKEN: z
     .string()

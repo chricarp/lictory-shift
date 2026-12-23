@@ -10,7 +10,9 @@ import { gitTicket, proxyGit } from "../hosts/git.ts";
 import { addNode, addOrganization, openWorld } from "../test/world.ts";
 import { locked, readiness } from "./changes.ts";
 import { putProjectSecret } from "./environment.ts";
-import { write } from "./core.ts";
+import { attention, dismissJob } from "./attention.ts";
+import { saveConnection } from "./connections.ts";
+import { write, type Hub } from "./core.ts";
 import { messageJob, startJob } from "./jobs.ts";
 import { claim } from "./leases.ts";
 import { readJob } from "./views.ts";
@@ -209,6 +211,44 @@ test("work the host refuses is kept, and published later without a model or a bu
   expect(await hub.db.select().from(jobWork).where(eq(jobWork.jobId, row.id))).toEqual([]);
   expect((await view(row.id)).steps).not.toContain("publish");
   await expect(publishJob(hub, org.owner, row.id)).rejects.toMatchObject({ kind: "conflict" });
+});
+
+test("without a right to push a job ends with a patch, and publishes once a code host is there", async () => {
+  const outside: Hub = { ...hub, config: { ...hub.config, SHIFT_LOCAL_REPOSITORIES: false } };
+  const { job: row } = await start();
+  const seen = () => readJob(outside, org.owner, row.id);
+  const waits = async () => (await attention(outside, org.owner, {})).items;
+  const given = (await claim(outside, on.node))!;
+  expect(given.repository.patchOnly).toBe(true);
+  expect((await call(given, "start", { baseSha: C, branchSha: null })).status).toBe(200);
+  await finish(given, "kept");
+  expect(await seen()).toMatchObject({
+    state: "completed",
+    settled: false,
+    change: { state: "pushed", headSha: A, publishedHeadSha: null, problem: null },
+  });
+  expect((await seen()).steps).not.toContain("publish");
+  await expect(publishJob(outside, org.owner, row.id)).rejects.toMatchObject({ kind: "conflict" });
+  expect(await waits()).toMatchObject([{ kind: "change_ready", action: "take" }]);
+
+  const { generation } = await seen();
+  await dismissJob(outside, org.owner, row.id, generation, true);
+  expect((await seen()).settled).toBe(true);
+  expect(await waits()).toEqual([]);
+
+  const { id } = await saveConnection(outside, org.owner, {
+    name: "Host",
+    kind: "gitlab",
+    config: { baseUrl: "https://git.example.test" },
+    secret: "synthetic",
+  });
+  await hub.db.update(project).set({ connectionId: id }).where(eq(project.id, org.project.id));
+  expect(await seen()).toMatchObject({ settled: null, steps: ["publish"] });
+  expect(await waits()).toMatchObject([{ kind: "change_blocked", action: "publish" }]);
+  await publishJob(outside, org.owner, row.id);
+  const again = (await claim(outside, on.node))!;
+  expect(again).toMatchObject({ job: { publishOnly: true } });
+  expect(again.repository.patchOnly).toBeUndefined();
 });
 
 test("a retry holds the machine to the branch as Shift last saw it, until a person sends the job back", async () => {
