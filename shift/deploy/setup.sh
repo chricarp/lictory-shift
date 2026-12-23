@@ -43,6 +43,7 @@ url=${url:-$old}
 
 command -v docker >/dev/null || fail "Docker is missing. Install it first: https://docs.docker.com/engine/install/"
 docker compose version >/dev/null 2>&1 || fail "The Docker Compose plugin is missing. Install it first: https://docs.docker.com/compose/install/"
+docker info >/dev/null 2>&1 || fail "Docker does not answer you. Start it, or run this with sudo."
 
 # What an address means for the hub's port: where it listens and how many proxies stand before it.
 host_of() { h=${1#*://}; h=${h%%/*}; echo "${h%%:*}"; }

@@ -62,7 +62,7 @@ A machine keeps 1 GB for itself. Each job wants 4 GB of memory and two cores.
 | 32 GB  | 16    | 7            |
 | 64 GB  | 32    | 15           |
 
-`SHIFT_NODE_SLOTS` in `/etc/lictory-shift/node.env` changes the number. The jobs then share the memory: a job never gets
+`SHIFT_NODE_SLOTS` in `/etc/lictory-shift-node/node.env` changes the number. The jobs then share the memory: a job never gets
 more than its part, nor more than 8 GB. `SHIFT_NODE_MEMORY_MB` sets the limit of one job by hand.
 
 ## Hub capacity

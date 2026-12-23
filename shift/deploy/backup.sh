@@ -1,5 +1,7 @@
 #!/bin/sh
 # Saves the database and the settings in one file: sh backup.sh [file] [--with-keys]
+# Without a file it is the one for every night: it goes under backups/, where the newest 14 stay, and
+# Shift tells people when it fails or stays away.
 # The keys that open stored credentials stay out, so the file and the keys can be kept apart.
 set -eu
 cd "$(dirname "$0")"
@@ -15,10 +17,22 @@ for given in "$@"; do
     *) file=$given ;;
   esac
 done
-file=${file:-backups/lictory-shift-$(date +%Y-%m-%d-%H%M%S).tar}
+nightly=
+if [ -z "$file" ]; then nightly=1 file=backups/lictory-shift-$(date +%Y-%m-%d-%H%M%S).tar; fi
+work=
+# What the hub reads for its alerts and /metrics.
+note() {
+  [ -z "$nightly" ] || docker compose exec -T postgres psql -qU shift shift -c "$1" >/dev/null 2>&1 ||
+    echo "Could not note this in the database, so Shift may say that the backup failed." >&2
+}
+ended() {
+  status=$?
+  rm -rf "$work"; rm -f "$file.part"
+  [ $status = 0 ] || note "insert into worker_pass (id) values ('backup-failed') on conflict (id) do nothing"
+}
+trap ended EXIT
 mkdir -p "$(dirname "$file")"
 work=$(mktemp -d)
-trap 'rm -rf "$work"; rm -f "$file.part"' EXIT
 docker compose exec -T postgres pg_dump -U shift -Fc shift > "$work/shift.dump" ||
   fail "PostgreSQL gave no backup. Does it run? docker compose ps"
 for part in .env ca.pem compose.yaml compose.override.yaml Caddyfile VERSION workspace-tls; do
@@ -36,4 +50,8 @@ if [ -z "$all" ]; then
 fi
 tar -cf "$file.part" -C "$work" .
 mv "$file.part" "$file"
+if [ -n "$nightly" ]; then
+  note "with ok as (delete from worker_pass where id = 'backup-failed') insert into worker_pass (id) values ('backup') on conflict (id) do update set at = now()"
+  ls -1r backups/lictory-shift-*.tar | tail -n +15 | while IFS= read -r old; do rm -f "$old"; done
+fi
 echo "Saved $file ($(du -h "$file" | cut -f1)). $told, and neither only on this machine."

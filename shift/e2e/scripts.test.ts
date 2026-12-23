@@ -34,7 +34,8 @@ beforeEach(() => {
     `echo "$*" >> "${root}/asked"
 case "$*" in
   *"up --detach --wait --wait-timeout"*) [ ! -e "${root}/broken" ] || ! grep -qx "$(cat "${root}/broken")" VERSION ;;
-  *pg_dump*) echo "dump of $(cat VERSION)" ;;
+  *pg_dump*) [ ! -e "${root}/no-dump" ] && echo "dump of $(cat VERSION)" ;;
+  info) [ ! -e "${root}/not-allowed" ] ;;
   *pg_restore*) cat > "${root}/restored"; [ ! -e "${root}/damaged" ] ;;
   *"exec -T hub node"*) if [ -e "${root}/owner" ]; then echo '{"needsSetup":false}'; else echo '{"needsSetup":true}'; fi ;;
   *"logs hub"*) echo "Set up Lictory Shift at $(sed -n 's/^SHIFT_URL=//p' .env)/setup#token=t0k" ;;
@@ -133,6 +134,13 @@ test("what an operator chose survives: the port, an image of their own", () => {
     SHIFT_IMAGE: "registry.example.com/shift:7",
   });
 });
+test("somebody who may not use Docker hears it before anything is written", () => {
+  writeFileSync(join(root, "not-allowed"), "");
+  const { status, said } = sh("setup.sh", "https://shift.example.com");
+  expect(status).toBe(1);
+  expect(said).toContain("sudo");
+  expect(existsSync(join(home, ".env"))).toBe(false);
+});
 test("a start that fails shows the log and fails", () => {
   writeFileSync(join(root, "broken"), "1.0.0");
   const { status, said } = sh("setup.sh", "https://shift.example.com");
@@ -174,6 +182,30 @@ test("a backup holds no key, says which one it needs, and restores on a new mach
   expect(env()).toEqual(before);
   expect(env().COMPOSE_PROFILES).toBe("proxy");
   expect(readFileSync(join(root, "restored"), "utf8")).toBe("dump of 1.0.0\n");
+});
+test("the nightly backup keeps the newest 14 and notes for the hub how it went", () => {
+  backup();
+  const folder = join(home, "backups");
+  mkdirSync(folder, { recursive: true });
+  for (let day = 10; day < 30; day++)
+    writeFileSync(join(folder, `lictory-shift-2026-01-${day}-030000.tar`), "");
+  writeFileSync(join(folder, "before-1.1.0-2026-01-01-030000.tar"), "");
+  const noted = (id: string) => asked().includes(`values ('${id}')`);
+  expect(noted("backup")).toBe(false);
+  expect(sh("backup.sh").status).toBe(0);
+  const left = readdirSync(folder).toSorted();
+  expect(left).toHaveLength(15);
+  expect(left.slice(0, 2)).toEqual([
+    "before-1.1.0-2026-01-01-030000.tar",
+    "lictory-shift-2026-01-17-030000.tar",
+  ]);
+  expect(noted("backup")).toBe(true);
+  expect(noted("backup-failed")).toBe(false);
+
+  writeFileSync(join(root, "no-dump"), "");
+  expect(sh("backup.sh").status).toBe(1);
+  expect(noted("backup-failed")).toBe(true);
+  expect(readdirSync(folder)).toHaveLength(15);
 });
 test("a backup with its keys restores alone", () => {
   const { before } = backup();
@@ -277,6 +309,13 @@ test("an update saves first, then brings the new files and image, and keeps what
   );
   expect(order).toEqual(order.toSorted((a, b) => a - b));
   expect(sh("update.sh", next("1.1.0")).said).toContain("already");
+});
+test("an update says when the version is older", () => {
+  backup();
+  for (const version of ["1.1.0-rc.1", "1.1.0", "1.10.0"])
+    expect(sh("update.sh", next(version)).said).not.toContain("older");
+  for (const version of ["1.9.0", "1.9.0-rc.2"])
+    expect(sh("update.sh", next(version)).said).toContain(`${version} is older`);
 });
 test("a version that does not start goes back to the one before, data included", () => {
   const { before } = backup();

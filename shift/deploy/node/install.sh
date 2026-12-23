@@ -11,10 +11,11 @@ VERSION=@
 SHA256=@
 IMAGE=@
 
-HOME_DIR=/var/lib/lictory-shift
-CONFIG_DIR=/etc/lictory-shift
-PROGRAM_DIR=/opt/lictory-shift
+# All of it is this machine's alone. A hub on the same server has /opt/lictory-shift and /etc/lictory-shift.
 UNIT=lictory-shift-node
+HOME_DIR=/var/lib/$UNIT
+CONFIG_DIR=/etc/$UNIT
+PROGRAM_DIR=/opt/$UNIT
 UNIT_FILE=/etc/systemd/system/$UNIT.service
 SERVICE_USER=lictory-shift
 

@@ -42,7 +42,7 @@ out which protocol it speaks and which models it has.
 ## Behind a proxy
 
 - **Machines:** set `HTTPS_PROXY`, and `NO_PROXY` for the hub (`shift.example.com` or
-  `10.0.0.5:8443`), in `/etc/lictory-shift/node.env`. Jobs go through it too.
+  `10.0.0.5:8443`), in `/etc/lictory-shift-node/node.env`. Jobs go through it too.
 - **Hub:** set `HTTPS_PROXY`, `HTTP_PROXY` for plain addresses, and `NO_PROXY` for your own servers in `.env`, then run
   `sh setup.sh`. Models, code hosts, sign-in and webhooks go through it; email does not. What the hub refuses to reach
   stays refused. If it cannot look up the names of the internet, name your identity provider in

@@ -54,6 +54,10 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
   [ -s "$new/VERSION" ] || fail "This is no release of Shift."
   from=$(cat VERSION) to=$(cat "$new/VERSION")
   [ "$from" != "$to" ] || { say "This is version $to already."; exit; }
+  # 1.2.0-rc.1 comes before 1.2.0.
+  if [ "$(printf '%s\n' "$from" "$to" | sed 's/-/~/' | sort -V | head -1 | sed 's/~/-/')" = "$to" ]; then
+    say "Version $to is older than $from. If it cannot use the newer database, this goes back to $from by itself."
+  fi
 
   # The long part, while everything still runs.
   case "$(image)" in

@@ -1,0 +1,57 @@
+# Alerts for Prometheus: name this file under `rule_files`, and scrape /metrics as docs/operate.md says.
+# `severity: page` is worth waking somebody. The same things reach people through Settings, Notifications.
+groups:
+  - name: lictory-shift
+    rules:
+      - alert: ShiftDown
+        expr: absent(shift_worker_pass_age_seconds) or shift_worker_pass_age_seconds > 120
+        for: 3m
+        labels: { severity: page }
+        annotations:
+          { summary: "The hub or its worker does not run. Agents wait and go on by themselves." }
+      - alert: ShiftMachineLost
+        expr: max(shift_machines{state="offline"}) > 0
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          {
+            summary: "{{ $value }} machines do not answer. Their jobs go on elsewhere, if there is room.",
+          }
+      - alert: ShiftMachineRefusing
+        expr: max(shift_machines_refusing) > 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          {
+            summary: "{{ $value }} machines take no work. Machines says why, most often a full disk.",
+          }
+      - alert: ShiftConnectionFailing
+        expr: max by (kind) (shift_connections_failing) > 0
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          {
+            summary: "{{ $value }} connections fail ({{ $labels.kind }}). Jobs that need them wait.",
+          }
+      - alert: ShiftBudgetReached
+        expr: >-
+          max by (budget) (shift_budget_spent_micro_usd) >= max by (budget) (shift_budget_limit_micro_usd)
+          or max by (budget) (shift_budget_spent_tokens) >= max by (budget) (shift_budget_limit_tokens)
+        labels: { severity: warning }
+        annotations:
+          {
+            summary: "Budget {{ $labels.budget }} is spent. Its jobs wait until it starts anew or somebody raises it.",
+          }
+      - alert: ShiftDeliveriesFailing
+        expr: max(shift_outbox_failed) > 0 or max(shift_outbox_age_seconds) > 900
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          { summary: "Shift cannot deliver to a code host or a channel. Settings shows which." }
+      - alert: ShiftBackupFailed
+        expr: max(shift_backup_failed) > 0 or max(shift_backup_age_seconds) > 36 * 3600
+        labels: { severity: warning }
+        annotations:
+          {
+            summary: "The nightly backup failed or stayed away. Run `sh backup.sh` and read what it says.",
+          }
