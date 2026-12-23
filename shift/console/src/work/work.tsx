@@ -23,7 +23,7 @@ import { act } from "../ui/toast.tsx";
 import { Away } from "./away.tsx";
 import { WorkBand } from "./band.tsx";
 import { Decisions } from "./decisions.tsx";
-import { FirstRun, useMaySetUp } from "./first-run.tsx";
+import { FirstRun, OwnRepository, useMaySetUp } from "./first-run.tsx";
 import { JobRow, moveRow, rowKeys } from "./job-row.tsx";
 import { useNeedsYou } from "./needs.ts";
 import { byCause, remedy, type Held } from "./stuck.ts";
@@ -281,6 +281,7 @@ function Overview({
     );
   return (
     <div className="pb-8">
+      <OwnRepository />
       <Arrivals key={`${filter.projectId} ${filter.mine}`} items={items} />
       <Away {...filter} />
       <WorkBand {...filter} />
