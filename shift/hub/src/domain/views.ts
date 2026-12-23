@@ -467,6 +467,16 @@ export async function listRequests(
   const rows = await hub.db
     .select({
       request: jobRequest,
+      // Keep the original request intact: only an exact match may carry a person's answer.
+      previous: sql<
+        string | null
+      >`case when ${jobRequest.kind} = 'permission' and ${jobRequest.generation} > 1 then (
+        select coalesce('exit ' || (e.data->>'exitCode'), e.data->>'status') from job_event e
+        where e.organization_id = ${jobRequest.organizationId} and e.job_id = ${jobRequest.jobId}
+          and e.generation < ${jobRequest.generation} and e.type = 'command'
+          and e.data->>'itemId' <> 'setup' and (e.data->>'status' = 'completed' or e.data->>'exitCode' is not null)
+          and e.data->>'command' = coalesce(${jobRequest.action}->>'request', ${jobRequest.action}->>'command', ${jobRequest.title})
+        order by e.seq desc limit 1) end`,
       job,
       profile: { codingTool: agent.codingTool, runtimeMode: agent.runtimeMode },
       key: project.key,
@@ -488,7 +498,7 @@ export async function listRequests(
     )
     .orderBy(asc(jobRequest.createdAt))
     .limit(200);
-  return rows.map(({ request: r, job: j, profile, key, answeredBy }) => ({
+  return rows.map(({ request: r, job: j, profile, key, answeredBy, previous }) => ({
     id: r.id,
     jobId: j.id,
     jobName: jobName(key, j.number),
@@ -497,7 +507,9 @@ export async function listRequests(
     generation: r.generation,
     kind: r.kind,
     title: r.title,
-    detail: r.detail,
+    detail: previous
+      ? [`Ran before (${previous}).`, r.detail].filter(Boolean).join("\n")
+      : r.detail,
     action: r.action ?? null,
     options:
       r.kind === "permission"

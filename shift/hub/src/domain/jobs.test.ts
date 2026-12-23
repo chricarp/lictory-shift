@@ -57,7 +57,7 @@ const start = async (over: Partial<Parameters<typeof startJob>[2]> = {}, key?: s
 const status = (jobId: string) => readJob(hub, org.owner, jobId);
 const event = (
   seq: number,
-  type: "message" | "status" | "request" | "request_withdrawn" | "checkpoint",
+  type: "message" | "status" | "request" | "request_withdrawn" | "checkpoint" | "command" | "tool",
   data: Record<string, unknown>,
 ) => ({ seq, type, at: new Date().toISOString(), data });
 async function run(jobId?: string, by = runner) {
@@ -563,4 +563,57 @@ test("only a changed policy makes a new policy version", async () => {
     policy: { ...view.policy, maxFollowUps: 1 },
   });
   expect((await readProject(hub, org.owner, org.project.id)).policyVersion).toBe(2);
+});
+test("recovery tells both kinds of agent about later commands and warns the next approver", async () => {
+  const row = await start();
+  const a = await run(row.id);
+  const command = "make release";
+  const request = {
+    requestId: "publish",
+    kind: "permission",
+    title: command,
+    action: { kind: "command", request: command },
+  };
+  await appendEvents(hub, runner, a.attemptId, {
+    leaseToken: a.leaseToken,
+    events: [
+      event(1, "command", { itemId: "old", command: "make check", status: "completed" }),
+      event(2, "checkpoint", { ref: `refs/lictory-shift/${row.id}/1/1`, sha }),
+      event(3, "request", request),
+    ],
+  });
+  const [asked] = await listRequests(hub, org.owner, { open: true });
+  await answerRequest(hub, org.owner, asked!.id, { decision: "approve" });
+  await readInputs(hub, runner, a.attemptId, a.leaseToken, 1);
+  await appendEvents(hub, runner, a.attemptId, {
+    leaseToken: a.leaseToken,
+    events: [
+      event(4, "command", { itemId: "push", command, status: "running" }),
+      event(5, "command", {
+        itemId: "push",
+        command,
+        status: "completed",
+        exitCode: 0,
+        output: "release-123",
+      }),
+      event(6, "tool", { itemId: "t", name: "deploy", status: "failed", output: "missing-456" }),
+    ],
+  });
+  await expire(a.attemptId);
+  await recoverLost(hub);
+  await hub.db.update(job).set({ notBefore: null }).where(eq(job.id, row.id));
+  const b = await run(row.id);
+  for (const prompt of [b.job.prompt, b.job.continuation!]) {
+    expect(prompt).not.toContain("make check");
+    expect(prompt.match(/make release/g)).toHaveLength(1);
+    expect(prompt).toContain("release-123");
+    expect(prompt).toContain("missing-456");
+  }
+  await appendEvents(hub, runner, b.attemptId, {
+    leaseToken: b.leaseToken,
+    events: [event(1, "request", request)],
+  });
+  const [repeat] = await listRequests(hub, org.owner, { open: true });
+  expect(repeat!.detail).toContain("0");
+  expect(repeat!.action).toEqual(request.action);
 });

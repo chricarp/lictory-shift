@@ -7,6 +7,7 @@ import {
   liveAttemptStates,
   nodeEventData,
   nodeMachine,
+  ONLINE_SECONDS,
   passes,
   requestMachine,
   type Assignment,
@@ -82,7 +83,7 @@ import { credentialProblem, grantModelAccess } from "./model-access.ts";
 import { organizationRules } from "./settings.ts";
 import { sessionKnows } from "./sessions.ts";
 import { signInRefused, signInWorked } from "./sign-in.ts";
-import { continuation, firstPrompt, type Answered } from "./prompt.ts";
+import { continuation, firstPrompt, sinceCheckpoint, type Answered } from "./prompt.ts";
 import { giveBack, park, reconcile, stopped } from "./recovery.ts";
 import { bundleIn, offerUpdate } from "./releases.ts";
 import { addUsage } from "./usage.ts";
@@ -123,7 +124,7 @@ export async function heartbeat(
   input: z.output<typeof heartbeatRequest>,
 ): Promise<z.input<typeof heartbeatResponse>> {
   const held = new Set<string>();
-  let yieldSlot: string | undefined;
+  let yields = new Set<string>();
   const answer = await write(hub, by.organizationId, async (w) => {
     const [row] = await w.tx
       .update(node)
@@ -171,10 +172,10 @@ export async function heartbeat(
             ),
           ),
         )
-        .returning({ id: attempt.id, jobId: attempt.jobId, state: attempt.state });
+        .returning({ id: attempt.id, state: attempt.state });
       for (const { id } of rows) held.add(id);
-      const waiting = rows.filter((r) => r.state === "waiting");
-      if (waiting.length) yieldSlot = await neededSlot(w, by.id, waiting);
+      const waiting = rows.filter((r) => r.state === "waiting").map((r) => r.id);
+      if (waiting.length) yields = await yielding(hub, w, waiting);
     }
     const update = await offerUpdate(w, bundleIn(hub.config.SHIFT_NODE_BUNDLE), row!);
     // Clients hear about a node when what they show of it changed, not at every beat.
@@ -201,7 +202,7 @@ export async function heartbeat(
     attempts: input.attempts.map((a) => ({
       attemptId: a.attemptId,
       held: held.has(a.attemptId),
-      ...(yieldSlot === a.attemptId && { park: true }),
+      ...(yields.has(a.attemptId) && { park: true }),
     })),
   };
 }
@@ -212,34 +213,45 @@ const settled = sql`not exists (select 1 from attempt a where a.organization_id 
 /** Among equals, work that has begun goes on before new work begins. */
 const begun = sql`${job.generation} = 0`;
 
-// Only shorten a wait if releasing it would actually let another job start.
-async function neededSlot(w: Write, nodeId: string, waiting: { id: string; jobId: string }[]) {
+/**
+ * Which of a machine's attempts give their slot away: one for each queued job that then can start, and
+ * across all machines those that wait longest. A person gets a moment to answer an agent that is still there.
+ */
+async function yielding(hub: Hub, w: Write, mine: string[]) {
   const org = w.organizationId;
-  const jobs = await queued(w.tx, org, and(executionAuthorized, settled, servicesUp));
-  if (!jobs.length) return;
-  const check = await availability(w.tx, org, [...new Set(jobs.map((j) => j.project.id))]);
   const waits = await w.tx
-    .select({ id: job.id, projectId: job.projectId })
-    .from(job)
+    .select({ id: attempt.id, nodeId: node.id, projectId: job.projectId })
+    .from(attempt)
+    .innerJoin(job, own(job, org, attempt.jobId))
+    .innerJoin(node, own(node, org, attempt.nodeId))
     .where(
       and(
-        eq(job.organizationId, org),
-        inArray(
-          job.id,
-          waiting.map((r) => r.jobId),
-        ),
+        eq(attempt.organizationId, org),
+        eq(attempt.state, "waiting"),
         eq(job.state, "waiting"),
+        sql`${job.stateSince} < now() - make_interval(secs => ${hub.config.SHIFT_LEASE_SECONDS / 3})`,
+        sql`${node.lastSeenAt} > now() - make_interval(secs => ${ONLINE_SECONDS})`,
       ),
     )
-    .orderBy(job.stateSince);
+    .orderBy(job.stateSince, attempt.id);
+  const yields = new Set<string>();
+  if (!waits.some((a) => mine.includes(a.id))) return yields;
+  const jobs = await queued(w.tx, org, and(executionAuthorized, settled, servicesUp));
+  if (!jobs.length) return yields;
+  const check = await availability(w.tx, org, [...new Set(jobs.map((j) => j.project.id))]);
   for (const j of jobs) {
     const on = check(j.project, j, j).wait?.on;
     if (on !== "slot" && on !== "project_limit") continue;
-    for (const r of waits) {
-      const after = check(j.project, j, j, { nodeId, projectId: r.projectId });
-      if (!after.problem && !after.wait) return waiting.find((a) => a.jobId === r.id)?.id;
+    for (let i = 0, n = j.jobs; n && i < waits.length;) {
+      const after = check(j.project, j, j, waits[i]);
+      if (after.problem || after.wait) i++;
+      else {
+        yields.add(waits.splice(i, 1)[0]!.id);
+        n--;
+      }
     }
   }
+  return yields;
 }
 
 /** Hands the node the next job it can run, or null. */
@@ -337,8 +349,9 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
           ),
         );
       if (now!.n >= target!.policy.maxConcurrentJobs) continue;
-      const [row] = await tx
-        .select()
+      // Only the ID: PostgreSQL sorts whatever is selected, for every job in the queue.
+      const [next] = await tx
+        .select({ id: job.id })
         .from(job)
         .where(
           and(
@@ -354,6 +367,11 @@ export function claim(hub: Hub, by: NodeRow): Promise<Assignment | null> {
         .orderBy(priority, begun, job.createdAt, job.id)
         .limit(1)
         .for("update", { skipLocked: true });
+      if (!next) continue;
+      const [row] = await tx
+        .select()
+        .from(job)
+        .where(own(job, by.organizationId, next.id));
       if (!row) continue;
       const [chosen] = await tx
         .select({ agent, connection: modelConnection })
@@ -460,6 +478,7 @@ async function assign(
   const told = last?.acked ?? 0;
   // What an agent heard after its conversation was last saved it has to hear again.
   const known = Math.min(told, (generation > 1 ? await sessionKnows(w, row) : null) ?? told);
+  const activity = await sinceCheckpoint(w, row);
   const answers = generation > 1 ? await answersOf(w, row) : [];
   const saved = await moveJob(w, row, "assign", "assigned", { generation });
   await w.tx.insert(attempt).values({
@@ -526,11 +545,12 @@ async function assign(
       prompt:
         row.sourceKind === "review"
           ? row.task
-          : firstPrompt({ project: target, job: saved, guidance, messages, answers }),
+          : firstPrompt({ project: target, job: saved, guidance, activity, messages, answers }),
       continuation:
         generation > 1 && row.sourceKind !== "review"
           ? continuation({
               job: saved,
+              activity,
               messages: messages.filter((m) => m.seq > known),
               answers: answers.filter((a) => a.seq > known),
             })
