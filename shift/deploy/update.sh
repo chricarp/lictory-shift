@@ -3,6 +3,7 @@
 # Saves everything first, and goes back by itself when the new version does not start.
 set -eu
 cd "$(dirname "$0")"
+sh database.sh
 say() { echo "$*"; }
 fail() { echo "$*" >&2; exit 1; }
 sum256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }

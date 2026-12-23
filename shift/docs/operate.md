@@ -9,7 +9,7 @@ Run all of this in the folder with `setup.sh`, `/opt/lictory-shift`, as whoever 
 - **Another address:** `sh setup.sh https://work.example.com`. Then run the install command again on each machine, and
   give the new address to your code hosts' webhooks and your identity provider.
 - **The proxy:** `--proxy` and `--no-proxy` are remembered.
-- **Settings:** edit `.env`; all of it reaches the hub. What each does is in [`hub/src/config.ts`](../hub/src/config.ts). Your own changes to the
+- **Settings:** edit `.env`. These scripts use the bundled PostgreSQL and reject `SHIFT_DATABASE_URL`. What each does is in [`hub/src/config.ts`](../hub/src/config.ts). Your own changes to the
   containers go into `compose.override.yaml`, which updates leave alone.
 
 ## Back up
@@ -22,8 +22,7 @@ The `lictory-shift-backup.timer` installed by setup runs this every night at 03:
 It keeps the newest 14 database and settings archives in `backups/`, including those saved before updates and restores. **Copy them to another machine:** Shift does not.
 
 What happened after the last backup is lost with the database: with one a night, up to a day of jobs, transcripts and
-settings. Code that was pushed is in your repositories. For less, run it more often, or use a PostgreSQL that archives
-its log.
+settings. Code that was pushed is in your repositories. For less, run the backup more often.
 
 Work and alerts warn administrators when a backup fails or two days pass without one. Check `journalctl -u lictory-shift-backup`.
 

@@ -5,7 +5,7 @@ services:
     image: ${SHIFT_IMAGE:?Run setup.sh first}
     restart: unless-stopped
     depends_on: { postgres: { condition: service_healthy } }
-    # Every setting there reaches the hub. Below is only what these containers decide.
+    # Keep the bundled database in sync with backup.sh and restore.sh.
     env_file: .env
     environment:
       SHIFT_DATABASE_URL: postgres://shift:${POSTGRES_PASSWORD}@postgres:5432/shift

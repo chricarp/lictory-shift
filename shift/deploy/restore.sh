@@ -8,11 +8,13 @@ case "${1:-}" in ''|-*) echo "Usage: sh restore.sh <file> [--yes]" >&2; exit 64 
 [ -r "$1" ] || fail "Cannot read $1."
 file=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 cd "$(dirname "$0")"
+sh database.sh
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 tar -xf "$file" -C "$work" 2>/dev/null || fail "$file is no backup of Shift, or it is damaged."
 [ -s "$work/shift.dump" ] && [ -s "$work/.env" ] || fail "$file is no backup of Shift."
+sh database.sh "$work"
 
 # A backup without keys names them by fingerprint. They come from the .env here.
 missing=

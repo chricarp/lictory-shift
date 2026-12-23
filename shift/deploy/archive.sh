@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/lictory-shift"
-cp compose.yaml Caddyfile prometheus-rules.yml setup.sh backup.sh restore.sh update.sh ../LICENSE "$work/lictory-shift/"
+cp compose.yaml Caddyfile prometheus-rules.yml database.sh setup.sh backup.sh restore.sh update.sh ../LICENSE "$work/lictory-shift/"
 echo "$1" > "$work/lictory-shift/VERSION"
 # With the digests, whoever checked these files has checked the images too.
 echo "ghcr.io/chricarp/lictory-shift:$1${3:+@$3}" > "$work/lictory-shift/IMAGE"

@@ -455,3 +455,22 @@ esac
   expect(asked().match(/pg_dump/g)).toHaveLength(2);
   expect(sh("update.sh", file).status).toBe(0);
 });
+
+test("an external database is rejected before any deployment command acts", () => {
+  const { saved } = backup();
+  const file = next("1.1.0");
+  const calls = asked();
+  const setting = "postgres://unrelated.invalid/elsewhere";
+  writeFileSync(join(home, ".env"), "export SHIFT_DATABASE_URL = " + setting + "\n", { flag: "a" });
+  for (const [script, ...args] of [
+    ["setup.sh"],
+    ["backup.sh"],
+    ["restore.sh", saved, "--yes"],
+    ["update.sh", file],
+  ]) {
+    const result = sh(script!, ...args);
+    expect(result.status).toBe(1);
+    expect(result.said).not.toContain(setting);
+    expect(asked()).toBe(calls);
+  }
+});

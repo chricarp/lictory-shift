@@ -2,6 +2,7 @@
 # Prepares and starts Lictory Shift on this machine. Run it again after every change.
 set -eu
 cd "$(dirname "$0")"
+sh database.sh
 
 usage() {
   cat <<TEXT
