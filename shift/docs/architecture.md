@@ -45,7 +45,7 @@ it runs on the base branch and the work goes back on top. With setup-only secret
 the work: only the project's base branch is there until setup and all it started have ended.
 
 **Finished work waits for the host, not the other way round.** Each attempt notes its `publication`. A host that is
-away has the job wait and publish later, without the agent, a model or a budget. If the host refuses the push,
+away has the job wait and publish later, without the agent, a model or a budget. If the host refuses the push, or none is connected,
 the whole change stays in the hub, where a person downloads the patch (`GET /jobs/:id/patch`, for `git am`) or publishes again. Such work, and a change the
 agent took back, cannot merge. The diff people read is the hub's own (`job_change`), so it needs no code host.
 
