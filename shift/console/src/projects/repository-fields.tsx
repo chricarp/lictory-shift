@@ -1,4 +1,5 @@
 import type { ProjectInput } from "@lictory/shift-contracts";
+import { sample } from "@lictory/shift-contracts/sample";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useRef } from "react";
 import { messageOf } from "../lib/api.ts";
@@ -6,7 +7,7 @@ import { queries } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { Field, TextInput } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
-import { fullNameFrom } from "./form.ts";
+import { fullNameFrom, webAddress } from "./form.ts";
 
 type Repository = ProjectInput["repository"];
 const noPush = "Shift cannot push here. Each job ends with a patch to download.";
@@ -26,7 +27,10 @@ export function RepositoryFields({
     ...queries.connections(),
     enabled: can("manageConnections"),
   });
-  const connections = hosts.filter((h) => h.configured);
+  // The sample's host has nothing but the sample.
+  const connections = hosts.filter(
+    (h) => h.configured && (h.id === value.connectionId || h.config.baseUrl !== sample.origin),
+  );
   const {
     data: repositories = [],
     error,
@@ -137,14 +141,15 @@ export function RepositoryFields({
               inputMode="url"
               placeholder="https://github.com/acme/payments.git"
               value={value.cloneUrl}
-              onChange={(e) =>
+              onChange={(e) => {
+                const cloneUrl = webAddress(e.target.value);
                 onChange({
                   ...value,
-                  cloneUrl: e.target.value.trim(),
+                  cloneUrl,
                   ...(isNew && { defaultBranch: undefined }),
-                  fullName: fullNameFrom(e.target.value.trim()) || value.fullName,
-                })
-              }
+                  fullName: fullNameFrom(cloneUrl) || value.fullName,
+                });
+              }}
             />
           )}
         </Field>

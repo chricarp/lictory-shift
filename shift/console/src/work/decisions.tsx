@@ -375,7 +375,7 @@ function Job({
         ready ? (
           <>
             {item.reason && `${item.reason} · `}
-            {take ? "Ready to take" : proven(job)}
+            {take ? "Patch ready" : proven(job)}
           </>
         ) : (
           visibleText(item.reason ?? "")

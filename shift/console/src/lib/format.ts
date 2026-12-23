@@ -1,3 +1,5 @@
+import { sample } from "@lictory/shift-contracts/sample";
+
 const units = [
   ["d", 86_400],
   ["h", 3600],
@@ -76,12 +78,14 @@ export const visibleText = (value: string) =>
     /[^\P{Cc}\n]|\p{Cf}|\p{Default_Ignorable_Code_Point}/gu,
     (char) => "⟦U+" + char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0") + "⟧",
   );
+/** What a browser can open. The trial's sample is only there for the hub and its machine. */
 export const webLink = (value: string | null) => {
   const url = value ? URL.parse(value) : null;
   return url &&
     (url.protocol === "https:" || url.protocol === "http:") &&
     !url.username &&
-    !url.password
+    !url.password &&
+    url.origin !== sample.origin
     ? url.href
     : null;
 };

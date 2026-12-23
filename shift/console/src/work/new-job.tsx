@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ChevronDown, CircleAlert, Clock, Play } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { JobView } from "@lictory/shift-contracts/api";
@@ -14,7 +14,7 @@ import { useMe } from "../lib/session.ts";
 import { storage } from "../lib/store.ts";
 import { newJob } from "../shell/new-job-state.ts";
 import { Kbd } from "../ui/bits.tsx";
-import { Button } from "../ui/button.tsx";
+import { Button, buttonClass } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { TextInput, Toggle } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
@@ -30,6 +30,7 @@ import {
   write,
   type Draft,
 } from "./drafts.ts";
+import { SetUp, type Missing } from "./set-up.tsx";
 
 /** What a person used last: the project, and by project the agent, which seldom fits another. */
 type Used = { projectId: string | null; agents: Record<string, string> };
@@ -74,6 +75,7 @@ export default function NewJob() {
   const [options, setOptions] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [missing, setMissing] = useState<Missing | null>(null);
   const task = useRef<HTMLTextAreaElement>(null);
   const optionsId = useId();
 
@@ -253,7 +255,9 @@ export default function NewJob() {
               </span>
             )}
           </p>
-          {project && agents && <Begins agent={agent} none={!usable.length} />}
+          {project && agents && (
+            <Begins agent={agent} agents={agents} setUp={(form) => setMissing({ form })} />
+          )}
           {options && (
             <div id={optionsId} className="space-y-2.5 rounded-lg bg-muted px-3.5 py-3">
               <Option label="Base branch">
@@ -324,6 +328,8 @@ export default function NewJob() {
           </Button>
         </div>
       </form>
+      {/* Outside the form: what it submits must not submit this one. */}
+      <SetUp missing={missing} onClose={() => setMissing(null)} />
     </Dialog>
   );
 }
@@ -352,26 +358,60 @@ function Option({ label, children }: { label: string; children: (id: string) => 
 }
 
 type Agent = Awaited<ReturnType<NonNullable<ReturnType<typeof queries.agents>["queryFn"]>>>[number];
-/** Whether it can begin: what a person has to know before they walk away. */
-function Begins({ agent, none }: { agent: Agent | undefined; none: boolean }) {
+/** Whether it can begin: what a person has to know before they walk away, and what they can do. */
+function Begins({
+  agent,
+  agents,
+  setUp,
+}: {
+  agent: Agent | undefined;
+  agents: Agent[];
+  setUp: (form: "model" | "machine") => void;
+}) {
   const { can } = useMe();
+  const none = agents.every((a) => a.problem);
+  const { data: models } = useQuery({
+    ...queries.models(),
+    enabled: none && can("manageConnections"),
+  });
   if (!agent && !none) return null;
-  const problem = !agent
-    ? can("manageAgents")
-      ? "Add an agent in Settings first."
-      : "No agent can run here. Ask an admin to add one."
-    : agent.problem;
+  const problem = agent
+    ? agent.problem
+    : `No agent can run here.${can("manageAgents") ? "" : " Ask an admin to add one."}`;
   const Icon = problem ? CircleAlert : agent?.wait ? Clock : Play;
   return (
-    <p
-      role="status"
-      className={cn(
-        "flex items-start gap-1.5 text-xs",
-        problem ? "text-destructive" : agent?.wait ? "text-muted-foreground" : "text-success",
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+      <p
+        role="status"
+        className={cn(
+          "flex items-start gap-1.5 text-xs",
+          problem ? "text-destructive" : agent?.wait ? "text-muted-foreground" : "text-success",
+        )}
+      >
+        <Icon className="mt-0.5 size-3 shrink-0" aria-hidden />
+        {problem ?? agent?.wait?.text ?? "Starts now"}
+      </p>
+      {agent?.wait?.on === "machine" && can("manageFleet") && (
+        <Button size="sm" onClick={() => setUp("machine")}>
+          Add a machine
+        </Button>
       )}
-    >
-      <Icon className="mt-0.5 size-3 shrink-0" aria-hidden />
-      {problem ?? agent?.wait?.text ?? "Starts now"}
-    </p>
+      {!agent &&
+        can("manageAgents") &&
+        (models && !models.some((m) => m.enabled) ? (
+          <Button size="sm" onClick={() => setUp("model")}>
+            Connect a model
+          </Button>
+        ) : (
+          <Link
+            to="/settings/$section"
+            params={{ section: "agents" }}
+            className={buttonClass("secondary", "sm")}
+            onClick={() => newJob.set(null)}
+          >
+            Open agents
+          </Link>
+        ))}
+    </div>
   );
 }

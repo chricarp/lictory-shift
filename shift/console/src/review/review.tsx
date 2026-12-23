@@ -13,6 +13,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { JobFiles } from "../job/files.tsx";
 import { Markdown } from "../job/markdown.tsx";
 import { cn } from "../lib/cn.ts";
 import { plural, visibleText } from "../lib/format.ts";
@@ -560,6 +561,11 @@ function About({ job }: { job: JobDetail }) {
           <p className="text-muted-foreground">
             {job.endedAt ? "No final report." : "Still working."}
           </p>
+        )}
+        {job.files.length > 0 && (
+          <div className="mt-3">
+            <JobFiles jobId={job.id} files={job.files} />
+          </div>
         )}
       </section>
     </>

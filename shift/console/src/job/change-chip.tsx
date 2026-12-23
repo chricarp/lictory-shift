@@ -23,10 +23,10 @@ function iconOf({ state, checks, review, blockers }: JobView["change"], tone: st
   return review === "none" ? Hand : GitPullRequest;
 }
 /** The one thing to know about a change now. */
-export function ChangeChip({ change }: { change: JobView["change"] }) {
-  const status = changeStatus(change);
+function ChangeChip({ job }: { job: JobView }) {
+  const status = changeStatus(job);
   if (!status) return null;
-  const Icon = iconOf(change, status.tone);
+  const Icon = iconOf(job.change, status.tone);
   return (
     <Chip tone={status.tone} icon={<Icon aria-hidden />}>
       {status.label}
@@ -36,7 +36,7 @@ export function ChangeChip({ change }: { change: JobView["change"] }) {
 /** The one status of a job: how it runs, and after that what became of its change. */
 export function StatusChip({ job }: { job: JobView }) {
   const { label, tone } = statusOf(job);
-  if (label === changeStatus(job.change)?.label) return <ChangeChip change={job.change} />;
+  if (label === changeStatus(job)?.label) return <ChangeChip job={job} />;
   const Icon =
     job.openRequests > 0
       ? Hand

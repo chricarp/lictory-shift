@@ -2,12 +2,13 @@ import { lazy } from "../lib/code.ts";
 import type { ProjectInput } from "@lictory/shift-contracts";
 import { projectPolicy } from "@lictory/shift-contracts/projects";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { Boxes, Lock, Plus } from "lucide-react";
 import { Suspense, useEffect, useState, type FormEvent } from "react";
 import { api, Failure, messageOf, read } from "../lib/api.ts";
 import { client, queries, type Project } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
+import { newJob } from "../shell/new-job-state.ts";
 import { Page } from "../shell/page.tsx";
 import { KeyTile } from "../shell/sidebar.tsx";
 import { Chip, Segmented } from "../ui/bits.tsx";
@@ -107,8 +108,14 @@ const fresh = (cloneUrl = leftAt() ?? ""): Omit<ProjectInput, "visibility"> => (
   policy: projectPolicy.parse({}),
 });
 /** A repository agents work in. Choosing it fills in the rest. */
-export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: () => void }) {
-  const navigate = useNavigate();
+export function NewProject({
+  onClose,
+  onMade = (projectId) => newJob.set({ projectId }),
+}: {
+  onClose: () => void;
+  /** Its first job is what it was made for. */
+  onMade?: (projectId: string) => unknown;
+}) {
   const { can } = useMe();
   const [draft, setDraft] = useState(() => fresh());
   const [connecting, setConnecting] = useState(false);
@@ -149,11 +156,7 @@ export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: 
       );
       await client.invalidateQueries({ queryKey: ["projects"] });
       onClose();
-      if (onMade) return onMade();
-      void navigate({
-        to: policy.repairDefaultBranch ? "/projects/$projectId/schedules" : "/projects/$projectId",
-        params: { projectId: project.id },
-      });
+      onMade(project.id);
     } catch (error) {
       setProblem(error);
       setBusy(false);

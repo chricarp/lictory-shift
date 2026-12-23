@@ -42,6 +42,11 @@ export function keyFrom(name: string): string {
   return key.length > 1 ? key : "";
 }
 
+/** git@host:owner/name is what code hosts offer to copy. Shift asks for the same one over HTTPS. */
+export const webAddress = (address: string) =>
+  address
+    .trim()
+    .replace(/^(?:ssh:\/\/)?git@([^:/\s]+)(?::\d+(?=\/))?[:/]\/*(?=[^/\s])/, "https://$1/");
 /** owner/name from the address of a repository, whatever host it is on. */
 export function fullNameFrom(address: string): string {
   try {

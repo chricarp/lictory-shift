@@ -5,21 +5,33 @@ import { instanceQuery, sendCode, signIn } from "../lib/session.ts";
 import { Logo } from "../shell/sidebar.tsx";
 import { useTitle } from "../shell/page.tsx";
 import { Button, buttonClass } from "../ui/button.tsx";
+import { elsewhere, heldToken } from "./link.ts";
 import { Field, TextInput } from "../ui/form.tsx";
 import { Problem } from "../ui/states.tsx";
 
 /** What everyone without a session sees: the product's name and one thing to do. */
-export const AuthFrame = ({ title, children }: { title: string; children: ReactNode }) => (
-  <main className="grid h-full place-items-center overflow-y-auto px-4 py-10">
-    <div className="w-full max-w-sm">
-      <Logo className="mx-auto mb-8 h-7 w-auto" />
-      <div className="rounded-xl bg-background p-6 shadow-panel">
-        <h1 className="mb-5 text-base font-semibold">{title}</h1>
-        {children}
+export function AuthFrame({ title, children }: { title: string; children: ReactNode }) {
+  const { data: instance } = useQuery(instanceQuery);
+  // Said before somebody fills in a form that the hub would refuse here.
+  const away = instance && elsewhere(instance.origin, window.location, heldToken());
+  return (
+    <main className="grid h-full place-items-center overflow-y-auto px-4 py-10">
+      <div className="w-full max-w-sm">
+        <Logo className="mx-auto mb-8 h-7 w-auto" />
+        <div className="rounded-xl bg-background p-6 shadow-panel">
+          <h1 className="mb-5 text-base font-semibold">{away ? "Another address" : title}</h1>
+          {away ? (
+            <a href={away} className={buttonClass("primary", "lg", "w-full whitespace-normal")}>
+              Open Shift at {instance.origin}
+            </a>
+          ) : (
+            children
+          )}
+        </div>
       </div>
-    </div>
-  </main>
-);
+    </main>
+  );
+}
 
 export const CodeInput = ({
   value,

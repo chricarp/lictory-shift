@@ -11,11 +11,9 @@ import { body, done, router, type Env } from "../routes/kit.ts";
 
 function checkOrigin(c: Context<Env>) {
   const origin = c.req.header("origin");
-  if (
-    (origin || c.req.header("cookie") || c.req.header("sec-fetch-site")) &&
-    origin !== new URL(c.var.hub.config.SHIFT_URL).origin
-  )
-    throw new ShiftError("forbidden", "Open Shift and try again.");
+  const own = new URL(c.var.hub.config.SHIFT_URL).origin;
+  if ((origin || c.req.header("cookie") || c.req.header("sec-fetch-site")) && origin !== own)
+    throw new ShiftError("forbidden", `Open Shift at ${own} and try again.`);
 }
 
 // Every proxy adds its caller at the right, so only as many entries as we have proxies are true.

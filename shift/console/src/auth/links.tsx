@@ -10,19 +10,10 @@ import { Field, TextInput } from "../ui/form.tsx";
 import { useSubmit } from "../ui/form-dialog.tsx";
 import { Failed, Problem, RowsLoading } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
-import { organizationOf, takeToken } from "./link.ts";
+import { holdToken, organizationOf } from "./link.ts";
 import { AuthFrame } from "./sign-in.tsx";
 
-// Kept outside the component: it is gone from the address after the first look, and React may look twice.
-let held: string | null = null;
-const useToken = () =>
-  useState(
-    () =>
-      (held =
-        takeToken(window.location, (url) =>
-          window.history.replaceState(window.history.state, "", url),
-        ) ?? held),
-  )[0];
+const useToken = () => useState(holdToken)[0];
 
 function Input({
   label,

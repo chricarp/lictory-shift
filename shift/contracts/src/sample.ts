@@ -8,5 +8,4 @@ export const sample = {
   fullName: "sample/greet",
   name: "Sample",
   key: "TRY",
-  task: "The tests on main fail since the last commit.\n\nFind out why and repair it. Leave the tests as they are.",
 } as const;

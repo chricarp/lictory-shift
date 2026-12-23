@@ -198,7 +198,7 @@ export function eligibility(
       missingTool: true,
       ...waits(
         "machine",
-        `${p ? "This project" : "It"} needs a machine with ${label}. Ask an administrator to add one.`,
+        `${p ? "This project" : "It"} needs a machine with ${label}. An administrator adds one under Machines.`,
       ),
     };
   // A machine holds only code that whoever let it in may read.

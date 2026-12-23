@@ -37,7 +37,7 @@ import { act } from "../ui/toast.tsx";
 import { Away, useAway } from "./away.tsx";
 import { BandKey, WorkBand } from "./band.tsx";
 import { Decisions } from "./decisions.tsx";
-import { FirstRun, OwnRepository, useMaySetUp } from "./first-run.tsx";
+import { FirstRun, NextUp, useMaySetUp } from "./first-run.tsx";
 import { JobRow, moveRow, rowKeys } from "./job-row.tsx";
 import { useNeedsYou } from "./needs.ts";
 import { usePlace } from "./place.ts";
@@ -252,7 +252,7 @@ function Overview({
     <div className="pb-8">
       {since !== null && <Away since={since} close={close} {...filter} />}
       {outages}
-      <OwnRepository />
+      <NextUp />
       {filter.projectId && <Health projectId={filter.projectId} />}
       <div className="space-y-2 px-4 pt-3 empty:hidden md:px-5">
         {(counts || (wide && ran)) && (

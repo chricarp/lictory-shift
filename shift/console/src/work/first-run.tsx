@@ -1,29 +1,21 @@
-import { lazy } from "../lib/code.ts";
 import { sample } from "@lictory/shift-contracts/sample";
 import { useQuery } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { Check, X } from "lucide-react";
-import { Suspense, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
 import { plural } from "../lib/format.ts";
 import { nodeStateLabel } from "../lib/labels.ts";
 import { queries, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
+import { storage } from "../lib/store.ts";
 import { leftAt } from "../projects/form.ts";
 import { tryRepair } from "../projects/try-repair.ts";
-import type { Host } from "../settings/code-hosts.tsx";
-import type { Connection } from "../settings/models.tsx";
 import { newJob } from "../shell/new-job-state.ts";
 import { Column } from "../shell/page.tsx";
-import { Button } from "../ui/button.tsx";
+import { Button, IconButton } from "../ui/button.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
-
-// Most visits to Work never need these.
-const codeHosts = () => import("../settings/code-hosts.tsx");
-const AddNode = lazy(() => import("../fleet/dialogs.tsx"), "AddNode");
-const NewProject = lazy(() => import("../projects/projects.tsx"), "NewProject");
-const EditHost = lazy(codeHosts, "EditHost");
-const EditConnection = lazy(() => import("../settings/models.tsx"), "EditConnection");
+import { SetUp, type Missing } from "./set-up.tsx";
 
 /** Whether this person can bring an empty organization to its first job. */
 export function useMaySetUp() {
@@ -41,19 +33,13 @@ type Step = {
   problem?: string | null | undefined;
   actions: { label: string; run: () => unknown }[];
 };
-type Open =
-  | { form: "model"; connection: Connection | null }
-  | { form: "host"; host: Host | null }
-  | { form: "project" | "machine" };
 
 /** From nothing to the first job, in any order. A step is done when the other side answered. */
 export function FirstRun({ started }: { started: boolean }) {
   const navigate = useNavigate();
-  const [open, setOpen] = useState<Open | null>(() =>
+  const [open, setOpen] = useState<Missing | null>(() =>
     leftAt() === null ? null : { form: "project" },
   );
-  const close = () => setOpen(null);
-  const alerts = useQuery(queries.notifications());
   const models = useQuery(queries.models());
   const hosts = useQuery(queries.connections());
   const fleet = useQuery({ ...queries.fleet(), refetchInterval: 15_000 });
@@ -84,24 +70,35 @@ export function FirstRun({ started }: { started: boolean }) {
   const model = enabled.find((m) => !m.problem && (m.checkedAt || m.settings?.codingTool));
   const brokenModel = enabled.find((m) => m.problem && m.settings);
   const agent = agents.data.find((p) => !p.problem && p.connection?.id === model?.id);
-  const host = hosts.data.find((h) => h.configured && !h.problem);
-  const unfinished = hosts.data.find((h) => !h.configured);
-  const brokenHost = hosts.data.find((h) => h.configured && h.problem);
+  // The sample's is there for the sample alone.
+  const own = hosts.data.filter((h) => h.config.baseUrl !== sample.origin);
+  const host = own.find((h) => h.configured && !h.problem);
+  const unfinished = own.find((h) => !h.configured);
+  const brokenHost = own.find((h) => h.configured && h.problem);
   const online = fleet.data.machines.filter((n) => n.online && n.state === "active");
   const machine = agent?.wait?.on === "machine" ? undefined : online.find((n) => !n.refusing);
   const [away] = fleet.data.machines.filter((n) => !online.includes(n));
-  const pool = fleet.data.pools.find((p) => p.isDefault);
 
   // Work that Lictory sends needs no project of Shift's own, which would only stand in its way.
   const sender = project
     ? undefined
     : lictory.data.find((c) => c.health !== "disconnected" && c.repositories.length > 0);
+  // With an agent and a machine there, the first job is all that is left.
+  const choose = {
+    run: () => setOpen({ form: "project", ready: agent !== undefined && machine !== undefined }),
+  };
   const toLictory = {
     label: "From Lictory",
     run: () => navigate({ to: "/settings/$section", params: { section: "lictory" } }),
   };
 
   const trial = fleet.data.trialMachine;
+  const onSample = project?.repository.fullName === sample.fullName;
+  const repair = (label: string) => ({
+    label,
+    run: () =>
+      tryRepair(project!.id, (jobId) => navigate({ to: "/jobs/$jobId", params: { jobId } })),
+  });
   const steps: Step[] = [
     {
       title: "Connect a model",
@@ -119,7 +116,7 @@ export function FirstRun({ started }: { started: boolean }) {
                 run: () => setOpen({ form: "model", connection: brokenModel }),
               },
             ]
-          : [{ label: "Connect", run: () => setOpen({ form: "model", connection: null }) }],
+          : [{ label: "Connect", run: () => setOpen({ form: "model" }) }],
     },
     {
       title: "Choose a repository",
@@ -133,18 +130,19 @@ export function FirstRun({ started }: { started: boolean }) {
       done: project !== undefined || sender !== undefined,
       problem: project || sender || host ? null : brokenHost?.problem,
       actions: host
-        ? [toLictory, { label: "Choose", run: () => setOpen({ form: "project" }) }]
+        ? [toLictory, { label: "Choose", ...choose }]
         : [
             toLictory,
-            { label: "By address", run: () => setOpen({ form: "project" }) },
+            { label: "By address", ...choose },
             brokenHost
               ? { label: "Fix", run: () => setOpen({ form: "host", host: brokenHost }) }
               : unfinished
                 ? {
                     label: "Install app",
-                    run: async () => (await codeHosts()).finishApp(unfinished),
+                    run: async () =>
+                      (await import("../settings/code-hosts.tsx")).finishApp(unfinished),
                   }
-                : { label: "Connect", run: () => setOpen({ form: "host", host: null }) },
+                : { label: "Connect", run: () => setOpen({ form: "host" }) },
           ],
     },
     trial
@@ -197,29 +195,18 @@ export function FirstRun({ started }: { started: boolean }) {
         }
       : {
           title: "Start the first job",
-          meta: (online.length > 0 && agent?.wait?.text) || "Say what an agent should do",
+          meta:
+            (online.length > 0 && agent?.wait?.text) ||
+            (onSample ? "The sample's tests fail on main" : "Say what an agent should do"),
           done: started,
           actions: project
             ? [
-                ...(project.policy.repairDefaultBranch
-                  ? [
-                      {
-                        label: "Repair the last red run",
-                        run: () =>
-                          tryRepair(project.id, (jobId) =>
-                            navigate({ to: "/jobs/$jobId", params: { jobId } }),
-                          ),
-                      },
-                    ]
-                  : []),
+                ...(project.policy.repairDefaultBranch ? [repair("Repair the last red run")] : []),
                 {
-                  label: agent?.wait ? "Queue" : "Start",
-                  run: () =>
-                    newJob.set({
-                      projectId: project.id,
-                      ...(project.repository.fullName === sample.fullName && { task: sample.task }),
-                    }),
+                  label: agent?.wait ? "Queue" : onSample ? "Something else" : "Start",
+                  run: () => newJob.set({ projectId: project.id }),
                 },
+                ...(onSample ? [repair("Repair main")] : []),
               ]
             : [],
         },
@@ -241,54 +228,60 @@ export function FirstRun({ started }: { started: boolean }) {
             <StepRow key={step.title} step={step} number={i + 1} next={i === next} />
           ))}
         </ol>
-        {alerts.data?.noAlerts && (
-          <p className="mt-3 text-sm text-muted-foreground">
-            Nobody gets alerts yet.{" "}
-            <Link
-              to="/settings/$section"
-              params={{ section: "channels" }}
-              className="font-medium text-foreground underline underline-offset-3"
-            >
-              Set up alerts
-            </Link>
-          </p>
-        )}
       </section>
-      <Suspense>
-        {open?.form === "model" && <EditConnection connection={open.connection} onClose={close} />}
-        {open?.form === "host" && <EditHost host={open.host} onClose={close} />}
-        {open?.form === "project" && <NewProject onClose={close} onMade={close} />}
-        {open?.form === "machine" && pool && (
-          <AddNode
-            poolId={pool.id}
-            pools={fleet.data.pools}
-            nodes={fleet.data.machines}
-            release={fleet.data.release}
-            onClose={close}
-          />
-        )}
-      </Suspense>
+      <SetUp missing={open} onClose={() => setOpen(null)} />
     </Column>
   );
 }
 
-/** Who has seen the sample work wants it for their own code. */
-export function OwnRepository() {
-  const [open, setOpen] = useState(false);
+const ALERTS = "no-alerts.dismissed";
+/** What is worth doing once the first job has run, one thing at a time. */
+export function NextUp() {
+  const [open, setOpen] = useState<Missing | null>(null);
+  const [silent, setSilent] = useState(() => storage.read(ALERTS, false));
+  const navigate = useNavigate();
   const projects = useProjects();
   const may = useMaySetUp();
-  if (!may || !projects.list.length) return null;
-  if (projects.list.some((p) => p.repository.fullName !== sample.fullName)) return null;
+  const alerts = useQuery(queries.notifications());
+  const onlySample =
+    projects.list.length > 0 &&
+    projects.list.every((p) => p.repository.fullName === sample.fullName);
+  if (may && onlySample)
+    return (
+      <Next text="Next: your own repository">
+        <Button size="sm" variant="primary" onClick={() => setOpen({ form: "project" })}>
+          Choose
+        </Button>
+        <SetUp missing={open} onClose={() => setOpen(null)} />
+      </Next>
+    );
+  if (!alerts.data?.noAlerts || silent || !projects.list.length) return null;
   return (
-    <div className="flex items-center gap-3 border-b bg-muted/50 px-4 py-2 md:px-5">
-      <p className="flex-1">Next: your own repository</p>
-      <Button size="sm" variant="primary" onClick={() => setOpen(true)}>
-        Choose
+    <Next text="Nobody gets alerts yet">
+      <Button
+        size="sm"
+        onClick={() => navigate({ to: "/settings/$section", params: { section: "channels" } })}
+      >
+        Set up
       </Button>
-      <Suspense>{open && <NewProject onClose={() => setOpen(false)} />}</Suspense>
-    </div>
+      <IconButton
+        label="Dismiss"
+        onClick={() => {
+          storage.write(ALERTS, true);
+          setSilent(true);
+        }}
+      >
+        <X aria-hidden />
+      </IconButton>
+    </Next>
   );
 }
+const Next = ({ text, children }: { text: string; children: ReactNode }) => (
+  <div className="flex items-center gap-2 border-b bg-muted/50 px-4 py-2 md:px-5">
+    <p className="flex-1">{text}</p>
+    {children}
+  </div>
+);
 
 function StepRow({ step, number, next }: { step: Step; number: number; next: boolean }) {
   const { title, meta, done, problem, actions } = step;

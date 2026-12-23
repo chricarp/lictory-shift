@@ -10,18 +10,22 @@ import {
   MessageSquareCheck,
   Shield,
 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
+import { api, read } from "../lib/api.ts";
 import { visibleText, webLink } from "../lib/format.ts";
+import { queries, refreshJob } from "../lib/queries.ts";
 import { useStore, type Store } from "../lib/store.ts";
 import { plain } from "../lib/transcript.ts";
 import { Time } from "../ui/bits.tsx";
-import { IconButton } from "../ui/button.tsx";
+import { Button, IconButton } from "../ui/button.tsx";
+import { act } from "../ui/toast.tsx";
 import { ApproveButton, Facts, HostLink, MergeButton, MoreDecisions } from "./decide.tsx";
 import { unusualFile } from "./diff.ts";
 import type { Draft, Quote } from "./draft.ts";
 import type { AgentRun } from "@lictory/shift-contracts/evidence";
-import { openOf, type Action } from "./standing.ts";
+import { checkedBy, isUnchecked, openOf, ranBadly, type Action } from "./standing.ts";
 
 type Evidence = NonNullable<JobDetail["change"]["evidence"]>[number];
 const icons = {
@@ -188,16 +192,19 @@ export function Proof({
   const reviews = all.filter((e) => e.kind !== "check");
   const passed = checks.filter((e) => e.conclusion === "success");
   const good = (e: Evidence) => e.conclusion === "success" && !e.discounted;
-  const ran = change.agentRuns ?? [];
+  // With nothing to weigh, one line says so: who looks here came for the answer and the diff.
+  const alone = isUnchecked(job);
+  const ran = (!alone || ranBadly(job) ? change.agentRuns : null) ?? [];
   const others = [...checks, ...reviews]
     .filter((e) => !good(e))
     .toSorted((a, b) => weight[a.conclusion] - weight[b.conclusion]);
   // What a row below says with its excerpt is not said twice.
-  const open = settled
-    ? []
-    : openOf(job).filter(
-        (one) => !others.some((e) => e.discounted === one || one.includes(e.name)),
-      );
+  const open =
+    settled || alone
+      ? []
+      : openOf(job).filter(
+          (one) => !others.some((e) => e.discounted === one || one.includes(e.name)),
+        );
   const look = ((!settled && diff?.files) || []).flatMap((file) => {
     const why = diff!.protected.includes(file.path) ? "Protected" : unusualFile(file);
     return why ? [[file, why] as const] : [];
@@ -305,7 +312,8 @@ export function Proof({
       </li>
     ),
   ].filter(Boolean);
-  const weighed = change.state !== "none" && (!settled || proven.length + missing.length > 0);
+  const weighed =
+    change.state !== "none" && !alone && (!settled || proven.length + missing.length > 0);
   const decides = shown.includes("merge") || shown.includes("approve");
   return (
     <section
@@ -326,20 +334,26 @@ export function Proof({
           </Side>
         </div>
       )}
+      {alone && missing.length > 0 && <Side title="Look at">{missing}</Side>}
       {ran.length > 0 && (
-        <div className={cn(weighed && "border-t")}>
+        <div className={cn((weighed || missing.length > 0) && "border-t")}>
           <Side title="Run by the agent">{ran.map(command)}</Side>
         </div>
       )}
       <div
         className={cn(
           "flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 md:px-5",
-          (weighed || ran.length > 0) && "border-t",
+          (weighed || missing.length > 0 || ran.length > 0) && "border-t",
           decides && "lamplit",
         )}
       >
         <div className="min-w-0 flex-[1_1_16rem]">
-          {change.state !== "open" && <p className="wrap-anywhere">{visibleText(text)}</p>}
+          {(alone || change.state !== "open") && (
+            <p className="wrap-anywhere">
+              {visibleText(alone ? checkedBy(job) + "." : text)}
+              {change.state === "merged" && job.source.kind === "pipeline" && <Mended job={job} />}
+            </p>
+          )}
           {change.headSha && <Facts job={job} />}
         </div>
         <div className="flex flex-wrap items-center gap-2 empty:hidden">
@@ -347,8 +361,32 @@ export function Proof({
           {!shown.includes("approve") && <ApproveButton job={job} />}
           {!shown.includes("merge") && <MergeButton job={job} />}
           {children}
+          {job.settled !== null && (
+            <Button
+              variant="ghost"
+              onClick={() =>
+                act(async () => {
+                  await read(
+                    api.attention[":id"].$post({
+                      param: { id: job.id },
+                      json: { generation: job.generation, dismiss: !job.settled },
+                    }),
+                  );
+                  await refreshJob(job.id);
+                })
+              }
+            >
+              {job.settled ? "Put back on Work" : "Done with this"}
+            </Button>
+          )}
         </div>
       </div>
     </section>
   );
+}
+/** What a repair was for. */
+function Mended({ job }: { job: JobDetail }) {
+  const { data } = useQuery(queries.project(job.projectId));
+  const mended = data?.runs.length && data.runs.every((r) => r.state === "passed");
+  return mended ? <> {visibleText(job.baseBranch)} passes again.</> : null;
 }

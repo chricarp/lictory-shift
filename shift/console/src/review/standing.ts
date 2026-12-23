@@ -10,15 +10,20 @@ export type Status = { label: string; tone: Tone };
 type Change = JobView["change"];
 
 /** The outcome of a change, or null while there is none. */
-export function changeStatus(change: Change): Status | null {
+export function changeStatus({
+  change,
+  authority,
+}: Pick<JobView, "change" | "authority">): Status | null {
   switch (change.state) {
     case "none":
       return null;
     case "pushed":
-      // Nobody could push it: the work is only here.
-      return change.problem || change.publishedHeadSha === null
+      if (!change.problem && change.publishedHeadSha !== null)
+        return { label: "Branch pushed", tone: "neutral" };
+      // The work is only here: nobody could push it, or there is nowhere to push it to.
+      return change.problem || authority === "lictory" || change.readiness.state !== "unsupported"
         ? { label: "Not published", tone: "attention" }
-        : { label: "Branch pushed", tone: "neutral" };
+        : { label: "Patch ready", tone: "success" };
     case "merging":
       return { label: "Merging", tone: "info" };
     case "merged":
@@ -57,12 +62,33 @@ export const openOf = ({ change }: Pick<JobView, "change">) => [
   ...(change.review === "none" && !change.blockers.length ? ["Nobody reviewed this commit."] : []),
   ...(change.warnings ?? []),
 ];
+/** Nothing required, nothing said against it, and nobody but the agent looked. */
+export const isUnchecked = ({ change }: JobDetail) =>
+  (change.state === "pushed" || change.state === "open") &&
+  change.checks === "none" &&
+  change.review === "none" &&
+  !change.evidence?.length &&
+  !change.missingChecks?.length &&
+  !change.blockers.length &&
+  !change.problem &&
+  !change.warnings?.length;
+const SHOWN = 3;
+/** Whether something the agent ran does not speak for this commit. */
+export const ranBadly = ({ change }: JobDetail) =>
+  change.agentRuns?.some((r) => r.result !== "passed" || r.beforeLastEdit) ?? false;
+export function checkedBy(job: JobDetail) {
+  const ran = job.change.agentRuns?.map((r) => r.command.split("\n")[0]!) ?? [];
+  if (!ran.length) return "Nobody checked this";
+  if (ranBadly(job)) return "Checked only by the agent";
+  const more = ran.length - SHOWN;
+  return `Checked only by the agent: ${ran.slice(0, SHOWN).join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+}
 /** One status per job: while it runs, how it runs; after that, what became of its change. */
 export function statusOf(job: JobView): Status {
   if (job.openRequests > 0) return { label: "Needs an answer", tone: "attention" };
   if (job.state === "running" && job.wait) return { label: "Waiting", tone: "neutral" };
   if (job.state === "completed") {
-    const change = changeStatus(job.change);
+    const change = changeStatus(job);
     if (change) return change;
     // A review never changes anything.
     if (job.source.kind !== "review") return { label: job.reason ?? "No changes", tone: "neutral" };
@@ -157,7 +183,7 @@ export function standingOf(
     return hosted
       ? say(still + "Opening the pull request", "review")
       : // Nothing here can merge it: whoever decides takes it with them.
-        say(still + "Nobody checked this. No code host is connected", "review", "take");
+        say(still + checkedBy(job), "review", "take");
   if (change.state === "pushed")
     return say(still + change.problem, has("followUp") ? "sendBack" : "review");
 
@@ -169,6 +195,7 @@ export function standingOf(
       has("followUp") ? "sendBack" : "review",
       may("merge") ? "merge" : null,
     );
+  if (may("merge") && isUnchecked(job)) return say(still + checkedBy(job), "merge");
   if (may("merge")) {
     const checked = checkedWords[change.checks];
     const reviewed = change.review === "approved" ? "approved" : "not reviewed";

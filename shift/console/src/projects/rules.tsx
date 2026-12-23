@@ -48,6 +48,8 @@ const methods = [
 export function ProjectRules() {
   const { project, managed, save } = useProject();
   const lictory = project.managedBy === "lictory";
+  /** Without a code host nothing here is merged. */
+  const merges = !lictory && project.repository.connectionId !== null;
   /** What holds here although the project does not say so itself. */
   const fixed = project.effectivePolicy;
   const extra = (all: readonly string[], own: string) =>
@@ -132,7 +134,7 @@ export function ProjectRules() {
                 </Field>
               </div>
             </Panel>
-            {!lictory && (
+            {merges && (
               <>
                 <Panel title="Before a merge">
                   <div className="space-y-4 p-4">
@@ -276,15 +278,15 @@ export function ProjectRules() {
                   )}
                 </More>
                 <More
-                  label="Merge method and jobs at once"
+                  label={merges ? "Merge method and jobs at once" : "Jobs at once"}
                   said={[
-                    !lictory && methods.find((m) => m.value === draft.mergeMethod)!.label,
+                    merges && methods.find((m) => m.value === draft.mergeMethod)!.label,
                     `${plural(draft.maxConcurrentJobs, "job")} at once`,
                   ]
                     .filter(Boolean)
                     .join(", ")}
                 >
-                  {!lictory && (
+                  {merges && (
                     <Field label="Merge method">
                       {({ id }) => (
                         <Select

@@ -1,6 +1,6 @@
 import type { JobDetail } from "@lictory/shift-contracts/api";
 import { expect, test } from "vitest";
-import { standingOf, statusOf } from "./standing.ts";
+import { isUnchecked, standingOf, statusOf } from "./standing.ts";
 
 type Over = Omit<Partial<JobDetail>, "change"> & { change?: Partial<JobDetail["change"]> };
 const job = ({ change, ...over }: Over = {}) =>
@@ -129,4 +129,39 @@ test("the merge summary includes the same open items as confirmation", () => {
     mayMerge: true,
   });
   for (const warning of warnings) expect(text).toContain(warning);
+});
+
+test("a change nobody but the agent checked says so in one line, and what was run", () => {
+  const change = {
+    state: "pushed",
+    publishedHeadSha: null,
+    checks: "none",
+    review: "none",
+    readiness: { state: "unsupported", reason: null },
+  } as const;
+  const run = (command: string, over = {}) => ({
+    command,
+    result: "passed" as const,
+    at: "",
+    output: null,
+    beforeLastEdit: false,
+    ...over,
+  });
+  const said = (over: object) =>
+    standingOf(job({ change: { ...change, ...over } }), { hosted: false, mayMerge: true }).text;
+  expect(at({ change }, { hosted: false, mayMerge: true })).toEqual([
+    "Patch ready",
+    "review",
+    "take",
+  ]);
+  expect(statusOf(job({ change, authority: "lictory" })).label).toBe("Not published");
+  // A code host was connected since.
+  const waiting = { state: "waiting", reason: null } as const;
+  expect(statusOf(job({ change: { ...change, readiness: waiting } })).label).toBe("Not published");
+  expect(said({ agentRuns: [run("npm test")] })).toContain("npm test");
+  expect(said({ agentRuns: [run("npm test", { beforeLastEdit: true })] })).not.toContain(
+    "npm test",
+  );
+  expect(isUnchecked(job({ change }))).toBe(true);
+  expect(isUnchecked(job({ change: { ...change, warnings: ["x"] } }))).toBe(false);
 });

@@ -101,6 +101,8 @@ export async function instance(hub: Hub) {
   return {
     name: "Lictory Shift",
     version: packageInfo.version,
+    /** The only address it takes a change from. */
+    origin: new URL(hub.config.SHIFT_URL).origin,
     needsSetup: await needsSetup(hub.db),
     signIn: { password: true, oidc: providers },
   };

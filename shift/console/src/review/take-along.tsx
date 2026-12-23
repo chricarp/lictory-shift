@@ -3,7 +3,7 @@ import { Download, SquareArrowOutUpRight, Terminal } from "lucide-react";
 import { useState } from "react";
 import { useProjects } from "../lib/queries.ts";
 import { webLink } from "../lib/format.ts";
-import { Button, buttonClass } from "../ui/button.tsx";
+import { Button, buttonClass, type ButtonProps } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { CopyText } from "../ui/rows.tsx";
 
@@ -11,13 +11,32 @@ import { CopyText } from "../ui/rows.tsx";
 const quoted = (name: string) =>
   /^[\w./-]+$/.test(name) ? name : `'${name.replaceAll("'", "'\\''")}'`;
 
-/** Whether there is something of this job to have on a machine of one's own. */
-export const canCheckOut = ({ change }: JobDetail, origin: string | undefined) =>
-  !!origin &&
-  origin !== "http://localhost:4801/sample/greet.git" &&
-  Boolean(change.branch) &&
-  change.state !== "none" &&
-  change.publishedHeadSha !== null;
+/** What of this job a person can have on their own machine. A branch only where they can fetch it. */
+export const takes = ({ change }: JobDetail, origin: string | undefined) =>
+  !origin || change.state === "none" || !change.headSha
+    ? null
+    : change.branch && change.publishedHeadSha && webLink(origin)
+      ? "branch"
+      : "patch";
+export const canCheckOut = (job: JobDetail, origin: string | undefined) =>
+  takes(job, origin) === "branch";
+
+const Patch = ({
+  id,
+  look,
+}: {
+  id: string;
+  look?: [ButtonProps["variant"], ButtonProps["size"]];
+}) => (
+  <a
+    href={`${API}/jobs/${encodeURIComponent(id)}/patch`}
+    download
+    className={buttonClass(look?.[0], look?.[1])}
+  >
+    <Download aria-hidden />
+    Download patch
+  </a>
+);
 
 /** The change on the person's own machine, and the way back to the agent. */
 export function CheckOut({ job, onClose }: { job: JobDetail; onClose: () => void }) {
@@ -26,28 +45,29 @@ export function CheckOut({ job, onClose }: { job: JobDetail; onClose: () => void
   return (
     <Dialog open onClose={onClose} title={`Check out ${job.name}`}>
       <div className="space-y-4">
-        <Command does="Continue in your own clone">{`lictory-shift checkout ${job.name}`}</Command>
-        <Command does="Push your commits and let the agent go on">
-          {`lictory-shift handoff ${job.name} "What you changed"`}
-        </Command>
-        <Command does="Or with Git alone">
+        <Command does="In your own clone">
           {`git fetch origin ${quoted(branch!)} && git switch ${quoted(branch!)}`}
         </Command>
         <div className="flex flex-wrap gap-2">
-          <a
-            href={`${API}/jobs/${encodeURIComponent(job.id)}/patch`}
-            download
-            className={buttonClass()}
-          >
-            <Download aria-hidden />
-            Download patch
-          </a>
+          <Patch id={job.id} />
           {url && (
             <a href={url} target="_blank" rel="noopener noreferrer" className={buttonClass()}>
               <SquareArrowOutUpRight aria-hidden />
               Open pull request{number ? ` #${number}` : ""}
             </a>
           )}
+        </div>
+        <div className="space-y-4 border-t pt-4">
+          <Command does="Push your commits and let the agent go on">
+            {`lictory-shift handoff ${job.name} "What you changed"`}
+          </Command>
+          <p className="text-xs text-muted-foreground">
+            This needs Shift&rsquo;s{" "}
+            <a href="/cli" download="lictory-shift" className="text-foreground underline">
+              command line
+            </a>{" "}
+            and Node.js.
+          </p>
         </div>
       </div>
     </Dialog>
@@ -62,14 +82,14 @@ const Command = ({ does, children }: { does: string; children: string }) => (
 
 export function TakeAlong({ job, main = false }: { job: JobDetail; main?: boolean }) {
   const [open, setOpen] = useState(false);
-  if (!canCheckOut(job, useProjects().byId(job.projectId)?.repository.cloneUrl)) return null;
+  const what = takes(job, useProjects().byId(job.projectId)?.repository.cloneUrl);
+  const variant = main ? "primary" : "secondary";
+  const size = main ? "md" : "sm";
+  if (!what) return null;
+  if (what === "patch") return <Patch id={job.id} look={[variant, size]} />;
   return (
     <>
-      <Button
-        size={main ? "md" : "sm"}
-        variant={main ? "primary" : "secondary"}
-        onClick={() => setOpen(true)}
-      >
+      <Button size={size} variant={variant} onClick={() => setOpen(true)}>
         <Terminal aria-hidden />
         Check out
       </Button>
