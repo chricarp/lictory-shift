@@ -521,11 +521,14 @@ test("the machine tells which checks were about the files as they are at the end
     const say = (itemId: string, command: string) =>
       this.emit("command", { itemId, command, status: "completed", exitCode: 0 });
     say("early", "npm test");
-    await known(1);
+    // Several at once: the files are read when the next one has begun.
+    say("parallel", "npm run typecheck");
+    say("other", "ls");
+    await known(2);
     writeFileSync(join(a.sandbox, "workspace/refund.ts"), "written by a command");
     say("sed", "sed -i s/a/b/ refund.ts");
     say("late", "npm run lint");
-    await known(2);
+    await known(3);
     setTimeout(() => this.onIdle({ outcome: "completed", error: null }));
   });
   const a = attempt({});
@@ -533,7 +536,7 @@ test("the machine tells which checks were about the files as they are at the end
   expect(a.ends).toMatchObject([["finish", { outcome: "completed" }]]);
   expect(a.said.find((e) => e.type === "checked")?.data).toEqual({
     same: ["late"],
-    changed: ["early"],
+    changed: ["early", "parallel"],
   });
 });
 

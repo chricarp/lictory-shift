@@ -119,8 +119,8 @@ export class Attempt {
   #handed: Handed | null = null;
   /** What the agent calls its change. */
   #title: string | null = null;
-  /** The files as a check left them, by its command. */
-  readonly #checked = new Map<string, string>();
+  /** The files after a check, by its command, and whether the agent did anything else until they were read. */
+  readonly #checked = new Map<string, { tree: string; sure: boolean }>();
   #checking: Promise<void> = Promise.resolve();
   /** Counts what the agent does, to tell whether it went on meanwhile. */
   #acts = 0;
@@ -902,14 +902,14 @@ export class Attempt {
     };
   }
 
-  /** Notes which files a check was about, unless the agent goes on before that is known. */
+  /** Notes which files a check was about. */
   #check(workspace: Workspace, itemId: string) {
     const acts = this.#acts;
     this.#checking = this.#checking
       .then(async () => {
-        if (acts !== this.#acts || this.#in.assignment.job.readOnly) return;
+        if (this.#in.assignment.job.readOnly) return;
         const tree = await workspace.files();
-        if (acts === this.#acts) this.#checked.set(itemId, tree);
+        this.#checked.set(itemId, { tree, sure: acts === this.#acts });
       })
       .catch(() => {});
   }
@@ -919,8 +919,10 @@ export class Attempt {
     if (!this.#checked.size) return;
     const now = await workspace.files().catch(() => null);
     if (!now) return;
-    const { same = [], changed = [] } = Object.groupBy([...this.#checked].slice(-500), ([, tree]) =>
-      tree === now ? "same" : "changed",
+    // Files that were read late can have an edit in them already. If even those are others now, it is old.
+    const { same = [], changed = [] } = Object.groupBy(
+      [...this.#checked].slice(-500),
+      ([, { tree, sure }]) => (tree !== now ? "changed" : sure ? "same" : "unknown"),
     );
     this.#outbox.add("checked", {
       same: same.map(([id]) => id),
