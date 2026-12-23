@@ -1,37 +1,29 @@
 import type { JobDetail } from "@lictory/shift-contracts/api";
-import type { DiffFile, JobDiff } from "@lictory/shift-contracts/work";
+import type { JobDiff } from "@lictory/shift-contracts/work";
 import {
   CircleAlert,
   CircleCheck,
   CircleDashed,
   CircleMinus,
   FileWarning,
-  ListTodo,
   MessageSquarePlus,
   MessageSquareCheck,
   Shield,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { cn } from "../lib/cn.ts";
 import { visibleText, webLink } from "../lib/format.ts";
-import { useProjects } from "../lib/queries.ts";
 import { useStore, type Store } from "../lib/store.ts";
 import { plain } from "../lib/transcript.ts";
-import { CopyButton, Time } from "../ui/bits.tsx";
+import { Time } from "../ui/bits.tsx";
 import { IconButton } from "../ui/button.tsx";
-import {
-  ApproveButton,
-  HostLink,
-  MergeButton,
-  methodLabel,
-  MoreDecisions,
-  short,
-} from "./decide.tsx";
+import { ApproveButton, Facts, HostLink, MergeButton, MoreDecisions } from "./decide.tsx";
 import { unusualFile } from "./diff.ts";
 import type { Draft, Quote } from "./draft.ts";
-import type { Local, Ran } from "./evidence.ts";
-import type { Action } from "./standing.ts";
+import type { Ran } from "@lictory/shift-contracts/evidence";
+import { openOf, type Action } from "./standing.ts";
 
-type Proof = NonNullable<JobDetail["change"]["evidence"]>[number];
+type Evidence = NonNullable<JobDetail["change"]["evidence"]>[number];
 const icons = {
   success: <CircleCheck className="text-success" aria-label="Passed" />,
   failure: <CircleAlert className="text-destructive" aria-label="Failed" />,
@@ -50,7 +42,7 @@ const outcome = {
 /** Failures first: they decide. */
 const weight = { failure: 0, pending: 1, neutral: 2, success: 3 };
 
-const quoteOf = (e: Proof): Quote => ({
+const quoteOf = (e: Evidence): Quote => ({
   id: `${e.kind}:${e.name}`,
   title:
     e.kind === "check"
@@ -120,268 +112,217 @@ function Pick({ quote, draft }: { quote: Quote; draft: Store<Draft> }) {
     </IconButton>
   );
 }
-const Part = ({ title, children }: { title: string; children: ReactNode }) => (
-  <section className="border-b px-4 py-2.5 last:border-b-0">
-    <h3 className="text-xs font-semibold text-muted-foreground">{title}</h3>
-    {children}
-  </section>
-);
 /** What passed is one line until someone asks. */
 const Folded = ({ label, children }: { label: string; children: ReactNode }) => (
-  <details className="group py-0.5">
-    <summary className="flex min-h-7 list-none items-center gap-2 rounded-sm touch:min-h-10 [&>svg]:size-4 [&>svg]:shrink-0">
-      <CircleCheck className="text-success" aria-hidden />
-      <span className="flex-1">{label}</span>
-      <span className="text-xs text-muted-foreground group-open:hidden">Show</span>
-      <span className="hidden text-xs text-muted-foreground group-open:inline">Hide</span>
-    </summary>
-    <ul className="pl-6">{children}</ul>
-  </details>
+  <li>
+    <details className="group">
+      <summary className="flex min-h-8 list-none items-center gap-2 rounded-sm touch:min-h-10 [&>svg]:size-4 [&>svg]:shrink-0">
+        <CircleCheck className="text-success" aria-hidden />
+        {label}
+        <span className="text-xs text-muted-foreground underline decoration-input underline-offset-3 group-open:hidden">
+          Show
+        </span>
+        <span className="hidden text-xs text-muted-foreground underline decoration-input underline-offset-3 group-open:inline">
+          Hide
+        </span>
+      </summary>
+      <ul className="pl-6">{children}</ul>
+    </details>
+  </li>
 );
-const FEW = 3;
+const Side = ({ title, children }: { title: string; children: ReactNode }) => (
+  <section aria-label={title} className="min-w-0 px-4 py-3 md:px-5">
+    <h2 className="mb-0.5 text-xs font-semibold text-muted-foreground">{title}</h2>
+    <ul>{children}</ul>
+  </section>
+);
+const FEW = 5;
 
-/** What proves this commit, what does not, and the decision. Silence is never shown as a pass. */
-export function ProofCard({
+/** What speaks for this commit, what is open, and the decision. Silence is never shown as a pass. */
+export function Proof({
   job,
   diff,
-  local,
-  hosted,
   draft,
   shown,
+  text,
   openFile,
+  children,
 }: {
   job: JobDetail;
   diff: JobDiff | undefined;
-  /** Null while the log is not read as far as the last edit. */
-  local: Local | null;
-  hosted: boolean;
   /** Null: this person cannot send anything back. */
   draft: Store<Draft> | null;
-  /** What the page already offers at its top. */
   shown: readonly (Action | null)[];
+  /** What became of it, once there is nothing left to weigh. */
+  text: string;
   openFile: (path: string) => void;
+  /** What can be done next. */
+  children: ReactNode;
 }) {
-  const project = useProjects().byId(job.projectId);
   const { change } = job;
-  local = change.local ?? local;
-  const older = !!local?.headSha && local.headSha !== change.headSha;
-  const all = (change.evidence ?? []).toSorted(
-    (a, b) =>
-      weight[a.conclusion] - weight[b.conclusion] || Number(b.required) - Number(a.required),
-  );
+  const { local } = change;
+  const settled = change.state === "merged" || change.state === "closed";
+  const all = change.evidence ?? [];
   const checks = all.filter((e) => e.kind === "check");
   const reviews = all.filter((e) => e.kind !== "check");
   const passed = checks.filter((e) => e.conclusion === "success");
-  const fold = passed.length > 1;
-  // What discounts a review is said next to it.
-  const warnings = change.warnings?.filter((w) => !reviews.some((e) => e.discounted === w)) ?? [];
-  const checkItem = (e: Proof) => (
+  const good = (e: Evidence) => e.conclusion === "success" && !e.discounted;
+  const ran = local && local.headSha === change.headSha ? local.after : [];
+  const others = [...checks, ...reviews]
+    .filter((e) => !good(e))
+    .toSorted((a, b) => weight[a.conclusion] - weight[b.conclusion]);
+  // What a row below says with its excerpt is not said twice.
+  const open = openOf(job).filter(
+    (one) => !others.some((e) => e.discounted === one || one.includes(e.name)),
+  );
+  const look = (diff?.files ?? []).flatMap((file) => {
+    const why = diff!.protected.includes(file.path) ? "Protected" : unusualFile(file);
+    return why ? [[file, why] as const] : [];
+  });
+  const item = (e: Evidence) => (
     <Item
-      key={e.name}
-      icon={icons[e.conclusion]}
-      title={visibleText(e.name)}
-      note={e.required ? null : "Optional"}
+      key={`${e.kind}:${e.name}:${e.userId}`}
+      icon={icons[e.discounted ? "neutral" : e.conclusion]}
+      title={
+        e.kind === "agent_review"
+          ? "Reviewing agent"
+          : visibleText(e.name) + (e.kind === "approval" ? " in Shift" : "")
+      }
+      note={
+        e.kind === "check" ? (
+          e.required ? null : (
+            "Optional"
+          )
+        ) : (
+          <>
+            {e.discounted ??
+              {
+                success: "Approved",
+                failure: "Asks for changes",
+                pending: "On an earlier commit",
+                neutral: "Commented",
+              }[e.conclusion]}{" "}
+            · <Time at={e.at} />
+          </>
+        )
+      }
       url={webLink(e.url)}
       detail={e.conclusion === "failure" ? e.detail : null}
       {...(e.conclusion === "failure" && { quote: quoteOf(e), draft })}
     />
   );
-  const ran = (r: Ran, stale = false) => (
+  const command = (r: Ran) => (
     <Item
       key={r.command}
-      icon={stale ? icons.neutral : outcome[r.result]}
+      icon={outcome[r.result]}
       title={<span className="font-mono text-xs">{visibleText(r.command.split("\n")[0]!)}</span>}
       note={
-        stale
-          ? "Earlier or unverified work"
-          : {
-              passed: r.what,
-              failed: `${r.what} failed`,
-              running: "Running",
-              denied: "Permission denied",
-              not_run: "No recorded run",
-              unclear: r.output ? "Read its output" : "Result unclear",
-            }[r.result]
+        "By the agent" +
+        {
+          passed: "",
+          failed: ", failed",
+          running: ", running",
+          denied: ", not allowed",
+          not_run: ", not run",
+          unclear: ", result unclear",
+        }[r.result]
       }
-      detail={
-        !stale && ["failed", "unclear"].includes(r.result) ? (r.output?.slice(-1500) ?? null) : null
-      }
-      {...(!older &&
-        !stale &&
-        r.result === "failed" && {
-          quote: {
-            id: `ran:${r.command}`,
-            title: `Failed: ${r.command}`,
-            url: null,
-            detail: r.output?.slice(-1500) ?? null,
-          },
-          draft,
-        })}
+      detail={["failed", "unclear"].includes(r.result) ? (r.output?.slice(-1500) ?? null) : null}
+      {...(r.result === "failed" && {
+        quote: {
+          id: `ran:${r.command}`,
+          title: `Failed: ${r.command}`,
+          url: null,
+          detail: r.output?.slice(-1500) ?? null,
+        },
+        draft,
+      })}
     />
   );
-  const files = diff?.files ?? [];
-  const look = files.flatMap((file): [DiffFile, string][] => {
-    const why = diff!.protected.includes(file.path) ? "Protected" : unusualFile(file);
-    return why ? [[file, why]] : [];
-  });
-  const settled = ["merged", "closed"].includes(change.state);
-  const waiting = change.state === "pushed" && hosted;
-
-  return (
-    <section aria-label="Evidence" className="rounded-xl bg-card shadow-edge">
-      <div className="flex min-h-10 items-center gap-2 border-b px-4">
-        <h2 className="flex-1 font-semibold">Evidence</h2>
-        {change.headSha && (
-          <span className="flex items-center font-mono text-xs text-muted-foreground">
-            {short(change.headSha)}
-            <CopyButton text={change.headSha} label="Copy commit" />
-          </span>
-        )}
-      </div>
-      {change.publishedHeadSha && change.publishedHeadSha !== change.headSha && (
-        <p className="border-b px-4 py-2.5 text-warning">
-          Someone else changed the branch after the agent&apos;s {short(change.publishedHeadSha)}.
-        </p>
-      )}
-      <Part title="Checks">
-        <ul>
-          {(fold ? checks.filter((e) => e.conclusion !== "success") : checks).map(checkItem)}
-          {change.missingChecks?.map((name) => (
-            <Item
-              key={name}
-              icon={icons.pending}
-              title={visibleText(name)}
-              note="Not reported yet"
-            />
-          ))}
-          {!checks.length && !change.missingChecks?.length && (
-            <Item
-              icon={icons.neutral}
-              title="Not checked"
-              note={
-                !hosted
-                  ? "No code host is connected."
-                  : waiting
-                    ? "The pull request is not open yet."
-                    : "The code host reported no checks."
-              }
-            />
+  const proven = [
+    ...(passed.length > 1
+      ? [
+          <Folded key="checks" label={`${passed.length} checks passed`}>
+            {passed.map(item)}
+          </Folded>,
+        ]
+      : passed.map(item)),
+    ...ran.filter((r) => r.result === "passed").map(command),
+    ...reviews.filter(good).map(item),
+  ];
+  const missing = [
+    ...others.map(item),
+    ...ran.filter((r) => r.result !== "passed").map(command),
+    ...open.map((one) => (
+      <Item
+        key={one}
+        icon={<CircleDashed className="text-warning" aria-hidden />}
+        title={visibleText(one)}
+      />
+    )),
+    ...look.slice(0, FEW).map(([file, why]) => (
+      <li key={file.path}>
+        <button
+          type="button"
+          onClick={() => openFile(file.path)}
+          className="-mx-1.5 flex min-h-8 w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 text-left hover:bg-muted touch:min-h-10 [&>svg]:size-4 [&>svg]:shrink-0"
+        >
+          {why === "Protected" ? (
+            <Shield className="text-warning" aria-hidden />
+          ) : (
+            <FileWarning className="text-warning" aria-hidden />
           )}
-        </ul>
-        {fold && <Folded label={`${passed.length} passed`}>{passed.map(checkItem)}</Folded>}
-      </Part>
-      <Part title={older ? "Earlier work · " + short(local!.headSha) : "Run by the agent"}>
-        {!local ? (
-          <p className="py-1.5 text-muted-foreground">Reading the log…</p>
-        ) : (
-          <ul>
-            {local.after.map((r) => ran(r))}
-            {!local.after.length && (
-              <Item icon={icons.neutral} title="Nothing after the last edit" />
+          <span className="min-w-0 truncate font-mono text-xs" title={visibleText(file.path)}>
+            {visibleText(file.path)}
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground">{why}</span>
+        </button>
+      </li>
+    )),
+    look.length > FEW && (
+      <li key="more" className="py-1 pl-6 text-xs text-muted-foreground">
+        {look.length - FEW} more files marked below
+      </li>
+    ),
+  ].filter(Boolean);
+  const decides = shown.includes("merge") || shown.includes("approve");
+  return (
+    <section
+      aria-label="Evidence and decision"
+      className="overflow-hidden border-b bg-card max-md:border-t md:rounded-xl md:border-0 md:shadow-edge"
+    >
+      {!settled && change.state !== "none" && (
+        <div className="grid divide-border max-md:divide-y md:grid-cols-2 md:divide-x">
+          <Side title="For">
+            {proven.length ? (
+              proven
+            ) : (
+              <li className="py-1.5 text-muted-foreground">Nothing yet.</li>
             )}
-            {!local.after.length && local.before.slice(-FEW).map((r) => ran(r, true))}
-          </ul>
+          </Side>
+          <Side title="Open">
+            {missing.length ? missing : <li className="py-1.5 text-muted-foreground">Nothing.</li>}
+          </Side>
+        </div>
+      )}
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2.5 md:px-5",
+          !settled && change.state !== "none" && "border-t",
+          decides && "lamplit",
         )}
-      </Part>
-      {(reviews.length > 0 || !settled) && (
-        <Part title="Reviews">
-          <ul>
-            {reviews.map((e) => (
-              <Item
-                key={`${e.kind}:${e.name}:${e.userId}`}
-                icon={icons[e.discounted ? "neutral" : e.conclusion]}
-                title={
-                  e.kind === "agent_review"
-                    ? "Reviewing agent"
-                    : `${visibleText(e.name)}${e.kind === "approval" ? " in Shift" : ""}`
-                }
-                note={
-                  <>
-                    {e.discounted ??
-                      {
-                        success: "Approved",
-                        failure: "Asks for changes",
-                        pending: "On an earlier commit",
-                        neutral: "Commented",
-                      }[e.conclusion]}{" "}
-                    · <Time at={e.at} />
-                  </>
-                }
-                url={webLink(e.url)}
-                detail={e.conclusion === "failure" ? e.detail : null}
-                {...(e.conclusion === "failure" && { quote: quoteOf(e), draft })}
-              />
-            ))}
-            {!reviews.length && <Item icon={icons.neutral} title="Not reviewed" />}
-          </ul>
-        </Part>
-      )}
-      {look.length > 0 && (
-        <Part title="Look here first">
-          <ul className="py-1">
-            {look.slice(0, 12).map(([file, why]) => (
-              <li key={file.path}>
-                <button
-                  type="button"
-                  onClick={() => openFile(file.path)}
-                  className="-mx-1.5 flex min-h-7 w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 text-left hover:bg-muted touch:min-h-10"
-                >
-                  {why === "Protected" ? (
-                    <Shield className="size-4 shrink-0 text-warning" aria-hidden />
-                  ) : (
-                    <FileWarning className="size-4 shrink-0 text-warning" aria-hidden />
-                  )}
-                  <span
-                    className="min-w-0 flex-1 truncate font-mono text-xs"
-                    title={visibleText(file.path)}
-                  >
-                    {visibleText(file.path)}
-                  </span>
-                  <span className="shrink-0 text-xs text-muted-foreground">{why}</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </Part>
-      )}
-      {local && local.openSteps.length > 0 && !settled && change.state !== "open" && (
-        <Part title="Left open in the plan">
-          <ul>
-            {local.openSteps.map((step, i) => (
-              <Item
-                key={i}
-                icon={<ListTodo className="text-muted-foreground" aria-hidden />}
-                title={visibleText(step)}
-              />
-            ))}
-          </ul>
-        </Part>
-      )}
-      {change.state === "open" && (
-        <Part title="Merge">
-          {warnings.map((w) => (
-            <p key={w} className="pt-1.5">
-              {visibleText(w)}
-            </p>
-          ))}
-          <p className="pt-1.5 text-xs leading-4 wrap-anywhere text-muted-foreground">
-            {visibleText(change.branch ?? "")} → {visibleText(job.baseBranch)}
-            {project &&
-              ` · ${project.repository.fullName} · ${methodLabel[project.policy.mergeMethod]}`}
-            {webLink(change.url) && change.number && (
-              <>
-                {" · "}
-                <HostLink href={webLink(change.url)!}>#{change.number}</HostLink>
-              </>
-            )}
-          </p>
-          <div className="flex flex-wrap items-center gap-2 pt-2 pb-1 empty:hidden">
-            {!shown.includes("merge") && <MergeButton job={job} />}
-            {!shown.includes("approve") && <ApproveButton job={job} />}
-            <MoreDecisions job={job} />
-          </div>
-        </Part>
-      )}
+      >
+        <div className="min-w-0 flex-[1_1_16rem]">
+          {change.state !== "open" && <p className="wrap-anywhere">{visibleText(text)}</p>}
+          {change.headSha && <Facts job={job} />}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 empty:hidden">
+          <MoreDecisions job={job} />
+          {!shown.includes("approve") && <ApproveButton job={job} />}
+          {!shown.includes("merge") && <MergeButton job={job} />}
+          {children}
+        </div>
+      </div>
     </section>
   );
 }

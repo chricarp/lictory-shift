@@ -5,7 +5,7 @@ import type { Cause } from "@lictory/shift-contracts/causes";
 import { serviceVariables } from "@lictory/shift-contracts/environment";
 import { storable } from "@lictory/shift-contracts/events";
 import { fileLinks } from "@lictory/shift-contracts/files";
-import type { Assignment, JobInput } from "@lictory/shift-contracts/node-protocol";
+import { MAX_SESSION, type Assignment, type JobInput } from "@lictory/shift-contracts/node-protocol";
 import { REGISTRIES } from "@lictory/shift-contracts/network";
 import { Clock } from "./clock.ts";
 import type { Config } from "./config.ts";
@@ -62,6 +62,7 @@ export class Attempt {
   #workspace: Workspace | null = null;
   #startSha: string | null = null;
   #engine: Engine | null = null;
+  returned = false;
   #egress: Egress | null = null;
   #saving: Promise<boolean> = Promise.resolve(false);
   /** Some of its work is safe. */
@@ -80,6 +81,13 @@ export class Attempt {
   #quiet = false;
   /** This machine has to let go of the job soon. */
   readonly #hurry = new AbortController();
+  /** The same for conversations, which come after the work. */
+  readonly #leave = new AbortController();
+  #remembering: Promise<void> = Promise.resolve();
+  /** The hub has a conversation of this job. */
+  #remembered = false;
+  /** People know that the newest one is lost. */
+  #forgotten = false;
   /** What the agent asked and nobody answered yet. */
   readonly #asked = new Set<string>();
   /** Files of messages that are in the sandbox. */
@@ -169,6 +177,7 @@ export class Attempt {
   /** Gives the job back after saving its work: this machine cannot keep it. */
   release(why: string): void {
     setTimeout(() => this.#hurry.abort(new Error("The code host took too long.")), 30_000).unref();
+    setTimeout(() => this.#leave.abort(new Error("No time is left.")), 60_000).unref();
     this.#end({ kind: "release", reason: why, cause: "node" });
   }
 
@@ -210,6 +219,8 @@ export class Attempt {
     if (this.lease.signal.aborted) return { kind: "release", reason: said };
     if (error instanceof HubAway) return { kind: "release", reason: said, cause: "hub" };
     if (error instanceof HostError) return { kind: "release", reason: said, cause: "host" };
+    if (error instanceof Error && error.cause instanceof Error && !this.#over.signal.aborted)
+      this.#outbox.add("error",{message:said, detail:error.cause.message.slice(-600),retryable:true});
     this.#problem = said;
     return { kind: "release", reason: said, ...(this.#opening && { cause: "node" as const }) };
   }
@@ -250,6 +261,7 @@ export class Attempt {
           if (!lease.signal.aborted)
             try {
               verdict = await this.#conclude(verdict);
+              this.returned = true;
             } catch (error) {
               this.#failure(error);
               if (!lease.signal.aborted)
@@ -310,6 +322,7 @@ export class Attempt {
           return hub.keepWork(at, await readFile(file));
         },
         get: async (file) => writeFile(file, await hub.keptWork(), { mode: 0o600 }),
+        ended: hub.ended,
       },
       dir: join(config.SHIFT_NODE_DIR, "kept"),
       hurry: this.#hurry.signal,
@@ -348,7 +361,7 @@ export class Attempt {
     timed("Copy");
     const sandbox = await this.#sandbox!;
     this.#startSha = start.branch ?? start.base;
-    await hub.start({ baseSha: start.base });
+    await hub.start({ baseSha: start.base, ...(start.start===repository.resumeSha && {resumeSha:start.start}) });
 
     const { setupCommand } = repository;
     if (setupCommand) {
@@ -395,7 +408,7 @@ export class Attempt {
     ];
     const say = (first: string) => [first, ...notes].filter(Boolean).join("\n\n");
     // Without them, or when the hub keeps none of this agent, the prompt tells it everything.
-    const kept = job.continuation ? await hub.keptSession().catch(() => null) : null;
+    const kept = job.continuation ? await this.#recall() : null;
     signal.throwIfAborted();
     const shared = pick(config.SHIFT_NODE_PASS_ENV);
     // A region or a profile name is no secret; keys and tokens are longer.
@@ -413,6 +426,16 @@ export class Attempt {
     await engine.start(assignment, prompt, shared, signal, continuation);
     this.#unfit = false;
     this.#worked = true;
+    signal.throwIfAborted();
+    let misses = 0;
+    const watch = setInterval(async()=>{
+      if(this.#away?.frozen || await engine.alive() || this.#away?.frozen || signal.aborted) {
+        misses = 0;
+      } else if (++misses===3) {
+        this.#end({kind:"release",reason:"The agent stopped responding. Shift will restart it from the last saved work."});
+      }
+    },45_000);
+    signal.addEventListener("abort",()=>clearInterval(watch),{once:true});
     await this.#listen(engine);
   }
 
@@ -669,25 +692,38 @@ export class Attempt {
         if (!this.#engine || !this.#workspace || this.#away?.frozen) return false;
         this.lease.signal.throwIfAborted();
         this.#report();
+        // Read conversations first. An edit arriving during that read must be in the files.
+        const inputSeq = this.#heard;
+        const archive = this.#in.assignment.job.reviewHeadSha ? null : await this.#engine.sessions().catch(error=>{
+          if(this.lease.held && !this.#away?.frozen)this.#lost(reason(error));
+          return null;
+        });
         const done = await this.#workspace.checkpoint();
         this.#unsaved = false;
         if (done) {
           this.#saved = true;
           this.#head = done.sha;
           this.#outbox.add("checkpoint", done);
+          await this.#outbox.flush();
           await this.#show(done.sha);
         }
-        await this.#remember();
+        // Slow uploads are ordered, but do not delay the next checkpoint.
+        if (archive) {
+          const head = this.#head;
+          this.#remembering = this.#remembering.then(()=>this.#remember(inputSeq,archive,head));
+        }
+        if (this.#over.signal.aborted) await this.#remembering;
         return true;
       })
       .catch((error) => {
         // Without the hub nothing is saved, and everything is once it is back.
         if (!this.lease.held || this.#away?.frozen) return false;
-        this.#problem = `Could not save a checkpoint: ${reason(error)}`;
+        this.#problem = "The machine could not save the latest work.";
         warn("Checkpoint failed", { attempt: this.id, error: reason(error) });
         if (!this.#unsaved)
           this.#outbox.add("error", {
-            message: `The newest work is not saved: ${reason(error)}`.slice(0, 4000),
+            message: this.#problem,
+            detail:reason(error instanceof Error && error.cause || error).slice(-600),
             retryable: true,
           });
         this.#unsaved = true;
@@ -696,18 +732,47 @@ export class Attempt {
     return this.#saving;
   }
 
-  /** Keeps the agents' conversations. Without them a later attempt still has the job's log. */
-  async #remember() {
-    const { job } = this.#in.assignment;
-    if (job.reviewHeadSha) return;
-    // Read first: what arrives meanwhile may be in there or not, and is then said again.
-    const inputSeq = this.#heard;
+  async #remember(inputSeq:number,archive:Buffer,head:string|null) {
     try {
-      const archive = await this.#engine!.sessions();
-      if (archive) await this.#in.hub.keepSession({ inputSeq }, archive);
+      // The branch can move, a checkpoint can disappear, or the next upload can fail.
+      // Keep the tree identity inside the sealed archive and check it before every resume.
+      const tree = await this.#workspace!.tree(head);
+      const kept = archive.length && archive.length+tree.length+1 <= MAX_SESSION
+        ? Buffer.concat([Buffer.from(tree+"\n"),archive]) : Buffer.alloc(0);
+      await this.#in.hub.keepSession({ inputSeq }, kept, this.#leave.signal);
+      this.#remembered = kept.length > 0;
+      if (this.#remembered) this.#forgotten = false;
+      else this.#lost("It is too long.");
+    } catch (error) {
+      if (this.lease.held && !this.#away?.frozen) this.#lost(reason(error));
+    }
+  }
+  #lost(why: string) {
+    if (this.#forgotten) return;
+    this.#forgotten = true;
+    warn("Could not keep the conversation", { attempt: this.id, error: why });
+    const next = this.#remembered ? "goes on from an earlier point of it" : "starts from this log";
+    this.#outbox.add("error", {
+      message: `The agent's conversation is not saved. The next attempt ${next}. ${why}`,
+      retryable: true,
+    });
+  }
+  /** The conversation of an earlier attempt, if there is one. */
+  async #recall(): Promise<Buffer | null> {
+    try {
+      const kept = await this.#in.hub.keptSession();
+      if (!kept.length) return null;
+      const tree = await this.#workspace!.tree(null);
+      if (kept.subarray(0,tree.length+1).toString() !== tree+"\n")
+        throw new Error("The files no longer match.");
+      this.#remembered = true;
+      return kept.subarray(tree.length+1);
     } catch (error) {
       this.lease.signal.throwIfAborted();
-      warn("Could not keep the conversation", { attempt: this.id, error: reason(error) });
+      this.#outbox.add("error", {
+        message: `The earlier conversation is lost. The agent starts from this log. ${reason(error)}`,
+      });
+      return null;
     }
   }
 
@@ -835,9 +900,13 @@ export class Attempt {
             },
           );
           const refused = error instanceof HostError && error.refused;
-          // While nobody else has the work, this node goes on trying for hours.
-          if (refused || (kept && tries === 3) || tries === 100) break;
-          await sleep(Math.min(300_000, 2000 * 2 ** (tries - 1)), undefined, {
+          const retry = !refused && tries < 3;
+          this.#outbox.add("error",{
+            message:`Could not publish (try ${tries}). ${kept?"The work is saved. ":""}${retry?"Trying again.":""}`.trim(),
+            detail:reason(problem).slice(-600),retryable:retry
+          });
+          if (!retry) break;
+          await sleep(2000 * 2 ** (tries - 1), undefined, {
             signal: this.lease.signal,
           });
         }
@@ -846,14 +915,16 @@ export class Attempt {
       if (isHubError(error)) throw error;
       problem = error;
     }
-    const why = reason(problem);
+    const why = problem instanceof JobError ? reason(problem) : problem instanceof HostError
+      ? problem.refused ? "The code host refused the push." : "The code host did not take the push."
+      : "The machine could not publish the work.";
     const outcome = { publication: "kept" as const, ...(this.#head && { headSha: this.#head }) };
     warn("Did not publish", { attempt: this.id, error: why });
     if (!kept || problem instanceof JobError)
       return { ending: { kind: "failed", error: why, cause: "agent" }, outcome, held: null };
     if (kept && !(problem instanceof HostError && problem.refused))
       return {
-        ending: { kind: "release", reason: why, cause: "host", done: true },
+        ending: { kind: "release", reason: why, cause: problem instanceof HostError ? "host" : "node", done: true },
         outcome,
         held: null,
       };

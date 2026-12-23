@@ -3,7 +3,7 @@ import { useEffect, useRef } from "react";
 import { visibleText } from "../lib/format.ts";
 import type { Store } from "../lib/store.ts";
 import { Button, IconButton } from "../ui/button.tsx";
-import type { Comment, Draft } from "./draft.ts";
+import type { Comment, Draft, Sent } from "./draft.ts";
 import { settle } from "./draft.ts";
 
 const lines = ({ from, to }: Comment) => (from === to ? `Line ${from}` : `Lines ${from}–${to}`);
@@ -60,13 +60,40 @@ export function CommentEditor({ comment, draft }: { comment: Comment; draft: Sto
             Cancel
           </Button>
           <Button size="sm" variant="primary" disabled={!comment.text.trim()} onClick={add}>
-            Add comment
+            Save draft
           </Button>
         </div>
       </div>
     </div>
   );
 }
+
+/** What the agent already got. Whether it answers the comment, a person sees in the lines. */
+export const SentNote = ({
+  comment,
+  state,
+}: {
+  comment: Sent;
+  state: "waits" | "same" | "changed";
+}) => (
+  <div className="px-3.5 py-2">
+    <p className="text-xs text-muted-foreground">
+      {lines(comment)} · sent on {comment.on} ·{" "}
+      <span className={state === "same" ? "text-warning" : ""}>
+        {
+          {
+            waits: "no newer commit yet",
+            same: "these lines did not change",
+            changed: "these lines changed",
+          }[state]
+        }
+      </span>
+    </p>
+    <p className="whitespace-pre-wrap wrap-anywhere text-[0.8125rem] leading-5">
+      {visibleText(comment.text)}
+    </p>
+  </div>
+);
 
 export const CommentNote = ({
   comment,

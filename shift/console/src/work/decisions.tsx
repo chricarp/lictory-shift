@@ -1,3 +1,4 @@
+import { checkedWords } from "../review/standing.ts";
 import type { AttentionItem, RequestView } from "@lictory/shift-contracts/api";
 import { requestedAction } from "@lictory/shift-contracts/requests";
 import { passes, type Cause } from "@lictory/shift-contracts/causes";
@@ -387,12 +388,6 @@ function Job({
   );
 }
 
-const checkedWords = {
-  none: "Not checked",
-  pending: "Optional checks still run",
-  passed: "Checks passed",
-  failed: "Optional checks failed",
-};
 /** What speaks for a change that can be merged. */
 const proven = ({ change }: AttentionItem["job"]) =>
   [

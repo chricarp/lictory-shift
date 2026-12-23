@@ -232,7 +232,7 @@ export default function NewJob() {
                 <span className="font-mono text-xs wrap-anywhere">
                   {draft.branch.trim() || project.repository.defaultBranch}
                 </span>
-                {", by "}
+                {" by "}
                 {agents?.length === 1 && agent ? (
                   <strong className="font-medium">{agent.name}</strong>
                 ) : (

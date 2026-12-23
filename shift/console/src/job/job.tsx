@@ -29,7 +29,7 @@ import { useMe } from "../lib/session.ts";
 import { useStore } from "../lib/store.ts";
 import { createReader } from "../lib/transcript.ts";
 import { ApproveButton, MergeButton } from "../review/decide.tsx";
-import { draftOf } from "../review/draft.ts";
+import { commentsIn, draftOf } from "../review/draft.ts";
 import { objections } from "../review/proof.tsx";
 import { Review } from "../review/review.tsx";
 import { standingOf, statusOf, type Action } from "../review/standing.ts";
@@ -104,6 +104,10 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
   const { events } = useStore(log.state);
   const [reader] = useState(() => createReader(job.task));
   const entries = useMemo(() => reader(events), [reader, events]);
+  const sentComments = useMemo(
+    () => entries.flatMap((e) => (e.kind === "person" ? commentsIn(e.text, e.key) : [])),
+    [entries],
+  );
   const { data: requests = none } = useQuery(queries.requests(id));
 
   const navigate = route.useNavigate();
@@ -194,6 +198,8 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
       }
     }
   };
+  // Beside what speaks for the change and what is open, the decision stands once.
+  const weighed = tab === "review" && job.state === "completed";
   const asks = requests.length > 0 && job.authority === "shift";
   const doing = live && !job.openRequests && !job.wait ? doingNow(entries) : null;
   const { data: diff } = useQuery(queries.diff(id));
@@ -206,7 +212,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
     <div data-job-page className="flex h-full min-h-0 flex-col">
       <Header job={job} offered={actions} />
       {/* What the agent asks stands in full above the message box. */}
-      {(standing.text || doing) && (!asks || actions.length > 0) && (
+      {(standing.text || doing) && (!asks || actions.length > 0) && !weighed && (
         <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b bg-tray px-4 py-2 md:px-5">
           <p className="min-w-0 flex-[1_1_16rem] wrap-anywhere">
             {doing ? <DoingNow doing={doing} /> : visibleText(standing.text)}
@@ -221,13 +227,15 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
             <Kept shown={tab === "review"} name="review">
               <Review
                 job={job}
-                log={log}
                 person={person}
-                hosted={hosted}
                 draft={mode ? draft : null}
-                shown={actions}
+                sent={sentComments}
+                shown={weighed ? actions : []}
+                text={weighed ? standing.text : ""}
                 active={tab === "review"}
-              />
+              >
+                {weighed && actions.map(button)}
+              </Review>
             </Kept>
             {tab === "activity" && (
               <Panel name="activity">

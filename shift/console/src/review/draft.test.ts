@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { parsePatch } from "./diff.ts";
-import { compose, inPlace, type Comment } from "./draft.ts";
+import { commentsIn, compose, inPlace, whereNow, type Comment } from "./draft.ts";
 
 const comment: Comment = {
   id: "1",
@@ -48,4 +48,26 @@ test("a comment stands only where its lines still are", () => {
   expect(inPlace(same, comment)).toBe(true);
   expect(inPlace(moved, comment)).toBe(false);
   expect(inPlace([], comment)).toBe(false);
+});
+
+test("a sent comment is found again in its message, and in the lines that moved", () => {
+  const second = {
+    ...comment,
+    id: "2",
+    side: "old" as const,
+    from: 9,
+    to: 9,
+    code: "```",
+    text: "One.\n\nTwo.",
+  };
+  const message = compose(
+    { ...draft, text: "Comments on style: none", comments: [comment, second] },
+    "abcdef0123",
+  );
+  const found = commentsIn(message, "m");
+  expect(found).toEqual([comment, second].map((c, i) => ({ ...c, id: `m:${i}`, on: "abcdef0" })));
+  expect(commentsIn("Comments on commit abcdef0:", "m")).toEqual([]);
+  const lower = parsePatch("@@ -1 +1,5 @@\n a();\n+x();\n+y();\n+b();\n+c();\n");
+  expect(whereNow(lower, comment)).toMatchObject({ from: 4, to: 5 });
+  expect(whereNow(parsePatch("@@ -1 +1,2 @@\n a();\n+b();\n"), comment)).toBeNull();
 });

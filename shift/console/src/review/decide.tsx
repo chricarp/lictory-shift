@@ -11,7 +11,7 @@ import {
 import { useState } from "react";
 import { decide } from "../job/steps.ts";
 import { api, read } from "../lib/api.ts";
-import { visibleText } from "../lib/format.ts";
+import { visibleText, webLink } from "../lib/format.ts";
 import { refreshJob, useProjects } from "../lib/queries.ts";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
@@ -19,25 +19,39 @@ import { FormDialog } from "../ui/form-dialog.tsx";
 import { Field, TextArea } from "../ui/form.tsx";
 import { Menu, MenuItem } from "../ui/menu.tsx";
 import { toast } from "../ui/toast.tsx";
+import { openOf } from "./standing.ts";
 
 export const short = (sha: string | null) => sha?.slice(0, 7) ?? "";
 const may = (job: JobDetail, decision: string) => job.steps.includes(decision);
-export const methodLabel = { merge: "Merge commit", squash: "Squash", rebase: "Rebase" };
+const methodLabel = { merge: "Merge commit", squash: "Squash", rebase: "Rebase" };
 
-export function MergeButton({ job }: { job: JobDetail }) {
+/** What goes where, on one line. */
+export function Facts({ job }: { job: JobDetail }) {
   const project = useProjects().byId(job.projectId);
   const { change } = job;
+  const url = webLink(change.url);
+  return (
+    <p className="min-w-0 font-mono text-xs leading-5 wrap-anywhere text-muted-foreground">
+      <span className="text-foreground">{short(change.headSha)}</span>{" "}
+      {visibleText(change.branch ?? "")} → {visibleText(job.baseBranch)}
+      {project && ` · ${project.repository.fullName}`}
+      {project && change.state === "open" && ` · ${methodLabel[project.policy.mergeMethod]}`}
+      {url && change.number && (
+        <>
+          {" · "}
+          <HostLink href={url}>#{change.number}</HostLink>
+        </>
+      )}
+    </p>
+  );
+}
+
+export function MergeButton({ job }: { job: JobDetail }) {
+  const { change } = job;
+  const open = openOf(job);
   // The commit the person looked at. A newer one closes the question instead of slipping into it.
   const [asked, setAsked] = useState<string | null>(null);
   if (!may(job, "merge") || !change.headSha) return null;
-  const facts = [
-    ["Repository", project?.repository.fullName],
-    ["Into", job.baseBranch],
-    ["From", change.branch],
-    ["Pull request", change.number && `#${change.number}`],
-    ["Commit", short(asked)],
-    ["Method", project && methodLabel[project.policy.mergeMethod]],
-  ] as const;
   return (
     <>
       <Button variant="decide" onClick={() => setAsked(change.headSha)}>
@@ -49,7 +63,7 @@ export function MergeButton({ job }: { job: JobDetail }) {
         onClose={() => setAsked(null)}
         title={`Merge ${job.name}?`}
         action="Merge"
-        danger={false}
+        variant="decide"
         run={async () => {
           await read(
             api.jobs[":id"].merge.$post({ param: { id: job.id }, json: { headSha: asked! } }),
@@ -57,22 +71,19 @@ export function MergeButton({ job }: { job: JobDetail }) {
           await refreshJob(job.id);
         }}
       >
-        <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
-          {facts.map(
-            ([name, value]) =>
-              value && (
-                <div key={name} className="contents">
-                  <dt>{name}</dt>
-                  <dd className="wrap-anywhere text-foreground">{visibleText(value)}</dd>
-                </div>
-              ),
-          )}
-        </dl>
-        {change.warnings?.map((w) => (
-          <p key={w} className="mt-3 text-warning">
-            {visibleText(w)}
-          </p>
-        ))}
+        <Facts job={job} />
+        {open.length > 0 && (
+          <>
+            <h3 className="mt-3 font-semibold text-foreground">Open</h3>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-foreground">
+              {open.map((one) => (
+                <li key={one} className="wrap-anywhere">
+                  {visibleText(one)}
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
       </Confirm>
     </>
   );
@@ -83,7 +94,7 @@ export function ApproveButton({ job, main = false }: { job: JobDetail; main?: bo
   if (!may(job, "approve") || !headSha) return null;
   return (
     <Button
-      variant={main ? "primary" : "secondary"}
+      variant={main ? "decide" : "secondary"}
       title={`Approve commit ${short(headSha)}`}
       onClick={() => decide(job.id, "approve", headSha)}
     >

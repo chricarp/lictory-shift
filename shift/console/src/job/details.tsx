@@ -28,8 +28,8 @@ export function Details({ job }: { job: JobDetail }) {
         {project && (
           <Fact name="Project">
             <Link
-              to="/projects/$projectId"
-              params={{ projectId: project.id }}
+              to="/"
+              search={{ project: project.id }}
               className="truncate rounded-sm hover:underline"
             >
               {project.name}

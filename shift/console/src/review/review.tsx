@@ -16,7 +16,6 @@ import {
 import { Markdown } from "../job/markdown.tsx";
 import { cn } from "../lib/cn.ts";
 import { plural, visibleText } from "../lib/format.ts";
-import type { JobLog } from "../lib/job-log.ts";
 import { useShortcuts } from "../lib/keys.ts";
 import { queries } from "../lib/queries.ts";
 import { recall, remember } from "../lib/recall.ts";
@@ -26,7 +25,7 @@ import { Chip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Dialog } from "../ui/dialog.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
-import { CommentEditor, CommentNote } from "./comment.tsx";
+import { CommentEditor, CommentNote, SentNote } from "./comment.tsx";
 import { short } from "./decide.tsx";
 import {
   fileTree,
@@ -40,11 +39,18 @@ import {
   unusualFile,
   type Hunk,
 } from "./diff.ts";
-import { inPlace, linesOf, settle, type Comment, type Draft } from "./draft.ts";
-import { localEvidence } from "./evidence.ts";
+import {
+  inPlace,
+  linesOf,
+  settle,
+  whereNow,
+  type Comment,
+  type Draft,
+  type Sent,
+} from "./draft.ts";
 import { FileDiff, type LineAt } from "./file-diff.tsx";
 import { FileTree, Lines, statusLetter } from "./files.tsx";
-import { ProofCard } from "./proof.tsx";
+import { Proof } from "./proof.tsx";
 import type { Action } from "./standing.ts";
 import { TakeAlong } from "./take-along.tsx";
 
@@ -73,40 +79,65 @@ function useWide() {
   return is;
 }
 
+type Look = { head: string; prints: string[] };
+/** The change as this person last saw it, when it was another one. */
+function useSince(key: string, id: string, diff: JobDiff | undefined, active: boolean) {
+  const [since, setSince] = useState<Look | null>(null);
+  useEffect(() => {
+    if (!active || !diff?.head || diff.live) return;
+    const known = recall<Look & { before?: Look }>(key, id);
+    // It stays until the next version, so that leaving the page does not lose it.
+    const before = known && (known.head === diff.head ? known.before : known);
+    const { head, prints } = before ?? { head: null, prints: [] };
+    remember(key, id, {
+      head: diff.head,
+      prints: diff.files.map(print),
+      ...(head && { before: { head, prints } }),
+    });
+    setSince(head ? { head, prints } : null);
+  }, [key, id, diff, active]);
+  return since;
+}
+
 const BAR = 44;
 const HEAD = 40;
 const GAP = 12;
-const none: readonly Comment[] = [];
+const none: readonly never[] = [];
 
 /** Everything a person needs to decide on a change, in the order they need it. */
 export function Review({
   job,
-  log,
   person,
-  hosted,
   draft,
+  sent,
   shown,
+  text,
   active,
+  children,
 }: {
   job: JobDetail;
-  log: JobLog;
   person: string;
-  hosted: boolean;
   /** Null: this person cannot send anything back. */
   draft: Store<Draft> | null;
+  /** The comments the agent already got. */
+  sent: readonly Sent[];
   shown: readonly (Action | null)[];
+  text: string;
   /** On screen, so letters mean something here. */
   active: boolean;
+  /** What can be done next. */
+  children: ReactNode;
 }) {
   const { data: diff, error, refetch } = useQuery(queries.diff(job.id));
-  const { events, ready, complete, loadingOlder, error: logError } = useStore(log.state);
-  const local = useMemo(() => localEvidence(events), [events]);
-  const sure = local.edited || complete;
-  useEffect(() => {
-    if (ready && !sure && !loadingOlder && !logError) void log.loadOlder();
-  }, [ready, sure, loadingOlder, logError, log]);
 
-  const files = useMemo(() => inOrder(fileTree(diff?.files ?? [])), [diff]);
+  const all = useMemo(() => inOrder(fileTree(diff?.files ?? [])), [diff]);
+  const since = useSince(`looked.${person}`, job.id, diff, active);
+  const news = useMemo(
+    () => (since ? all.filter((f) => !since.prints.includes(print(f))) : []),
+    [all, since],
+  );
+  const [onlyNews, setOnlyNews] = useState(false);
+  const files = onlyNews && news.length ? news : all;
   const isWide = useWide();
   const [ignoring, setIgnoring] = useState(() => storage.read("diff.space", false));
   const [splitting, setSplitting] = useState(() => storage.read("diff.split", false));
@@ -133,20 +164,20 @@ export function Review({
       else next.delete(print(file));
       setViewed(next);
       toggle(file.path, !seen);
-      const now = new Set(files.map(print));
+      const now = new Set(all.map(print));
       remember(
         key,
         job.id,
         [...next].filter((p) => now.has(p)),
       );
     },
-    [viewed, files, key, job.id, toggle],
+    [viewed, all, key, job.id, toggle],
   );
 
   const scroller = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const above = useRef<HTMLDivElement>(null);
-  const beside = useRef<HTMLDivElement>(null);
+  const proof = useRef<HTMLDivElement>(null);
   const [margin, setMargin] = useState(0);
   const listing = files.length > 0;
   useLayoutEffect(() => {
@@ -164,7 +195,7 @@ export function Review({
     };
     measure();
     const watch = new ResizeObserver(measure);
-    for (const el of [box, above.current, beside.current]) if (el) watch.observe(el);
+    for (const el of [box, proof.current, above.current]) if (el) watch.observe(el);
     return () => watch.disconnect();
   }, [listing, split]);
   const virtual = useVirtualizer({
@@ -246,6 +277,7 @@ export function Review({
 
   const said = useStore(draft ?? nothing);
   const byPath = useMemo(() => Map.groupBy(said.comments, (c) => c.path), [said.comments]);
+  const sentOn = useMemo(() => Map.groupBy(sent, (c) => c.path), [sent]);
   const line = useCallback(
     (file: DiffFile, hunks: readonly Hunk[], asked: LineAt, extend: boolean) => {
       let { side, number } = asked;
@@ -296,37 +328,36 @@ export function Review({
       tabIndex={-1}
       className="relative h-full scroll-pt-22 overflow-y-auto overscroll-contain outline-none [container-type:size] [overflow-anchor:none]"
     >
-      <div className="mx-auto grid max-w-[1700px] grid-cols-[minmax(0,1fr)] md:px-5 lg:grid-cols-[minmax(0,1fr)_21rem] lg:grid-rows-[auto_1fr] lg:gap-x-6">
-        <div ref={above} className="min-w-0 space-y-4 px-4 pt-4 pb-4 md:px-0 lg:pt-5">
-          <About job={job} />
-        </div>
-        {/* Beside the lines while they are one column wide, above them when they need the room. */}
-        <div
-          className={cn(
-            "px-4 pb-4 md:px-0 lg:col-start-2 lg:row-start-1",
-            !split && "lg:row-span-2",
-          )}
-        >
-          <div ref={beside} className="lg:pt-4">
-            <ProofCard
+      <div className="grid max-w-[1700px] grid-cols-[minmax(0,1fr)] md:px-5 lg:grid-cols-[minmax(0,1fr)_17rem] lg:gap-x-6">
+        {/* While it still works there is nothing to weigh. */}
+        <div ref={proof} className="md:pt-4 lg:col-span-2">
+          {job.endedAt && (text || job.change.state !== "none") && (
+            <Proof
               job={job}
               diff={diff}
-              local={ready && sure ? local : null}
-              hosted={hosted}
               draft={draft}
               shown={shown}
+              text={text}
               openFile={openFile}
-            />
-          </div>
-          {files.length > 1 && !split && (
-            <div className="sticky top-0 -mx-2 max-h-[100cqh] overflow-y-auto py-4 max-lg:hidden">
-              {tree}
-            </div>
+            >
+              {children}
+            </Proof>
           )}
         </div>
+        <div
+          ref={above}
+          className={cn("min-w-0 space-y-4 px-4 py-4 md:px-0", split && "lg:col-span-2")}
+        >
+          <About job={job} />
+        </div>
+        {files.length > 1 && !split && (
+          <div className="sticky top-0 -mx-2 max-h-[100cqh] self-start overflow-y-auto py-4 max-lg:hidden lg:row-span-2">
+            {tree}
+          </div>
+        )}
         <section
           aria-label="Changed files"
-          className={cn("min-w-0 lg:col-start-1 lg:row-start-2", split && "lg:col-span-2")}
+          className={cn("min-w-0 lg:col-start-1", split && "lg:col-span-2")}
         >
           <div
             className="sticky top-0 z-20 flex items-center gap-1.5 border-t bg-background px-4 max-md:border-b md:px-0"
@@ -342,6 +373,17 @@ export function Review({
               )}
               {diff?.live && <Chip tone="info">Last checkpoint</Chip>}
             </h2>
+            {since && news.length > 0 && news.length < all.length && (
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-pressed={onlyNews}
+                className="aria-pressed:bg-accent aria-pressed:text-foreground"
+                onClick={() => setOnlyNews(!onlyNews)}
+              >
+                {news.length} changed since <span className="font-mono">{short(since.head)}</span>
+              </Button>
+            )}
             {files.length > 0 && (
               <>
                 <IconButton
@@ -389,7 +431,11 @@ export function Review({
             </p>
           ) : (
             <>
-              <Notes job={job} diff={diff} />
+              <Notes
+                job={job}
+                diff={diff}
+                gone={[...sentOn.keys()].filter((path) => !all.some((f) => f.path === path))}
+              />
               <div ref={list} className="relative" style={{ height: virtual.getTotalSize() }}>
                 {items.map((item) => {
                   const file = files[item.index]!;
@@ -411,6 +457,8 @@ export function Review({
                         open={isOpen(file)}
                         viewed={isViewed(file)}
                         comments={byPath.get(file.path) ?? none}
+                        sent={sentOn.get(file.path) ?? none}
+                        head={diff.head}
                         writing={said.open?.path === file.path ? said.open : null}
                         draft={draft}
                         toggle={toggle}
@@ -441,16 +489,30 @@ const codeOf = (hunks: readonly Hunk[], side: Comment["side"], from: number, to:
   (linesOf(hunks, { side, from, to }) ?? []).map((l) => l.text).join("\n");
 
 /** Where what is shown differs from what would be merged. */
-function Notes({ job, diff }: { job: JobDetail; diff: JobDiff }) {
+function Notes({
+  job,
+  diff,
+  gone,
+}: {
+  job: JobDetail;
+  diff: JobDiff;
+  /** Files someone commented on that are not changed any more. */
+  gone: readonly string[];
+}) {
   const { headSha } = job.change;
   const moved = !diff.live && diff.head && headSha && diff.head !== headSha;
-  if (!diff.truncated && !moved) return null;
+  if (!diff.truncated && !moved && !gone.length) return null;
   return (
     <div className="mx-4 mb-3 space-y-1 rounded-lg px-3 py-2 tone [--tone:var(--warning)] md:mx-0">
       {moved && (
         <p>
           These files are the agent&apos;s commit {short(diff.head)}. The branch is at{" "}
           {short(headSha)} now.
+        </p>
+      )}
+      {gone.length > 0 && (
+        <p className="wrap-anywhere">
+          Commented on, and no longer changed: {gone.map(visibleText).join(", ")}
         </p>
       )}
       {diff.truncated && (
@@ -527,6 +589,8 @@ const FileCard = memo(function FileCard({
   open,
   viewed,
   comments,
+  sent,
+  head,
   writing,
   draft,
   toggle,
@@ -541,6 +605,9 @@ const FileCard = memo(function FileCard({
   open: boolean;
   viewed: boolean;
   comments: readonly Comment[];
+  sent: readonly Sent[];
+  /** The commit these lines are from. */
+  head: string | null;
   writing: Comment | null;
   draft: Store<Draft> | null;
   toggle: (path: string, open: boolean) => void;
@@ -555,6 +622,15 @@ const FileCard = memo(function FileCard({
   const all = writing ? [...comments, writing] : comments;
   const standing = all.filter((c) => inPlace(hunks, c));
   const moved = all.filter((c) => !inPlace(hunks, c));
+  const answered = sent.map((c) => ({ comment: c, now: whereNow(hunks, c) }));
+  const got = ({ comment, now }: (typeof answered)[number]) => (
+    <SentNote
+      key={comment.id}
+      comment={now ? { ...comment, from: now.from, to: now.to } : comment}
+      state={head?.startsWith(comment.on) ? "waits" : now ? "same" : "changed"}
+    />
+  );
+  const passedBy = answered.filter((a) => !a.now);
   const covers = ({ side, number }: LineAt) =>
     standing.some((c) => c.side === side && number >= c.from && number <= c.to);
   const note = (c: Comment, isMoved = false) =>
@@ -565,7 +641,13 @@ const FileCard = memo(function FileCard({
     );
   const below = ({ side, number }: LineAt) => {
     const here = standing.filter((c) => c.side === side && c.to === number);
-    return here.length ? <div key={side}>{here.map((c) => note(c))}</div> : null;
+    const before = answered.filter((a) => a.now && a.comment.side === side && a.now.to === number);
+    return here.length || before.length ? (
+      <div key={side}>
+        {before.map(got)}
+        {here.map((c) => note(c))}
+      </div>
+    ) : null;
   };
   const says = file.binary
     ? "Binary file."
@@ -648,7 +730,12 @@ const FileCard = memo(function FileCard({
               from {visibleText(file.previousPath)}
             </p>
           )}
-          {moved.length > 0 && <div className="border-b">{moved.map((c) => note(c, true))}</div>}
+          {(moved.length > 0 || passedBy.length > 0) && (
+            <div className="border-b">
+              {passedBy.map(got)}
+              {moved.map((c) => note(c, true))}
+            </div>
+          )}
           {says ? (
             <p className="px-3 py-3 text-muted-foreground">{says}</p>
           ) : (
@@ -659,8 +746,8 @@ const FileCard = memo(function FileCard({
               {...(draft && {
                 onLine: (at: LineAt, extend: boolean) => line(file, hunks, at, extend),
                 chosen: covers,
-                after: below,
               })}
+              after={below}
             />
           )}
         </div>

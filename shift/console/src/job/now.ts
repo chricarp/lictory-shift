@@ -1,5 +1,5 @@
 import { isStep, type Entry, type Step } from "../lib/transcript.ts";
-import { planSteps } from "../review/evidence.ts";
+import { planSteps } from "@lictory/shift-contracts/evidence";
 
 // What a running job does at this moment, from its log.
 

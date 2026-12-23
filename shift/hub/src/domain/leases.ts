@@ -33,6 +33,7 @@ import {
   gatewayKey,
   job,
   jobInput,
+  jobEvent,
   jobRequest,
   modelConnection,
   node,
@@ -638,6 +639,13 @@ export const started = (
       startedAt: row.startedAt ?? new Date(),
       baseSha: row.baseSha ?? input.baseSha,
     });
+    if(input.resumeSha && input.resumeSha===row.checkpointSha && held.reason==="recovery"){
+      const [saved]=await w.tx.select({at:jobEvent.at}).from(jobEvent).where(and(
+        eq(jobEvent.organizationId,w.organizationId),eq(jobEvent.jobId,row.id),
+        eq(jobEvent.type,"checkpoint"),sql`${jobEvent.data}->>'sha'=${input.resumeSha}`
+      )).orderBy(sql`${jobEvent.seq} desc`).limit(1);
+      if(saved)await log(w,row,[{type:"status",data:{phase:"working",resumedAt:saved.at.toISOString()}}]);
+    }
     // It read the repository, so the code host answers.
     const [from] = await w.tx
       .select({ id: project.id, connectionId: project.connectionId })
@@ -679,7 +687,13 @@ export const appendEvents = (
       await log(
         w,
         row,
-        fresh.map((e) => ({ type: e.type, data: e.data, at: new Date(e.at) })),
+        fresh.map((e) => ({
+          type:e.type,
+          data:e.type==="error" && !e.data.agent && !e.data.signInRefused && held.trouble && /\bAPI\b/i.test(String(e.data.message))
+            ? {message:held.trouble.text,detail:e.data.message,retryable:true}
+            :e.data,
+          at:new Date(e.at),
+        })),
       );
       await w.tx
         .update(attempt)

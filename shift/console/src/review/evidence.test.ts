@@ -1,6 +1,6 @@
 import type { JobEventView } from "@lictory/shift-contracts/api";
 import { expect, test } from "vitest";
-import { kindOf, localEvidence, planSteps } from "./evidence.ts";
+import { kindOf, localEvidence, planSteps } from "@lictory/shift-contracts/evidence";
 
 test.each([
   ["npm test", "Tests"],

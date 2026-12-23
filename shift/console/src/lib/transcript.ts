@@ -1,6 +1,7 @@
 import type { AttemptReason } from "./labels.ts";
 import type { JobEventView } from "@lictory/shift-contracts/api";
 import { requestedAction } from "@lictory/shift-contracts/requests";
+import { clock } from "./format.ts";
 import { deedOf } from "./deeds.ts";
 
 // Turns a job's log into what a person reads. The log is append-only: an item (a command, a message)
@@ -45,7 +46,7 @@ export type Entry =
       options: readonly { id: string; label: string }[];
       answer: { by: string; at: string; decision: string; words: string | null } | null;
     })
-  | (Base & { kind: "error"; text: string })
+  | (Base & { kind: "error"; text: string; detail?:string })
   | (Base & { kind: "marker"; tone: "neutral" | "danger" | "success" | "warning"; text: string });
 
 export type Row =
@@ -248,7 +249,7 @@ function read(event: JobEventView, task: string): Entry | null {
       };
     }
     case "error":
-      return { ...base, kind: "error", text: text(data.message) || "The agent reported an error." };
+      return { ...base, kind: "error", ...(data.detail && typeof data.detail==="string"?{detail:data.detail}:{}), text: text(data.message) || "The agent reported an error." };
     case "created":
       // The task opens the conversation, as what the person asked for.
       return { ...base, kind: "person", text: task, by: who(data) };
@@ -259,6 +260,7 @@ function read(event: JobEventView, task: string): Entry | null {
       );
     }
     case "status":
+      if (data.resumedAt) return marker(`Went back to the checkpoint of ${clock(text(data.resumedAt))}`);
       return data.phase === "working" ? marker(text(data.message)) : null;
     case "interrupted":
       return marker(`${who(data)} interrupted the agent`);

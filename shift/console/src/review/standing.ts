@@ -14,7 +14,8 @@ export function changeStatus(change: Change): Status | null {
     case "none":
       return null;
     case "pushed":
-      return change.problem
+      // Nobody could push it: the work is only here.
+      return change.problem || change.publishedHeadSha === null
         ? { label: "Not published", tone: "attention" }
         : { label: "Branch pushed", tone: "neutral" };
     case "merging":
@@ -35,6 +36,22 @@ export function changeStatus(change: Change): Status | null {
   }
 }
 /** One status per job: while it runs, how it runs; after that, what became of its change. */
+export const checkedWords: Record<Change["checks"], string> = {
+  none: "Not checked",
+  pending: "Optional checks still run",
+  passed: "Checks passed",
+  failed: "Optional checks failed",
+};
+/** What a person who merges now accepts. Silence counts: nothing checked or read is open too. */
+export const openOf = ({ change }: JobView) => [
+  ...(change.problem ? [change.problem] : []),
+  ...change.blockers,
+  ...(change.checks === "none" && !change.missingChecks?.length
+    ? ["No check on this commit."]
+    : []),
+  ...(change.review === "none" && !change.blockers.length ? ["Nobody reviewed this commit."] : []),
+  ...(change.warnings ?? []),
+];
 export function statusOf(job: JobView): Status {
   if (job.openRequests > 0) return { label: "Needs an answer", tone: "attention" };
   if (job.state === "completed") {
@@ -132,12 +149,7 @@ export function standingOf(
       may("merge") ? "merge" : null,
     );
   if (may("merge")) {
-    const checked = {
-      none: "Not checked",
-      pending: "Optional checks still run",
-      passed: "Checks passed",
-      failed: "Optional checks failed",
-    }[change.checks];
+    const checked = checkedWords[change.checks];
     const reviewed = change.review === "approved" ? "approved" : "not reviewed";
     return say(
       [

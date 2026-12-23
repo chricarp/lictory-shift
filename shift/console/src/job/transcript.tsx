@@ -32,7 +32,7 @@ import {
 import { Avatar } from "../ui/bits.tsx";
 import { Button } from "../ui/button.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
-import { planSteps } from "../review/evidence.ts";
+import { planSteps } from "@lictory/shift-contracts/evidence";
 import { markWords, parsePatch } from "../review/diff.ts";
 import { FileDiff } from "../review/file-diff.tsx";
 import { Markdown } from "./markdown.tsx";
