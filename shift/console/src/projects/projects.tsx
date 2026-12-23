@@ -13,9 +13,9 @@ import { KeyTile } from "../shell/sidebar.tsx";
 import { Chip, Segmented } from "../ui/bits.tsx";
 import { Button } from "../ui/button.tsx";
 import { Dialog, DialogActions } from "../ui/dialog.tsx";
-import { Field, TextInput } from "../ui/form.tsx";
+import { Field, TextInput, Toggle } from "../ui/form.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
-import { fullNameFrom, keyFrom, leave, leftAt, nameFrom } from "./form.ts";
+import { fixReady, fullNameFrom, keyFrom, leave, leftAt, nameFrom, rerunFirst } from "./form.ts";
 import { AgentField, RepositoryFields } from "./repository-fields.tsx";
 
 const EditHost = lazy(() => import("../settings/code-hosts.tsx"), "EditHost");
@@ -134,6 +134,10 @@ export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: 
   const shared = agents.filter((a) => !a.owner);
   const defaultAgentId =
     ownAgent === undefined ? ((shared.find((a) => !a.problem) ?? shared[0])?.id ?? null) : ownAgent;
+  const [repairs, setRepairs] = useState(true);
+  // It needs a host to ask and an agent to send.
+  const offered = draft.repository.connectionId !== null && defaultAgentId !== null;
+  const policy = { ...draft.policy, repairDefaultBranch: offered && repairs };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
@@ -141,12 +145,15 @@ export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: 
     setProblem(null);
     try {
       const project = await read(
-        api.projects.$post({ json: { ...draft, name, key, defaultAgentId } }),
+        api.projects.$post({ json: { ...draft, name, key, defaultAgentId, policy } }),
       );
       await client.invalidateQueries({ queryKey: ["projects"] });
       onClose();
       if (onMade) return onMade();
-      void navigate({ to: "/projects/$projectId", params: { projectId: project.id } });
+      void navigate({
+        to: policy.repairDefaultBranch ? "/projects/$projectId/schedules" : "/projects/$projectId",
+        params: { projectId: project.id },
+      });
     } catch (error) {
       setProblem(error);
       setBusy(false);
@@ -187,6 +194,14 @@ export function NewProject({ onClose, onMade }: { onClose: () => void; onMade?: 
           </Field>
         </div>
         <AgentField label="Agent" none="None" value={defaultAgentId} onChange={setOwnAgent} />
+        {offered && (
+          <Toggle
+            label={fixReady(draft.repository.defaultBranch)}
+            hint={rerunFirst}
+            checked={repairs}
+            onChange={setRepairs}
+          />
+        )}
         <DialogActions problem={problem === null ? null : messageOf(problem)}>
           {unread && can("manageConnections") && (
             <Button className="mr-auto" onClick={() => connect(true)}>

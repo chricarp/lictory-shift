@@ -1,12 +1,18 @@
 import type { ProjectPolicy as Policy } from "@lictory/shift-contracts";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Plus, X } from "lucide-react";
+import { useState } from "react";
 import { Failure } from "../lib/api.ts";
+import type { Tone } from "../lib/labels.ts";
+import { Chip, Time } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
+import { Row } from "../ui/rows.tsx";
 import { Field, Panel, SettingsForm, TextInput, Toggle } from "../ui/form.tsx";
-import { inputOf } from "./form.ts";
+import { fixReady, inputOf, rerunFirst } from "./form.ts";
 import { useProject } from "./project.tsx";
 import { AgentField } from "./repository-fields.tsx";
 import { NumberInput } from "./rules.tsx";
+import { tryRepair } from "./try-repair.ts";
 
 type Draft = Pick<Policy, "repairDefaultBranch" | "maxFollowUps"> & {
   /** Which label starts a job, and for which agent. Null: the project's own. */
@@ -51,56 +57,156 @@ export function Starts() {
       readOnly={!managed}
     >
       {(draft, change) => (
-        <Panel title="From the code host">
-          <div className="space-y-4 p-4">
-            {project.hostProblem && <p className="text-muted-foreground">{project.hostProblem}</p>}
-            <Toggle
-              label="Repair the change when checks fail or a reviewer asks for changes"
-              checked={draft.maxFollowUps > 0}
-              onChange={(on) => change({ maxFollowUps: on ? 3 : 0 })}
-            />
-            {draft.maxFollowUps > 0 && (
-              <Field label="Repairs per job">
-                {(wiring) => (
-                  <NumberInput
-                    wiring={wiring}
-                    min={1}
-                    max={10}
-                    value={draft.maxFollowUps}
-                    onChange={(maxFollowUps) => change({ maxFollowUps })}
-                  />
-                )}
-              </Field>
-            )}
-            <Toggle
-              label="Start a repair job when the default branch fails"
-              checked={draft.repairDefaultBranch}
-              onChange={(repairDefaultBranch) => change({ repairDefaultBranch })}
-            />
-            <Toggle
-              label="Start jobs from labeled issues"
-              checked={draft.issues}
-              onChange={(issues) =>
-                change({
-                  issues,
-                  labels:
-                    issues && !draft.labels.length ? [{ name: "", agent: null }] : draft.labels,
-                })
-              }
-            />
-            {draft.issues && (
-              <Labels
-                projectId={project.id}
-                value={draft.labels}
-                onChange={(labels) => change({ labels })}
+        <>
+          <Panel title="Default branch" action={<TryIt />}>
+            <div className="space-y-4 p-4">
+              {project.hostProblem && (
+                <p className="text-muted-foreground">{project.hostProblem}</p>
+              )}
+              <Toggle
+                label={fixReady(project.repository.defaultBranch)}
+                hint={rerunFirst}
+                checked={draft.repairDefaultBranch}
+                onChange={(repairDefaultBranch) => change({ repairDefaultBranch })}
               />
-            )}
-          </div>
-        </Panel>
+            </div>
+            {policy.repairDefaultBranch && <Runs runs={project.runs} />}
+          </Panel>
+          <Panel title="Changes and issues">
+            <div className="space-y-4 p-4">
+              <Toggle
+                label="Repair the change when checks fail or a reviewer asks for changes"
+                checked={draft.maxFollowUps > 0}
+                onChange={(on) => change({ maxFollowUps: on ? 3 : 0 })}
+              />
+              {draft.maxFollowUps > 0 && (
+                <Field label="Repairs per job">
+                  {(wiring) => (
+                    <NumberInput
+                      wiring={wiring}
+                      min={1}
+                      max={10}
+                      value={draft.maxFollowUps}
+                      onChange={(maxFollowUps) => change({ maxFollowUps })}
+                    />
+                  )}
+                </Field>
+              )}
+              <Toggle
+                label="Start jobs from labeled issues"
+                checked={draft.issues}
+                onChange={(issues) =>
+                  change({
+                    issues,
+                    labels:
+                      issues && !draft.labels.length ? [{ name: "", agent: null }] : draft.labels,
+                  })
+                }
+              />
+              {draft.issues && (
+                <Labels
+                  projectId={project.id}
+                  value={draft.labels}
+                  onChange={(labels) => change({ labels })}
+                />
+              )}
+            </div>
+          </Panel>
+        </>
       )}
     </SettingsForm>
   );
 }
+
+function TryIt() {
+  const { project } = useProject();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  if (
+    !project.repository.connectionId ||
+    project.archived ||
+    !project.capabilities.includes("startJob")
+  )
+    return null;
+  return (
+    <Button
+      size="sm"
+      busy={busy}
+      onClick={async () => {
+        setBusy(true);
+        await tryRepair(project.id, (jobId) => navigate({ to: "/jobs/$jobId", params: { jobId } }));
+        setBusy(false);
+      }}
+    >
+      Try it on the last red run
+    </Button>
+  );
+}
+
+type Run = ReturnType<typeof useProject>["project"]["runs"][number];
+const stateOf = ({ state, reason, canceled }: Run): { label: string; tone?: Tone } => {
+  if (canceled) return { label: "Canceled", tone: "attention" };
+  switch (state) {
+    case "passed":
+      return { label: "Passed", tone: "success" };
+    case "flaky":
+      return { label: "Flaky", tone: "attention" };
+    case "rerunning":
+      return { label: "Running again", tone: "info" };
+    case "repairing":
+      return { label: "Failed", tone: "danger" };
+    case "outside":
+      return { label: reason?.replaceAll("_", " ") ?? "Broken elsewhere", tone: "danger" };
+  }
+};
+/** How the default branch stands, one row per workflow. */
+const Runs = ({ runs }: { runs: Run[] }) =>
+  runs.length > 0 && (
+    <ul className="border-t">
+      {runs.map((run) => {
+        const { label, tone } = stateOf(run);
+        const [flake] = run.flakes;
+        return (
+          <Row
+            key={run.name + run.url}
+            title={
+              <a
+                href={run.canceled?.url ?? run.url}
+                target="_blank"
+                rel="noreferrer"
+                className="rounded-sm hover:underline"
+              >
+                {run.name}
+              </a>
+            }
+            meta={
+              <>
+                {run.failed.length > 0 && <span className="block">{run.failed.join(", ")}</span>}
+                {flake && (
+                  <span className="block">
+                    {run.state !== "flaky" && `Flaky: ${flake.failed.join(", ")} · `}
+                    {run.flakes.length > 1 && `${run.flakes.length} times, last `}
+                    <Time at={flake.at} />
+                  </span>
+                )}
+              </>
+            }
+          >
+            {run.job && (
+              <Link
+                to="/jobs/$jobId"
+                params={{ jobId: run.job.id }}
+                className="rounded-sm font-mono text-xs underline underline-offset-3"
+              >
+                {run.job.name}
+              </Link>
+            )}
+            <Chip {...(tone && { tone })}>{label}</Chip>
+          </Row>
+        );
+      })}
+    </ul>
+  );
 
 function Labels({
   projectId,

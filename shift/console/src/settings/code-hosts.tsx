@@ -157,7 +157,7 @@ const tokenPage = (way: Way, baseUrl: string) =>
         pull_requests: "write",
         issues: "write",
         statuses: "write",
-        actions: "read",
+        actions: "write",
       })}`;
 /** GitHub wants a name no other app has, of 34 characters at most. */
 const appName = (organization: string) =>
@@ -316,7 +316,10 @@ export function EditHost({ host, onClose }: { host: Host | null; onClose: () => 
       {way !== "create" && (
         <>
           {way === "app" ? (
-            <Field label="Private key">
+            <Field
+              label="Private key"
+              hint="The app needs Actions: write to run a failed workflow again."
+            >
               {(wiring) => (
                 <TextArea
                   wiring={wiring}
@@ -335,14 +338,19 @@ export function EditHost({ host, onClose }: { host: Host | null; onClose: () => 
             <Field
               label="Token"
               hint={
-                <a
-                  href={tokenPage(way, baseUrl.replace(/\/+$/, ""))}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="underline underline-offset-2 hover:text-foreground"
-                >
-                  Create one on {way === "gitlab" ? "GitLab" : "GitHub"}
-                </a>
+                <>
+                  <a
+                    href={tokenPage(way, baseUrl.replace(/\/+$/, ""))}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline underline-offset-2 hover:text-foreground"
+                  >
+                    Create one on {way === "gitlab" ? "GitLab" : "GitHub"}
+                  </a>
+                  {way === "gitlab"
+                    ? ". To run a failed pipeline again, its owner has to be allowed to merge into the default branch."
+                    : ". Actions: write lets Shift run a failed workflow again."}
+                </>
               }
             >
               {(wiring) => (

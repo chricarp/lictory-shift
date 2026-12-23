@@ -65,7 +65,7 @@ export function statusOf(job: JobView): Status {
     const change = changeStatus(job.change);
     if (change) return change;
     // A review never changes anything.
-    if (job.source.kind !== "review") return { label: "No changes", tone: "neutral" };
+    if (job.source.kind !== "review") return { label: job.reason ?? "No changes", tone: "neutral" };
   }
   return { label: jobStateLabel[job.state], tone: jobStateTone[job.state] };
 }
@@ -144,7 +144,9 @@ export function standingOf(
     last?.publication === "unchanged" && job.attempts.length > 1
       ? `No new commit, still ${short(change.headSha)}. `
       : "";
-  if (change.state === "none") return say("Finished without changes");
+  if (change.state === "none")
+    // A repair says why nothing had to change.
+    return say(job.reason && job.reason !== "No changes" ? job.reason : "Finished without changes");
   if (change.state === "merged")
     return say(
       `Merged into ${job.baseBranch}${change.mergedSha ? ` as ${short(change.mergedSha)}` : ""}`,

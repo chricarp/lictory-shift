@@ -81,6 +81,8 @@ const deeds: Record<string, string> = {
   "agent.create": "added the agent *",
   "agent.restore": "restored the agent *",
   "agent.update": "changed the agent *",
+  "pipeline.flaky": "found a flaky failure in *",
+  "pipeline.rerun": "ran a failed pipeline of * again",
   "project.archive": "archived *",
   "project.create": "added the project *",
   "project.delete": "deleted the project *",

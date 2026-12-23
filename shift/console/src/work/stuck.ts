@@ -50,5 +50,6 @@ export const placeOf = ({ kind, id }: Pick<Outage, "kind" | "id">) =>
     model: "/settings/agents",
     host: "/settings/code-hosts",
     repository: `/projects/${id}`,
+    branch: `/projects/${id}/schedules`,
     machine: `/machines/${id}`,
   })[kind];

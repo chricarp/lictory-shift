@@ -23,6 +23,10 @@ export const inputOf = ({
   policy,
 });
 
+export const fixReady = (branch = "main") => `When ${branch} breaks, have a fix ready`;
+export const rerunFirst =
+  "Shift runs what failed once more. If it fails again, an agent opens a pull request.";
+
 /** PAY from “Payments”, WEBA from “Web app”: something short a person would have typed. */
 export function keyFrom(name: string): string {
   const words = name
