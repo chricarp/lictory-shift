@@ -1,4 +1,5 @@
 import { createStore, storage, type Store } from "../lib/store.ts";
+import { forLater, type Attached } from "../job/attached.ts";
 import type { Hunk, Line, Side } from "./diff.ts";
 
 // What a person collects for the agent before they send it: words, comments on lines, and red
@@ -14,12 +15,10 @@ export type Comment = {
   text: string;
 };
 export type Quote = { id: string; title: string; url: string | null; detail: string | null };
-export type Draft = {
+export type Draft = Attached & {
   text: string;
   comments: readonly Comment[];
   quotes: readonly Quote[];
-  /** Only in this page: a browser keeps no files for later. */
-  files: readonly File[];
   /** The comment someone is writing now. */
   open: Comment | null;
 };
@@ -37,7 +36,7 @@ export function draftOf(person: string, jobId: string): Store<Draft> {
   );
   store.subscribe(() => {
     const now = store.get();
-    storage.write(key, isEmpty(now) && !now.open ? null : { ...now, files: [] });
+    storage.write(key, isEmpty(now) && !now.open ? null : forLater(now));
   });
   drafts.set(key, store);
   return store;

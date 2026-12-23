@@ -3,7 +3,8 @@ import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { ChevronDown, CircleAlert, Clock, Play } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { JobView } from "@lictory/shift-contracts/api";
-import { Along, AttachButton, takesFiles, withFiles } from "../job/attach.tsx";
+import { AttachButton, AttachedFiles, takesFiles } from "../job/attach.tsx";
+import { withFiles } from "../job/attached.ts";
 import { api, messageOf, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { duration } from "../lib/format.ts";
@@ -73,6 +74,7 @@ export default function NewJob() {
     return task && empty ? write(all, projectId, { ...blank, task }) : all;
   });
   const draft = draftFor(drafts, projectId);
+  const { files } = draft;
   useEffect(() => storeDrafts(key, drafts), [key, drafts]);
   const update = (patch: Partial<Draft>) =>
     setDrafts((all) => write(all, projectId, { ...draftFor(all, projectId), ...patch }));
@@ -82,7 +84,6 @@ export default function NewJob() {
     storage.write(`job.used.${key}`, next);
   };
   const [options, setOptions] = useState(false);
-  const [files, setFiles] = useState<File[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const task = useRef<HTMLTextAreaElement>(null);
@@ -157,8 +158,8 @@ export default function NewJob() {
       setBusy(false);
     }
   };
-  const attach = (given: FileList) => {
-    if (!busy) setFiles((have) => withFiles(have, given));
+  const attach = (given: File[]) => {
+    if (!busy) update(withFiles(draft, given));
   };
   return (
     <Dialog
@@ -191,16 +192,9 @@ export default function NewJob() {
           placeholder="What should the agent do?"
           className="block field-sizing-content max-h-[46dvh] min-h-36 w-full resize-none bg-transparent px-5 pt-5 pb-3 text-[0.9375rem] leading-6 outline-none! touch:text-base"
         />
-        {files.length > 0 && (
+        {(files.length > 0 || Boolean(draft.missing?.length)) && (
           <ul aria-label="Goes along" className="flex flex-wrap gap-1.5 px-4 pb-3">
-            {files.map((file, i) => (
-              <Along
-                key={`${file.name}${i}`}
-                name={file.name}
-                file
-                remove={() => setFiles((all) => all.filter((f) => f !== file))}
-              />
-            ))}
+            <AttachedFiles draft={draft} change={(run) => update(run(draft))} />
           </ul>
         )}
         <div className="space-y-2.5 border-t px-5 py-3">

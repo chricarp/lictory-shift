@@ -1,9 +1,10 @@
+import { forLater, type Attached } from "../job/attached.ts";
 import { storage } from "../lib/store.ts";
 
 // What someone began to write, one draft per project. A draft holds everything about its job, so
 // that nothing chosen for one job is silently there for the next.
 
-export type Draft = {
+export type Draft = Attached & {
   task: string;
   branch: string;
   interactive: boolean;
@@ -20,8 +21,9 @@ export const blank: Draft = {
   task: "",
   branch: "",
   interactive: false,
+  files: [],
 };
-const written = (draft: Draft | undefined) => Boolean(draft?.task);
+const written = (draft: Draft | undefined) => Boolean(draft?.task || draft?.files?.length);
 
 export const draftFor = ({ by }: Drafts, projectId: string | null): Draft => ({
   ...blank,
@@ -30,7 +32,7 @@ export const draftFor = ({ by }: Drafts, projectId: string | null): Draft => ({
 export function write(all: Drafts, projectId: string | null, draft: Draft): Drafts {
   return { last: projectId, by: { ...all.by, [projectId ?? ""]: draft } };
 }
-/** What is worth keeping when the page goes away: drafts with a task. */
+/** What is worth keeping when the dialog goes away: drafts that say something. */
 export const kept = ({ last, by }: Drafts): Drafts => ({
   last: written(by[last ?? ""]) ? last : null,
   by: Object.fromEntries(Object.entries(by).filter(([, draft]) => written(draft))),
@@ -38,8 +40,8 @@ export const kept = ({ last, by }: Drafts): Drafts => ({
 /** The words move along to another project, unless a draft waits there already. */
 export function move(all: Drafts, from: string | null, to: string): Drafts {
   if (written(all.by[to])) return { ...all, last: to };
-  const { task, interactive } = draftFor(all, from);
-  return write(write(all, from, blank), to, { ...blank, task, interactive });
+  const { branch: _, sent: __, ...draft } = draftFor(all, from);
+  return write(write(all, from, blank), to, { ...blank, ...draft });
 }
 
 /**
@@ -53,9 +55,13 @@ export const projectOf = (
   candidates.find((id) => startable.some((p) => p.id === id)) ??
   (startable.length === 1 ? startable[0]!.id : null);
 
+/** Of this page, with their files. */
+const here = new Map<string, Drafts>();
 export const storedDrafts = (key: string) =>
-  storage.read<Drafts>(`job.drafts.${key}`, { last: null, by: {} });
+  here.get(key) ?? storage.read<Drafts>(`job.drafts.${key}`, { last: null, by: {} });
 export const storeDrafts = (key: string, all: Drafts) => {
   const drafts = kept(all);
-  storage.write(`job.drafts.${key}`, Object.keys(drafts.by).length ? drafts : null);
+  here.set(key, drafts);
+  const by = Object.entries(drafts.by).map(([id, draft]) => [id, forLater(draft)]);
+  storage.write(`job.drafts.${key}`, by.length ? { ...drafts, by: Object.fromEntries(by) } : null);
 };

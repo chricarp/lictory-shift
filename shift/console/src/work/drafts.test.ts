@@ -1,5 +1,15 @@
 import { expect, test } from "vitest";
-import { blank, draftFor, kept, move, projectOf, write, type Drafts } from "./drafts.ts";
+import {
+  blank,
+  draftFor,
+  kept,
+  move,
+  projectOf,
+  storedDrafts,
+  storeDrafts,
+  write,
+  type Drafts,
+} from "./drafts.ts";
 
 const none: Drafts = { last: null, by: {} };
 const draft = { ...blank, task: "Refund rounding", branch: "release/2" };
@@ -15,6 +25,21 @@ test("a draft that waits in the other project is shown, and nothing is lost", ()
   expect(draftFor(all, "b").task).toBe("Fees");
   expect(draftFor(all, "a")).toEqual(draft);
   expect(all.last).toBe("b");
+});
+
+test("files belong to one draft, and are there when the dialog opens again", () => {
+  const files = [new File(["x"], "payments.txt")];
+  const all = move(
+    write(write(none, "b", { ...blank, task: "Fees" }), "a", { ...draft, files }),
+    "a",
+    "b",
+  );
+  expect(draftFor(all, "b").files).toEqual([]);
+  storeDrafts("me", all);
+  expect(draftFor(storedDrafts("me"), "a").files).toEqual(files);
+  const moved = move(all, "a", "c");
+  expect(draftFor(moved, "c").files).toEqual(files);
+  expect(draftFor(moved, "a").files).toEqual([]);
 });
 
 test("an emptied task keeps its choices while someone writes, and is not kept after that", () => {

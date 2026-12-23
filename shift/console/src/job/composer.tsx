@@ -12,7 +12,8 @@ import { clearDraft, compose, isEmpty, settle, type Draft } from "../review/draf
 import { Button } from "../ui/button.tsx";
 import { Select } from "../ui/select.tsx";
 import { act, announce, toast } from "../ui/toast.tsx";
-import { Along, AttachButton, takesFiles, withFiles } from "./attach.tsx";
+import { Along, AttachButton, AttachedFiles, takesFiles } from "./attach.tsx";
+import { withFiles } from "./attached.ts";
 import { say, takeStep } from "./steps.ts";
 import { waitsForPerson } from "./workspace.ts";
 
@@ -36,7 +37,7 @@ export function Composer({
   mode,
   draft,
   field,
-  denies,
+  waits,
   onSent,
   showComments,
 }: {
@@ -44,13 +45,13 @@ export function Composer({
   mode: Mode;
   draft: Store<Draft>;
   field: RefObject<HTMLTextAreaElement | null>;
-  /** A message now answers what the agent asks to do: with no. */
-  denies: boolean;
+  /** The agent asks something. It reads a message after the answer. */
+  waits: boolean;
   onSent: () => void;
   showComments: () => void;
 }) {
   const now = useStore(draft);
-  const { text, quotes, files } = now;
+  const { text, quotes } = now;
   const comments = settle(now).comments.length;
   const [busy, setBusy] = useState(false);
   const [agentId, setAgentId] = useState<string | null>(null);
@@ -85,14 +86,10 @@ export function Composer({
     setBusy(false);
     field.current?.focus();
   };
-  const attach = (given: FileList) => {
-    if (!busy) draft.set((d) => ({ ...d, files: withFiles(d.files, given) }));
+  const attach = (given: File[]) => {
+    if (!busy) draft.set((d) => withFiles(d, given));
   };
-  const label = {
-    back: "Send back",
-    message: denies ? "Deny and send" : "Send",
-    retry: "Try again",
-  }[mode];
+  const label = { back: "Send back", message: "Send", retry: "Try again" }[mode];
   return (
     <form
       onSubmit={submit}
@@ -104,7 +101,7 @@ export function Composer({
       )}
     >
       <div className="rounded-xl bg-card shadow-edge transition-shadow focus-within:shadow-[inset_0_0_0_1px_var(--ring),0_0_0_3px_color-mix(in_srgb,var(--ring)_18%,transparent)]">
-        {(comments > 0 || quotes.length > 0 || files.length > 0) && (
+        {(comments > 0 || quotes.length > 0 || now.files.length > 0 || now.missing?.length) && (
           <ul aria-label="Goes along" className="flex flex-wrap gap-1.5 px-2.5 pt-2.5">
             {comments > 0 && (
               <li>
@@ -123,16 +120,7 @@ export function Composer({
                 }
               />
             ))}
-            {files.map((file, i) => (
-              <Along
-                key={`${file.name}${i}`}
-                name={file.name}
-                file
-                remove={() =>
-                  draft.set((d) => ({ ...d, files: d.files.filter((f) => f !== file) }))
-                }
-              />
-            ))}
+            <AttachedFiles draft={now} change={draft.set} />
           </ul>
         )}
         <div className="flex items-end gap-1.5 p-1.5 max-md:flex-wrap">
@@ -150,8 +138,8 @@ export function Composer({
             placeholder={
               {
                 back: "What should change?",
-                message: denies
-                  ? "What it should do instead"
+                message: waits
+                  ? "Read after your answer"
                   : ["queued", "held"].includes(job.state)
                     ? "Read when the job starts"
                     : "Message the agent",
