@@ -6,12 +6,13 @@ import {
   type Cause,
 } from "@lictory/shift-contracts";
 import type { heartbeatRequest } from "@lictory/shift-contracts/node-protocol";
-import { and, asc, eq, gt, inArray, lt, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import type { z } from "zod";
-import { attempt, jobInput, node, project, workerPass } from "../db/schema.ts";
+import { attempt, job, jobInput, node, project, workerPass } from "../db/schema.ts";
 import { backoffMs, hostKey, reportFailure } from "./breaker.ts";
 import { hash, sameHash, write, type Hub, type Write } from "./core.ts";
 import { endAttempt, lockJob, log, moveJob, saveJob, wakeParked, type JobRow } from "./jobs.ts";
+import { executionAuthorized } from "./leases.ts";
 
 // What becomes of a job whose attempt ended before its work was done.
 
@@ -257,6 +258,24 @@ export async function reconcile(
   for (const found of rows) {
     if (held.has(found.id)) continue;
     await write(hub, by.organizationId, async (w) => {
+      // The project before the job, like a claim: an emergency stop sees this attempt or prevents it.
+      const [allowed] = await w.tx
+        .select({ id: job.id })
+        .from(job)
+        .innerJoin(
+          project,
+          and(eq(project.organizationId, job.organizationId), eq(project.id, job.projectId)),
+        )
+        .where(
+          and(
+            eq(job.organizationId, by.organizationId),
+            eq(job.id, found.jobId),
+            executionAuthorized,
+            eq(project.stopped, false),
+            isNull(project.archivedAt),
+          ),
+        )
+        .for("share", { of: project });
       const row = await lockJob(w.tx, by.organizationId, found.jobId);
       const [now] = await w.tx
         .select()
@@ -272,9 +291,12 @@ export async function reconcile(
           cause: "node",
         });
       if (
+        !allowed ||
         !sameHash(now.leaseHash, hash(claim.leaseToken)) ||
         now.generation !== row.generation ||
         !jobMachine.allows(row.state, "readopt") ||
+        // It is queued because someone started it anew, not because this node was lost.
+        (row.state === "queued" && !row.wait) ||
         (now.clockStoppedAt === null && now.deadline <= new Date())
       )
         return;

@@ -501,6 +501,27 @@ describe("a hub or a node that was away", () => {
     expect(await beat({ ...first, state: "quarantined" }, a.given)).toEqual([false]);
   });
 
+  test("a node that comes back after an emergency stop gets nothing back until it is undone", async () => {
+    const row = await start();
+    const a = await run();
+    await lose(a.given);
+    await emergencyStop(hub, org.owner);
+    expect(await beat(first, a.given)).toEqual([false]);
+    expect((await status(row.id)).state).toBe("queued");
+    await resumeEverything(hub, org.owner);
+    expect(await beat(first, a.given)).toEqual([true]);
+  });
+
+  test("a job someone started again is not taken over by the attempt that was lost", async () => {
+    const row = await start();
+    const a = await run();
+    await lose(a.given);
+    await holdJob(hub, org.owner, row.id);
+    await resumeJob(hub, org.owner, row.id);
+    expect(await beat(first, a.given)).toEqual([false]);
+    expect(await claim(hub, second)).not.toBeNull();
+  });
+
   test("a claim whose answer got lost goes to another node soon", async () => {
     const row = await start();
     const given = (await claim(hub, first))!;
