@@ -60,6 +60,8 @@ afterEach(() => {
 async function fake() {
   const state = {
     head: A,
+    /** The branch, when its pull request does not know yet. */
+    pushed: "",
     pipeline: { id: 8, failed: true, attempt: 1, running: false },
     otherPipelines: [] as { id: number; failed: boolean; attempt: number; running: boolean }[],
     base: B,
@@ -236,6 +238,8 @@ async function fake() {
           merge_commit_sha: null,
           squash_commit_sha: null,
         });
+      if (path.includes("/repository/branches/"))
+        return reply({ commit: { id: state.pushed || A } });
       if (path.endsWith("/12/diffs"))
         return reply([
           { old_path: "sensitive", new_path: "regular", diff: "@@ -1 +0,0 @@\n-test" },
@@ -311,6 +315,8 @@ async function fake() {
     if (path === "/pulls")
       return reply([...(state.earlier ? [state.earlier] : []), ...(state.creates ? [pr] : [])]);
     if (path === "/pulls/1") return reply(pr);
+    if (path === "/git/ref/heads/" + state.branch)
+      return reply({ object: { sha: state.pushed || state.head } });
 
     if (path.startsWith("/statuses/")) {
       state.status.push(body);
@@ -523,7 +529,7 @@ async function setup(policy: Partial<ProjectPolicy> = {}, kind: "github" | "gitl
       usage: null,
       publication,
       pushed: pushed
-        ? { branch: a.repository.branch, headSha: state.head, files: ["src/a.ts"] }
+        ? { branch: a.repository.branch, headSha: state.pushed || state.head, files: ["src/a.ts"] }
         : null,
     });
   const release = (a: Awaited<ReturnType<typeof start>>) =>
@@ -1664,6 +1670,24 @@ test.each(["github", "gitlab"] as const)(
     ]);
   },
 );
+
+test("a failure the last push may have fixed waits until the host shows that push", async () => {
+  const t = await setup();
+  await t.push();
+  t.state.check = "failure";
+  await t.sync();
+  const a = await t.start();
+  // The branch has the repair. The pull request still shows the red commit before it.
+  t.state.pushed = B;
+  await t.finish(a, "Fixed", true, "updated");
+  await expect(t.sync()).rejects.toMatchObject({ kind: "conflict" });
+  expect(await jobRow(t)).toMatchObject({ state: "completed", followUps: 1 });
+  expect(await t.current()).toMatchObject({ headSha: B, problem: null });
+  t.state.head = B;
+  t.state.check = "success";
+  await t.sync();
+  expect(await jobRow(t)).toMatchObject({ state: "completed", followUps: 1 });
+});
 
 test("a writer's ordinary review comment sends the job back once by default", async () => {
   const t = await setup();

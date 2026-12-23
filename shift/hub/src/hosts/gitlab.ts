@@ -64,6 +64,13 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
     pr.source_project_id === pr.target_project_id &&
     pr.source_branch === branch &&
     pr.target_branch === base;
+  const head = async (branch: string) =>
+    (
+      await api(
+        path + "/repository/branches/" + encode(branch),
+        z.object({ commit: z.object({ id: sha }) }),
+      )
+    ).commit.id;
   let changed: string | null = null;
   let ownStatus: string | undefined;
   const person = z.object({
@@ -134,13 +141,7 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       if (!same(p, branch, base) || p.iid !== number || p.state === "locked")
         throw invalidResponse();
       changed = p.changes_count ?? null;
-      const target =
-        p.diff_refs && p.state === "opened"
-          ? await api(
-              path + "/repository/branches/" + encode(base),
-              z.object({ commit: z.object({ id: sha }) }),
-            )
-          : null;
+      const target = p.diff_refs && p.state === "opened" ? await head(base) : null;
       return {
         number,
         url: p.web_url,
@@ -149,17 +150,18 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
         mergedSha:
           p.state === "merged" ? (p.merge_commit_sha ?? p.squash_commit_sha ?? p.sha) : null,
         draft: p.draft,
-        ...(p.diff_refs && { baseSha: target?.commit.id ?? p.diff_refs.start_sha }),
+        ...(p.diff_refs && { baseSha: target ?? p.diff_refs.start_sha }),
         ...(p.has_conflicts || p.detailed_merge_status === "conflict"
           ? { update: "conflict" as const }
           : p.detailed_merge_status === "need_rebase" ||
-              !!(target && p.diff_refs?.start_sha !== target.commit.id)
+              !!(target && p.diff_refs?.start_sha !== target)
             ? { update: "behind" as const }
             : ["checking", "preparing", "unchecked"].includes(p.detailed_merge_status ?? "")
               ? { update: "checking" as const }
               : {}),
       };
     },
+    head,
     async pipelines(branch) {
       const runs = await api(
         path + "/pipelines?ref=" + encode(branch) + "&order_by=id&sort=desc&per_page=100",

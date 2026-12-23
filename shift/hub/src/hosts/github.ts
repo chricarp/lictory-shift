@@ -286,6 +286,10 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
               : {}),
       };
     },
+    async head(branch) {
+      const at = path + "/git/ref/heads/" + branch.split("/").map(encode).join("/");
+      return (await api(at, z.object({ object: z.object({ sha }) }))).object.sha;
+    },
     async pipelines(branch) {
       // Only trusted branch runs. A fork can give its pull request the same branch name.
       const { workflow_runs } = await api(

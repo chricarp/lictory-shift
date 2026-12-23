@@ -21,11 +21,14 @@ import { deleteCheckpoints } from "./git.ts";
 import { HostError } from "./http.ts";
 import type { Host } from "./port.ts";
 
-async function snapshot(host: Host, { p, j }: Context, number: number): Promise<Snapshot> {
+async function snapshot(host: Host, { p, j, c }: Context, number: number): Promise<Snapshot> {
   const read = () => host.read(number, j.branch, j.baseBranch);
   const pull = await read();
   if (pull.state !== "open") return { pull, proof: [], files: [], diff: null };
   const { headSha } = pull;
+  // Right after a push a host still shows the commit before, with its checks.
+  if (headSha !== c.headSha && (await host.head(j.branch)) !== headSha)
+    throw new ShiftError("conflict", "The code host is still taking in the last push.");
   const [comparison, checks] = await Promise.all([
     host.compare(number, headSha, !!p.policy.reviewAgentId),
     host.checks(headSha),
@@ -201,7 +204,8 @@ export async function syncChange(hub: Hub, org: string, id: string, order?: Merg
       if (current.hostLease !== lease || current.headSha !== c.headSha) return;
       if (order && current.mergeIntent === order.intent && (!retry || failure.kind === "conflict"))
         await refuse(w, current, failure.message);
-      else await updateChange(w, id, { problem: failure.message });
+      // It moved while we looked. The next look, in seconds, tells.
+      else if (failure.kind !== "conflict") await updateChange(w, id, { problem: failure.message });
     });
     if (retry) throw failure;
   } finally {

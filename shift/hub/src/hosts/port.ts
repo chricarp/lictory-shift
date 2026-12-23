@@ -52,6 +52,8 @@ export type Host = {
     replaceClosed?: boolean,
   ): Promise<number>;
   read(number: number, branch: string, base: string): Promise<Pull>;
+  /** The commit a branch is on. A host tells its pull request a few seconds later. */
+  head(branch: string): Promise<string>;
   checks(head: string): Promise<Proof[]>;
   reviews(number: number, head: string): Promise<Proof[]>;
   compare(
