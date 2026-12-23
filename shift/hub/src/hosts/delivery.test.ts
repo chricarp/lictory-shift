@@ -60,7 +60,8 @@ afterEach(() => {
 async function fake() {
   const state = {
     head: A,
-    pipeline: { id: 8, failed: true, attempt: 1 },
+    pipeline: { id: 8, failed: true, attempt: 1, running: false },
+    otherPipelines: [] as { id: number; failed: boolean; attempt: number; running: boolean }[],
     base: B,
     conflict: false,
     queue: false,
@@ -123,34 +124,32 @@ async function fake() {
       expect(
         new URL(req.url!, baseUrl).searchParams.get(path === "/actions/runs" ? "branch" : "ref"),
       ).toBe("main");
-      const { id, failed, attempt } = state.pipeline;
+      const runs = [state.pipeline, ...state.otherPipelines].toSorted((a, b) => b.id - a.id);
       if (path === "/actions/runs")
         return reply({
-          workflow_runs: [
-            {
-              id,
-              workflow_id: 5,
-              run_attempt: attempt,
-              head_sha: A,
-              html_url: baseUrl + "/ci",
-              head_branch: "main",
-              head_repository: { full_name: "acme/demo" },
-              event: "push",
-              status: "completed",
-              conclusion: failed ? "failure" : "success",
-            },
-          ],
+          workflow_runs: runs.map(({ id, failed, attempt, running }) => ({
+            id,
+            workflow_id: 5,
+            run_attempt: attempt,
+            head_sha: A,
+            html_url: baseUrl + "/ci",
+            head_branch: "main",
+            head_repository: { full_name: "acme/demo" },
+            event: "push",
+            status: running ? "in_progress" : "completed",
+            conclusion: running ? null : failed ? "failure" : "success",
+          })),
         });
-      return reply([
-        {
+      return reply(
+        runs.map(({ id, failed, attempt, running }) => ({
           id,
           ref: "main",
           sha: A,
           web_url: baseUrl + "/ci",
-          status: failed ? "failed" : "success",
+          status: running ? "running" : failed ? "failed" : "success",
           updated_at: "2026-01-02T00:00:0" + attempt + ".000Z",
-        },
-      ]);
+        })),
+      );
     }
     if (path === "/acme/demo.git/info/refs" || path === "/acme/group/demo.git/info/refs") {
       if (req.url?.includes("receive-pack"))
@@ -1649,8 +1648,20 @@ test.each(["github", "gitlab"] as const)(
     expect((await jobs()).map((j) => j.state)).toEqual(["canceled"]);
     t.state.pipeline.failed = true;
     t.state.pipeline.id++;
+    t.state.otherPipelines = [{ id: 99, failed: false, attempt: 1, running: true }];
     await poll();
     expect(await jobs()).toHaveLength(2);
+    // It passed and failed again since the last look.
+    t.state.otherPipelines = [
+      { id: t.state.pipeline.id + 1, failed: false, attempt: 1, running: false },
+    ];
+    t.state.pipeline.id += 2;
+    await poll();
+    expect((await jobs()).map((j) => j.state).toSorted()).toEqual([
+      "canceled",
+      "canceled",
+      "queued",
+    ]);
   },
 );
 

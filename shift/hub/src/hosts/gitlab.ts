@@ -161,11 +161,8 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
       };
     },
     async pipelines(branch) {
-      const [run] = await api(
-        path +
-          "/pipelines?ref=" +
-          encode(branch) +
-          "&scope=branches&order_by=id&sort=desc&per_page=1",
+      const runs = await api(
+        path + "/pipelines?ref=" + encode(branch) + "&order_by=id&sort=desc&per_page=100",
         z.array(
           z.object({
             id: z.int().positive(),
@@ -177,17 +174,16 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
           }),
         ),
       );
-      if (!run || run.ref !== branch || !["success", "failed"].includes(run.status)) return [];
-      return [
-        {
+      return runs
+        .filter((run) => run.ref === branch && ["success", "failed"].includes(run.status))
+        .map((run) => ({
           workflow: "pipeline",
           id: run.id,
           revision: Date.parse(run.updated_at),
           head: run.sha,
           url: run.web_url,
           failed: run.status === "failed",
-        },
-      ];
+        }));
     },
     async checks(head) {
       const rows = await pages(

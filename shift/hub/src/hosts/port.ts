@@ -40,6 +40,7 @@ export type Pipeline = {
   failed: boolean;
 };
 export type Host = {
+  /** Finished runs of this branch, the newest first. */
   pipelines(branch: string): Promise<Pipeline[]>;
   /** Finds the open pull of this branch, or the one that carries `head`. Names are reused; commits are not. */
   findOrCreate(

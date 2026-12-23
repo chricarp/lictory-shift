@@ -307,7 +307,6 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
           ),
         }),
       );
-      const seen = new Set<number>();
       return workflow_runs
         .toSorted((a, b) => b.id - a.id)
         .flatMap((r) => {
@@ -315,11 +314,6 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
             r.head_branch !== branch ||
             r.head_repository?.full_name.toLowerCase() !== repo.toLowerCase() ||
             !["push", "schedule", "workflow_dispatch"].includes(r.event) ||
-            seen.has(r.workflow_id)
-          )
-            return [];
-          seen.add(r.workflow_id);
-          if (
             r.status !== "completed" ||
             !["failure", "timed_out", "success"].includes(r.conclusion ?? "")
           )

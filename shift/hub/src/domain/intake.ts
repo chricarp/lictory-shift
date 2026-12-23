@@ -36,14 +36,22 @@ export async function pollIssues(hub: Hub, org: string, id: string) {
 async function repair(hub: Hub, org: string, p: ProjectRow) {
   const host = await codeHost(hub, p, "pipeline");
   const actor: Actor = { id: "pipeline", name: "Pipeline repair", kind: "system" };
-  for (const run of await host.pipelines(p.defaultBranch)) {
+  const runs = await host.pipelines(p.defaultBranch);
+  const newest = new Map(runs.toReversed().map((run) => [run.workflow, run]));
+  for (const run of newest.values()) {
     const { id, revision, head, url, failed } = run;
     const key = JSON.stringify([p.connectionId, p.repository, p.defaultBranch, run.workflow]);
-    const newer = (previous: ProjectRow["pipelines"][string] | undefined) =>
-      !previous || id > previous.id || (id === previous.id && revision > previous.revision);
+    type Seen = ProjectRow["pipelines"][string] | undefined;
+    const newer = (seen: Seen, r = run) =>
+      !seen || r.id > seen.id || (r.id === seen.id && r.revision > seen.revision);
     if (!newer(p.pipelines[key])) continue;
+    // A busy branch can pass and fail again between two looks.
+    const openJob = (seen: Seen) =>
+      runs.some((r) => r.workflow === run.workflow && !r.failed && newer(seen, r))
+        ? null
+        : (seen?.jobId ?? null);
     const failures =
-      failed && !p.pipelines[key]?.jobId
+      failed && !openJob(p.pipelines[key])
         ? (await host.checks(head)).filter((c) => c.conclusion === "failure")
         : [];
     await write(hub, org, async (w) => {
@@ -64,7 +72,23 @@ async function repair(hub: Hub, org: string, p: ProjectRow) {
       const previous = target.pipelines[key];
       if (!newer(previous)) return;
       // Remember the incident even if its job finished or a person canceled it.
-      let jobId = previous?.jobId ?? null;
+      let jobId = openJob(previous);
+      if (previous?.jobId && !jobId) {
+        const [row] = await w.tx
+          .select()
+          .from(job)
+          .where(
+            and(
+              eq(job.organizationId, org),
+              eq(job.projectId, p.id),
+              eq(job.id, previous.jobId),
+              eq(job.sourceKind, "pipeline"),
+            ),
+          )
+          .for("update");
+        if (row && jobMachine.allows(row.state, "cancel"))
+          await cancelLocked(w, row, actor, "The default branch pipeline passed.");
+      }
       if (failed && !jobId) {
         const created = await createJob(
           w,
@@ -90,22 +114,6 @@ async function repair(hub: Hub, org: string, p: ProjectRow) {
           actor,
         );
         jobId = created.job.id;
-      } else if (!failed && jobId) {
-        const [row] = await w.tx
-          .select()
-          .from(job)
-          .where(
-            and(
-              eq(job.organizationId, org),
-              eq(job.projectId, p.id),
-              eq(job.id, jobId),
-              eq(job.sourceKind, "pipeline"),
-            ),
-          )
-          .for("update");
-        if (row && jobMachine.allows(row.state, "cancel"))
-          await cancelLocked(w, row, actor, "The default branch pipeline passed.");
-        jobId = null;
       }
       await w.tx
         .update(project)
