@@ -82,7 +82,11 @@ test("a machine whose Docker is away says so, not that its disk is full, and is 
   onTestFinished(() => void vi.unstubAllEnvs());
   const measure = vi.spyOn(State.prototype, "measure");
   onTestFinished(() => measure.mockRestore());
-  const { supervisor, calls } = await node({ SHIFT_NODE_ISOLATION: "container" }, fine);
+  const { supervisor, calls } = await node({ SHIFT_NODE_ISOLATION: "container" }, () => [
+    200,
+    // In touch every 10 seconds, so that being back soon is not by chance.
+    { acceptsWork: true, attempts: [], leaseSeconds: 60 },
+  ]);
   const over = supervisor.run();
   await expect.poll(() => count(calls, "claim")).toBeGreaterThan(0);
   const beat = () => calls.findLast((c) => c.path === "heartbeat")!.body;
@@ -90,7 +94,7 @@ test("a machine whose Docker is away says so, not that its disk is full, and is 
   writeFileSync(away, "");
   // It looks again every half minute. This is that time over.
   await (measure.mock.contexts[0] as State).measure(measure.mock.calls[0]![0]);
-  await expect.poll(beat, { timeout: 5000 }).toMatchObject({
+  await expect.poll(beat, { timeout: 15_000 }).toMatchObject({
     refusing: true,
     lastError: { message: expect.stringContaining("Docker daemon") },
   });
@@ -99,7 +103,8 @@ test("a machine whose Docker is away says so, not that its disk is full, and is 
   expect(count(calls, "claim")).toBe(before);
   rmSync(away);
   await vi.waitUntil(() => count(calls, "claim") > before, { timeout: 10_000 });
-  await expect.poll(beat, { timeout: 5000 }).toMatchObject({ refusing: false, lastError: null });
+  await expect.poll(beat).toMatchObject({ refusing: false });
+  await expect.poll(beat, { timeout: 15_000 }).toMatchObject({ lastError: null });
   supervisor.drain();
   await over;
 }, 40_000);

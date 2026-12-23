@@ -497,6 +497,8 @@ export class Supervisor {
         await this.#state.dropLease(id);
       }
       this.#doubt = false;
+      // The hub sends nothing until it hears of it.
+      this.#sleeper?.abort();
       return true;
     } catch (error) {
       // No job is at risk by looking, and what was only restarted is soon back.
