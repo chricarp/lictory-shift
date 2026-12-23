@@ -1,7 +1,7 @@
 import { summary } from "./attention.ts";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
-import { budget, modelCall, project, usageTotal } from "../db/schema.ts";
+import { budget, modelCall, project, usageTotal, usageRecord } from "../db/schema.ts";
 import {
   addModel,
   addShop,
@@ -168,6 +168,35 @@ describe("a budget", () => {
 
 describe("a cost budget", () => {
   const cost = limit({ limitMicroUsd: 1_000_000, limitTokens: null });
+  test("an unpriced call holds its upper bound after retention without inventing a price", async () => {
+    const at = await openAttempt(hub, shop, provider.url);
+    const organizationId = shop.organizationId;
+    await hub.db.insert(budget).values({ id: newId("bud"), organizationId, ...cost });
+    const id = newId("call");
+    await hub.db.insert(usageRecord).values({
+      id,
+      organizationId,
+      projectId: shop.project.id,
+      jobId: at.jobId,
+      attemptId: at.assignment.attemptId,
+      source: "gateway",
+      inputTokens: 10,
+      cachedInputTokens: 0,
+      outputTokens: 20,
+      unpricedMicroUsd: 1000000,
+    });
+    await hub.db.delete(usageRecord).where(eq(usageRecord.id, id));
+    expect((await ask(at.key)).status).toBe(402);
+    const api = apiOf(hub, shop.owner);
+    expect((await api("GET", "/budgets")).body.budgets).toMatchObject([
+      { spent: true, spentMicroUsd: 1000000, spentTokens: 30 },
+    ]);
+    expect((await api("GET", "/usage")).body.total).toMatchObject({
+      calls: 1,
+      unpriced: 1,
+      costMicroUsd: null,
+    });
+  });
   test("is refused while an agent it covers has no price", async () => {
     await expect(createBudget(hub, shop.owner, cost)).rejects.toMatchObject({ kind: "invalid" });
     const { agentId } = await addModel(hub, shop, provider.url);

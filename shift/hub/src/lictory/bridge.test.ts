@@ -580,8 +580,9 @@ test("a registration Shift could not keep is ended in Lictory, and so is a disco
 
 test("a Shift code host connection stays behind the git proxy and expires with the Lictory lease", async () => {
   const token = randomUUID();
+  const sha = "a".repeat(40);
+  const advertisement = `001e# service=git-upload-pack\n0000${sha} HEAD\0symref=HEAD:refs/heads/main\n${sha} refs/heads/main\n0000`;
   const git = createServer((req, res) => {
-    const sha = "a".repeat(40);
     const push = req.url === "/acme/payments.git/git-receive-pack";
     if (
       (!push && req.url !== "/acme/payments.git/info/refs?service=git-upload-pack") ||
@@ -594,11 +595,7 @@ test("a Shift code host connection stays behind the git proxy and expires with t
     const type = push ? "git-receive-pack-result" : "git-upload-pack-advertisement";
     res
       .writeHead(200, { "content-type": "application/x-" + type })
-      .end(
-        push
-          ? "0000"
-          : `001e# service=git-upload-pack\n0000${sha} HEAD\0symref=HEAD:refs/heads/main\n${sha} refs/heads/main\n0000`,
-      );
+      .end(push ? "0000" : advertisement);
   });
   git.listen(0, "127.0.0.1");
   await once(git, "listening");
@@ -648,7 +645,7 @@ test("a Shift code host connection stays behind the git proxy and expires with t
       });
     const response = await request();
     expect(response.status).toBe(200);
-    expect(await response.text()).toBe("0000");
+    expect(await response.text()).toBe(advertisement);
     const pusher = await credential("publish");
     const push = async (ref: string) => {
       const line = `${"0".repeat(40)} ${"1".repeat(40)} ${ref}\0report-status`;

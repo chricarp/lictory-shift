@@ -108,7 +108,7 @@ describe("the node protocol", () => {
     expect(await (await waiting).json()).toMatchObject({ assignment: { job: { title: "Now" } } });
     expect(Date.now() - from).toBeLessThan(3000);
     const fleet = await (await call("/api/v1/machines", await token(["machines:read"]))).json();
-    expect(fleet).toMatchObject({ nodes: [{ running: 2, online: true }] });
+    expect(fleet).toMatchObject({ machines: [{ running: 2, online: true }] });
   });
   test("a join token works once", async () => {
     const { createEnrollment } = await import("./domain/fleet.ts");
