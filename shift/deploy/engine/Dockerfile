@@ -2,15 +2,15 @@
 # The machine an agent works on: T3 Code, the agents and common build tools. `build.ts` makes the
 # context. A project adds what it needs in an image of its own: FROM this one, or any other, which
 # then gets /opt/shift beside its own files.
-FROM node:26.14-bookworm AS packages
+FROM node:26.14-bookworm@sha256:9f86aa4ebc43c4d83c6c53ed61ec5b969a5204c6c59af9ff36a1d566b9b6218f AS packages
 WORKDIR /opt/shift/engine
 RUN npm install --global pnpm@12.26.0
-COPY package.json pnpm-workspace.yaml ./
+COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./
 COPY patches patches
-RUN pnpm install --prod --no-frozen-lockfile && rm -rf patches pnpm-lock.yaml
+RUN pnpm install --prod --frozen-lockfile && rm -rf patches pnpm-lock.yaml
 
 # Node with the two libraries that not every image has, from a system as old as the ones it shall run on.
-FROM ubuntu:22.04 AS node
+FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f AS node
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 libstdc++6 patchelf
 COPY --from=packages /usr/local/bin/node /opt/shift/bin/node
 COPY --from=packages /usr/local/lib/node_modules/npm /opt/shift/lib/node_modules/npm
@@ -20,13 +20,15 @@ RUN mkdir /opt/shift/lib/native \
   && ln -s ../lib/node_modules/npm/bin/npm-cli.js /opt/shift/bin/npm \
   && ln -s ../lib/node_modules/npm/bin/npx-cli.js /opt/shift/bin/npx
 
-FROM debian:trixie-slim
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl file gettext-base git git-lfs jq less libsecret-1-0 openssh-client patch procps python3 python3-pip python3-venv ripgrep sqlite3 unzip wget xz-utils zip \
   && rm -rf /var/lib/apt/lists/*
-COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /uvx /usr/local/bin/
 COPY --from=node /opt/shift /opt/shift
+# What the programs below depend on is taken as it was on this day. Move it with their versions.
+ARG npm_config_before=2026-12-23
 # Installs a program below /opt/shift. It starts with the Node there, whatever Node an image has.
 COPY --chmod=0755 <<'INSTALL' /usr/local/sbin/shift-install
 #!/bin/sh

@@ -31,8 +31,8 @@ In Shift: the issuer is `https://<company>.okta.com`. A group in **Roles from cl
 
 ## Then, for both
 
-1. List your email domains and press **Check**. Publish the DNS records it shows, which prove the domains are yours.
-2. Save, then **Test sign-in**. It signs you in for real at the provider and shows who you are and which role you would
+1. List your email domains and save. Only addresses in them come in, and only verified ones.
+2. Then **Test sign-in**. It signs you in for real at the provider and shows who you are and which role you would
    get. Nobody else notices.
 3. Turn on **Require single sign-on**. Passwords then work for owners only, so a broken provider locks nobody out for
    good. Give owners a second factor.
@@ -42,10 +42,16 @@ If somebody cannot sign in, the page says why.
 A role an administrator changed by hand stays. Shift changes a role only when the provider says something about it: a
 person whose groups are missing from the token keeps the one they have.
 
+A group can also give a role in one project: choose the project instead of **Organization**. Whoever leaves the group
+loses it with their next sign-in. A project role given by hand stays.
+
+A sign-in lasts 12 hours at most, so a changed group counts within that time. New projects are private once single
+sign-on is required; change that under **Settings, Sign-in**.
+
 ## When somebody leaves
 
-They cannot sign in any more, and their session ends when it is due. With single sign-on required, their tokens and
-schedules pause too once their last sign-in is older than **Settings, Security** allows, 14 days unless you change it.
+They cannot sign in any more, and their session ends within 12 hours. With single sign-on required, their tokens and
+schedules pause too once their last sign-in is older than **Settings, Sign-in** allows, 14 days unless you change it.
 
 To end it at once, turn on **Accounts from the directory** and give the provider the address and the token. It is SCIM
 2.0 for people; roles come from the sign-in, so do not send groups.
@@ -55,9 +61,19 @@ To end it at once, turn on **Accounts from the directory** and give the provider
 - **Okta:** in an integration with SCIM provisioning, with HTTP header authentication. The unique identifier is
   `userName`. If your OIDC integration does not offer SCIM, use a second one for it.
 
+Removed from Shift, by you or the directory, somebody loses their access, tokens, join commands, model credentials and
+schedules at once. Service tokens and triggers they made work for others, so somebody decides: end them, or keep them in
+your name. The dialog lists them. After the directory removed someone they go on until you decide under **Settings,
+Members, Former members**; a number at **People and access** says so.
+
+## A provider in your own network
+
+Name its host in `.env`: `SHIFT_IDENTITY_PRIVATE_HOSTS=login.example.internal`, several with commas. The same goes for
+receivers of webhooks. Then `sh setup.sh`.
+
 ## Without a provider
 
-People sign in with a password. Under **Settings, Security**, require a second factor for owners and admins. Everybody
+People sign in with a password. Under **Settings, Sign-in**, require a second factor for owners and admins. Everybody
 can set one up under **Settings, Account**.
 
 An owner who lost password or phone gets a new way in on the hub's machine. It prints a link that works once:

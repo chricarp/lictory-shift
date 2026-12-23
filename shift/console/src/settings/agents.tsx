@@ -156,7 +156,7 @@ const modes = runtimeModes.map((value) => ({
   label: runtimeModeLabel[value],
   note: {
     "full-access": "Its container is the limit",
-    "auto-accept-edits": "Each command waits for a person",
+    "auto-accept-edits": "Asks a person before commands. Guides the agent, is no limit",
   }[value],
 }));
 /** Whether this agent can work through this connection. The API decides again. */

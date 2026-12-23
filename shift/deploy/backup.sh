@@ -1,12 +1,21 @@
 #!/bin/sh
-# Saves everything Shift needs in one file: sh backup.sh [file]
-# The file holds the keys that decrypt stored credentials. Keep it like a password.
+# Saves the database and the settings in one file: sh backup.sh [file] [--with-keys]
+# The keys that open stored credentials stay out, so the file and the keys can be kept apart.
 set -eu
 cd "$(dirname "$0")"
 fail() { echo "$*" >&2; exit 1; }
+sum256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -c1-8; }
 [ -e .env ] || fail "Shift is not set up here: there is no $(pwd)/.env."
 umask 077
-file=${1:-backups/lictory-shift-$(date +%Y-%m-%d-%H%M%S).tar}
+file= all=
+for given in "$@"; do
+  case "$given" in
+    --with-keys) all=1 ;;
+    -*) echo "Usage: sh backup.sh [file] [--with-keys]" >&2; exit 64 ;;
+    *) file=$given ;;
+  esac
+done
+file=${file:-backups/lictory-shift-$(date +%Y-%m-%d-%H%M%S).tar}
 mkdir -p "$(dirname "$file")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"; rm -f "$file.part"' EXIT
@@ -15,6 +24,16 @@ docker compose exec -T postgres pg_dump -U shift -Fc shift > "$work/shift.dump" 
 for part in .env ca.pem compose.yaml compose.override.yaml Caddyfile VERSION workspace-tls; do
   [ ! -e "$part" ] || cp -R "$part" "$work/"
 done
+told="It holds the keys: keep it like a password"
+if [ -z "$all" ]; then
+  # Of each key only a fingerprint, so a restore can say which one it needs.
+  for name in SHIFT_ENCRYPTION_KEY SHIFT_ENCRYPTION_KEY_OLD SHIFT_SECRET; do
+    key=$(sed -n "s/^$name=//p" .env | tail -1)
+    [ -z "$key" ] || echo "$name $(printf %s "$key" | sum256)" >> "$work/KEYS"
+  done
+  grep -Ev '^SHIFT_(ENCRYPTION_KEY|ENCRYPTION_KEY_OLD|SECRET)=' .env > "$work/.env" || true
+  told="A restore needs SHIFT_ENCRYPTION_KEY and SHIFT_SECRET from .env too: keep them somewhere else"
+fi
 tar -cf "$file.part" -C "$work" .
 mv "$file.part" "$file"
-echo "Saved $file ($(du -h "$file" | cut -f1)). It holds the keys: keep it safe, and not only on this machine."
+echo "Saved $file ($(du -h "$file" | cut -f1)). $told, and neither only on this machine."

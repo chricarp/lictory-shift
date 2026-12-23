@@ -105,7 +105,7 @@ export function readClaims(claims: Claims, settings: OidcSettings): Identity {
         inProjects
           .filter(has)
           // The strongest last, so it is the one that counts.
-          .sort((a, b) => projectRoles.indexOf(b.role) - projectRoles.indexOf(a.role))
+          .toSorted((a, b) => projectRoles.indexOf(b.role) - projectRoles.indexOf(a.role))
           .map((m) => [m.projectId, m.role]),
       );
   return { sub, email, name: name || null, role, projects };

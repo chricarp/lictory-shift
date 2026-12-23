@@ -87,6 +87,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
   const labels = (attemptId: string) => [`--label=${mine}`, `--label=${ofAttempt(attemptId)}`];
 
   const confined = [
+    ...(config.SHIFT_NODE_OCI_RUNTIME ? [`--runtime=${config.SHIFT_NODE_OCI_RUNTIME}`] : []),
     "--init",
     "--read-only",
     "--cap-drop=ALL",

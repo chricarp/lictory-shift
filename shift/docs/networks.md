@@ -35,12 +35,17 @@ out which protocol it speaks and which models it has.
 - **On the hub's own server** enter `http://localhost:11434/v1`. The hub reaches it as `host.docker.internal`, so the
   server must listen on more than localhost, for example with `OLLAMA_HOST=0.0.0.0`. Close the port to others. With
   rootless Docker enter the server's address on your network instead.
+- Jobs send images with the request, so close the server's own way out: `--allowed-media-domains` of vLLM with no host of
+  yours in it.
 - Jobs reach models only through the hub. Machines need no way to the model server.
 
 ## Behind a proxy
 
 - **Machines:** set `HTTPS_PROXY`, and `NO_PROXY` for the hub, in `/etc/lictory-shift/node.env`. Jobs go through it too.
-- **Hub:** it calls models and code hosts directly. Open these for it.
+- **Hub:** set `HTTPS_PROXY`, `HTTP_PROXY` for plain addresses, and `NO_PROXY` for your own servers in `.env`, then run
+  `sh setup.sh`. Models, code hosts, sign-in and webhooks go through it; email does not. What the hub refuses to reach
+  stays refused. If it cannot look up the names of the internet, name your identity provider in
+  `SHIFT_IDENTITY_PRIVATE_HOSTS` too, and connect models as an administrator.
 
 ## Closed networks
 

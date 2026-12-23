@@ -93,6 +93,8 @@ A container has no network. Its only way out is an HTTP proxy in the supervisor,
   instead of using the gateway needs its provider's host on the list.
 - A host on a private network, such as your own registry, must be named in full in `SHIFT_NODE_EGRESS_ALLOW`, also with
   `public`. A wildcard does not open one. Loopback, link-local and metadata addresses stay closed even then.
+- The model gateway keeps to the same hosts, so a provider cannot fetch, search or run something for a job that may not.
+  [What it lets through](../docs/security.md#what-the-model-gateway-lets-through).
 - A project's policy can narrow this with `allowedHosts`, never widen it. A node with `process` isolation refuses such
   a project, because it cannot hold it to that.
 - What was refused is in the job's log, each host once.
@@ -107,7 +109,8 @@ A container has no network. Its only way out is an HTTP proxy in the supervisor,
 
 - **Permission requests guide an honest agent, not a hostile one.** Engine and agent are the same user, so an agent
   could approve its own request. The limits are the sandbox and that only the supervisor can push.
-- A container shares the machine's kernel. For work you do not trust at all, give the node a virtual machine.
+- A container shares the machine's kernel. For work you do not trust at all, give the node a virtual machine, or install
+  gVisor or Kata and name it: `SHIFT_NODE_OCI_RUNTIME=runsc`. We do not test with them.
 
 ## Tools for your repositories
 

@@ -14,6 +14,7 @@ machine is trusted with the code of every job that runs there.
 | An agent pushes elsewhere          | It has no git credential. The machine pushes one branch, from its own mirror.                                 |
 | An agent attacks the machine       | One container per attempt: no root, no capabilities, read-only system, limits.                                |
 | An agent attacks the network       | Its only way out is a proxy that refuses private, loopback and metadata addresses.                            |
+| A model provider fetches for it    | [The gateway holds its requests to the same hosts](#what-the-model-gateway-lets-through).                     |
 | Text talks an agent into something | Text authorizes nothing. Permissions, merges and settings need a person, or a policy a person set.            |
 | Code goes to the wrong model       | A project uses only the model connections allowed for it, and personal ones only where that is allowed.       |
 | Somebody adds a machine for code   | A machine gets only code that whoever let it in may read.                                                     |
@@ -28,17 +29,35 @@ machine is trusted with the code of every job that runs there.
   the job as it is, because only that agent can use it. A hostile repository can take it. Use API keys for code you do
   not trust, and turn off personal connections under **Settings, Project rules**.
 - **A project's own secrets are readable by its jobs** too. Give them only what a test needs.
+- **Transcripts, instructions and diffs are not encrypted by Shift.** Whoever reads the database or a backup reads them,
+  and some of the code with them. Encrypt the disks of the hub, of PostgreSQL and of the backups, and keep them for a
+  shorter time under **Settings, Retention**. Credentials, files given to jobs and saved conversations are encrypted.
+- **“Ask before commands” guides an honest agent.** A hostile one can approve its own request. What holds it is its
+  container, its network and that only the machine can push.
 - **Your CI runs the agent's branch.** A push can change the workflow and the tests before anybody has read them. Keep
   secrets of value out of workflows that run on every branch, and require approval for deployments. Protected paths
   stop the merge, not the run.
 - **Containers share the machine's kernel.** A hole in the kernel is a way out. Use machines that hold nothing else, and
-  separate pools for projects that must not meet.
+  separate pools for projects that must not meet. Shift brings no gVisor or Kata, but uses them where Docker knows them:
+  `SHIFT_NODE_OCI_RUNTIME=runsc` in `node.env`.
+- **Jobs have no identity of their own at a cloud.** There is no workload identity to exchange for its credentials.
 - **Agents reach the internet** unless the machine, the project or the organization names the hosts. Until then a hostile
   repository can send out what the agent may read.
 - **Whoever controls the hub controls its machines.** They run the code the hub supplies, and access to Docker is root
   there. Rootless Docker limits that to one user. `SHIFT_NODE_UPDATES=false` stops updates.
 - `process` isolation is for developing Shift: an agent there can read what the machine's user can read.
 - Shift does not judge code. Reviews and required checks do.
+
+## What the model gateway lets through
+
+A model provider can fetch, search and run code by itself, which would lead around the hosts a job may reach. So:
+
+- Images and documents are sent with the request, never as an address for somebody else to fetch.
+- Where the machine, the project or the organization names the hosts, only what an agent's own work needs passes: no web
+  search, no code execution, no MCP servers of the provider.
+- Providers are asked not to store OpenAI requests. What else they keep is between you and them.
+
+What was refused is in the job's log, with the rule.
 
 ## Who may let in a machine
 
@@ -69,10 +88,13 @@ Somebody who can write to the database can also compute the whole chain anew. So
 send the log to a system of your own with **Webhook** on its page: in order, signed, and tried again until it is taken.
 The page shows what waits and why.
 
+Auditors need no administrator's role: under **Settings, Members**, give a viewer **the audit log**. Keep new projects
+private if they should not read those either.
+
 ## How long things are kept
 
 - **Transcripts, instructions, diffs, single model calls:** 180 days after the end of a job, or what you set under
-  **Settings, Security**. The job, its result, its evidence and its cost stay.
+  **Settings, Retention**. The job, its result, its evidence and its cost stay.
 - **The audit log** stays.
 - **A project** can be deleted once it is archived, with everything in it.
 - **A person who left** can be erased under **Settings, Members**. What they did stays and says “Former member”.
@@ -85,10 +107,28 @@ Backups keep what they had. Delete old ones by the same rule.
    `openssl rand -hex 32`.
 2. Restart every hub: `docker compose up -d`. Both keys work now.
 3. `docker compose exec hub node hub/src/admin.ts rotate-key`
+   It fails and says so as long as anything still needs the old key.
 4. Remove `SHIFT_ENCRYPTION_KEY_OLD` and restart again. Older backups still need the old key.
 
-Leave `SHIFT_SECRET` as it is. A new one signs everybody out, makes every second factor useless and asks for new DNS
-records for single sign-on.
+Leave `SHIFT_SECRET` as it is. A new one signs everybody out and makes every second factor useless.
+
+## Keys from files
+
+Any setting of the hub can come from a file: `SHIFT_ENCRYPTION_KEY_FILE=/run/keys/encryption` instead of
+`SHIFT_ENCRYPTION_KEY`. Mount the file into the hub in `compose.override.yaml`, readable for its user, 1000.
+
+## What a release is made of
+
+Both images carry a list of their contents and how they were built, and a release has `SHA256SUMS`,
+`attestation.json` and both lists as SPDX files. The installation names the images by digest, so checking its archive
+checks everything. `update.sh` does that. By hand:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+gh attestation verify lictory-shift.tar.gz --repo chricarp/lictory-shift
+```
+
+Every day we look up the published images in the known advisories.
 
 ## Report a vulnerability
 

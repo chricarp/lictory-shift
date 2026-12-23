@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Build from shift/: docker build -f deploy/hub/Dockerfile -t lictory-shift .
-FROM node:26.14-trixie-slim AS base
+FROM node:26.14-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS base
 WORKDIR /app
 RUN npm install --global pnpm@12.26.0
 
@@ -42,7 +42,7 @@ COPY deploy/node deploy/node
 ARG ENGINE_IMAGE=ghcr.io/chricarp/lictory-shift-engine:latest
 RUN node deploy/node/bundle.ts /install "$ENGINE_IMAGE"
 
-FROM node:26.14-trixie-slim
+FROM node:26.14-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
 WORKDIR /app
 ENV NODE_ENV=production SHIFT_HOST=0.0.0.0
 COPY --from=packages /app ./

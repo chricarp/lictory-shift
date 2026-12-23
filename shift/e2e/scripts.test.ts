@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -142,18 +143,42 @@ const backup = () => {
   sh("backup.sh", join(root, "saved.tar"));
   return { saved: join(root, "saved.tar"), before: env() };
 };
-test("a backup restores on a new machine with its keys and its proxy, and only its owner reads it", () => {
-  const { saved, before } = backup();
-  expect(statSync(saved).mode & 0o077).toBe(0);
+/** Another machine, where only the release was unpacked. */
+const elsewhere = () => {
   home = join(root, "elsewhere");
   cpSync(join(root, "lictory-shift"), home, {
     recursive: true,
     filter: (path) => !/\/(?:\.env|ca\.pem)$/.test(path),
   });
+};
+test("a backup holds no key, says which one it needs, and restores on a new machine that has it", () => {
+  const { saved, before } = backup();
+  expect(statSync(saved).mode & 0o077).toBe(0);
+  const inside = execFileSync("tar", ["-xOf", saved], { encoding: "utf8" });
+  for (const name of ["SHIFT_ENCRYPTION_KEY", "SHIFT_SECRET"])
+    expect(inside).not.toContain(before[name]);
+  elsewhere();
+  const refused = sh("restore.sh", saved);
+  expect(refused.status).toBe(1);
+  expect(refused.said).toMatch(/SHIFT_ENCRYPTION_KEY \([0-9a-f]{8}\) SHIFT_SECRET/);
+  expect(asked()).not.toContain("drop database");
+  const keys = (secret: string) =>
+    `SHIFT_ENCRYPTION_KEY=${before.SHIFT_ENCRYPTION_KEY}\nSHIFT_SECRET=${secret}\n`;
+  writeFileSync(join(home, ".env"), keys("another"));
+  expect(sh("restore.sh", saved).said).not.toContain("SHIFT_ENCRYPTION_KEY (");
+  writeFileSync(join(home, ".env"), keys(before.SHIFT_SECRET!));
   expect(sh("restore.sh", saved).status).toBe(0);
   expect(env()).toEqual(before);
   expect(env().COMPOSE_PROFILES).toBe("proxy");
   expect(readFileSync(join(root, "restored"), "utf8")).toBe("dump of 1.0.0\n");
+});
+test("a backup with its keys restores alone", () => {
+  const { before } = backup();
+  const all = join(root, "all.tar");
+  expect(sh("backup.sh", all, "--with-keys").status).toBe(0);
+  elsewhere();
+  expect(sh("restore.sh", all).status).toBe(0);
+  expect(env()).toEqual(before);
 });
 test("a restore over something asks first, and saves it", () => {
   const { saved } = backup();
@@ -201,6 +226,45 @@ test("a version that does not start goes back to the one before, data included",
   expect(readFileSync(join(home, "VERSION"), "utf8").trim()).toBe("1.0.0");
   expect(env()).toEqual(before);
   expect(readFileSync(join(root, "restored"), "utf8")).toBe("dump of 1.0.0\n");
+});
+test("an update takes only a file that is what its release says", () => {
+  backup();
+  const file = next("1.1.0");
+  const sums = join(file, "../SHA256SUMS");
+  const right = readFileSync(sums, "utf8");
+  writeFileSync(
+    sums,
+    right.replace(/^./, (c) => (c === "0" ? "1" : "0")),
+  );
+  expect(sh("update.sh", file).status).toBe(1);
+  rmSync(sums);
+  expect(sh("update.sh", file).status).toBe(1);
+  expect(asked()).not.toContain("stop hub");
+
+  // Somebody who replaced both files cannot replace who signed them.
+  writeFileSync(sums, right);
+  writeFileSync(join(file, "../attestation.json"), "{}");
+  const cosign = (status: number) => {
+    writeFileSync(join(bin, "cosign"), `#!/bin/sh\necho "$*" >> "${root}/asked"\nexit ${status}\n`);
+    chmodSync(join(bin, "cosign"), 0o755);
+  };
+  cosign(1);
+  expect(sh("update.sh", file).status).toBe(1);
+  expect(asked()).not.toContain("stop hub");
+  cosign(0);
+  expect(sh("update.sh", file).status).toBe(0);
+  expect(asked()).toContain("workflows/shift-release.yml@refs/tags/shift-v");
+});
+test("a release names its images by digest", () => {
+  const folder = join(root, "digests");
+  const [hub, engine] = [`sha256:${"a".repeat(64)}`, `sha256:${"b".repeat(64)}`];
+  execFileSync("sh", [join(deploy, "archive.sh"), "2.0.0", folder, hub, engine]);
+  execFileSync("tar", ["-xzf", join(folder, "lictory-shift.tar.gz"), "-C", root]);
+  sh("setup.sh", "https://shift.example.com");
+  expect(env().SHIFT_IMAGE).toBe(`ghcr.io/chricarp/lictory-shift:2.0.0@${hub}`);
+  const trial = readFileSync(join(folder, "try.sh"), "utf8");
+  expect(trial).toContain(`lictory-shift:$VERSION@${hub}}`);
+  expect(trial).toContain(`lictory-shift-engine:$VERSION@${engine}}`);
 });
 test("an update that cannot be downloaded changes nothing", () => {
   const { before } = backup();

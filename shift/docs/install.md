@@ -35,7 +35,8 @@ sh setup.sh https://shift.example.com --proxy
 It writes `.env` with new keys, starts the hub, PostgreSQL and a proxy that gets its own certificate, and prints a link
 for the first owner.
 
-**Back up `.env` now.** It holds the key that decrypts stored credentials.
+**Save `SHIFT_ENCRYPTION_KEY` and `SHIFT_SECRET` from `.env` now**, away from this server. Backups need them and leave them
+out. [How to check a download](security.md#what-a-release-is-made-of).
 
 - **Your own proxy:** leave out `--proxy` and send traffic to `127.0.0.1:4800`. It must stream answers without
   buffering, allow WebSocket upgrades and set `X-Forwarded-For`.

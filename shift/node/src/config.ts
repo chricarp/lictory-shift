@@ -62,6 +62,11 @@ export const configSchema = z.object({
       "`container`. `process` is for developing Shift: it holds no agent back, and has no services or images of a project.",
     ),
   SHIFT_NODE_RUNTIME: z.enum(["docker", "podman"]).default("docker"),
+  SHIFT_NODE_OCI_RUNTIME: z
+    .string()
+    .regex(/^[\w.-]+$/)
+    .optional()
+    .describe("What starts job containers instead of runc, such as `runsc`. Docker must know it."),
   SHIFT_NODE_IMAGE: z
     .string()
     .default(release.image)

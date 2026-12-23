@@ -1,5 +1,6 @@
 // Builds the image jobs run in: `node deploy/engine/build.ts [tag] [docker build arguments]`.
 // Takes the engine as it was built in this checkout and leaves its sources alone.
+// `node deploy/engine/build.ts --lock` writes pnpm-lock.yaml again after a dependency changed.
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
@@ -93,12 +94,18 @@ try {
       minimumReleaseAgeExclude: workspace.minimumReleaseAgeExclude ?? [],
     }),
   );
-  cpSync(join(here, "Dockerfile"), join(context, "Dockerfile"));
+  const lock = "pnpm-lock.yaml";
+  const run = (command: string, ...args: string[]) =>
+    (process.exitCode = spawnSync(command, args, { cwd: context, stdio: "inherit" }).status ?? 1);
   const [tag = "lictory-shift-engine:dev", ...rest] = process.argv.slice(2);
-  const built = spawnSync("docker", ["build", "--tag", tag, ...rest, context], {
-    stdio: "inherit",
-  });
-  process.exitCode = built.status ?? 1;
+  if (tag === "--lock") {
+    if (run("pnpm", "install", "--lockfile-only") === 0)
+      cpSync(join(context, lock), join(here, lock));
+  } else {
+    cpSync(join(here, lock), join(context, lock));
+    cpSync(join(here, "Dockerfile"), join(context, "Dockerfile"));
+    run("docker", "buildx", "build", "--tag", tag, ...rest, ".");
+  }
 } finally {
   rmSync(context, { recursive: true, force: true });
 }

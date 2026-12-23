@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
@@ -5,9 +6,17 @@ const flag = z
   .enum(["true", "false"])
   .default("false")
   .transform((v) => v === "true");
-/** An empty variable means unset: Compose passes `VAR=` for one the operator left out. */
-const unset = (env: NodeJS.ProcessEnv) =>
-  Object.fromEntries(Object.entries(env).filter(([, v]) => v !== ""));
+/** An empty variable means unset. `NAME_FILE` names a file that has the value of `NAME`. */
+function settingsOf(env: NodeJS.ProcessEnv) {
+  const set = Object.fromEntries(Object.entries(env).filter(([, v]) => v !== ""));
+  for (const name of Object.keys(configSchema.shape)) {
+    const file = set[`${name}_FILE`];
+    if (!file) continue;
+    if (set[name]) throw new Error(`Set ${name} or ${name}_FILE, not both.`);
+    set[name] = readFileSync(file, "utf8").trim();
+  }
+  return set;
+}
 
 export const configSchema = z.object({
   SHIFT_URL: z.url().describe("Public address of the console and API."),
@@ -103,7 +112,7 @@ export const configSchema = z.object({
 export type Config = z.infer<typeof configSchema>;
 
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const parsed = configSchema.safeParse(unset(env));
+  const parsed = configSchema.safeParse(settingsOf(env));
   if (parsed.success) return parsed.data;
   throw new Error(
     `Configuration is not valid:\n${parsed.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n")}`,

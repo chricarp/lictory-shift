@@ -2,8 +2,8 @@
 
 1. Set the same `version` in `hub/package.json` and `node/package.json`, and merge.
 2. Push the tag `shift-v<version>`. `shift-release.yml` builds the engine and hub images for both architectures, ties
-   the hub to that engine by digest, signs both and makes the GitHub release with two files: `lictory-shift.tar.gz`,
-   what an installation needs, and `try.sh`. Both name exactly this version. A version with a `-` is a prerelease and
+   the hub to that engine by digest, signs both and makes the GitHub release: `lictory-shift.tar.gz`, what an installation
+   needs, `try.sh`, their checksums and attestation, and what is in the images. Both name exactly these images. A version with a `-` is a prerelease and
    does not move `latest`, neither the images nor the links in [Install](install.md).
 3. Try it as a stranger would, on a machine that has none of it: the two commands in [Install](install.md), and
    `sh update.sh` on an installation of the version before.
@@ -12,6 +12,12 @@ Before each release look at the vendors' prices again: `contracts/src/prices.ts`
 read.
 
 Never push upstream's tags: they would start upstream's workflows. Push `shift/main` and one `shift-v` tag by name.
+
+## What is pinned
+
+Base images by digest in `deploy/`, the engine's own packages in `deploy/engine/pnpm-lock.yaml`
+(`node deploy/engine/build.ts --lock` writes it), and what the agents bring by the day in `deploy/engine/Dockerfile`.
+When the daily check of `shift-engine.yml` fails, move the one that has the fix and release.
 
 ## A new upstream version
 

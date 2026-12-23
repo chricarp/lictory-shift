@@ -171,7 +171,7 @@ function withMembers(
   for (const { key, at } of Object.keys(set)
     .map((key) => ({ key, at: members.get(key) }))
     // From the end, so the places of the others stay true.
-    .sort((a, b) => (b.at?.start ?? 0) - (a.at?.start ?? 0))) {
+    .toSorted((a, b) => (b.at?.start ?? 0) - (a.at?.start ?? 0))) {
     const text = JSON.stringify(set[key]);
     body = Buffer.concat(
       at

@@ -26,11 +26,10 @@ vi.mock(import("node:dns/promises"), async (original) => ({
 const folder = mkdtempSync(join(tmpdir(), "outbound-"));
 execFileSync(
   "openssl",
-  [
-    ..."req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1".split(" "),
-    ...["-subj", "/CN=Acme", "-addext", "subjectAltName=DNS:*.acme.test"],
-    ...["-keyout", join(folder, "key"), "-out", join(folder, "cert")],
-  ],
+  "req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1"
+    .split(" ")
+    .concat("-subj", "/CN=Acme", "-addext", "subjectAltName=DNS:*.acme.test")
+    .concat("-keyout", join(folder, "key"), "-out", join(folder, "cert")),
   { stdio: "ignore" },
 );
 const [key, cert] = [readFileSync(join(folder, "key")), readFileSync(join(folder, "cert"), "utf8")];

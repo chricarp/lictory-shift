@@ -1,6 +1,7 @@
 name: Shift engine
 
 # The image jobs run in, with the real agents: built and tried whenever something that goes into it changes.
+# Every morning it also looks up what the published images contain in the advisories known by then.
 on:
   pull_request:
     paths: &paths
@@ -23,6 +24,8 @@ on:
   push:
     branches: [shift/main]
     paths: *paths
+  schedule:
+    - cron: "17 5 * * *"
   workflow_dispatch:
 
 permissions:
@@ -33,13 +36,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  advisories:
+    name: Known advisories
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [lictory-shift, lictory-shift-engine]
+    steps:
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # The release put a list of its contents into each image. A fix that exists for a serious one is ours to take.
+      - run: |
+          docker buildx imagetools inspect "$IMAGE" --format '{{ json (index .SBOM "linux/amd64").SPDX }}' > sbom.json
+          docker run --rm --volume "$PWD:/in:ro" \
+            anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 \
+            sbom:/in/sbom.json --only-fixed --fail-on high
+        env:
+          IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}:latest
+
   image:
     name: Shift engine image
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
         env:
           POSTGRES_PASSWORD: shift
           POSTGRES_DB: shift

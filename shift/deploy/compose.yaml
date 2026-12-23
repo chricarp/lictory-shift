@@ -5,22 +5,15 @@ services:
     image: ${SHIFT_IMAGE:?Run setup.sh first}
     restart: unless-stopped
     depends_on: { postgres: { condition: service_healthy } }
+    # Every setting there reaches the hub. Below is only what these containers decide.
+    env_file: .env
     environment:
-      SHIFT_URL: ${SHIFT_URL:?Run setup.sh first}
       SHIFT_DATABASE_URL: postgres://shift:${POSTGRES_PASSWORD}@postgres:5432/shift
-      SHIFT_SECRET: ${SHIFT_SECRET:?Run setup.sh first}
-      SHIFT_ENCRYPTION_KEY: ${SHIFT_ENCRYPTION_KEY:?Run setup.sh first}
-      # The key before this one, while `rotate-key` has not run yet.
-      SHIFT_ENCRYPTION_KEY_OLD: ${SHIFT_ENCRYPTION_KEY_OLD:-}
-      SHIFT_WORKSPACE_DOMAIN: ${SHIFT_WORKSPACE_DOMAIN:-}
-      SHIFT_METRICS_TOKEN: ${SHIFT_METRICS_TOKEN:-}
-      SHIFT_PROXY_HOPS: ${SHIFT_PROXY_HOPS:-1}
-      SHIFT_SMTP_URL: ${SHIFT_SMTP_URL:-}
-      SHIFT_SMTP_FROM: ${SHIFT_SMTP_FROM:-}
+      SHIFT_HOST: 0.0.0.0
+      SHIFT_PORT: 4800
       # Model servers on this machine: entered as localhost, asked under this name.
       SHIFT_LOCALHOST: host.docker.internal
       NODE_EXTRA_CA_CERTS: /etc/lictory-shift/ca.pem
-      SHIFT_CA: ${SHIFT_CA:-}
     # Behind your own proxy, which ends TLS. The proxy profile below brings one.
     ports: ["${SHIFT_BIND:-127.0.0.1:4800}:4800"]
     extra_hosts: ["host.docker.internal:host-gateway"]
@@ -33,7 +26,7 @@ services:
     logging: &logging { driver: local, options: { max-size: 20m, max-file: "5" } }
 
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     restart: unless-stopped
     environment:
       {
@@ -50,7 +43,7 @@ services:
   # `setup.sh --proxy`: HTTPS with certificates from Let's Encrypt.
   proxy:
     profiles: [proxy]
-    image: caddy:2-alpine
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     ports: ["80:80", "443:443", "443:443/udp"]
     environment:

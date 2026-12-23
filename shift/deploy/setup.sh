@@ -22,7 +22,7 @@ put() {
   mv .env.next .env
   if [ -n "$before" ]; then say "$1: $before -> ${2:-none}"; changed=1; fi
 }
-key() { [ -n "$(value "$1")" ] || put "$1" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; }
+key() { [ -n "$(value "$1")$(value "$1_FILE")" ] || put "$1" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; }
 
 url= proxy= changed=
 while [ $# -gt 0 ]; do
@@ -87,13 +87,16 @@ key SHIFT_SECRET
 key SHIFT_ENCRYPTION_KEY
 key POSTGRES_PASSWORD
 # These files belong to one version. An image of your own stays.
-if [ -e VERSION ]; then version=$(cat VERSION); else version=$(sed -n 's/.*"version": "\(.*\)".*/\1/p' ../hub/package.json); fi
+if [ -e IMAGE ]; then image=$(cat IMAGE)
+else image=ghcr.io/chricarp/lictory-shift:$(sed -n 's/.*"version": "\(.*\)".*/\1/p' ../hub/package.json); fi
 case "$(value SHIFT_IMAGE)" in
-  ''|ghcr.io/chricarp/lictory-shift:*) put SHIFT_IMAGE "ghcr.io/chricarp/lictory-shift:$version" ;;
+  ''|ghcr.io/chricarp/lictory-shift:*)
+    put SHIFT_IMAGE "$image"
+    case "$image" in *@*) say "Docker checks the image against the digest in this release: ${image#*@}" ;; esac ;;
   *) say "Using your own image, $(value SHIFT_IMAGE)." ;;
 esac
 [ -e ca.pem ] || echo "# Certificates of your own authorities, one after another. Then run setup.sh again." > ca.pem
-[ -z "$fresh" ] || say "Wrote $(pwd)/.env. Back it up: without its encryption key stored credentials are lost."
+[ -z "$fresh" ] || say "Wrote $(pwd)/.env. Keep its SHIFT_ENCRYPTION_KEY and SHIFT_SECRET somewhere safe: backups leave them out, and without them stored credentials are lost."
 if [ -n "$old" ] && [ "$old" != "$url" ]; then
   say "Machines still use $old. Run the install command again on each: curl -fsSL $url/install.sh | sudo sh"
   say "Webhooks at your code hosts and your identity provider's redirect address need the new one too."

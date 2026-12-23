@@ -85,7 +85,7 @@ services:
       retries: 40
     logging: &logging { driver: local, options: { max-size: 10m, max-file: "2" } }
   postgres:
-    image: postgres:17-alpine
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     restart: unless-stopped
     environment: { POSTGRES_USER: shift, POSTGRES_DB: shift, POSTGRES_PASSWORD: "${DATABASE_PASSWORD}" }
     volumes: ["postgres:/var/lib/postgresql/data"]
@@ -93,7 +93,7 @@ services:
     logging: *logging
   # The machine needs a Docker client. This image has one that runs anywhere.
   docker-client:
-    image: docker:29-cli
+    image: docker:29-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439
     entrypoint: ["cp", "/usr/local/bin/docker", "/client/docker"]
     volumes: ["client:/client"]
   # Shares the hub's network, so http://localhost is the hub for it as it is in the browser.

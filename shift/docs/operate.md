@@ -9,7 +9,7 @@ Run all of this in the folder with `setup.sh`.
 - **Another address:** `sh setup.sh https://work.example.com`. Then run the install command again on each machine, and
   give the new address to your code hosts' webhooks and your identity provider.
 - **The proxy:** `--proxy` and `--no-proxy` are remembered.
-- **Settings:** edit `.env`. What each does is in [`hub/src/config.ts`](../hub/src/config.ts). Your own changes to the
+- **Settings:** edit `.env`; all of it reaches the hub. What each does is in [`hub/src/config.ts`](../hub/src/config.ts). Your own changes to the
   containers go into `compose.override.yaml`, which updates leave alone.
 
 ## Back up
@@ -18,8 +18,11 @@ Run all of this in the folder with `setup.sh`.
 sh backup.sh
 ```
 
-One file under `backups/` has the database, the settings and the keys. Keep it like a password and copy it to another
-machine. For every night: `0 3 * * * sh /opt/lictory-shift/backup.sh`.
+One file under `backups/` has the database and the settings. Copy it to another machine. For every night:
+`0 3 * * * sh /opt/lictory-shift/backup.sh`.
+
+It does not hold the keys. Keep `SHIFT_ENCRYPTION_KEY` and `SHIFT_SECRET` from `.env` somewhere else, once: without them
+no backup restores. `--with-keys` puts them in; then keep the file like a password.
 
 Machines need no backup. They keep only running work, whose checkpoints are in your repositories.
 
@@ -29,7 +32,8 @@ Machines need no backup. They keep only running work, whose checkpoints are in y
 sh restore.sh lictory-shift-2027-01-31-030000.tar
 ```
 
-Here, or on a new server where you unpacked the release. It brings back the same version, address and proxy. What was
+Here, or on a new server where you unpacked the release and wrote the two keys into `.env`. If one is missing or another,
+it says which one the backup needs. It brings back the same version, address and proxy. What was
 there before is saved first.
 
 ## Update
@@ -38,10 +42,11 @@ there before is saved first.
 sh update.sh
 ```
 
-It gets the latest release, or the one you name, saves everything, and starts the new version. If that does not come
+It gets the latest release, or the one you name, checks it, saves everything, and starts the new version. The checksum is
+always checked; with `cosign` or `gh` installed, also that our release workflow built it. If that does not come
 up, it puts the old one back with its data. Running jobs go on meanwhile. Machines follow by themselves, one at a time.
 
-Without access to GitHub: `sh update.sh ./lictory-shift.tar.gz`.
+Without access to GitHub: `sh update.sh ./lictory-shift.tar.gz`, with `SHA256SUMS` and `attestation.json` next to it.
 
 ## Look inside
 
