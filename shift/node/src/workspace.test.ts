@@ -47,6 +47,7 @@ async function attempt(
   over: {
     branch?: string;
     fresh?: boolean;
+    baseSha?: string;
     shared?: boolean;
     resumeRef?: string | null;
     resumeSha?: string | null;
@@ -106,6 +107,7 @@ async function attempt(
         setupCommand: "install",
         branch: over.branch ?? BRANCH,
         fresh: over.fresh,
+        ...(over.baseSha && { baseSha: over.baseSha }),
         shared: over.shared,
         resumeRef: over.resumeRef ?? null,
         resumeSha: over.resumeSha ?? null,
@@ -193,6 +195,19 @@ test("a new job never adopts a pre-existing branch", async () => {
   repo.commit(BRANCH, "other.txt", "someone else's work");
   const a = await attempt(repo, { fresh: true });
   await expect(a.workspace.prepare(signal)).rejects.toThrow("already exists");
+});
+
+test("a job starts at the commit it was made for, as long as the base branch has it", async () => {
+  const repo = repository();
+  const failed = repo.commit("main", "broken.txt", "1");
+  repo.commit("main", "newer.txt", "2");
+  const a = await attempt(repo, { fresh: true, baseSha: failed });
+  await a.workspace.prepare(signal);
+  expect([a.has("broken.txt"), a.has("newer.txt")]).toEqual([true, false]);
+  const elsewhere = repo.commit("aside", "aside.txt", "3");
+  const b = await attempt(repo, { fresh: true, baseSha: elsewhere, branch: "shift/pay-2" });
+  await b.workspace.prepare(signal);
+  expect([b.has("aside.txt"), b.has("newer.txt")]).toEqual([false, true]);
 });
 
 test.each(["another job", "this job"])(

@@ -485,8 +485,11 @@ export class Workspace {
     const now = await at("branch");
     if ((branchSha || this.#work.repository.shared) && !now)
       throw new JobError(deleted(this.#work.repository));
+    const { baseSha } = this.#work.repository;
+    const tip = (await at("base"))!;
+    const pinned = !!baseSha && (await mirror.contains(tip, baseSha).catch(() => false));
     const start = await chooseStart(mirror, {
-      base: (await at("base"))!,
+      base: pinned ? baseSha : tip,
       branch: now,
       resume: await at("resume"),
       // A commit that is not even here is not on the branch.
