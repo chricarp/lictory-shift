@@ -42,6 +42,8 @@ export function matchesPath(pattern: string, path: string): boolean {
   const [prefix = "", ...parts] = pattern.split(/(\*\*\/|\*\*|\*|\?)/);
   if (!path.startsWith(prefix)) return false;
   if (!parts.length) return prefix === path;
+  // Most patterns end here, and a list of changes asks this very often.
+  if (parts.some((part) => part && !/[*?]/.test(part) && !path.includes(part))) return false;
   let offsets = new Set([prefix.length]);
   for (const part of parts) {
     if (!part) continue;
