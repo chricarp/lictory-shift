@@ -18,7 +18,7 @@ import { attention, summary } from "../domain/attention.ts";
 import { availability, queued } from "../domain/eligibility.ts";
 import { listBudgets } from "../domain/budgets.ts";
 import { can, readableProjects, type Person } from "../domain/access.ts";
-import { BACKUP_HOURS, lastBackup } from "../domain/recovery.ts";
+import { hubTrouble } from "../domain/recovery.ts";
 import { own, type Hub } from "../domain/core.ts";
 import { jobName } from "../domain/jobs.ts";
 import { personal, type Channel } from "./channels.ts";
@@ -167,14 +167,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
           );
     }
     if (wants("delivery") && can(p, "manageOrganization")) {
-      const backup = await lastBackup(hub);
-      if (backup.failed || (backup.age ?? 0) > BACKUP_HOURS * 3600)
-        status(
-          "delivery",
-          "backup",
-          backup.failed ? "The nightly backup failed" : "No nightly backup for over a day",
-          "/settings/about",
-        );
+      for (const line of await hubTrouble(hub)) status("delivery", line.id, line.text, "/");
       const [audit] = await hub.db
         .select({ at: auditWebhook.failingSince })
         .from(auditWebhook)

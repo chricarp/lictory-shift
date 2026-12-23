@@ -49,6 +49,8 @@ case "$*" in
 esac
 `,
   );
+  program("id", "echo 0");
+  program("systemctl", `echo "$*" >> "${root}/asked"`);
   program("curl", `case "$*" in *readyz*) exit 0 ;; esac; exit 22\n`);
   home = release("1.0.0", root);
 });
@@ -79,6 +81,8 @@ test("the first start pins the version, makes keys only their owner reads, and e
   const { status, said } = sh("setup.sh", "https://shift.example.com/", "--proxy");
   expect(status).toBe(0);
   expect(said).toContain("https://shift.example.com/setup#token=t0k");
+  expect(asked()).toContain("enable --now lictory-shift-backup.timer");
+  expect(existsSync(join(home, "lictory-shift-backup.service"))).toBe(true);
   expect(env()).toMatchObject({
     SHIFT_URL: "https://shift.example.com",
     SHIFT_DOMAIN: "shift.example.com",
@@ -193,22 +197,20 @@ test("the nightly backup keeps the newest 14 and notes for the hub how it went",
   for (let day = 10; day < 30; day++)
     writeFileSync(join(folder, `lictory-shift-2026-01-${day}-030000.tar`), "");
   writeFileSync(join(folder, "before-1.1.0-2026-01-01-030000.tar"), "");
+  writeFileSync(join(folder, "before-restore-2026-01-02-030000.tar"), "");
   const noted = (id: string) => asked().includes(`values ('${id}')`);
   expect(noted("backup")).toBe(false);
   expect(sh("backup.sh").status).toBe(0);
   const left = readdirSync(folder).toSorted();
-  expect(left).toHaveLength(15);
-  expect(left.slice(0, 2)).toEqual([
-    "before-1.1.0-2026-01-01-030000.tar",
-    "lictory-shift-2026-01-17-030000.tar",
-  ]);
+  expect(left).toHaveLength(14);
+  expect(left[0]).toBe("lictory-shift-2026-01-17-030000.tar");
   expect(noted("backup")).toBe(true);
   expect(noted("backup-failed")).toBe(false);
 
   writeFileSync(join(root, "no-dump"), "");
   expect(sh("backup.sh").status).toBe(1);
   expect(noted("backup-failed")).toBe(true);
-  expect(readdirSync(folder)).toHaveLength(15);
+  expect(readdirSync(folder)).toEqual(left);
 });
 test("a backup with its keys restores alone", () => {
   const { before } = backup();

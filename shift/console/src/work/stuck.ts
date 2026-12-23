@@ -43,6 +43,7 @@ type Outage = NonNullable<Attention["outages"]>[number];
 /** The page an outage is ended on. */
 export const placeOf = ({ kind, id }: Pick<Outage, "kind" | "id">) =>
   ({
+    hub: "/",
     model: "/settings/agents",
     host: "/settings/code-hosts",
     repository: `/projects/${id}`,

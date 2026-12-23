@@ -256,7 +256,7 @@ async function noticeBack(hub: Hub, by: NodeRow): Promise<void> {
 }
 
 /** The nightly backup counts as failed once it is this late, whatever became of it. */
-export const BACKUP_HOURS = 36;
+const BACKUP_HOURS = 48;
 /** What backup.sh noted. No age: it never made a nightly one here, and may not be how this is saved. */
 export async function lastBackup(hub: Pick<Hub, "db">) {
   const rows = await hub.db
@@ -265,9 +265,24 @@ export async function lastBackup(hub: Pick<Hub, "db">) {
       age: sql<number>`extract(epoch from now() - ${workerPass.at})::int`,
     })
     .from(workerPass)
-    .where(inArray(workerPass.id, ["backup", "backup-failed"]));
+    .where(inArray(workerPass.id, ["backup", "backup-failed", "backup-start"]));
   const age = rows.find((r) => r.id === "backup")?.age ?? null;
-  return { age, failed: rows.some((r) => r.id === "backup-failed") };
+  const failed = rows.some((r) => r.id === "backup-failed");
+  const elapsed = age ?? rows.find((r) => r.id === "backup-start")?.age ?? 0;
+  const problem = failed
+    ? "Nightly backup failed."
+    : elapsed > BACKUP_HOURS * 3600
+      ? "No backup in two days."
+      : null;
+  return { age, failed, problem };
+}
+
+export async function hubTrouble(hub: Hub) {
+  const { problem } = await lastBackup(hub);
+  const lines: { id: string; name: string; text: string }[] = [];
+  if (problem)
+    lines.push({ id: "backup", name: "Backup", text: problem + " Run sh backup.sh on the hub." });
+  return lines;
 }
 
 type Listed = z.output<typeof heartbeatRequest>["attempts"];

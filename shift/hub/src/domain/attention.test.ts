@@ -242,3 +242,20 @@ test("a service sees its own failed job in attention", async () => {
     { action: "retry", job: { id: started.id } },
   ]);
 });
+
+test("only managers see a missing, late or failed nightly backup until it recovers", async () => {
+  const { owner, organizationId } = await addOrganization(hub);
+  const member = await addMember(hub, organizationId, "member");
+  const lines = async (person = owner) => (await attention(hub, person)).outages;
+  expect(await lines()).toEqual([]);
+  await sql`insert into worker_pass (id,at) values ('backup-start',now()-interval '49 hours')`;
+  expect(await lines()).toMatchObject([{ id: "backup" }]);
+  expect(await lines(member)).toEqual([]);
+  await sql`insert into worker_pass (id,at) values ('backup',now()-interval '49 hours')`;
+  expect(await lines()).toMatchObject([{ id: "backup" }]);
+  await sql`update worker_pass set at=now()-interval '47 hours' where id='backup'`;
+  expect(await lines()).toEqual([]);
+  await sql`insert into worker_pass (id) values ('backup-failed')`;
+  expect(await lines()).toMatchObject([{ id: "backup" }]);
+  await sql`delete from worker_pass where id like 'backup%'`;
+});

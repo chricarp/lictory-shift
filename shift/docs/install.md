@@ -19,10 +19,10 @@ root. The agents never see Docker. The console answers only on this machine.
 You need a **hub** (the console, the queue and the model gateway) and one or more **machines**, where agents work. One
 server can be both to begin with. In production keep them apart: a machine runs code nobody has reviewed yet.
 
-|         | Needs                                      | Memory | Free disk |
-| ------- | ------------------------------------------ | ------ | --------- |
-| Hub     | Docker with Compose, an address with HTTPS | 1 GB   | 5 GB      |
-| Machine | Linux with systemd, Docker, git, curl      | 4 GB   | 20 GB     |
+|         | Needs                                           | Memory | Free disk |
+| ------- | ----------------------------------------------- | ------ | --------- |
+| Hub     | Linux with systemd, Docker Compose, curl, HTTPS | 1 GB   | 5 GB      |
+| Machine | Linux with systemd, Docker, git, curl           | 4 GB   | 20 GB     |
 
 The agents' image takes 4 GB of a machine's disk, and a machine starts nothing with less than 5 GB free.
 
@@ -35,7 +35,7 @@ sudo sh setup.sh https://shift.example.com --proxy
 ```
 
 `/opt/lictory-shift` stays the folder of the hub. The script writes `.env` with new keys there, starts the hub, PostgreSQL and a proxy that gets its own certificate, and prints a link
-for the first owner.
+for the first owner. It schedules a nightly backup at 03:00. [Copy backups off the server](operate.md#back-up).
 
 **Save `SHIFT_ENCRYPTION_KEY` and `SHIFT_SECRET` from `.env` now**, away from this server. Backups need them and leave them
 out. [How to check a download](security.md#what-a-release-is-made-of).

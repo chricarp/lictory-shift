@@ -18,14 +18,14 @@ Run all of this in the folder with `setup.sh`, `/opt/lictory-shift`, as whoever 
 sh backup.sh
 ```
 
-One file under `backups/` has the database and the settings. For every night: `0 3 * * * sh /opt/lictory-shift/backup.sh`
-in the crontab. It keeps the newest 14. **Copy them to another machine:** Shift does not.
+The `lictory-shift-backup.timer` installed by setup runs this every night at 03:00.
+It keeps the newest 14 database and settings archives in `backups/`, including those saved before updates and restores. **Copy them to another machine:** Shift does not.
 
 What happened after the last backup is lost with the database: with one a night, up to a day of jobs, transcripts and
 settings. Code that was pushed is in your repositories. For less, run it more often, or use a PostgreSQL that archives
 its log.
 
-When a backup fails, or none was made for 36 hours after the first, administrators who get alerts are told.
+Work and alerts warn administrators when a backup fails or two days pass without one. Check `journalctl -u lictory-shift-backup`.
 
 It does not hold the keys. Keep `SHIFT_ENCRYPTION_KEY` and `SHIFT_SECRET` from `.env` somewhere else, once: without them
 no backup restores. `--with-keys` puts them in; then keep the file like a password.

@@ -115,6 +115,37 @@ if ! docker compose up --detach --wait --wait-timeout 300; then
   fail "Shift did not start. The lines above say why. All of it: cd $(pwd) && docker compose logs"
 fi
 
+# Link the units beside the scripts so a move followed by setup updates both.
+if [ "$(id -u)" = 0 ] && systemctl show -p Version >/dev/null 2>&1; then
+  unit=$(pwd)/lictory-shift-backup
+  cat > "$unit.service" <<UNIT
+[Unit]
+Description=Back up Lictory Shift
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=$(pwd | sed 's/%/%%/g')
+ExecStart=/bin/sh backup.sh
+UNIT
+  cat > "$unit.timer" <<UNIT
+[Unit]
+Description=Nightly Lictory Shift backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+  systemctl link --force "$unit.service" "$unit.timer"
+  systemctl daemon-reload
+  systemctl enable --now lictory-shift-backup.timer
+else
+  say "No nightly timer installed. Run setup with sudo on a systemd server or schedule sh $(pwd)/backup.sh nightly."
+fi
+
 instance() {
   docker compose exec -T hub node -e "fetch('http://127.0.0.1:4800/api/v1/instance').then((r) => r.text()).then(console.log)" 2>/dev/null || true
 }

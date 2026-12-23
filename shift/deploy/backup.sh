@@ -52,6 +52,12 @@ tar -cf "$file.part" -C "$work" .
 mv "$file.part" "$file"
 if [ -n "$nightly" ]; then
   note "with ok as (delete from worker_pass where id = 'backup-failed') insert into worker_pass (id) values ('backup') on conflict (id) do update set at = now()"
-  ls -1r backups/lictory-shift-*.tar | tail -n +15 | while IFS= read -r old; do rm -f "$old"; done
+  # Sort all automatic archives by the time in their names. A pending rollback still needs its own.
+  pending=$(cat .shift-update/backup 2>/dev/null || true)
+  printf '%s\n' backups/lictory-shift-*.tar backups/before-*.tar |
+    sed -nE 's#^backups/(lictory-shift|before-[-.a-zA-Z0-9]+)-([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6})(-[0-9]+)?\.tar$#\2 &#p' |
+    sort -r | tail -n +15 | while read -r stamp old; do
+      [ "$old" = "$pending" ] || rm -f "$old"
+    done
 fi
 echo "Saved $file ($(du -h "$file" | cut -f1)). $told, and neither only on this machine."

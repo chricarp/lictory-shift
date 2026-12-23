@@ -15,6 +15,8 @@ export function providerFailure(hub: Hub, connection: string, status: number) {
 
 const localPass = new WeakMap<Hub, number>();
 export async function passed(hub: Hub) {
+  if (!localPass.has(hub))
+    await hub.db.insert(workerPass).values({ id: "backup-start" }).onConflictDoNothing();
   await hub.db
     .insert(workerPass)
     .values({ id: "recover" })
@@ -106,7 +108,9 @@ async function metrics(hub: Hub) {
   const backup = await lastBackup(hub);
   if (backup.age !== null)
     emit("backup_age_seconds", "Since backup.sh last made the nightly backup.", [[backup.age]]);
-  emit("backup_failed", "1 when the nightly backup failed since then.", [[backup.failed ? 1 : 0]]);
+  emit("backup_failed", "1 when the nightly backup failed or is overdue.", [
+    [backup.problem ? 1 : 0],
+  ]);
   return lines.join("\n") + "\n";
 }
 const open = (kind: string) =>

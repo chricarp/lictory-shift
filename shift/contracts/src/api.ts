@@ -266,7 +266,7 @@ export type AttentionItem = {
 export type Attention = {
   outages?: {
     /** `repository`: one without a code host, known by its project. */
-    kind: "model" | "host" | "repository" | "machine";
+    kind: "model" | "host" | "repository" | "machine" | "hub";
     id: string;
     name: string;
     text: string;

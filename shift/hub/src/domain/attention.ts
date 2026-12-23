@@ -32,7 +32,7 @@ import {
 import { openBreakers } from "./breaker.ts";
 import { notFound, own, write, type Hub } from "./core.ts";
 import { jobName, lockJob } from "./jobs.ts";
-import { hubWasAway } from "./recovery.ts";
+import { hubTrouble, hubWasAway } from "./recovery.ts";
 import { listRequests, load } from "./views.ts";
 
 type Filter = { projectId?: string; mine?: boolean };
@@ -293,6 +293,8 @@ async function outages(
   const org = p.organizationId;
   const shared = can(p, "manageConnections");
   const lines: NonNullable<Attention["outages"]> = [];
+  if (can(p, "manageOrganization"))
+    for (const line of await hubTrouble(hub)) lines.push({ kind: "hub", ...line });
   const down = await openBreakers(hub.db, org);
   for (const kind of ["model", "host"] as const) {
     if (kind === "host" && !shared) continue;
