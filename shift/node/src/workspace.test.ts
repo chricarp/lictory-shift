@@ -1325,3 +1325,20 @@ test("setup output does not hide a new file beside it in a submodule", async () 
   expect(a.said.join(" ")).toContain("vendor/build/b");
   expect(execFileSync("tar", ["-xOzf", a.archive, "vendor/build/b"]).toString()).toBe("new");
 });
+
+test("a person can recreate a deleted branch even when the last turn made no edits", async () => {
+  const repo = repository(),
+    keeper = hub();
+  const tip = repo.commit(BRANCH, "done", "existing work");
+  const a = await attempt(repo, { keeper });
+  await a.workspace.prepare(signal);
+  git(repo.bare, "update-ref", "-d", `refs/heads/${BRANCH}`);
+  await a.workspace.commitRest("No edits");
+  expect(await a.workspace.checkpoint()).toBeNull();
+  await expect(a.workspace.publish()).rejects.toThrow(JobError);
+  expect(keeper.head).toBe(tip);
+  const retry = await attempt(repo, { keeper, resumeSha: keeper.head, generation: 2 });
+  await retry.workspace.prepare(signal);
+  expect(retry.read("done")).toBe("existing work");
+  expect((await retry.publish()).headSha).toBe(tip);
+});

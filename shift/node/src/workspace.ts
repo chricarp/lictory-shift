@@ -957,6 +957,8 @@ export class Workspace {
       const to = `${this.#ours}/now`;
       if (now) await this.#mirror.fetch(host, [{ from: ref, to }], sha, this.#patience);
       if (now && (await this.#mirror.contains(to, sha))) return;
+      // An unchanged turn made no checkpoint. A person's retry still needs the deleted tip.
+      if (!now && this.#sandbox) await this.#keep(sha, "head");
       throw new JobError(now ? moved(name) : deleted(name));
     }
     if (name === defaultBranch)
