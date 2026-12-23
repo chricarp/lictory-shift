@@ -268,7 +268,8 @@ export function Review({
             const file = files[Math.max(0, at)]!;
             const seen = !isViewed(file);
             mark(file, seen);
-            if (seen) go(Math.max(0, at) + 1);
+            // Also after the last: its lines, and the focus with them, just went.
+            if (seen) go(Math.min(files.length - 1, Math.max(0, at) + 1));
           }),
         }
       : {},

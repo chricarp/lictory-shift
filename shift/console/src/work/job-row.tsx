@@ -84,7 +84,7 @@ export const JobRow = memo(function JobRow({
         {job.state === "running" && job.wait ? (
           <Clock className="size-3.5 text-muted-foreground" aria-label={label} />
         ) : (
-          <StateIcon job={job} className="size-3.5! max-md:mt-0.5 max-md:self-start" />
+          <StateIcon job={job} said={ended} className="size-3.5! max-md:mt-0.5 max-md:self-start" />
         )}
         <span className="truncate font-mono text-xs text-muted-foreground max-md:hidden">
           {job.name}

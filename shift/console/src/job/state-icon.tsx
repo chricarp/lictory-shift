@@ -39,13 +39,21 @@ export const stateIcons = {
   canceled: CircleSlash,
 } satisfies Record<JobState, unknown>;
 
-export function StateIcon({ job, className }: { job: JobView; className?: string }) {
+export function StateIcon({
+  job,
+  said = false,
+  className,
+}: {
+  job: JobView;
+  /** The status stands beside it in words. */
+  said?: boolean;
+  className?: string;
+}) {
   const { label, tone } = statusOf(job);
   const Icon = stateIcons[job.state];
   return (
     <span
-      role="img"
-      aria-label={label}
+      {...(said ? { "aria-hidden": true } : { role: "img", "aria-label": label })}
       title={label}
       className={cn("inline-grid size-4 shrink-0 place-items-center", toneText[tone], className)}
     >

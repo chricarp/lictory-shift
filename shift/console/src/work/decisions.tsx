@@ -62,6 +62,8 @@ export function decisionKeys(event: KeyboardEvent) {
 }
 
 /** A button of a row, with the number that presses it once the row has the focus. */
+/** Which job a button is for, where only its place says so. */
+const Of = ({ job }: { job: AttentionItem["job"] }) => <span className="sr-only"> {job.name}</span>;
 const Act = ({ n, children, ...props }: ButtonProps & { n: number }) => (
   <Button size="sm" data-act {...props}>
     <Digit n={n} />
@@ -129,8 +131,7 @@ function Row({
               !whole && "line-clamp-2",
             )}
           >
-            <span className="mr-1.5 font-mono">{job.name}</span>
-            {about}
+            <span className="mr-0.5 font-mono">{job.name}</span> {about}
           </span>
         </Link>
         <div className="relative flex flex-wrap items-center gap-2 max-lg:order-1 max-lg:col-span-2">
@@ -176,6 +177,7 @@ function Request({ item, request }: { item: AttentionItem; request: RequestView 
     >
       {label}
       <ChevronDown className={cn("transition-transform", open && "rotate-180")} aria-hidden />
+      <Of job={item.job} />
     </Act>
   );
   return (
@@ -316,6 +318,7 @@ function Failure({
         >
           <Digit n={1} />
           Change and retry
+          {!many && <Of job={first!.job} />}
         </Link>
       )}
       <Act n={2} variant="ghost" onClick={dismiss}>
@@ -328,10 +331,12 @@ function Failure({
 const reviewLabel: Partial<Record<AttentionItem["action"], string>> = {
   needs_person: "Needs a person",
   send_back: "Send back",
+          <Of job={first!.job} />
   message: "Reply",
   review: "Review",
   take: "Review",
 };
+        {!many && <Of job={first!.job} />}
 function Job({
   item,
   onDismissed,
@@ -353,7 +358,7 @@ function Job({
     >
       <Digit n={1} />
       {reviewLabel[item.action] ?? "Open"}
-      <span className="sr-only"> {job.name}</span>
+      <Of job={job} />
     </Link>
   );
   return (
@@ -397,6 +402,7 @@ function Job({
     </Row>
   );
 }
+          <Of job={job} />
 
 /** What speaks for a change that can be merged. */
 const proven = ({ change }: AttentionItem["job"]) => {
@@ -404,6 +410,7 @@ const proven = ({ change }: AttentionItem["job"]) => {
   const rest = [
     checkedWords[change.checks],
     change.review === "approved" ? "approved" : "not reviewed",
+          <Of job={job} />
   ].join(" · ");
   return (
     <>

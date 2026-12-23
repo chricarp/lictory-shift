@@ -60,7 +60,7 @@ export default function NewJob() {
   const key = `${me?.organization.id}.${me?.person.id}`;
   const { startable } = useProjects();
   const here = useProjectHere();
-  const [used, setUsed] = useState(() =>
+  const [used] = useState(() =>
     storage.read<Used>(`job.used.${key}`, { projectId: null, agents: {} }),
   );
   const [projectId, setProjectId] = useState(() =>
@@ -78,11 +78,8 @@ export default function NewJob() {
   useEffect(() => storeDrafts(key, drafts), [key, drafts]);
   const update = (patch: Partial<Draft>) =>
     setDrafts((all) => write(all, projectId, { ...draftFor(all, projectId), ...patch }));
-  const remember = (patch: Partial<Used>) => {
-    const next = { ...used, ...patch };
-    setUsed(next);
-    storage.write(`job.used.${key}`, next);
-  };
+  /** Chosen here, by project. Remembered once a job starts with it. */
+  const [chosen, setChosen] = useState(used.agents);
   const [options, setOptions] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -96,7 +93,7 @@ export default function NewJob() {
   });
   const usable = agents?.filter((p) => !p.problem) ?? [];
   const agent =
-    agents?.find((p) => p.id === used.agents[projectId ?? ""]) ??
+    agents?.find((p) => p.id === chosen[projectId ?? ""]) ??
     usable.find((p) => p.id === project?.defaultAgentId) ??
     (usable.length === 1 ? usable[0] : undefined);
   const close = () => newJob.set(null);
@@ -147,7 +144,9 @@ export default function NewJob() {
         ),
       );
       storeDrafts(key, write(drafts, projectId, blank));
-      remember({ projectId: project.id });
+      const { id } = project;
+      const agents = { ...used.agents, ...(chosen[id] && { [id]: chosen[id] }) };
+      storage.write(`job.used.${key}`, { projectId: id, agents } satisfies Used);
       client.setQueryData(queries.job(job.id).queryKey, job);
       void client.invalidateQueries({ queryKey: ["jobs"] });
       close();
@@ -237,7 +236,7 @@ export default function NewJob() {
                     placeholder={agents && !usable.length ? "No agent can run" : "Choose an agent"}
                     value={agent?.id ?? null}
                     onChange={(id) => {
-                      remember({ agents: { ...used.agents, [project.id]: id } });
+                      setChosen({ ...chosen, [project.id]: id });
                       setProblem(null);
                     }}
                     options={(agents ?? []).map((p) => ({

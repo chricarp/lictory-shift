@@ -52,7 +52,7 @@ export function Toasts() {
         role="log"
         aria-label="Notices"
         aria-live="polite"
-        className="pointer-events-none fixed inset-x-3 top-[calc(0.25rem+env(safe-area-inset-top))] z-60 flex flex-col gap-2 md:inset-x-auto md:top-auto md:bottom-16 md:left-2 md:w-54"
+        className="pointer-events-none fixed right-3 left-14 top-[calc(0.25rem+env(safe-area-inset-top))] z-60 flex flex-col gap-2 md:right-auto md:top-auto md:bottom-16 md:left-2 md:w-54"
       >
         {all.map(({ id, text, failed }) => (
           <div
