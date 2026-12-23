@@ -33,7 +33,7 @@ machine is trusted with the code of every job that runs there.
 - **Transcripts, instructions and diffs are not encrypted by Shift.** Whoever reads the database or a backup reads them,
   and some of the code with them. Encrypt the disks of the hub, of PostgreSQL and of the backups, and keep them for a
   shorter time under **Settings, Rules**. Credentials, files given to jobs and saved conversations are encrypted.
-- **“Ask before commands” guides an honest agent.** A hostile one can approve its own request. What holds it is its
+- **“Asks before commands” guides an honest agent.** A hostile one can approve its own request. What holds it is its
   container, its network and that only the machine can push.
 - **Your CI runs the agent's branch.** A push can change the workflow and the tests before anybody has read them. Keep
   secrets of value out of workflows that run on every branch, and require approval for deployments. Protected paths
