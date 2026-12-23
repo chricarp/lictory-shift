@@ -140,3 +140,11 @@ test("the hub warns at the machine disk floor and exports the measurement", asyn
     measure.mockRestore();
   }
 });
+
+test("an individual's model outage does not count against company connections", async () => {
+  const { organizationId, owner } = await addOrganization(hub);
+  await sql`insert into model_connection (id,organization_id,name,provider,credential_kind,owner_user_id,wires,models,problem)
+    values ('private',${organizationId},'Private','openai','person',${owner.userId},'[]','[]','Offline')`;
+  const metrics = await app.request("/metrics", { headers: { authorization: "Bearer " + token } });
+  expect(await metrics.text()).toContain('shift_connections_failing{kind="model"} 0');
+});

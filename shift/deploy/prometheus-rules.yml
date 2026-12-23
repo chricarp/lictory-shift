@@ -1,57 +1,33 @@
-# Alerts for Prometheus: name this file under `rule_files`, and scrape /metrics as docs/operate.md says.
-# `severity: page` is worth waking somebody. The same things reach people through Settings, Notifications.
+# Scrape /metrics as described in docs/operate.md. Settings, Channels handles individual incidents.
 groups:
   - name: lictory-shift
     rules:
       - alert: ShiftDown
-        expr: absent(shift_worker_pass_age_seconds) or shift_worker_pass_age_seconds > 120
+        expr: absent(shift_worker_pass_age_seconds) or shift_worker_pass_age_seconds > 120 or shift_worker_pass_age_seconds != shift_worker_pass_age_seconds
         for: 3m
         labels: { severity: page }
         annotations:
-          { summary: "The hub or its worker does not run. Agents wait and go on by themselves." }
-      - alert: ShiftMachineLost
-        expr: max(shift_machines{state="offline"}) > 0
+          summary: "No recent worker pass. Check /readyz and run docker compose logs hub postgres."
+      - alert: ShiftFleetUnavailable
+        expr: (shift_machines{state="online"} == 0) and ignoring(state) (shift_queue_age_seconds > 3600)
         for: 5m
-        labels: { severity: page }
-        annotations:
-          {
-            summary: "{{ $value }} machines do not answer. Their jobs go on elsewhere, if there is room.",
-          }
-      - alert: ShiftMachineRefusing
-        expr: max(shift_machines_refusing) > 0
-        for: 10m
         labels: { severity: warning }
         annotations:
-          {
-            summary: "{{ $value }} machines take no work. Machines says why, most often a full disk.",
-          }
-      - alert: ShiftConnectionFailing
-        expr: max by (kind) (shift_connections_failing) > 0
+          summary: "No active machine is online and work has queued for an hour. Resume or restart a machine under Machines."
+      - alert: ShiftHubDiskLow
+        expr: shift_hub_disk_free_bytes < 5000 * 1024 * 1024
         for: 5m
-        labels: { severity: page }
-        annotations:
-          {
-            summary: "{{ $value }} connections fail ({{ $labels.kind }}). Jobs that need them wait.",
-          }
-      - alert: ShiftBudgetReached
-        expr: >-
-          max by (budget) (shift_budget_spent_micro_usd) >= max by (budget) (shift_budget_limit_micro_usd)
-          or max by (budget) (shift_budget_spent_tokens) >= max by (budget) (shift_budget_limit_tokens)
         labels: { severity: warning }
         annotations:
-          {
-            summary: "Budget {{ $labels.budget }} is spent. Its jobs wait until it starts anew or somebody raises it.",
-          }
+          summary: "The hub has under 5 GB free. Move old backups off the server or expand the disk."
       - alert: ShiftDeliveriesFailing
-        expr: max(shift_outbox_failed) > 0 or max(shift_outbox_age_seconds) > 900
+        expr: shift_outbox_failed > 0 or shift_outbox_age_seconds > 900
         for: 5m
         labels: { severity: warning }
         annotations:
-          { summary: "Shift cannot deliver to a code host or a channel. Settings shows which." }
+          summary: "Deliveries are late or failed. Check Settings, Deliveries and retry failed deliveries."
       - alert: ShiftBackupFailed
-        expr: max(shift_backup_failed) > 0 or max(shift_backup_age_seconds) > 36 * 3600
+        expr: shift_backup_failed > 0
         labels: { severity: warning }
         annotations:
-          {
-            summary: "The nightly backup failed or stayed away. Run `sh backup.sh` and read what it says.",
-          }
+          summary: "Nightly backup failed or overdue. Run sh backup.sh and check systemctl status lictory-shift-backup.timer."

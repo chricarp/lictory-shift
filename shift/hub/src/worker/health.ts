@@ -74,7 +74,7 @@ async function metrics(hub: Hub) {
     jobs.map((r) => [r.n, { state: String(r.state) }]),
   );
   const [fleet] = await hub.db.execute(
-    sql`select count(*) filter(where online) online,count(*) filter(where online and refusing and state='active' and machine->>'updating' is null) refusing,count(*) filter(where not online and state='active') offline
+    sql`select count(*) filter(where online and state='active') online,count(*) filter(where online and refusing and state='active' and machine->>'updating' is null) refusing,count(*) filter(where not online and state='active') offline
  from (select state,refusing,machine,last_seen_at>now()-make_interval(secs=>${ONLINE_SECONDS}) online from machine where state<>'removed') n`,
   );
   emit("machines", "Machines in service, by whether they answer.", [
@@ -83,7 +83,7 @@ async function metrics(hub: Hub) {
   ]);
   emit("machines_refusing", "Machines that answer and take no work.", [[fleet!.refusing]]);
   const [down] = await hub.db.execute(
-    sql`select (select count(*) from model_connection c where enabled and removed_at is null and (problem is not null or ${open("model")})) model,
+    sql`select (select count(*) from model_connection c where owner_user_id is null and enabled and removed_at is null and (problem is not null or ${open("model")})) model,
  (select count(*) from connection c where kind<>'lictory' and secret_id is not null and (problem is not null or ${open("host")})) host`,
   );
   emit("connections_failing", "Model connections and code hosts that do not work now.", [
