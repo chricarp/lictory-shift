@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ONLINE_SECONDS } from "@lictory/shift-contracts";
 import { releaseFile } from "@lictory/shift-contracts/releases";
-import { and, eq, ne, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, notInArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { node } from "../db/schema.ts";
 import type { Write } from "./core.ts";
@@ -26,11 +27,7 @@ export function bundleIn(folder: string): Bundle | null {
   return found;
 }
 
-/**
- * Tells a node to take the hub's version, one node of a pool at a time. The turn is written into what
- * the node says about itself and ends with its own next words, so there is no lock to be forgotten: a
- * node that stays dark or went back keeps the others on the version that works.
- */
+/** Idle machines go together. Then one busy machine at a time, until a live one reports failure. */
 export async function offerUpdate(
   w: Write,
   release: { version: string; sha256: string } | null,
@@ -40,23 +37,32 @@ export async function offerUpdate(
   if (!release || !machine.updates || machine.version === release.version) return;
   if (machine.updating || machine.updateFailed === release.version) return;
   await w.tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`update:${row.poolId}`}))`);
-  const [busy] = await w.tx
-    .select({ id: node.id })
+  const pool = await w.tx
+    .select({
+      id: node.id,
+      machine: node.machine,
+      busy: sql<boolean>`exists(select 1 from attempt a where a.organization_id=${w.organizationId} and a.machine_id="machine"."id" and a.state in ('assigned','running','waiting'))`,
+    })
     .from(node)
     .where(
       and(
         eq(node.organizationId, w.organizationId),
         eq(node.poolId, row.poolId),
-        ne(node.id, row.id),
         notInArray(node.state, ["quarantined", "removed"]),
-        or(
-          sql`${node.machine}->>'updating' is not null`,
-          sql`${node.machine}->>'updateFailed' = ${release.version}`,
-        ),
+        sql`${node.lastSeenAt} > now()-make_interval(secs=>${ONLINE_SECONDS})`,
       ),
+    );
+  const self = pool.find((n) => n.id === row.id);
+  if (!self || pool.some((n) => n.machine.updateFailed === release.version)) return;
+  if (
+    self.busy &&
+    pool.some(
+      (n) =>
+        n.machine.updating ||
+        (!n.busy && n.machine.updates && n.machine.version !== release.version),
     )
-    .limit(1);
-  if (busy) return;
+  )
+    return;
   await w.tx
     .update(node)
     .set({ machine: { ...machine, updating: release.version } })

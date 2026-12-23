@@ -18,7 +18,7 @@ const next = { version: "0.0.0-new", image: "it's an image", sha256: "a".repeat(
 writeFileSync(join(folder, "release.json"), JSON.stringify(next));
 writeFileSync(join(folder, "node.tar.gz"), "the bundle");
 writeFileSync(join(folder, "install.sh"), 'HUB=@\nIMAGE=@\nOTHER=@\necho "$HUB $IMAGE"\n');
-const { hub, app } = await openWorld({ SHIFT_NODE_BUNDLE: folder });
+const { hub, app, sql } = await openWorld({ SHIFT_NODE_BUNDLE: folder });
 
 let org: Awaited<ReturnType<typeof addOrganization>>;
 beforeEach(async () => {
@@ -29,6 +29,7 @@ const joined = async (name: string, poolId = org.poolId, over: object = old) => 
   const { credential, node } = await addNode(hub, org.owner, poolId, over, name);
   return {
     id: node.id,
+    node,
     async beat(says: object = {}) {
       const by = await nodeByCredential(hub, credential);
       const answer = await heartbeat(hub, by, {
@@ -41,19 +42,24 @@ const joined = async (name: string, poolId = org.poolId, over: object = old) => 
   };
 };
 
-test("nodes of a pool that ask at once get their turn one by one", async () => {
-  const nodes = await Promise.all(["a", "b", "c"].map((name) => joined(name)));
-  const said = await Promise.all(nodes.map((n) => n.beat()));
-  expect(said.filter(Boolean)).toEqual([next.version]);
-  const first = nodes[said.findIndex(Boolean)]!;
-  const [second, third] = nodes.filter((n) => n !== first);
-  // It says so itself from now on, and while it is dark its last word counts.
-  expect(await first.beat({ updating: next.version })).toBeNull();
-  expect(await second!.beat()).toBeNull();
-  // Back with the new version.
-  expect(await first.beat({ version: next.version })).toBeNull();
-  expect(await second!.beat()).toBe(next.version);
-  expect(await third!.beat()).toBeNull();
+test("idle machines update together before busy ones, and an offline updater releases the pool", async () => {
+  const a = await joined("a"),
+    b = await joined("b"),
+    c = await joined("c"),
+    d = await joined("d");
+  for (const n of [a, b]) {
+    await startJob(hub, org.owner, { projectId: org.project.id, title: n.id, task: "Run" });
+    expect(await claim(hub, n.node)).not.toBeNull();
+  }
+  expect(await a.beat()).toBeNull();
+  expect(await Promise.all([c.beat(), d.beat()])).toEqual([next.version, next.version]);
+  expect(await b.beat()).toBeNull();
+  await c.beat({ version: next.version });
+  await d.beat({ version: next.version });
+  expect(await a.beat()).toBe(next.version);
+  expect(await b.beat()).toBeNull();
+  await sql`update machine set last_seen_at=now()-interval '10 minutes' where id=${a.id}`;
+  expect(await b.beat()).toBe(next.version);
 });
 
 test("a node that never got the offer is offered again", async () => {
