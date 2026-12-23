@@ -1,12 +1,15 @@
-import { upstreamTimes } from "./upstream.ts";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeEach, expect, test } from "vitest";
-import { breaker, modelConnection } from "../db/schema.ts";
+import { breaker, modelConnection, notification } from "../db/schema.ts";
 import { createBudget } from "../domain/budgets.ts";
 import { finished } from "../domain/leases.ts";
 import { updateConnection } from "../domain/models.ts";
 import { readJob } from "../domain/views.ts";
+import { own } from "../domain/core.ts";
+import { addChannel } from "../notify/channels.ts";
+import { current } from "../notify/events.ts";
 import { openWorld } from "../test/world.ts";
+import { upstreamTimes } from "./upstream.ts";
 import { closeGateway } from "./calls.ts";
 import { addShop, listen, openAttempt, SECRET, type Shop } from "./test/attempt.ts";
 import { bodies, events, json, openProvider, stream } from "./test/provider.ts";
@@ -144,6 +147,23 @@ test.each([false, true])(
       await call(at, true);
       expect(await downUntil(at)).not.toBeNull();
       expect((await readJob(hub, shop.owner, at.jobId)).wait?.on).toBe("provider");
+      const { id } = await addChannel(
+        hub,
+        shop.owner,
+        {
+          method: "webhook",
+          url: "https://hook.test/alerts",
+          secret: "synthetic-notification-signing-key",
+          projectId: null,
+        },
+        { mine: false, kinds: ["connection"], quiet: null, report: null, zone: "UTC" },
+      );
+      const [channel] = await hub.db
+        .select()
+        .from(notification)
+        .where(own(notification, shop.owner.organizationId, id));
+      const { alerts } = await current(hub, shop.owner, channel!);
+      expect(alerts.map((a) => a.kind)).toEqual(["connection"]);
       expect(await giveUp(at)).toMatchObject({ state: "queued", wait: { on: "provider" } });
     } finally {
       upstreamTimes.silenceMs = old;
