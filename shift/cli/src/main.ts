@@ -13,6 +13,7 @@ const help = `Lictory Shift
   projects | agents | machines [drain|resume <id>]
   start <title> [task|-]          Use - to read stdin (50,000 characters)
       -p, --project <key>  --agent <name>  --base <branch>
+      --pull <number>             Repair that pull request on its branch. Title and task optional
       --interactive  --watch
       --once <key>                Replay safely, even after failure. Use retry to run again
   jobs [--all] [--search text]    Lists accept --mine -p KEY --limit N --cursor ID
@@ -33,6 +34,7 @@ const options = {
   project: { ...str, short: "p" },
   agent: str,
   base: str,
+  pull: str,
   interactive: flag,
   watch: { ...flag, short: "w" },
   once: str,
@@ -130,6 +132,7 @@ async function main() {
       "project",
       "agent",
       "base",
+      "pull",
       "interactive",
       "watch",
       "once",
@@ -311,8 +314,11 @@ async function main() {
     }
     case "start": {
       if (args.length > 2) throw new UserError("Quote the task or use - to read stdin.", 64);
-      const title = need(args[0], "title"),
-        text = await task(args[1] ?? title);
+      if (f.pull !== undefined && !/^[1-9]\d{0,8}$/.test(f.pull))
+        throw new UserError("Give --pull the number of a pull request.", 64);
+      const pull = f.pull ? Number(f.pull) : undefined;
+      const title = pull ? args[0] : need(args[0], "title"),
+        text = await task(args[1] ?? title ?? "");
       const p = await project();
       const agent = f.agent;
       const agentId = agent
@@ -332,6 +338,7 @@ async function main() {
               task: text,
               agentId,
               baseBranch: f.base ?? null,
+              ...(pull && { pull }),
               interactive: !!f.interactive,
             },
           },

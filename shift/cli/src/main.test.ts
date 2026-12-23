@@ -63,6 +63,7 @@ test("refuses misplaced flags before starting or contacting the hub", async () =
     ["start", "x", "--exit-on-request"],
     ["cancel", "x", "--once", "k"],
     ["start", "x", "--timeout", "2"],
+    ["start", "--pull", "PAY-1"],
     ["projects", "--all"],
     ["watch", "PAY-1", "--until", "unknown"],
   ])
@@ -143,6 +144,11 @@ async function claimSoon() {
   }
 }
 
+test("a pull request needs no title, and what the hub says of it is shown", async () => {
+  const { code, err } = await cli(["start", "--pull", "12"]);
+  expect(code).toBe(6);
+  expect(err).toContain("code host");
+});
 test("a shell loop does not feed the next task to this one, and failed input is explicit", async () => {
   const start = await cli(
     ["start", "Loop", "--once", "loop", "--json"],
