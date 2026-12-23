@@ -100,7 +100,7 @@ export function watch({ api }: Client, id: string, flags: WatchOptions) {
       }
     }
     let exit = exits[job.state];
-    if (flags.until === "ready") {
+    if (!exit && flags.until === "ready") {
       const { state, reason } = job.change.readiness;
       exit =
         state === "unsupported"
@@ -108,7 +108,7 @@ export function watch({ api }: Client, id: string, flags: WatchOptions) {
           : state === "ready"
             ? 0
             : state === "needs_person"
-              ? exit || 3
+              ? 3
               : undefined;
       if (exit !== undefined && !flags.json)
         console.log(plain([job.name, job.change.headSha, state, reason].filter(Boolean).join(" ")));

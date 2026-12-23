@@ -164,11 +164,12 @@ test("a shell loop does not feed the next task to this one, and failed input is 
   expect((await cli(["start", "Loop", "other", "--once", "loop"])).code).toBe(6);
   expect((await cli(["start", "Loop", "-"], {}, "x".repeat(50001))).code).toBe(64);
   expect((await cli(["watch", job.name, "--timeout", "0.1"])).code).toBe(4);
+  expect((await cli(["watch", job.name, "--until", "ready"])).code).toBe(6);
   expect((await cli(["cancel", job.name])).code).toBe(0);
   const final = await cli(["watch", job.name, "--json"]);
   expect(final.code).toBe(2);
   const review = await cli(["watch", job.name, "--until", "ready", "--json"]);
-  expect(review.code).toBe(6);
+  expect(review.code).toBe(2);
   expect(JSON.parse(review.out.trim().split("\n").at(-1)!).change.readiness.state).toBe(
     "unsupported",
   );
@@ -214,6 +215,7 @@ test("watch recovers from an unavailable hub and collects its final result", asy
       state: "failed",
     });
     expect(tries).toBeGreaterThan(2);
+    expect((await cli(["watch", job.name, "--until", "ready", "--json"])).code).toBe(1);
     const again = await cli(["start", "Proxy", "--once", "proxy", "--json"]);
     expect(again.code).toBe(0);
     expect(JSON.parse(again.out)).toMatchObject({ id: job.id, state: "failed" });
