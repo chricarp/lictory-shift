@@ -81,7 +81,7 @@ function convert(e: Entry, request: Request | undefined, asks: boolean) {
       return { type: e.type, data: { text: d.text } };
     case "error":
       // What passes by itself is no failure. If it ends the attempt, `held` says why.
-      return d.retryable ? status("retrying", d.message) : { type: e.type, data: d };
+      return d.retryable ? status("retrying", clip(d.message)) : { type: e.type, data: d };
     case "tool":
       return d.status === "running"
         ? { type: "tool_call", data: { callId: d.itemId, name: d.name, input: d.input } }
