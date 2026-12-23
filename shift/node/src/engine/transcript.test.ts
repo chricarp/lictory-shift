@@ -265,7 +265,11 @@ test("a refused sign-in is said in Shift's words", () => {
   transcript.read(update(item("error", { failure: { message, retryable: false } })));
   transcript.read(update(item("error", { id: "e2", failure: { message: "It broke." } })));
   expect(JSON.stringify(log)).not.toContain("auth login");
-  expect(JSON.stringify(log)).toContain("It broke.");
+  expect(log).toMatchObject([
+    { type: "error", data: { signInRefused: true } },
+    { type: "error", data: { message: "It broke." } },
+  ]);
+  expect(log[1]!.data).not.toHaveProperty("signInRefused");
 });
 
 test("a turn the engine holds back is neither at work nor the last one", () => {

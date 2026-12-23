@@ -78,6 +78,7 @@ import { grantHelpers } from "./helpers.ts";
 import { credentialProblem, grantModelAccess } from "./model-access.ts";
 import { organizationRules } from "./settings.ts";
 import { sessionKnows } from "./sessions.ts";
+import { signInRefused, signInWorked } from "./sign-in.ts";
 import { continuation, firstPrompt, type Answered } from "./prompt.ts";
 import { giveBack, park, reconcile, stopped } from "./recovery.ts";
 import { bundleIn, offerUpdate } from "./releases.ts";
@@ -728,6 +729,8 @@ async function followEvents(
       if (phase === "working") turn = "working";
       stopped = phase === "publishing" || phase === "preparing" || phase === "setup";
     }
+    if (event.type === "error" && event.data.signInRefused && !event.data.agent)
+      held.trouble = await signInRefused(hub, w, held.id, row.agentId, String(event.data.message));
     if (event.type === "undelivered") await undelivered(w, row, held, Number(event.data.input));
     // The engine no longer wants an answer. Never infer approval from a node event.
     if (event.type === "request_withdrawn") {
@@ -778,6 +781,7 @@ async function followEvents(
         await w.notify("request", id, row.projectId);
     }
   }
+  if (turn === "idle" || turn === "done") await signInWorked(w, held.id, row.agentId);
   const [open] = await w.tx
     .select({ n: count() })
     .from(jobRequest)
@@ -1071,6 +1075,8 @@ export const finished = (
         input.outcome === "completed"
           ? await messagesAfter(w.tx, row, Math.max(held.inputAcked, held.prompted))
           : [];
+      if (input.outcome === "completed" && held.reason !== "publish")
+        await signInWorked(w, held.id, row.agentId);
       await endAttempt(w, row, input.outcome, input.error, { cause });
       if (input.pushed) await recordPushed(w, row, input.pushed, input.publication);
       await recordPublication(w, row, held, input);

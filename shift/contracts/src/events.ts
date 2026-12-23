@@ -108,7 +108,13 @@ export const nodeEventData = {
   }),
   /** The agent no longer waits for this answer: someone gave it elsewhere, or its turn is over. */
   request_withdrawn: z.object({ requestId: z.string().min(1).max(300) }),
-  error: z.object({ message: z.string().max(4000), retryable: z.boolean().default(false) }),
+  error: z.object({
+    detail: z.string().max(1000).optional(),
+    message: z.string().max(4000),
+    retryable: z.boolean().default(false),
+    /** The agent's own sign-in was refused. No gateway sees that. */
+    signInRefused: z.boolean().optional(),
+  }),
   status: z.object({
     phase: z.enum(["preparing", "setup", "working", "idle", "publishing"]),
     message: z.string().max(1000).optional(),

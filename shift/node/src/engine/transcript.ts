@@ -28,8 +28,11 @@ const words = (value: unknown): string =>
 /** What the engine says of a refused sign-in tells people to use its own app. */
 const ours = (text: string) =>
   /could not authenticate|not signed in|auth login/i.test(text)
-    ? "The agent's sign-in was refused. Check its models in Settings, then try again."
-    : text.slice(0, 4000);
+    ? {
+        message: "The agent's sign-in was refused. Check its models in Settings, then try again.",
+        signInRefused: true,
+      }
+    : { message: text.slice(0, 4000) };
 /** Room for a diff beside the list of files in one event. A file whose diff does not fit has only its counts. */
 const MAX_DIFF = 10_000;
 const MAX_OPTIONS = 20;
@@ -280,14 +283,14 @@ export class Transcript {
         return this.#questions(id, item);
       case "system_notice":
         if (item.level === "error")
-          this.#write(id, "error", { message: ours(item.message), retryable: false });
+          this.#write(id, "error", { ...ours(item.message), retryable: false });
         return;
-      case "error":
-        this.lastError = ours(item.failure.message);
-        return this.#write(id, "error", {
-          message: this.lastError,
-          retryable: item.failure.retryable ?? false,
-        });
+      case "error": {
+        const said = ours(item.failure.message);
+        this.lastError = said.message;
+        const retryable = item.failure.retryable ?? false;
+        return this.#write(id, "error", { ...said, retryable });
+      }
     }
   }
 
