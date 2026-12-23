@@ -211,7 +211,7 @@ test("a machine incident, both budget thresholds and a connection recovery each 
   const start = received.length;
   await sql`update node set refusing=true where id=${node.id}`;
   await sql`insert into budget(id,organization_id,project_id,period,limit_tokens) values('day',${organizationId},${project.id},'day',100)`;
-  await sql`insert into usage_day(organization_id,project_id,day,tokens) values(${organizationId},${project.id},current_date,80)`;
+  await sql`insert into usage_total(organization_id,project_id,day,profile_id,input_tokens,cached_input_tokens,cache_write_tokens,output_tokens,cost_micro_usd,calls,unpriced,estimated) values(${organizationId},${project.id},current_date,${project.defaultProfileId},80,0,0,0,0,1,0,0)`;
   await sql`insert into connection(id,organization_id,kind,name,config) values('host',${organizationId},'github','Code','{}')`;
   await sql`insert into breaker(organization_id,kind,key,cause,text,since,failures,until) values(${organizationId},'host','host','host','private',now(),1,now())`;
   await scan();
@@ -219,7 +219,7 @@ test("a machine incident, both budget thresholds and a connection recovery each 
   await scan();
   await drain();
   await sql`delete from breaker where organization_id=${organizationId}`;
-  await sql`update usage_day set tokens=100 where organization_id=${organizationId}`;
+  await sql`update usage_total set input_tokens=100 where organization_id=${organizationId}`;
   await scan();
   await drain();
   await scan();

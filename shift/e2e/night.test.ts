@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { job as jobs, jobSession, profile, usageDay } from "@lictory/shift-hub/db/schema";
+import { job as jobs, jobSession, profile, usageTotal } from "@lictory/shift-hub/db/schema";
 import { createBudget, removeBudget } from "@lictory/shift-hub/domain/budgets";
 import { answerRequest, messageJob } from "@lictory/shift-hub/domain/jobs";
 import { createConnection } from "@lictory/shift-hub/domain/models";
@@ -144,7 +144,7 @@ test("a spent budget pauses the work until its day turns", async () => {
     limitMicroUsd: null,
   });
   // The budget had room when the job began, and none when its agent asked.
-  await hub.db.delete(usageDay).where(eq(usageDay.organizationId, org.organizationId));
+  await hub.db.delete(usageTotal).where(eq(usageTotal.organizationId, org.organizationId));
   const gate = join(dir, "gate-budget");
   const steps = [
     ...thinking(4).slice(0, 2),
@@ -158,9 +158,9 @@ test("a spent budget pauses the work until its day turns", async () => {
   const { wait } = await waitsFor(id, "budget");
   expect(new Date(wait!.until!).getUTCHours()).toBe(0);
   await hub.db
-    .update(usageDay)
-    .set({ day: sql`${usageDay.day} - 1` })
-    .where(eq(usageDay.organizationId, org.organizationId));
+    .update(usageTotal)
+    .set({ day: sql`${usageTotal.day} - 1` })
+    .where(eq(usageTotal.organizationId, org.organizationId));
   await removeBudget(hub, org.owner, budget);
   await whole(id, "before-4.txt", "after-4.txt");
 });

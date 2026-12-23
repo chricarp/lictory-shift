@@ -192,9 +192,6 @@ test("a harness crossing UTC midnight reports only the new tokens today", async 
   await hub.db.execute(
     sql`update usage_record set created_at=created_at-interval '24 hours' where job_id=${a.job.id}`,
   );
-  await hub.db.execute(
-    sql`update usage_day set day=day-1 where organization_id=${shop.organizationId}`,
-  );
   await report(15);
   await report(15);
   const { readUsage } = await import("./usage.ts");

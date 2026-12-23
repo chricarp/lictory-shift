@@ -92,8 +92,8 @@ async function metrics(hub: Hub) {
     "counter",
   );
   const budgets = await hub.db
-    .execute(sql`select b.id,b.limit_tokens,b.limit_micro_usd,sum(u.tokens) tokens,sum(u.micro_usd) micro_usd
- from budget b left join usage_day u on u.organization_id=b.organization_id and (b.project_id is null or u.project_id=b.project_id)
+    .execute(sql`select b.id,b.limit_tokens,b.limit_micro_usd,sum(u.input_tokens+u.output_tokens) tokens,sum(u.cost_micro_usd+u.unpriced_micro_usd) micro_usd
+ from budget b left join usage_total u on u.organization_id=b.organization_id and (b.project_id is null or u.project_id=b.project_id)
  and u.day>=date_trunc(b.period,now() at time zone 'utc')::date group by b.id`);
   for (const unit of ["tokens", "micro_usd"]) {
     const limited = budgets.filter((b) => b["limit_" + unit] !== null);

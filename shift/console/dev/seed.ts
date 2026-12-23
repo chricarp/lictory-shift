@@ -492,10 +492,6 @@ async function spend(
     cached_input_tokens = cached_input_tokens + ${cached},
     output_tokens = output_tokens + ${output},
     cost_micro_usd = cost_micro_usd + ${costMicroUsd}::bigint where id = ${r.jobId}`;
-  await sql`insert into usage_day (organization_id, project_id, day, tokens, micro_usd)
-    values (${organizationId}, ${where.id}, ${at.toISOString().slice(0, 10)}, ${input + output}, ${costMicroUsd ?? 0})
-    on conflict (organization_id, day, project_id) do update set
-      tokens = usage_day.tokens + excluded.tokens, micro_usd = usage_day.micro_usd + excluded.micro_usd`;
 }
 
 const testOutput = ` RUN  v5.1.2 /workspace

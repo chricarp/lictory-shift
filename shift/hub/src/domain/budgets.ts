@@ -4,7 +4,7 @@ import type { BudgetView } from "@lictory/shift-contracts/usage";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import type { Executor } from "../db/client.ts";
-import { budget, modelCall, modelConnection, profile, project, usageDay } from "../db/schema.ts";
+import { budget, modelCall, modelConnection, profile, project, usageTotal } from "../db/schema.ts";
 import {
   actor,
   can,
@@ -14,7 +14,7 @@ import {
   requireProject,
   type Principal,
 } from "./access.ts";
-import { newId, notFound, ShiftError, write, type Hub, type Write } from "./core.ts";
+import { newId, notFound, ShiftError, write, type Hub, type Write, own } from "./core.ts";
 
 type Budget = typeof budget.$inferSelect;
 type Chosen = {
@@ -40,19 +40,25 @@ const appliesTo = (organizationId: string, projectId: string) =>
 
 /** What each budget has used since its UTC day or month began, and what calls in flight still hold. */
 async function spending(tx: Executor, where: ReturnType<typeof and>): Promise<Spend[]> {
-  const inScope = (column: typeof usageDay.projectId | typeof modelCall.projectId) =>
+  const inScope = (column: typeof usageTotal.projectId | typeof modelCall.projectId) =>
     sql`(${budget.projectId} is null or ${column} = ${budget.projectId})`;
   const used = tx
     .select({
-      tokens: sql<number>`coalesce(sum(${usageDay.tokens}), 0)`.as("used_tokens"),
-      microUsd: sql<number>`coalesce(sum(${usageDay.microUsd}), 0)`.as("used_micro_usd"),
+      tokens:
+        sql<number>`coalesce(sum(${usageTotal.inputTokens}+${usageTotal.outputTokens}), 0)`.as(
+          "used_tokens",
+        ),
+      microUsd:
+        sql<number>`coalesce(sum(${usageTotal.costMicroUsd}+${usageTotal.unpricedMicroUsd}), 0)`.as(
+          "used_micro_usd",
+        ),
     })
-    .from(usageDay)
+    .from(usageTotal)
     .where(
       and(
-        eq(usageDay.organizationId, budget.organizationId),
-        sql`${usageDay.day} >= ${start}::date`,
-        inScope(usageDay.projectId),
+        eq(usageTotal.organizationId, budget.organizationId),
+        sql`${usageTotal.day} >= ${start}::date`,
+        inScope(usageTotal.projectId),
       ),
     )
     .as("used");
@@ -277,7 +283,16 @@ function manageBudgets<T>(
     return result;
   });
 }
-const named = (id: string) => ({ kind: "budget", id });
+/** A budget has no name of its own. The log says whose it is. */
+async function named(w: Write, id: string, projectId: string | null) {
+  const [found] = projectId
+    ? await w.tx
+        .select({ name: project.name })
+        .from(project)
+        .where(own(project, w.organizationId, projectId))
+    : [];
+  return { kind: "budget", id, name: found?.name ?? "the organization" };
+}
 
 export function createBudget(
   hub: Hub,
@@ -289,7 +304,7 @@ export function createBudget(
     await checkBudget(w, now, input);
     const id = newId("bud");
     await w.tx.insert(budget).values({ id, organizationId: w.organizationId, ...input });
-    await w.audit(actor(now), "budget.create", named(id), input);
+    await w.audit(actor(now), "budget.create", await named(w, id, input.projectId), input);
     return id;
   });
 }
@@ -319,14 +334,17 @@ export function updateBudget(
     const row = await lockBudget(w, id);
     await checkBudget(w, now, input);
     await w.tx.update(budget).set(input).where(eq(budget.id, id));
-    await w.audit(actor(now), "budget.update", named(id), { from: limits(row), to: input });
+    await w.audit(actor(now), "budget.update", await named(w, id, input.projectId), {
+      from: limits(row),
+      to: input,
+    });
   });
 }
 export const removeBudget = (hub: Hub, principal: Principal, id: string): Promise<void> =>
   manageBudgets(hub, principal, async (w, now) => {
     const row = await lockBudget(w, id);
     await w.tx.delete(budget).where(eq(budget.id, id));
-    await w.audit(actor(now), "budget.remove", named(id), limits(row));
+    await w.audit(actor(now), "budget.remove", await named(w, id, row.projectId), limits(row));
   });
 
 export async function listBudgets(hub: Hub, principal: Principal): Promise<BudgetView[]> {

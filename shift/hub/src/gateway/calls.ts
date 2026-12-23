@@ -267,12 +267,13 @@ async function record(
         model,
         source: "gateway",
         ...spent,
+        unpricedMicroUsd: spent.costMicroUsd === null ? atMost : 0,
         cacheWriteTokens: total("written"),
         estimated: !used.complete,
       })
       .onConflictDoNothing()
       .returning({ id: usageRecord.id });
-    if (added) await addUsage(tx, { organizationId, projectId, jobId }, spent, atMost);
+    if (added) await addUsage(tx, { organizationId, projectId, jobId }, spent);
     await releaseHold(tx, id);
   });
 }

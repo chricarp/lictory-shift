@@ -5,7 +5,7 @@ import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import type { z } from "zod";
 import type { Transaction } from "../db/client.ts";
 import { user } from "../db/auth-schema.ts";
-import { change, job, profile, project, usageDay, usageTotal } from "../db/schema.ts";
+import { change, job, profile, project, usageTotal } from "../db/schema.ts";
 import { can, readableProjects, type Principal } from "./access.ts";
 import { writer, ShiftError, type Hub } from "./core.ts";
 
@@ -18,15 +18,11 @@ export type Spent = {
   costMicroUsd: number | null;
 };
 
-/**
- * Adds to a job's totals and to what budgets count, in the transaction that writes the usage record.
- * `atMostMicroUsd` is what a budget counts for a cost nobody knows.
- */
+/** Updates the job in the same transaction as the usage record and its daily totals. */
 export async function addUsage(
   tx: Transaction,
   of: { organizationId: string; projectId: string; jobId: string },
   spent: Spent,
-  atMostMicroUsd = 0,
 ): Promise<void> {
   const cost = spent.costMicroUsd;
   await tx
@@ -40,24 +36,6 @@ export async function addUsage(
     })
     .where(and(eq(job.id, of.jobId), eq(job.organizationId, of.organizationId)));
   await writer(tx, of.organizationId).notify("usage", of.jobId, of.projectId);
-  const tokens = spent.inputTokens + spent.outputTokens;
-  const microUsd = cost ?? atMostMicroUsd;
-  await tx
-    .insert(usageDay)
-    .values({
-      organizationId: of.organizationId,
-      projectId: of.projectId,
-      day: sql`(now() at time zone 'utc')::date`,
-      tokens,
-      microUsd,
-    })
-    .onConflictDoUpdate({
-      target: [usageDay.organizationId, usageDay.day, usageDay.projectId],
-      set: {
-        tokens: sql`${usageDay.tokens} + ${tokens}`,
-        microUsd: sql`${usageDay.microUsd} + ${microUsd}`,
-      },
-    });
 }
 
 const DAY = 86_400_000;
