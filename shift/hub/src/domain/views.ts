@@ -15,7 +15,7 @@ import {
   type RequestView,
 } from "@lictory/shift-contracts/api";
 import { agentRuns, type AgentRun } from "@lictory/shift-contracts/evidence";
-import { and, asc, desc, eq, gt, inArray, isNotNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, lt, sql, type SQL } from "drizzle-orm";
 import { user } from "../db/auth-schema.ts";
 import {
   attempt,

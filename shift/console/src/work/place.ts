@@ -9,7 +9,7 @@ let left: Place | null = null;
 
 /** The same row, or the one that took its place. */
 export function nearest(rows: readonly string[], at: number, now: readonly string[]) {
-  const order = [...rows.slice(at), ...rows.slice(0, at).reverse()];
+  const order = [...rows.slice(at), ...rows.slice(0, at).toReversed()];
   return now.indexOf(order.find((r) => now.includes(r)) ?? "");
 }
 
