@@ -227,6 +227,28 @@ describe("the hub", () => {
   });
 });
 
+test.each([
+  ["postgres:17-alpine", ["docker.io"], true],
+  ["acme/tools", ["docker.io"], true],
+  ["postgres:17-alpine", ["registries"], false],
+  ["ghcr.io/acme/tools:1", ["ghcr.io:443"], true],
+  ["ghcr.io.evil.test/acme/tools", ["ghcr.io"], false],
+  ["registry.acme.test:5000/tools@sha256:0", ["*.acme.test:5000"], true],
+  ["registry.acme.test/tools", ["*.acme.test:5000"], false],
+] as const)("where hosts are named, %s with %j comes: %s", (image, hosts, comes) => {
+  const hub = "https://hub.example.test";
+  const refuses = (rules: object) =>
+    new Egress({ mode: "public", allow: [], project: null, hub, ...rules }, () => {}).refusesImage(
+      image,
+    );
+  expect(refuses({})).toBeNull();
+  // Private hosts a node lets through are no list of all that may be reached.
+  expect(refuses({ allow: ["10.0.0.7"] })).toBeNull();
+  expect(refuses({ mode: "allowlist", allow: hosts }) === null).toBe(comes);
+  expect(refuses({ project: hosts }) === null).toBe(comes);
+  expect(refuses({ mode: "allowlist", allow: ["github.com"], project: hosts })).not.toBeNull();
+});
+
 test("a tunnel carries both directions and a half-closed end", async () => {
   const address = await hub();
   const { tunnel, egress } = await open({ hub: address });

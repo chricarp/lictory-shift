@@ -160,6 +160,27 @@ test.skipIf(!image)(
   60_000,
 );
 
+test.skipIf(!image)(
+  "an image from a host nobody named is not even asked for",
+  async () => {
+    const hub = "http://127.0.0.1:1";
+    const egress = new Egress({ mode: "public", allow: [], project: ["ghcr.io"], hub }, () => {});
+    const name = "registry.invalid/team/tool:1";
+    const said: string[] = [];
+    const needs = { services: [], say: (message: string) => void said.push(message) };
+    const own = { ...needs, image: { name, optional: false } };
+    await expect(filtered.open(id(), egress, own)).rejects.toThrow(/allowed hosts/);
+    const service = { label: "Tool", image: name, port: 9, environment: {}, user: null };
+    const beside = { ...needs, image: null, services: [service] };
+    await expect(filtered.open(id(), egress, beside)).rejects.toThrow(/allowed hosts/);
+    // The repository only suggests its own.
+    const usual = await filtered.open(id(), egress, { ...own, image: { name, optional: true } });
+    await usual.destroy();
+    expect(said).toEqual([expect.stringContaining("allowed hosts")]);
+  },
+  60_000,
+);
+
 describe.skipIf(!image)("a filtered job", () => {
   const refused: string[] = [];
   let sandbox: Sandbox;

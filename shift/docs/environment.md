@@ -18,7 +18,9 @@ It needs glibc 2.35 or newer (Debian 12, Ubuntu 22.04; Alpine does not work) and
 the job its system is read-only and its user is Shift's, so install tools in the image or below the home folder.
 
 The machine pulls the image with its own Docker sign-in, so a private registry needs `docker login` as the user of the
-node. Whoever can change the base branch can choose the image.
+node. Whoever can change the base branch can choose the image. Where a machine or a project
+[names the hosts](../node/README.md#network) jobs may reach, images come only from those too, also the images of services:
+name `docker.io` for Docker Hub.
 
 ## Services
 

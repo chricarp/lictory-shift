@@ -175,6 +175,21 @@ export class Egress {
     for (const stream of this.#open) stream.destroy();
   }
 
+  /** Why this machine may not get an image for the job, or null. Where hosts are named, its registry has to be. */
+  refusesImage(image: string): string | null {
+    const [first = ""] = image.split("/");
+    // As Docker reads it: without a host of its own in front, it is one of Docker Hub.
+    const named = image.includes("/") && /[.:]|^localhost$/.test(first) ? first : "docker.io";
+    const { hostname: host, port } = new URL(`https://${named}`);
+    const at = [host, Number(port || 443)] as const;
+    const { mode, allow, project } = this.#rules;
+    if (project && !matchHost(project, ...at))
+      return `Its registry, ${named}, is not among the project's allowed hosts.`;
+    if (mode === "allowlist" && !matchHost(allow, ...at))
+      return `Allow its registry, ${named}, on the node with SHIFT_NODE_EGRESS_ALLOW.`;
+    return null;
+  }
+
   #isHub({ host, port }: Target) {
     return (
       port === this.#hub.port &&

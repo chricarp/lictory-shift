@@ -337,10 +337,12 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
   /** Starts in the project's image, and says what is wrong with it when it cannot. */
   async function inOwn(
     { name, optional }: NonNullable<Needs["image"]>,
+    admit: (image: string) => void,
     open: (image: Image) => Promise<Sandbox>,
     { say }: Needs,
   ): Promise<Sandbox> {
     try {
+      admit(name);
       const image = await own(name);
       const sandbox = await open(image).catch((error: Error) => {
         if (error instanceof SandboxTimeout) throw error;
@@ -429,17 +431,21 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
         );
     },
     async open(attemptId, egress = null, needs = null) {
+      const admit = (image: string) => {
+        const why = egress?.refusesImage(image);
+        if (why) throw new Error(why);
+      };
       const once = (image: Image) =>
         make(attemptId, egress, image).catch(async (error) => {
           await clear(ofAttempt(attemptId)).catch(() => {});
           throw error;
         });
-      const sandbox = await (needs?.image ? inOwn(needs.image, once, needs) : once(usual));
+      const sandbox = await (needs?.image ? inOwn(needs.image, admit, once, needs) : once(usual));
       if (needs?.services.length)
         await startServices(
           {
             run: theirs.run,
-            refresh: (image) => refresh(theirs, image),
+            refresh: async (image) => (admit(image), refresh(theirs, image)),
             job: `lictory-shift-${attemptId}`,
             held,
             labels: labels(attemptId),

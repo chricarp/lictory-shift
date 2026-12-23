@@ -98,6 +98,7 @@ A container has no network. Its only way out is an HTTP proxy in the supervisor,
   [What it lets through](../docs/security.md#what-the-model-gateway-lets-through).
 - A project's policy can narrow this with `allowedHosts`, never widen it. A node with `process` isolation refuses such
   a project, because it cannot hold it to that.
+- Images that projects and services name come only from these hosts too, once any are named. `docker.io` is Docker Hub.
 - What was refused is in the job's log, each host once.
 - Only HTTP, HTTPS and what can use an HTTP proxy get out. Git over SSH and databases on the internet do not. npm, pnpm,
   Yarn, pip, uv, cargo, Go, git, curl, Node, Java and Maven find the proxy by themselves; other tools may need its
