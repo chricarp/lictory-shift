@@ -74,7 +74,7 @@ export function Composer({
       const links: string[] = [];
       for (const file of draft.get().files) links.push(await upload(job.id, file));
       const message = compose(settle(draft.get()), job.change.headSha, links);
-      return say(job.id, mode, message, { agentId, baseBranch: baseBranch.trim() || null });
+      return say(job.id, mode, message, { agentId, baseBranch: baseBranch.trim() || null }, draft);
     });
     if (worked) {
       clearDraft(draft);

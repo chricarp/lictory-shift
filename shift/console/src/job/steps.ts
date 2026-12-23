@@ -43,10 +43,28 @@ const retry = (id: string, json: Retry) =>
   read(api.jobs[":id"].retry.$post({ param: { id }, json }));
 export type Otherwise = { agentId: string | null; baseBranch: string | null };
 /** Says something to the agent, whatever that does to the job now. */
-export const say = (id: string, mode: Mode, message: string, otherwise?: Otherwise) =>
-  mode === "retry"
-    ? retry(id, { message: message || null, ...otherwise })
-    : read(api.jobs[":id"].messages.$post({ param: { id }, json: { text: message } }));
+export async function say(
+  id: string,
+  mode: Mode,
+  message: string,
+  otherwise?: Otherwise,
+  draft?: object,
+) {
+  if (mode === "retry") return retry(id, { message: message || null, ...otherwise });
+  // Send back may have become Send while its reply was in flight.
+  const pending = draft && sending.get(draft);
+  const key = pending?.message === message ? pending.key : crypto.randomUUID();
+  if (draft) sending.set(draft, { message, key });
+  const sent = await read(
+    api.jobs[":id"].messages.$post(
+      { param: { id }, json: { text: message } },
+      { headers: { "idempotency-key": key } },
+    ),
+  );
+  if (draft) sending.delete(draft);
+  return sent;
+}
+const sending = new WeakMap<object, { message: string; key: string }>();
 export const sayAgain = (id: string, mode: Mode, message: string) =>
   tell(id, () => say(id, mode, message), "Sent again");
 

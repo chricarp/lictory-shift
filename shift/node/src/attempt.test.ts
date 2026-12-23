@@ -186,6 +186,26 @@ const silence: AttemptHub["inputs"] = (_, stop) =>
 const errors = (a: ReturnType<typeof attempt>) =>
   a.said.filter((e) => e.type === "error").map((e) => e.data.message);
 
+test("a silent engine gets three chances before a checkpoint and restart", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const alive = vi.spyOn(Engine.prototype, "alive").mockResolvedValue(false);
+  onTestFinished(() => {
+    alive.mockRestore();
+    vi.useRealTimers();
+  });
+  const start = quietAgent();
+  const a = attempt({ hub: { inputs: silence } });
+  const over = a.running.run();
+  await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
+  writeFileSync(join(a.sandbox, "workspace/refund.ts"), "still here");
+  await vi.advanceTimersByTimeAsync(90_000);
+  expect(a.ends).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(45_000);
+  await over;
+  expect(a.ends).toEqual([["release", expect.stringContaining("stopped responding")]]);
+  expect(a.said.some((e) => e.type === "checkpoint")).toBe(true);
+});
+
 test("an edit known to a conversation is in the checkpoint before the hub accepts it", async () => {
   const start = quietAgent();
   let present = false;
@@ -223,7 +243,13 @@ test("a conversation that is lost is said on the job, and holds nothing up", asy
   await vi.waitUntil(() => start.mock.calls.length, { timeout: 10_000 });
   a.running.release("The node is shutting down.");
   await over;
-  expect(errors(a)).toEqual([expect.stringMatching(/starts from this log.*Too slow/)]);
+  expect(errors(a)).toEqual([expect.stringMatching(/starts from this log\.$/)]);
+  expect(a.said).toContainEqual(
+    expect.objectContaining({
+      type: "error",
+      data: expect.objectContaining({ detail: "Too slow." }),
+    }),
+  );
   expect(again).toHaveBeenCalled();
   expect(a.ends).toEqual([["release", "The node is shutting down."]]);
 });
@@ -240,7 +266,7 @@ test("an earlier conversation that cannot be read is said, and one that never wa
     return { said: errors(a), kept: start.mock.calls[0]![4] };
   };
   expect(await taken(() => Promise.reject(new HubError("invalid", "Another key.")))).toEqual({
-    said: [expect.stringContaining("Another key.")],
+    said: [expect.stringContaining("cannot use the earlier conversation")],
     kept: null,
   });
   expect(await taken(async () => Buffer.alloc(0))).toEqual({ said: [], kept: null });

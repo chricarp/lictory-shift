@@ -15,7 +15,7 @@ import { Clock } from "./clock.ts";
 import type { Config } from "./config.ts";
 import { Egress } from "./egress.ts";
 import { Engine, type Result } from "./engine/engine.ts";
-import { authorization, HostError, type GitCredential, type Mirrors } from "./git.ts";
+import { authorization, HostError, MirrorError, type GitCredential, type Mirrors } from "./git.ts";
 import { isHubError, type AttemptHub } from "./hub.ts";
 import { HubAway, type Lease } from "./lease.ts";
 import { info, reason, secrets, warn } from "./log.ts";
@@ -217,10 +217,14 @@ export class Attempt {
   }
   #failure(error: unknown): Verdict {
     const said = this.#redact.text(reason(error));
-    if (error instanceof JobError)
-      return { kind: "failed", error: said, cause: this.#engine ? "agent" : "setup" };
+
     if (isHubError(error, "lease_lost")) this.lease.lose(said);
     if (this.lease.signal.aborted) return { kind: "release", reason: said };
+    if (error instanceof JobError) {
+      if (error.cause instanceof Error)
+        this.#outbox.add("error", { message: said, detail: error.cause.message.slice(-600) });
+      return { kind: "failed", error: said, cause: this.#engine ? "agent" : "setup" };
+    }
     if (error instanceof HubAway) return { kind: "release", reason: said, cause: "hub" };
     if (error instanceof HostError) return { kind: "release", reason: said, cause: "host" };
     if (error instanceof Error && error.cause instanceof Error && !this.#over.signal.aborted)
@@ -230,7 +234,11 @@ export class Attempt {
         retryable: true,
       });
     this.#problem = said;
-    return { kind: "release", reason: said, ...(this.#opening && { cause: "node" as const }) };
+    return {
+      kind: "release",
+      reason: said,
+      ...((this.#opening || error instanceof MirrorError) && { cause: "node" as const }),
+    };
   }
 
   /** Never rejects. When it resolves nothing of the attempt runs here any more. */
@@ -391,6 +399,20 @@ export class Attempt {
       sandbox,
       redact: this.#redact,
       emit: (type, data) => {
+        if (
+          type === "error" &&
+          !data.agent &&
+          !data.signInRefused &&
+          this.#hubWasAway &&
+          /\bAPI\b/i.test(String(data.message))
+        ) {
+          this.#outbox.add("error", {
+            message: "The hub was away.",
+            detail: String(data.message).slice(-1000),
+            retryable: true,
+          });
+          return;
+        }
         this.#outbox.add(type, data);
         if (type === "request") this.#ask(String(data.requestId), true);
         if (type === "request_withdrawn") this.#ask(String(data.requestId), false);
@@ -732,6 +754,7 @@ export class Attempt {
         return true;
       })
       .catch((error) => {
+        this.#engine?.unkept();
         // Without the hub nothing is saved, and everything is once it is back.
         if (!this.lease.held || this.#away?.frozen) return false;
         this.#problem = "The machine could not save the latest work.";
@@ -772,7 +795,8 @@ export class Attempt {
     warn("Could not keep the conversation", { attempt: this.id, error: why });
     const next = this.#remembered ? "goes on from an earlier point of it" : "starts from this log";
     this.#outbox.add("error", {
-      message: `The agent's conversation is not saved. The next attempt ${next}. ${why}`,
+      message: `The agent's conversation is not saved. The next attempt ${next}.`,
+      detail: why.slice(-600),
       retryable: true,
     });
   }
@@ -789,7 +813,8 @@ export class Attempt {
     } catch (error) {
       this.lease.signal.throwIfAborted();
       this.#outbox.add("error", {
-        message: `The earlier conversation is lost. The agent starts from this log. ${reason(error)}`,
+        message: "The agent cannot use the earlier conversation. It starts from this log.",
+        detail: reason(error).slice(-600),
       });
       return null;
     }
@@ -926,7 +951,13 @@ export class Attempt {
             detail: reason(problem).slice(-600),
             retryable: retry,
           });
-          if (!retry) break;
+          if (!retry) {
+            if (!kept)
+              problem = new JobError(
+                `The work could not be published or saved. ${await workspace.archive()}`,
+              );
+            break;
+          }
           await sleep(2000 * 2 ** (tries - 1), undefined, {
             signal: this.lease.signal,
           });
@@ -941,7 +972,7 @@ export class Attempt {
         ? reason(problem)
         : problem instanceof HostError
           ? problem.refused
-            ? "The code host refused the push."
+            ? this.#redact.text(problem.message)
             : "The code host did not take the push."
           : "The machine could not publish the work.";
     const outcome = { publication: "kept" as const, ...(this.#head && { headSha: this.#head }) };

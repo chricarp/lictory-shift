@@ -276,16 +276,19 @@ export async function createJob(
 
   const baseBranch = input.baseBranch ?? target.defaultBranch;
   const number = target.nextJobNumber;
+  // A restore can issue the same project number and title twice.
+  const id = newId("job");
   const branch =
     input.branch ??
-    [`shift/${target.key.toLowerCase()}-${number}`, slug(input.title)].filter(Boolean).join("-");
+    [`shift/${target.key.toLowerCase()}-${number}`, slug(input.title), id.slice(-12)]
+      .filter(Boolean)
+      .join("-");
   requireBranches(target, baseBranch, branch);
   await w.tx
     .update(project)
     .set({ nextJobNumber: number + 1 })
     .where(own(project, w.organizationId, target.id));
 
-  const id = newId("job");
   const [row] = await w.tx
     .insert(job)
     .values({
@@ -653,10 +656,38 @@ export async function endAttempt(
   error: string | null = null,
   { cause = null, keepRequests = false }: { cause?: Cause | null; keepRequests?: boolean } = {},
 ): Promise<void> {
-  await w.tx
+  const [ended] = await w.tx
     .update(attempt)
     .set({ state, error, cause, endedAt: sql`now()` })
-    .where(liveOf(w, row));
+    .where(liveOf(w, row))
+    .returning({ generation: attempt.generation, acked: attempt.inputAcked });
+  // An answer crossed a machine loss or a park. Only an identical request can consume it.
+  if (ended && (state === "lost" || state === "released") && ended.acked < row.lastInputSeq)
+    await w.tx
+      .update(jobRequest)
+      .set({ carried: true })
+      .where(
+        and(
+          eq(jobRequest.organizationId, w.organizationId),
+          eq(jobRequest.jobId, row.id),
+          eq(jobRequest.generation, ended.generation),
+          eq(jobRequest.state, "answered"),
+          inArray(
+            jobRequest.id,
+            w.tx
+              .select({ id: sql<string>`${jobInput.data}->>'request'` })
+              .from(jobInput)
+              .where(
+                and(
+                  eq(jobInput.organizationId, w.organizationId),
+                  eq(jobInput.jobId, row.id),
+                  eq(jobInput.kind, "answer"),
+                  gt(jobInput.seq, ended.acked),
+                ),
+              ),
+          ),
+        ),
+      );
   if (!keepRequests) await expireRequests(w, row);
   await endProbe(w.tx, w.organizationId, row.id);
   await w.notify("input", row.id);

@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -161,7 +161,7 @@ const assignment = (n: number, cloneUrl: string) => ({
 test("drain fences a stuck attempt even while its lease is valid", async () => {
   const { url } = repository();
   const task = assignment(1, url);
-  const { supervisor } = await node({ SHIFT_NODE_SLOTS: "1" }, fine, () => ({
+  const { supervisor, config } = await node({ SHIFT_NODE_SLOTS: "1" }, fine, () => ({
     ...task,
     repository: { ...task.repository, setupCommand: "sleep 120" },
   }));
@@ -183,6 +183,7 @@ test("drain fences a stuck attempt even while its lease is valid", async () => {
     lease.lose();
     await over;
   }
+  expect(existsSync(join(config.SHIFT_NODE_DIR, "leases", "att1.json"))).toBe(true);
 });
 
 test("a machine that lost its engine does not take one job after another and lose them all", async () => {

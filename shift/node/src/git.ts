@@ -24,6 +24,8 @@ const MAX_TAKE = 4 * 2 ** 30;
 /** Names of new objects to look through, about 800,000. */
 const MAX_NAMES = 32 * 2 ** 20;
 
+export class MirrorError extends Error {}
+
 /** The code host did not do what was asked. */
 export class HostError extends Error {
   /** It answered no, and would again. Otherwise it is away, and trying later helps. */
@@ -162,8 +164,11 @@ export class Mirror {
   }
 
   async #make(sample: string, replace = false) {
-    this.#sample = sample;
-    if (!replace && (await stat(join(this.dir, "HEAD")).catch(() => null))) return;
+    const exists = await stat(this.dir).catch(() => null);
+    if (!replace && exists && (await stat(join(this.dir, "HEAD")).catch(() => null))) {
+      this.#sample = sample;
+      return;
+    }
     const fresh = `${this.dir}.new`;
     await rm(fresh, { recursive: true, force: true });
     await mkdir(fresh, { recursive: true, mode: 0o700 });
@@ -172,8 +177,9 @@ export class Mirror {
       cwd: fresh,
     });
     // No yield between the renames. Processes already inside keep their working directory.
-    if (replace) renameSync(this.dir, this.dir + ".old" + ++this.#retired);
+    if (exists) renameSync(this.dir, this.dir + ".old" + ++this.#retired);
     renameSync(fresh, this.dir);
+    this.#sample = sample;
   }
 
   async #damaged() {
@@ -190,7 +196,13 @@ export class Mirror {
     sample: string,
     signal: AbortSignal,
   ): Promise<void> {
-    return this.#alone(() => this.#fetch(host, refs, sample, signal));
+    return this.#alone(() => this.#fetch(host, refs, sample, signal)).catch((error) => {
+      signal.throwIfAborted();
+      if (error instanceof HostError) throw error;
+      throw new MirrorError("The machine could not prepare its copy of the repository.", {
+        cause: error,
+      });
+    });
   }
   async #fetch(
     host: Host,
@@ -271,7 +283,7 @@ export class Mirror {
       })
       .catch((error: Error) => {
         signal.throwIfAborted();
-        throw new Error("The machine could not read the agent's work.", { cause: error });
+        throw new MirrorError("The machine could not read the agent's work.", { cause: error });
       });
     return this.resolve(to);
   }

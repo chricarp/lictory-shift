@@ -668,11 +668,11 @@ export class Workspace {
       return (await this.#inside(COMMIT, [message, final, baseBranch])).split("\n");
     } catch (error) {
       this.#signal.throwIfAborted();
-      throw new JobError(`Work incomplete. ${(error as Error).message} ${await this.#archive()}`);
+      throw new JobError(`Could not save all the work. ${await this.archive()}`, { cause: error });
     }
   }
   /** Keeps the readable files on this machine and says where. Nothing here ever unpacks them. */
-  async #archive(): Promise<string> {
+  async archive(): Promise<string> {
     const sandbox = this.#sandbox!;
     const file = join(this.#dir, `${this.#work.job.id}.${this.#work.attemptId}.tar.gz`);
     const part = file + ".part";
@@ -713,7 +713,7 @@ export class Workspace {
       files.length && `Git could not add ${few(files)}. Everything else is saved.`,
       folders.length &&
         `Uncommitted work in submodule ${few(folders)}. Shift saves and publishes only the parent repository.`,
-      await this.#archive(),
+      await this.archive(),
     ]
       .filter(Boolean)
       .join(" ");

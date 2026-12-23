@@ -12,6 +12,13 @@ const command = (itemId: string, status: string, output = "", generation = 1) =>
   event("command", { itemId, command: itemId, status, output }, generation);
 const say = (itemId: string, text = itemId) => event("message", { itemId, text });
 
+test("a diagnostic repeated as an agent message stays in details", () => {
+  const detail = "API Error: 502";
+  expect(
+    createReader("")([say("last", detail), event("error", { message: "Provider down.", detail })]),
+  ).toMatchObject([{ kind: "error", detail }]);
+});
+
 test("timing appears once alongside the first turn", () => {
   const times = "Fetch 2s · Copy 4s · First turn 3s";
   const entries = createReader("")([

@@ -100,6 +100,7 @@ test("a damaged copy is made again, and copies nobody uses give way", async () =
   for (const damage of [
     'rm -rf "$1/objects"/*; echo broken > "$1/HEAD"',
     'echo broken > "$1/packed-refs"',
+    'rm "$1/HEAD"',
   ]) {
     execFileSync("sh", ["-c", damage, "sh", copy]);
     expect(await fetch("one")).toBe(copy);

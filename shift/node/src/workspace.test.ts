@@ -46,6 +46,7 @@ async function attempt(
   repo: Repository,
   over: {
     branch?: string;
+    fresh?: boolean;
     resumeRef?: string | null;
     resumeSha?: string | null;
     secrets?: Assignment["environment"]["secrets"];
@@ -95,6 +96,7 @@ async function attempt(
         cloneUrl: repo.url,
         baseBranch: "main",
         branch: over.branch ?? BRANCH,
+        fresh: over.fresh,
         resumeRef: over.resumeRef ?? null,
         resumeSha: over.resumeSha ?? null,
       },
@@ -172,6 +174,13 @@ test("work is published on the job's branch, with every path it touches", async 
   ]);
   // Asked again after a lost answer, it says the same.
   expect(await a.workspace.publish()).toEqual(outcome);
+});
+
+test("a new job never adopts a pre-existing branch", async () => {
+  const repo = repository();
+  repo.commit(BRANCH, "other.txt", "someone else's work");
+  const a = await attempt(repo, { fresh: true });
+  await expect(a.workspace.prepare(signal)).rejects.toThrow("already exists");
 });
 
 test("Shift never works on the default or the base branch", async () => {

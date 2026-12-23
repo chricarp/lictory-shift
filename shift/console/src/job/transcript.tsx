@@ -584,7 +584,15 @@ function EntryView({
       return (
         <div className="my-2.5 flex gap-2.5 rounded-xl px-4 py-3 tone [--tone:var(--destructive)]">
           <CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
-          <p className="min-w-0 break-words whitespace-pre-wrap">{entry.text}</p>
+          <div className="min-w-0 break-words whitespace-pre-wrap">
+            {entry.text}
+            {entry.detail && (
+              <details className="text-xs text-muted-foreground">
+                <summary className="cursor-pointer">Details</summary>
+                <pre className="wrap-anywhere whitespace-pre-wrap">{visibleText(entry.detail)}</pre>
+              </details>
+            )}
+          </div>
         </div>
       );
     case "marker":

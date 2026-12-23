@@ -475,7 +475,8 @@ export class Supervisor {
       else if (attempt.unfit) this.#setback();
       if (!attempt.clean) this.#left.add(attemptId);
       this.#attempts.delete(attemptId);
-      if (attempt.returned || lease.signal.aborted)
+      // A local shutdown can fence a lease even though the hub has yet to hear from us.
+      if (attempt.returned || (lease.signal.aborted && !this.#drain.signal.aborted))
         await this.#state.dropLease(attemptId).catch(() => {});
     });
     this.#attempts.set(attemptId, { attempt, done });
