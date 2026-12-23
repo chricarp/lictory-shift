@@ -15,9 +15,11 @@ export const shortcutList: readonly [string, string][] = [
   ["K", "Previous job, or file"],
   ["N P", "Next and previous change in a review"],
   ["V", "Mark a file as viewed"],
+  ["?", "These shortcuts"],
   ["1 2 3", "Press a button of the chosen row in Needs you"],
 ];
 
+export const shortcutHelp = createStore(false);
 /** Runs only while letters are shortcuts: not in the moment a dialog that takes them still loads. */
 export const on = (run: () => void) => () => {
   if (letters.get() && !palette.get() && !newJob.get()) run();
@@ -28,5 +30,6 @@ export function useGlobalShortcuts() {
     "mod+k": () => palette.set((open) => !open),
     n: startable.length ? on(composeJob) : undefined,
     "/": on(() => palette.set(true)),
+    "?": on(() => shortcutHelp.set(true)),
   });
 }

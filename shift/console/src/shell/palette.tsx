@@ -28,7 +28,7 @@ import { signOut, useMe } from "../lib/session.ts";
 import { theme } from "../lib/theme.ts";
 import { act } from "../ui/toast.tsx";
 import { composeJob, palette } from "./new-job-state.ts";
-import { useSettingsPages } from "../settings/sections.ts";
+import { useSettingsGroups } from "../settings/sections.ts";
 import { KeyTile } from "./sidebar.tsx";
 import { resumeEverything, stopping } from "./stopped.tsx";
 
@@ -73,7 +73,7 @@ export default function Palette() {
   } = useQuery(queries.jobs({ limit: 8, ...(searched && { search: searched }) }));
   /** The jobs shown are the answer to what stands in the field now. */
   const answered = searched === term.trim() && !isPlaceholderData && !isFetching;
-  const settings = useSettingsPages();
+  const settings = useSettingsGroups();
   const { data: stopped } = useQuery(queries.stop());
   const { data: fleet } = useQuery({ ...queries.fleet(), enabled: can("readFleet") });
 
@@ -196,8 +196,8 @@ export default function Palette() {
         run: go("/settings"),
       },
     ];
-    const sections = settings.flatMap(({ icon: Icon, ...page }) =>
-      page.sections.map((s) => ({
+    const sections = settings.flatMap((page) =>
+      page.sections.map(({ icon: Icon, ...s }) => ({
         id: s.id,
         group: "Settings",
         label: s.title,

@@ -1,4 +1,5 @@
 import { TOKEN_DAYS, type TokenScope } from "@lictory/shift-contracts";
+import { useQuery } from "@tanstack/react-query";
 import { X } from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
@@ -67,22 +68,18 @@ export function TokenRow({ token }: { token: Token }) {
 }
 
 /** Makes a token and shows it the only time it can be shown. */
-export function NewToken({
-  service,
-  maxDays,
-  onClose,
-}: {
-  service: boolean;
-  maxDays: number;
-  onClose: () => void;
-}) {
+export function NewToken({ service, onClose }: { service: boolean; onClose: () => void }) {
   const { can } = useMe();
   const projects = useProjects();
+  const maxDays = useQuery(queries.tokens()).data?.maxDays ?? 365;
   const [name, setName] = useState("");
-  const [scopes, setScopes] = useState<readonly TokenScope[]>(["jobs:read", "jobs:write"]);
-  // A service account always names its projects: nobody's rights stand behind it.
-  const [projectIds, setProjectIds] = useState<readonly string[] | null>(service ? [] : null);
-  const [lifetime, setLifetime] = useState(String(Math.min(TOKEN_DAYS, maxDays)));
+  const [scopes, setScopes] = useState<readonly TokenScope[]>(["jobs:read"]);
+  // It starts small: reading, and one project. A service account always names its projects.
+  const [projectIds, setProjectIds] = useState<readonly string[] | null>(() =>
+    projects.list.slice(0, 1).map((p) => p.id),
+  );
+  const [wished, setLifetime] = useState(TOKEN_DAYS);
+  const days = Math.min(wished, maxDays);
   const [made, setMade] = useState<string | null>(null);
   const offered = (Object.keys(tokenScopeLabel) as TokenScope[]).filter(
     (s) => (s !== "audit:read" || can("readAudit")) && (s !== "machines:read" || can("readFleet")),
@@ -132,7 +129,7 @@ export function NewToken({
               service,
               scopes: [...scopes],
               projectIds: projectIds && [...projectIds],
-              expiresAt: new Date(Date.now() + Number(lifetime) * 86_400_000).toISOString(),
+              expiresAt: new Date(Date.now() + days * 86_400_000).toISOString(),
             },
           }),
         );
@@ -177,12 +174,22 @@ export function NewToken({
         {({ id }) => (
           <Select
             id={id}
-            value={lifetime}
-            onChange={setLifetime}
+            value={String(days)}
+            onChange={(chosen) => setLifetime(Number(chosen))}
             options={lifetimes(maxDays).map(({ days, label }) => ({ value: String(days), label }))}
           />
         )}
       </Field>
+      {scopes.length > 0 && projectIds?.length !== 0 && (
+        <p className="text-xs leading-5 text-muted-foreground">
+          {service ? "Whoever holds it" : "Whoever holds it acts as you and"} may{" "}
+          {scopes.map((s) => tokenScopeLabel[s].toLowerCase()).join(", ")} in{" "}
+          {projectIds
+            ? projectIds.map((id) => projects.byId(id)?.name).join(", ")
+            : "every project you can open, new ones too"}
+          , for {plural(days, "day")}.
+        </p>
+      )}
     </FormDialog>
   );
 }

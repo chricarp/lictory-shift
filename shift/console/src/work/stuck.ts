@@ -30,9 +30,9 @@ export function byCause(jobs: readonly JobView[]): { queued: JobView[]; stuck: H
 export const remedy: Partial<
   Record<Wait["on"], { to: string; label: string; needs: OrganizationCapability }>
 > = {
-  provider: { to: "/settings/models", label: "Models", needs: "manageConnections" },
-  rate_limit: { to: "/settings/models", label: "Models", needs: "manageConnections" },
-  budget: { to: "/settings/budgets", label: "Budgets", needs: "manageBudgets" },
+  provider: { to: "/settings/agents", label: "Models", needs: "manageConnections" },
+  rate_limit: { to: "/settings/agents", label: "Models", needs: "manageConnections" },
+  budget: { to: "/settings/usage", label: "Budgets", needs: "manageBudgets" },
   host: { to: "/settings/code-hosts", label: "Code hosts", needs: "manageConnections" },
   machine: { to: "/machines", label: "Machines", needs: "manageFleet" },
   node: { to: "/machines", label: "Machines", needs: "readFleet" },

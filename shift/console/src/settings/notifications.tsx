@@ -23,6 +23,7 @@ import { Row } from "../ui/rows.tsx";
 import { Select } from "../ui/select.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
+import { SettingsActions } from "./settings.tsx";
 
 const load = () => read(api.notifications.$get());
 type Channel = Awaited<ReturnType<typeof load>>["channels"][number];
@@ -72,7 +73,10 @@ async function subscribe(): Promise<Receiver> {
   );
 }
 
-export default function Notifications() {
+export default () => <Destinations shared={false} />;
+export const Channels = () => <Destinations shared />;
+/** Where alerts go: a person's own ways, or the organization's channels. */
+function Destinations({ shared }: { shared: boolean }) {
   const query = useQuery({ queryKey: ["settings", "notifications"], queryFn: load });
   const { me, can } = useMe();
   const [adding, setAdding] = useState(false);
@@ -107,66 +111,66 @@ export default function Notifications() {
       remove={() => setRemove(c)}
     />
   );
-  const shared = channels.filter((c) => !personal(c.method));
+  const chosen = channels.filter((c) => personal(c.method) !== shared);
   return (
     <>
-      <Panel title="Personal">
-        <ul>
-          {channels.filter((c) => personal(c.method)).map(show)}
-          {!channels.some((c) => c.id === localStorage.getItem(device)) && (
-            <Row
-              icon={<Smartphone />}
-              title="Push on this device"
-              meta={
-                supported
-                  ? "Get an alert even when Shift is closed."
-                  : "Use HTTPS and a browser with push support. On iPhone, add Shift to your Home Screen first."
-              }
-            >
-              {supported && (
-                <Button
-                  size="sm"
-                  onClick={() => act(async () => add(await subscribe(), defaults(true, can)))}
-                >
-                  Enable push
-                </Button>
-              )}
-            </Row>
-          )}
-          {!channels.some((c) => c.method === "email") && (
-            <Row
-              icon={<Mail />}
-              title="Email"
-              meta={
-                email
-                  ? me?.person.email
-                  : "To use it, set SHIFT_SMTP_URL and SHIFT_SMTP_FROM for the hub."
-              }
-            >
-              {email && (
-                <Button
-                  size="sm"
-                  onClick={() => act(() => add({ method: "email" }, defaults(true, can)))}
-                >
-                  Enable email
-                </Button>
-              )}
-            </Row>
-          )}
-        </ul>
-      </Panel>
-      {can("manageOrganization") && (
-        <Panel
-          title="Organization"
-          action={
-            <Button size="sm" onClick={() => setAdding(true)}>
-              <Plus />
+      {!shared && (
+        <Panel>
+          <ul>
+            {chosen.map(show)}
+            {!channels.some((c) => c.id === localStorage.getItem(device)) && (
+              <Row
+                icon={<Smartphone />}
+                title="Push on this device"
+                meta={
+                  supported
+                    ? "Get an alert even when Shift is closed."
+                    : "Use HTTPS and a browser with push support. On iPhone, add Shift to your Home Screen first."
+                }
+              >
+                {supported && (
+                  <Button
+                    size="sm"
+                    onClick={() => act(async () => add(await subscribe(), defaults(true, can)))}
+                  >
+                    Enable push
+                  </Button>
+                )}
+              </Row>
+            )}
+            {!channels.some((c) => c.method === "email") && (
+              <Row
+                icon={<Mail />}
+                title="Email"
+                meta={
+                  email
+                    ? me?.person.email
+                    : "To use it, set SHIFT_SMTP_URL and SHIFT_SMTP_FROM for the hub."
+                }
+              >
+                {email && (
+                  <Button
+                    size="sm"
+                    onClick={() => act(() => add({ method: "email" }, defaults(true, can)))}
+                  >
+                    Enable email
+                  </Button>
+                )}
+              </Row>
+            )}
+          </ul>
+        </Panel>
+      )}
+      {shared && (
+        <Panel>
+          <SettingsActions>
+            <Button onClick={() => setAdding(true)}>
+              <Plus aria-hidden />
               Add channel
             </Button>
-          }
-        >
-          {shared.length ? (
-            <ul>{shared.map(show)}</ul>
+          </SettingsActions>
+          {chosen.length ? (
+            <ul>{chosen.map(show)}</ul>
           ) : (
             <p className="p-4 text-muted-foreground">
               Send updates to Slack, Teams or a signed webhook for one project or all projects.
@@ -174,9 +178,6 @@ export default function Notifications() {
           )}
         </Panel>
       )}
-      <p className="text-xs leading-5 text-muted-foreground">
-        Notifications link to Shift. Questions, commands and code stay here.
-      </p>
       {adding && <NewChannel add={add} close={() => setAdding(false)} />}
       {remove && (
         <Confirm

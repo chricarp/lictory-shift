@@ -175,12 +175,7 @@ export async function current(hub: Hub, p: Person, c: Channel) {
         )
         .limit(1);
       if (other)
-        status(
-          "delivery",
-          "notifications",
-          "Notification delivery failing",
-          "/settings/notifications",
-        );
+        status("delivery", "notifications", "Notification delivery failing", "/settings/channels");
     }
   }
   if (wants("connection") && !c.projectId) {

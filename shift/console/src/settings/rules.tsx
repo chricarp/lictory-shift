@@ -6,13 +6,25 @@ import { Failure } from "../lib/api.ts";
 import { queries, saveOrganizationSettings } from "../lib/queries.ts";
 import { Hosts } from "../projects/hosts-field.tsx";
 import { hostProblem } from "../projects/hosts.ts";
-import { Checks, Field, flip, lines, Panel, SettingsForm, TextArea, Toggle } from "../ui/form.tsx";
+import {
+  Checks,
+  Days,
+  Field,
+  flip,
+  lines,
+  Panel,
+  SettingsForm,
+  TextArea,
+  Toggle,
+} from "../ui/form.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
 
 type Draft = Omit<PolicyFloor, "requiredChecks" | "protectedPaths" | "allowedHosts"> & {
   checks: string;
   paths: string;
   hosts: string | null;
+  privateProjects: boolean;
+  retentionDays: number;
 };
 
 /** What every project keeps to. A project can only be stricter. */
@@ -27,14 +39,25 @@ export default function Rules() {
     checks: requiredChecks.join("\n"),
     paths: protectedPaths.join("\n"),
     hosts: allowedHosts && allowedHosts.join("\n"),
+    privateProjects: data.settings.privateProjects ?? data.enforced,
+    retentionDays: data.settings.retentionDays,
   };
-  const save = async ({ checks, paths, hosts, ...draft }: Draft) => {
+  const save = async ({
+    checks,
+    paths,
+    hosts,
+    privateProjects,
+    retentionDays,
+    ...draft
+  }: Draft) => {
     const problem = hosts && hostProblem(hosts);
     if (problem) throw new Failure("invalid", problem);
     await saveOrganizationSettings({
+      retentionDays,
+      // Unchanged, both go on following single sign-on.
+      ...(privateProjects !== value.privateProjects && { privateProjects }),
       floor: {
         ...draft,
-        // Unchanged, it goes on following single sign-on.
         personalConnections:
           draft.personalConnections === value.personalConnections
             ? rest.personalConnections
@@ -116,6 +139,23 @@ export default function Rules() {
                 {draft.hosts !== null && (
                   <Hosts value={draft.hosts} onChange={(hosts) => change({ hosts })} />
                 )}
+              </div>
+            </Panel>
+            <Panel title="Who sees it, and for how long">
+              <div className="space-y-4 p-4">
+                <Toggle
+                  label="New projects are private"
+                  hint="Only their members and owners see them."
+                  checked={draft.privateProjects}
+                  onChange={(privateProjects) => change({ privateProjects })}
+                />
+                <Days
+                  label="Delete transcripts after"
+                  hint="Counted from the end of a job, with its task and diffs. Results, evidence and the audit log stay."
+                  max={3650}
+                  value={draft.retentionDays}
+                  onChange={(retentionDays) => change({ retentionDays })}
+                />
               </div>
             </Panel>
           </>

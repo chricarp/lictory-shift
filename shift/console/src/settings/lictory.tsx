@@ -227,7 +227,7 @@ function HandOver({
   return (
     <Confirm
       open
-      danger={false}
+      variant="primary"
       onClose={onClose}
       title={`Hand ${project.name} over to Lictory?`}
       action="Hand over"

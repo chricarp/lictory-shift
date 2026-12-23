@@ -139,7 +139,7 @@ export function Confirm({
   children,
   action,
   run,
-  danger = true,
+  variant = "danger",
   typed,
 }: {
   open: boolean;
@@ -148,7 +148,7 @@ export function Confirm({
   children?: ReactNode;
   action: string;
   run: () => Promise<unknown>;
-  danger?: boolean;
+  variant?: "danger" | "primary" | "decide";
   typed?: string;
 }) {
   useReturnFocus(open);
@@ -201,7 +201,7 @@ export function Confirm({
           </div>
           <div className="flex justify-end gap-2 border-t px-5 py-3">
             <AlertDialog.Close className={buttonClass("secondary")}>Cancel</AlertDialog.Close>
-            <Button variant={danger ? "danger" : "primary"} disabled={!ready} onClick={go}>
+            <Button variant={variant} disabled={!ready} onClick={go}>
               {action}
             </Button>
           </div>

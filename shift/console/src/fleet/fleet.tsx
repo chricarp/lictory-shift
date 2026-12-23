@@ -9,7 +9,6 @@ import { useWide } from "../lib/media.ts";
 import { client, queries, useProjects, type Fleet } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { stopping } from "../shell/stopped.tsx";
-import { useNewOnArrival } from "../shell/arrival.ts";
 import { Column, Page } from "../shell/page.tsx";
 import { Chip, Tooltip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
@@ -41,7 +40,6 @@ export function FleetPage() {
   const [pool, setPool] = useState<Pool | "new" | null>(null);
   const [term, setTerm] = useState("");
   const defaultPool = data?.pools.find((p) => p.isDefault);
-  useNewOnArrival(() => setAdding(defaultPool!.id), manage && defaultPool !== undefined);
   const bars = useMemo(() => Map.groupBy(band?.bars ?? [], (b) => b.machineId), [band]);
   const online = data?.machines.filter((n) => n.online) ?? [];
   const working = online.filter((n) => n.state === "active" && !n.refusing);

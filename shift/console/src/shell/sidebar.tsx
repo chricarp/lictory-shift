@@ -1,7 +1,8 @@
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Boxes,
   ChevronsUpDown,
+  CircleUser,
   LayoutList,
   LogOut,
   Monitor,
@@ -25,6 +26,7 @@ import { Button } from "../ui/button.tsx";
 import { Menu, MenuChoice, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { act } from "../ui/toast.tsx";
 import { useNeedsYou } from "../work/needs.ts";
+import { useSettingsGroups } from "../settings/sections.ts";
 import type { WorkSearch } from "../router.tsx";
 import { connection } from "./connection.ts";
 import { composeJob, palette } from "./new-job-state.ts";
@@ -68,7 +70,9 @@ const usePages = () => {
 };
 
 export function Sidebar() {
-  const shown = usePages();
+  // Their own settings are behind their name. The menu lists what more there is to set.
+  const more = useSettingsGroups().some((g) => g.title !== "You");
+  const shown = usePages().filter((p) => p.to !== "/settings" || more);
   const waiting = useNeedsYou().count;
   const projects = useProjects();
   const here = useRouterState({
@@ -174,6 +178,7 @@ function Connection() {
 function PersonMenu() {
   const { me } = useMe();
   const chosen = useStore(theme);
+  const navigate = useNavigate();
   if (!me) return null;
   const { person, organization } = me;
   return (
@@ -197,6 +202,12 @@ function PersonMenu() {
       <MenuLine />
       <MenuChoice label="Theme" value={chosen} onChange={theme.set} options={themes} />
       <MenuLine />
+      <MenuItem
+        icon={<CircleUser aria-hidden />}
+        onSelect={() => void navigate({ to: "/settings/$section", params: { section: "account" } })}
+      >
+        Your settings
+      </MenuItem>
       <MenuItem icon={<LogOut aria-hidden />} onSelect={() => act(signOut)}>
         Sign out
       </MenuItem>

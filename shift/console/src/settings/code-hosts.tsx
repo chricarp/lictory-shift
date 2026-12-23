@@ -5,7 +5,6 @@ import { useState } from "react";
 import { api, Failure, read } from "../lib/api.ts";
 import { queries, refreshSettings } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
-import { useNewOnArrival } from "../shell/arrival.ts";
 import { Chip, Time } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
@@ -18,6 +17,7 @@ import { Empty } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
 import { freeName } from "./model-form.ts";
 import { openForm } from "./open-form.ts";
+import Deliveries from "./deliveries.tsx";
 import { SettingsActions } from "./settings.tsx";
 
 export type Host = Awaited<
@@ -26,10 +26,10 @@ export type Host = Awaited<
 type HostInput = (typeof hostInput)["_input"];
 
 export default function CodeHosts() {
+  const { can } = useMe();
   const query = useQuery(queries.connections());
   const [editing, setEditing] = useState<Host | "new" | null>(null);
   const [removing, setRemoving] = useState<Host | null>(null);
-  useNewOnArrival(() => setEditing("new"));
   const add = (
     <Button onClick={() => setEditing("new")}>
       <Plus aria-hidden />
@@ -105,6 +105,7 @@ export default function CodeHosts() {
           )}
         </Rows>
       </Panel>
+      {can("manageOrganization") && <Deliveries />}
       {editing && (
         <EditHost host={editing === "new" ? null : editing} onClose={() => setEditing(null)} />
       )}

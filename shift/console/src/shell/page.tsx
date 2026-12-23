@@ -75,9 +75,7 @@ export const BackLink = ({
 );
 /** The column pages keep their content in. */
 export const Column = ({ children, wide = false }: { children: ReactNode; wide?: boolean }) => (
-  <div
-    className={cn("mx-auto w-full space-y-6 px-4 py-6 md:px-6", wide ? "max-w-6xl" : "max-w-3xl")}
-  >
+  <div className={cn("w-full space-y-6 px-4 py-5 md:px-5", wide ? "max-w-6xl" : "max-w-3xl")}>
     {children}
   </div>
 );

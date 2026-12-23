@@ -1,4 +1,5 @@
 import { Switch as Base } from "@base-ui/react/switch";
+import { ChevronRight } from "lucide-react";
 import { useId, useState, type ComponentProps, type FormEvent, type ReactNode } from "react";
 import { messageOf } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
@@ -152,6 +153,45 @@ export function Checks<T extends string>({
         ))}
       </div>
     </fieldset>
+  );
+}
+
+/** What most people never change, folded behind what it says now. */
+export function More({
+  label,
+  said,
+  children,
+}: {
+  label: string;
+  said: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setOpen(!open)}
+        className="-mx-1.5 flex min-h-8 w-[calc(100%+0.75rem)] items-center gap-1.5 rounded-md px-1.5 py-1 text-left hover:bg-muted touch:min-h-11"
+      >
+        <ChevronRight
+          className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-90")}
+          aria-hidden
+        />
+        <span className="min-w-0 flex-1">
+          <span className="font-medium">{label}</span>
+          {!open && <span className="ml-2 text-xs text-muted-foreground">{said}</span>}
+        </span>
+      </button>
+      {open && (
+        <div id={id} className="space-y-4 pt-3">
+          {children}
+        </div>
+      )}
+    </div>
   );
 }
 

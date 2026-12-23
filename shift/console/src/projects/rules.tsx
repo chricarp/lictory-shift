@@ -1,14 +1,14 @@
 import type { ProjectInput, ProjectPolicy as Policy } from "@lictory/shift-contracts";
-import { Plus, X } from "lucide-react";
 import { Failure } from "../lib/api.ts";
+import { plural } from "../lib/format.ts";
 import { mergeOptions } from "../lib/labels.ts";
 import { Column } from "../shell/page.tsx";
-import { Button, IconButton } from "../ui/button.tsx";
 import {
   Checks,
   Field,
   flip,
   lines,
+  More,
   Panel,
   SettingsForm,
   TextArea,
@@ -23,64 +23,27 @@ import { hostProblem } from "./hosts.ts";
 import { useProject } from "./project.tsx";
 import { AgentField } from "./repository-fields.tsx";
 
-type Draft = Omit<Policy, "requiredChecks" | "protectedPaths" | "intake" | "allowedHosts"> & {
-  checks: string;
-  paths: string;
-  /** Which label starts a job, and for which agent. Null: the project's own. */
-  issues: boolean;
-  labels: { name: string; agent: string | null }[];
-  instructions: string;
-  defaultAgentId: string | null;
-  /** Null: no list of its own. */
-  hosts: string | null;
-};
-const draftOf = ({
-  policy: { requiredChecks, protectedPaths, intake, allowedHosts, ...rest },
-  instructions,
-  defaultAgentId,
-}: Pick<ProjectInput, "policy" | "instructions" | "defaultAgentId">): Draft => ({
-  ...rest,
-  instructions,
-  defaultAgentId,
-  checks: requiredChecks.join("\n"),
-  paths: protectedPaths.join("\n"),
-  issues: intake.enabled,
-  labels: intake.labels.map((name) => ({ name, agent: intake.agents?.[name] ?? null })),
-  hosts: allowedHosts && allowedHosts.join("\n"),
-});
-const inputFrom = ({
-  checks,
-  paths,
-  labels,
-  hosts,
-  instructions,
-  defaultAgentId,
-  ...rest
-}: Draft): Pick<ProjectInput, "policy" | "instructions" | "defaultAgentId"> => ({
-  instructions,
-  defaultAgentId,
-  policy: policyOf({ checks, paths, labels, hosts, ...rest }),
-});
-const policyOf = ({
-  issues,
-  checks,
-  paths,
-  labels,
-  hosts,
-  ...rest
-}: Omit<Draft, "instructions" | "defaultAgentId">): Policy => ({
-  ...rest,
-  requiredChecks: lines(checks),
-  protectedPaths: lines(paths),
-  intake: {
-    enabled: issues,
-    labels: [...new Set(labels.map((l) => l.name.trim()).filter(Boolean))],
-    agents: Object.fromEntries(
-      labels.flatMap((l) => (l.name.trim() && l.agent ? [[l.name.trim(), l.agent]] : [])),
-    ),
-  },
-  allowedHosts: hosts === null ? null : lines(hosts),
-});
+type Draft = Pick<
+  Policy,
+  | "mergeBy"
+  | "mergeMethod"
+  | "reviewAgentId"
+  | "maxConcurrentJobs"
+  | "modelConnections"
+  | "personalConnections"
+> &
+  Pick<ProjectInput, "instructions" | "defaultAgentId"> & {
+    checks: string;
+    paths: string;
+    /** Null: no list of its own. */
+    hosts: string | null;
+  };
+
+const methods = [
+  { value: "merge", label: "Merge commit" },
+  { value: "squash", label: "Squash" },
+  { value: "rebase", label: "Rebase" },
+] as const;
 
 export function ProjectRules() {
   const { project, managed, save } = useProject();
@@ -95,6 +58,27 @@ export function ProjectRules() {
       .filter((c) => ids.includes(c.id))
       .map((c) => c.label)
       .join(", ") || "none";
+  const { policy } = project;
+  const value: Draft = {
+    instructions: project.instructions,
+    defaultAgentId: project.defaultAgentId,
+    mergeBy: policy.mergeBy,
+    mergeMethod: policy.mergeMethod,
+    reviewAgentId: policy.reviewAgentId,
+    maxConcurrentJobs: policy.maxConcurrentJobs,
+    modelConnections: policy.modelConnections,
+    personalConnections: policy.personalConnections,
+    checks: policy.requiredChecks.join("\n"),
+    paths: policy.protectedPaths.join("\n"),
+    hosts: policy.allowedHosts && policy.allowedHosts.join("\n"),
+  };
+  const reach = (draft: Draft) => {
+    const models = draft.modelConnections ?? fixed.modelConnections;
+    const hosts = draft.hosts === null ? fixed.allowedHosts : lines(draft.hosts);
+    return `${models ? `Models from ${names(models)}` : "Any model connection"} · ${
+      hosts ? plural(hosts.length, "chosen host") : "any host its machine allows"
+    }`;
+  };
   return (
     <Column>
       {lictory && (
@@ -105,13 +89,22 @@ export function ProjectRules() {
         </p>
       )}
       <SettingsForm
-        value={draftOf(project)}
-        save={async (draft) => {
-          const problem = draft.hosts && hostProblem(draft.hosts);
-          if (draft.issues && !draft.labels.some((l) => l.name.trim()))
-            throw new Failure("invalid", "Add an issue label or turn off starts from issues.");
+        value={value}
+        save={async ({ checks, paths, hosts, instructions, defaultAgentId, ...rest }) => {
+          const problem = hosts && hostProblem(hosts);
           if (problem) throw new Failure("invalid", problem);
-          await save({ ...inputOf(project), ...inputFrom(draft) });
+          await save({
+            ...inputOf(project),
+            instructions,
+            defaultAgentId,
+            policy: {
+              ...project.policy,
+              ...rest,
+              requiredChecks: lines(checks),
+              protectedPaths: lines(paths),
+              allowedHosts: hosts === null ? null : lines(hosts),
+            },
+          });
         }}
         readOnly={!managed}
       >
@@ -143,61 +136,6 @@ export function ProjectRules() {
             </Panel>
             {!lictory && (
               <>
-                <Panel title="Automatic starts">
-                  <div className="space-y-4 p-4">
-                    {project.repository.connectionId ? (
-                      <>
-                        <Toggle
-                          label="Start one repair job when the default branch fails and stop it when the pipeline passes"
-                          checked={draft.repairDefaultBranch}
-                          onChange={(repairDefaultBranch) => change({ repairDefaultBranch })}
-                        />
-                        <Toggle
-                          label="Start jobs from labeled issues"
-                          checked={draft.issues}
-                          onChange={(issues) =>
-                            change({
-                              issues,
-                              labels:
-                                issues && !draft.labels.length
-                                  ? [{ name: "", agent: null }]
-                                  : draft.labels,
-                            })
-                          }
-                        />
-                        {draft.issues && (
-                          <Labels
-                            projectId={project.id}
-                            value={draft.labels}
-                            onChange={(labels) => change({ labels })}
-                          />
-                        )}
-                      </>
-                    ) : (
-                      <p>Connect a code host to start jobs from issue labels.</p>
-                    )}
-                    {project.repository.connectionId && (
-                      <Toggle
-                        label="Repair the change when checks fail or a reviewer asks for changes"
-                        checked={draft.maxFollowUps > 0}
-                        onChange={(on) => change({ maxFollowUps: on ? 3 : 0 })}
-                      />
-                    )}
-                    {project.repository.connectionId && draft.maxFollowUps > 0 && (
-                      <Field label="Repairs per job">
-                        {(wiring) => (
-                          <NumberInput
-                            wiring={wiring}
-                            min={1}
-                            max={10}
-                            value={draft.maxFollowUps}
-                            onChange={(maxFollowUps) => change({ maxFollowUps })}
-                          />
-                        )}
-                      </Field>
-                    )}
-                  </div>
-                </Panel>
                 <Panel title="Before a merge">
                   <div className="space-y-4 p-4">
                     <Field
@@ -278,6 +216,76 @@ export function ProjectRules() {
                         />
                       )}
                     </Field>
+                  </div>
+                </Panel>
+              </>
+            )}
+            <Panel>
+              <div className="space-y-3 p-4">
+                <More label="Where code may go" said={reach(draft)}>
+                  <Toggle
+                    label="Only chosen model connections"
+                    hint={
+                      fixed.modelConnections && !project.policy.modelConnections
+                        ? `The organization allows ${names(fixed.modelConnections)}.`
+                        : null
+                    }
+                    checked={draft.modelConnections !== null}
+                    disabled={!managed}
+                    onChange={(only) =>
+                      change({ modelConnections: only ? allowed.map((c) => c.id) : null })
+                    }
+                  />
+                  {draft.modelConnections && (
+                    <Checks
+                      legend="Model connections"
+                      options={allowed}
+                      chosen={draft.modelConnections}
+                      onChange={(id, on) =>
+                        change({ modelConnections: flip(draft.modelConnections!, id, on) })
+                      }
+                    />
+                  )}
+                  {!lictory && (
+                    <Toggle
+                      label="People may use their own subscriptions and keys"
+                      hint={
+                        project.policy.personalConnections && !fixed.personalConnections
+                          ? "Turned off for the organization."
+                          : "Only for jobs they start themselves."
+                      }
+                      checked={draft.personalConnections}
+                      disabled={!managed}
+                      onChange={(personalConnections) => change({ personalConnections })}
+                    />
+                  )}
+                  <Toggle
+                    label="Only chosen hosts"
+                    hint={
+                      draft.hosts === null
+                        ? fixed.allowedHosts && !project.policy.allowedHosts
+                          ? `The organization allows ${fixed.allowedHosts.join(", ") || "none"}.`
+                          : "Jobs reach what their machine allows."
+                        : null
+                    }
+                    checked={draft.hosts !== null}
+                    disabled={!managed}
+                    onChange={(only) => change({ hosts: only ? "registries" : null })}
+                  />
+                  {draft.hosts !== null && (
+                    <Hosts value={draft.hosts} onChange={(hosts) => change({ hosts })} />
+                  )}
+                </More>
+                <More
+                  label="Merge method and jobs at once"
+                  said={[
+                    !lictory && methods.find((m) => m.value === draft.mergeMethod)!.label,
+                    `${plural(draft.maxConcurrentJobs, "job")} at once`,
+                  ]
+                    .filter(Boolean)
+                    .join(", ")}
+                >
+                  {!lictory && (
                     <Field label="Merge method">
                       {({ id }) => (
                         <Select
@@ -285,87 +293,23 @@ export function ProjectRules() {
                           disabled={!managed}
                           value={draft.mergeMethod}
                           onChange={(mergeMethod) => change({ mergeMethod })}
-                          options={[
-                            { value: "merge", label: "Merge commit" },
-                            { value: "squash", label: "Squash" },
-                            { value: "rebase", label: "Rebase" },
-                          ]}
+                          options={methods}
                         />
                       )}
                     </Field>
-                  </div>
-                </Panel>
-              </>
-            )}
-            <Panel title="Where code may go">
-              <div className="space-y-4 p-4">
-                <Toggle
-                  label="Only chosen model connections"
-                  hint={
-                    fixed.modelConnections && !project.policy.modelConnections
-                      ? `The organization allows ${names(fixed.modelConnections)}.`
-                      : null
-                  }
-                  checked={draft.modelConnections !== null}
-                  disabled={!managed}
-                  onChange={(only) =>
-                    change({ modelConnections: only ? allowed.map((c) => c.id) : null })
-                  }
-                />
-                {draft.modelConnections && (
-                  <Checks
-                    legend="Model connections"
-                    options={allowed}
-                    chosen={draft.modelConnections}
-                    onChange={(id, on) =>
-                      change({ modelConnections: flip(draft.modelConnections!, id, on) })
-                    }
-                  />
-                )}
-                {!lictory && (
-                  <Toggle
-                    label="People may use their own subscriptions and keys"
-                    hint={
-                      project.policy.personalConnections && !fixed.personalConnections
-                        ? "Turned off for the organization."
-                        : "Only for jobs they start themselves."
-                    }
-                    checked={draft.personalConnections}
-                    disabled={!managed}
-                    onChange={(personalConnections) => change({ personalConnections })}
-                  />
-                )}
-                <Toggle
-                  label="Only chosen hosts"
-                  hint={
-                    draft.hosts === null
-                      ? fixed.allowedHosts && !project.policy.allowedHosts
-                        ? `The organization allows ${fixed.allowedHosts.join(", ") || "none"}.`
-                        : "Jobs reach what their machine allows."
-                      : null
-                  }
-                  checked={draft.hosts !== null}
-                  disabled={!managed}
-                  onChange={(only) => change({ hosts: only ? "registries" : null })}
-                />
-                {draft.hosts !== null && (
-                  <Hosts value={draft.hosts} onChange={(hosts) => change({ hosts })} />
-                )}
-              </div>
-            </Panel>
-            <Panel title="Limits">
-              <div className="grid gap-4 p-4 sm:grid-cols-2">
-                <Field label="Jobs at once">
-                  {(wiring) => (
-                    <NumberInput
-                      wiring={wiring}
-                      min={1}
-                      max={100}
-                      value={draft.maxConcurrentJobs}
-                      onChange={(maxConcurrentJobs) => change({ maxConcurrentJobs })}
-                    />
                   )}
-                </Field>
+                  <Field label="Jobs at once">
+                    {(wiring) => (
+                      <NumberInput
+                        wiring={wiring}
+                        min={1}
+                        max={100}
+                        value={draft.maxConcurrentJobs}
+                        onChange={(maxConcurrentJobs) => change({ maxConcurrentJobs })}
+                      />
+                    )}
+                  </Field>
+                </More>
               </div>
             </Panel>
           </>
@@ -375,66 +319,13 @@ export function ProjectRules() {
   );
 }
 
-function Labels({
-  projectId,
-  value,
-  onChange,
-}: {
-  projectId: string;
-  value: Draft["labels"];
-  onChange: (value: Draft["labels"]) => void;
-}) {
-  const edit = (i: number, patch: Partial<Draft["labels"][number]>) =>
-    onChange(value.map((l, n) => (n === i ? { ...l, ...patch } : l)));
-  return (
-    <div role="group" aria-label="Issue labels that start a job" className="space-y-2">
-      <p className="text-xs font-medium">Issue labels that start a job</p>
-      {value.map((label, i) => (
-        <div key={i} className="flex items-end gap-2">
-          <div className="min-w-0 flex-1">
-            <TextInput
-              aria-label={`Label ${i + 1}`}
-              placeholder="agent"
-              maxLength={100}
-              value={label.name}
-              onChange={(e) => edit(i, { name: e.target.value })}
-            />
-          </div>
-          <div className="min-w-0 flex-1">
-            <AgentField
-              projectId={projectId}
-              scheduled
-              bare
-              label={`Agent for label ${i + 1}`}
-              none="The project's agent"
-              value={label.agent}
-              onChange={(agent) => edit(i, { agent })}
-            />
-          </div>
-          <IconButton
-            label={`Remove label ${label.name || i + 1}`}
-            className="size-9!"
-            onClick={() => onChange(value.filter((_, n) => n !== i))}
-          >
-            <X aria-hidden />
-          </IconButton>
-        </div>
-      ))}
-      <Button size="sm" onClick={() => onChange([...value, { name: "", agent: null }])}>
-        <Plus aria-hidden />
-        Add label
-      </Button>
-    </div>
-  );
-}
-
 const Also = ({ names }: { names: readonly string[] }) =>
   names.length > 0 && (
     <span className="block">
       The organization adds <code className="font-mono">{names.join(", ")}</code>.
     </span>
   );
-function NumberInput({
+export function NumberInput({
   value,
   onChange,
   ...props

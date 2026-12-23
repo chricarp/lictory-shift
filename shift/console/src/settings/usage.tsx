@@ -9,6 +9,7 @@ import { Segmented } from "../ui/bits.tsx";
 import { Panel } from "../ui/form.tsx";
 import { Select } from "../ui/select.tsx";
 import { Failed, RowsLoading } from "../ui/states.tsx";
+import Budgets from "./budgets.tsx";
 import { UsageChart } from "./usage-chart.tsx";
 import { everyDay, lastDays, measured, type Measure } from "./usage-days.ts";
 
@@ -22,7 +23,6 @@ const groupings = [
   { value: "agent", label: "Agent" },
   { value: "person", label: "Person" },
   { value: "model", label: "Model" },
-  { value: "day", label: "Day" },
 ] as const;
 
 export default function Usage() {
@@ -33,7 +33,7 @@ export default function Usage() {
   const [projectId, setProjectId] = useState("all");
   const [whose, setWhose] = useState<"all" | "mine">("all");
   const [measure, setMeasure] = useState<Measure>("cost");
-  const [group, setGroup] = useState<UsageGroup>("project");
+  const [group, setGroup] = useState<By>("project");
   const filter = {
     ...lastDays(Number(days)),
     ...(projectId !== "all" && { projectId }),
@@ -55,6 +55,7 @@ export default function Usage() {
   );
   return (
     <>
+      {everyone && <Budgets />}
       <div className="flex flex-wrap items-center gap-2">
         <Segmented label="Range" value={days} onChange={setDays} options={ranges} />
         {everyone && (
@@ -141,6 +142,8 @@ export default function Usage() {
         ) : (
           <div className={cn("transition-opacity", grouped.isPlaceholderData && "opacity-60")}>
             <Groups
+              // Until the next grouping is here, the last one stays.
+              by={grouped.data.group === "day" ? group : grouped.data.group}
               report={grouped.data}
               measure={measure}
               made={made.size && grouped.data.group === group ? made : null}
@@ -169,23 +172,17 @@ const Totals = ({ total, made, className }: UsageReport & { made: Made; classNam
       <dl className="flex flex-wrap gap-x-10 gap-y-3">
         <Figure label="Changes merged">{count(made.merged)}</Figure>
         <Figure label="Jobs">{count(made.jobs)}</Figure>
-        <Figure label="Cost">{total.calls ? cost(total.costMicroUsd) : "$0.00"}</Figure>
-        {each(total.costMicroUsd, made.merged) !== null && (
+        <Figure label={total.unpriced ? "Known spend" : "Spend"}>
+          {total.calls ? cost(total.costMicroUsd) : "$0.00"}
+        </Figure>
+        {!total.unpriced && each(total.costMicroUsd, made.merged) !== null && (
           <Figure label="Per merged change">{cost(each(total.costMicroUsd, made.merged))}</Figure>
         )}
         <Figure label="Tokens">{count(total.inputTokens + total.outputTokens)}</Figure>
-        {total.inputTokens > 0 && (
-          <Figure label="Read from cache">
-            {Math.round((total.cachedInputTokens / total.inputTokens) * 100)}%
-          </Figure>
-        )}
       </dl>
       {(total.unpriced > 0 || total.estimated > 0) && (
         <p className="mt-2.5 text-xs text-muted-foreground">
-          {total.unpriced > 0 &&
-            (total.unpriced === total.calls
-              ? "No price is known for these models. "
-              : `Costs leave out ${plural(total.unpriced, "call")} to models without a known price. `)}
+          {total.unpriced > 0 && `${plural(total.unpriced, "call")} without a known price. `}
           {total.estimated > 0 &&
             `${plural(total.estimated, "call")} broke off and ${total.estimated === 1 ? "is" : "are"} estimated.`}
         </p>
@@ -195,13 +192,10 @@ const Totals = ({ total, made, className }: UsageReport & { made: Made; classNam
 );
 
 type Group = UsageReport["groups"][number];
-const nameOf = (group: UsageGroup, { key, label }: Group): string => {
+type By = Exclude<UsageGroup, "day">;
+const nameOf = (group: By, { key, label }: Group): string => {
   if (label) return label;
   switch (group) {
-    case "day":
-      return key
-        ? new Date(key).toLocaleDateString(undefined, { timeZone: "UTC", dateStyle: "medium" })
-        : "";
     case "model":
       return key ?? "Unknown model";
     case "person":
@@ -212,8 +206,7 @@ const nameOf = (group: UsageGroup, { key, label }: Group): string => {
       return "A project you cannot see";
   }
 };
-const heading: Record<UsageGroup, string> = {
-  day: "Day",
+const heading: Record<By, string> = {
   project: "Project",
   agent: "Agent",
   person: "Person",
@@ -230,10 +223,12 @@ const nothing: Omit<Group, "key" | "label"> = {
   estimated: 0,
 };
 function Groups({
+  by,
   report,
   measure,
   made,
 }: {
+  by: By;
   report: UsageReport;
   measure: Measure;
   /** What came of it, where it can be told apart. */
@@ -245,10 +240,8 @@ function Groups({
   const free = [...(made ?? [])]
     .filter(([key, m]) => (m.jobs || m.merged) && !report.groups.some((g) => g.key === key))
     .map(([key]): Group => ({ ...nothing, key, label: (key && projects.byId(key)?.name) || null }));
-  const rows = [...report.groups, ...free].toSorted((a, b) =>
-    report.group === "day"
-      ? String(b.key).localeCompare(String(a.key))
-      : value(b) - value(a) || b.inputTokens - a.inputTokens,
+  const rows = [...report.groups, ...free].toSorted(
+    (a, b) => value(b) - value(a) || b.inputTokens - a.inputTokens,
   );
   const highest = Math.max(1, ...rows.map(value));
   if (!rows.length) return <p className="px-4 py-6 text-center text-muted-foreground">Nothing.</p>;
@@ -263,7 +256,7 @@ function Groups({
       <thead>
         <tr className="border-b text-xs text-muted-foreground">
           <th scope="col" className="px-4 py-2 text-left font-normal">
-            {heading[report.group]}
+            {heading[by]}
           </th>
           <th className="w-1/5 max-md:hidden" aria-hidden />
           {made && head("Jobs", true)}
@@ -276,12 +269,13 @@ function Groups({
       <tbody>
         {rows.map((g) => {
           const m = made?.get(g.key) ?? { jobs: 0, merged: 0 };
-          const one = each(g.costMicroUsd, m.merged);
+          // A part of the cost would make a change look cheap.
+          const one = g.unpriced ? null : each(g.costMicroUsd, m.merged);
           return (
             <tr key={g.key ?? "none"} className="border-b last:border-0">
               <th scope="row" className="max-w-0 px-4 py-2 text-left font-medium max-sm:w-2/5">
-                <span className="block truncate" title={nameOf(report.group, g)}>
-                  {nameOf(report.group, g)}
+                <span className="block truncate" title={nameOf(by, g)}>
+                  {nameOf(by, g)}
                 </span>
               </th>
               <td className="max-md:hidden" aria-hidden>

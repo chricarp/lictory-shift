@@ -9,7 +9,7 @@ chmod +x lictory-shift
 ./lictory-shift login "$hub"
 ```
 
-Open the printed address in a signed-in browser. Paste only the code from your own terminal. Put the executable on your PATH. Revoke the personal token in Settings → Tokens. In CI supply `SHIFT_URL` and a project-limited `SHIFT_TOKEN` with `jobs:write`. A service account cannot answer for a person.
+Open the printed address in a signed-in browser. Paste only the code from your own terminal. Put the executable on your PATH. Revoke the personal token in Settings → Access tokens. In CI supply `SHIFT_URL` and a project-limited `SHIFT_TOKEN` with `jobs:write`. A service account cannot answer for a person.
 
 ## One job
 
@@ -70,7 +70,7 @@ Open `/api` for the HTTP reference or `/openapi.json` for tools. MCP clients POS
 
 ## Notifications
 
-In **Settings → Notifications**, enable push on each device or email to your sign-in address.
+In **Settings → Notifications**, enable push on each device or email to your sign-in address. Slack, Teams and webhooks for everyone are in **Settings → Channels**.
 On iPhone, use Safari’s **Add to Home Screen**, then open Shift from there. Push requires HTTPS
 and access to the browser’s push service. To enable email, set `SHIFT_SMTP_URL` (for example
 `smtps://relay.example.com:465`) and `SHIFT_SMTP_FROM` on the hub and workers. Keep relay

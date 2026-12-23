@@ -19,6 +19,7 @@ import { Select } from "../ui/select.tsx";
 import { describeCron, presets } from "./cron.ts";
 import { useProject } from "./project.tsx";
 import { AgentField } from "./repository-fields.tsx";
+import { Starts } from "./starts.tsx";
 import { Triggers } from "./triggers.tsx";
 
 type ScheduleInput = (typeof scheduleInput)["_output"];
@@ -57,6 +58,7 @@ export function ProjectSchedules() {
     });
   return (
     <Column>
+      <Starts />
       <Panel title="Schedules" action={query.data?.length ? create : undefined}>
         <Rows
           query={query}

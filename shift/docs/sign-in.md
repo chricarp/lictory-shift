@@ -1,7 +1,7 @@
 # Company sign-in
 
 Shift signs people in with OpenID Connect. Microsoft Entra ID and Okta work as they come. An owner sets it up under
-**Settings, People and access, Single sign-on**, and the page shows the redirect address the provider asks for.
+**Settings, Sign-in**, and the page shows the redirect address the provider asks for.
 
 ## Microsoft Entra ID
 
@@ -46,12 +46,12 @@ A group can also give a role in one project: choose the project instead of **Org
 loses it with their next sign-in. A project role given by hand stays.
 
 A sign-in lasts 12 hours at most, so a changed group counts within that time. New projects are private once single
-sign-on is required; change that under **Settings, People and access, Sign-in**.
+sign-on is required; change that under **Settings, Sign-in**.
 
 ## When somebody leaves
 
 They cannot sign in any more, and their session ends within 12 hours. With single sign-on required, their tokens and
-schedules pause too once their last sign-in is older than **Settings, People and access, Sign-in** allows, 14 days unless you change it.
+schedules pause too once their last sign-in is older than **Settings, Sign-in** allows, 14 days unless you change it.
 
 To end it at once, turn on **Accounts from the directory** and give the provider the address and the token. It is SCIM
 2.0 for people; roles come from the sign-in, so do not send groups.
@@ -64,7 +64,7 @@ To end it at once, turn on **Accounts from the directory** and give the provider
 Removed from Shift, by you or the directory, somebody loses their access, tokens, join commands, model credentials and
 schedules at once. Service tokens and triggers they made work for others, so somebody decides: end them, or keep them in
 your name. The dialog lists them. After the directory removed someone they go on until you decide under
-**Settings, People and access, Members, Former members**; a number at **People and access** says so.
+**Settings, People, Former members**; a number at **People** says so.
 
 ## A provider in your own network
 
@@ -73,8 +73,8 @@ receivers of webhooks. Then `sh setup.sh`.
 
 ## Without a provider
 
-People sign in with a password. Under **Settings, People and access, Sign-in**, require a second factor for owners and admins. Everybody
-can set one up under **Settings, You, Account**.
+People sign in with a password. Under **Settings, Sign-in**, require a second factor for owners and admins. Everybody
+can set one up under **Settings, Account**.
 
 An owner who lost password or phone gets a new way in on the hub's machine. It prints a link that works once:
 

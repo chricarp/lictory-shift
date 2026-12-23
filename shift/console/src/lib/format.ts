@@ -40,7 +40,7 @@ export function ago(iso: string, now = Date.now()): string {
   return "now";
 }
 export const fullTime = (iso: string) =>
-  new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
+  new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 export const clock = (iso: string) =>
   new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 

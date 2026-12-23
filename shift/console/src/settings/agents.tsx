@@ -8,17 +8,16 @@ import {
   type RuntimeMode,
 } from "@lictory/shift-contracts/profiles";
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
 import { Archive, ArchiveRestore, Bot, Ellipsis, Pencil, Plus } from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
+import { plural } from "../lib/format.ts";
 import { runtimeModeLabel } from "../lib/labels.ts";
 import { queries, refreshSettings } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
-import { useNewOnArrival } from "../shell/arrival.ts";
 import { Segmented } from "../ui/bits.tsx";
-import { Button, buttonClass, IconButton } from "../ui/button.tsx";
-import { Checks, Field, flip, Panel, TextArea, TextInput, Toggle } from "../ui/form.tsx";
+import { Button, IconButton } from "../ui/button.tsx";
+import { Checks, Field, flip, More, Panel, TextArea, TextInput, Toggle } from "../ui/form.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
 import { Menu, MenuItem } from "../ui/menu.tsx";
 import { Row, Rows } from "../ui/rows.tsx";
@@ -26,7 +25,6 @@ import { Select } from "../ui/select.tsx";
 import { Empty } from "../ui/states.tsx";
 import { act } from "../ui/toast.tsx";
 import { optionsOf, optionsText } from "./model-form.ts";
-import { SettingsActions } from "./settings.tsx";
 
 type Agent = Awaited<ReturnType<NonNullable<ReturnType<typeof queries.agents>["queryFn"]>>>[number];
 type Connection = Awaited<
@@ -39,22 +37,14 @@ export default function Agents() {
   const query = useQuery(queries.agents(archived));
   const { data: connections } = useQuery(queries.models());
   const [editing, setEditing] = useState<Agent | "new" | null>(null);
-  useNewOnArrival(() => setEditing("new"));
   // Without the right to shared agents, only one on a connection of one's own can be made.
   const may = can("manageAgents") || connections?.some((c) => c.owner && c.settings);
-  const add =
-    may &&
-    connections &&
-    (connections.some((c) => c.settings && c.enabled) ? (
-      <Button onClick={() => setEditing("new")}>
-        <Plus aria-hidden />
-        New agent
-      </Button>
-    ) : (
-      <Link to="/settings/$section" params={{ section: "models" }} className={buttonClass()}>
-        Connect a model first
-      </Link>
-    ));
+  const add = may && connections && connections.some((c) => c.settings && c.enabled) && (
+    <Button size="sm" onClick={() => setEditing("new")}>
+      <Plus aria-hidden />
+      New agent
+    </Button>
+  );
   const take = (p: Agent, step: "archive" | "restore") =>
     act(
       async () => {
@@ -65,19 +55,23 @@ export default function Agents() {
     );
   return (
     <>
-      <SettingsActions>
-        <Segmented
-          label="Show"
-          value={archived ? "archived" : "active"}
-          onChange={(v) => setArchived(v === "archived")}
-          options={[
-            { value: "active", label: "Active" },
-            { value: "archived", label: "Archived" },
-          ]}
-        />
-        {query.data && (query.data.length > 0 || archived) && add}
-      </SettingsActions>
-      <Panel>
+      <Panel
+        title="Agents"
+        action={
+          <>
+            <Segmented
+              label="Show"
+              value={archived ? "archived" : "active"}
+              onChange={(v) => setArchived(v === "archived")}
+              options={[
+                { value: "active", label: "Active" },
+                { value: "archived", label: "Archived" },
+              ]}
+            />
+            {query.data && (query.data.length > 0 || archived) && add}
+          </>
+        }
+      >
         <Rows
           query={query}
           empty={
@@ -85,7 +79,9 @@ export default function Agents() {
               "Nothing is archived."
             ) : (
               <Empty icon={<Bot />} title="No agents yet" action={add || undefined}>
-                A coding tool, its model and how it works.
+                {connections?.some((c) => c.settings && c.enabled)
+                  ? "A coding tool, its model and how it works."
+                  : "Connect a model first."}
               </Empty>
             )
           }
@@ -319,60 +315,71 @@ function EditAgent({
           )
         }
       </Field>
-      {known ? (
-        <div className="grid gap-4 sm:grid-cols-2">
-          {known.map((option) => (
-            <OptionField
-              key={option.id}
-              option={option}
-              value={options[option.id]}
-              onChange={(value) => {
-                const { [option.id]: _, ...rest } = options;
-                setOptions(value === undefined ? rest : { ...rest, [option.id]: value });
-              }}
-            />
-          ))}
-        </div>
-      ) : (
-        <Field label="Options" optional hint="One per line, as option=value">
-          {(wiring) => (
-            <TextArea
-              wiring={wiring}
-              rows={2}
-              spellCheck={false}
-              className="min-h-14! font-mono text-xs!"
-              value={free}
-              onChange={(e) => setFree(e.target.value)}
-            />
-          )}
-        </Field>
-      )}
       <Field label="Works">
         {({ id }) => <Select id={id} value={mode} onChange={setMode} options={modes} />}
       </Field>
-      {candidates.length > 0 && (
-        <Checks
-          legend="Helpers it may hand work to"
-          options={candidates.map((p) => ({ id: p.id, label: p.name }))}
-          chosen={helpers}
-          onChange={(id, on) => setHelpers(flip(helpers, id, on))}
-        />
-      )}
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Time limit in minutes">
-          {(wiring) => (
-            <TextInput
-              wiring={wiring}
-              type="number"
-              required
-              min={1}
-              max={1440}
-              value={minutes}
-              onChange={(e) => setMinutes(e.target.value)}
-            />
-          )}
-        </Field>
-      </div>
+      <More
+        label="Reasoning, helpers and time"
+        said={[
+          ...Object.values(options).filter((v) => typeof v === "string"),
+          helpers.length > 0 && plural(helpers.length, "helper"),
+          `${minutes} minutes at most`,
+        ]
+          .filter(Boolean)
+          .join(", ")}
+      >
+        {known ? (
+          <div className="grid gap-4 sm:grid-cols-2">
+            {known.map((option) => (
+              <OptionField
+                key={option.id}
+                option={option}
+                value={options[option.id]}
+                onChange={(value) => {
+                  const { [option.id]: _, ...rest } = options;
+                  setOptions(value === undefined ? rest : { ...rest, [option.id]: value });
+                }}
+              />
+            ))}
+          </div>
+        ) : (
+          <Field label="Options" optional hint="One per line, as option=value">
+            {(wiring) => (
+              <TextArea
+                wiring={wiring}
+                rows={2}
+                spellCheck={false}
+                className="min-h-14! font-mono text-xs!"
+                value={free}
+                onChange={(e) => setFree(e.target.value)}
+              />
+            )}
+          </Field>
+        )}
+        {candidates.length > 0 && (
+          <Checks
+            legend="Helpers it may hand work to"
+            options={candidates.map((p) => ({ id: p.id, label: p.name }))}
+            chosen={helpers}
+            onChange={(id, on) => setHelpers(flip(helpers, id, on))}
+          />
+        )}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Time limit in minutes">
+            {(wiring) => (
+              <TextInput
+                wiring={wiring}
+                type="number"
+                required
+                min={1}
+                max={1440}
+                value={minutes}
+                onChange={(e) => setMinutes(e.target.value)}
+              />
+            )}
+          </Field>
+        </div>
+      </More>
     </FormDialog>
   );
 }

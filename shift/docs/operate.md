@@ -68,8 +68,8 @@ Each line is JSON. These say what happened: `Machine lost`, `Machine back`, `Job
 `Connection back`, `Everything stopped`, `Everything resumed`, `Sign-in refused`. A machine says why it takes no work in
 `journalctl -u lictory-shift-node`.
 
-**Settings, Notifications** sends alerts by push, email, Slack, Teams or webhook. A new one tells you when a machine is
-lost, a connection fails, a budget is reached, a backup or a delivery failed. **Settings, Code, Failed deliveries** lists what
+**Settings, Notifications** sends you alerts by push or email, **Settings, Channels** sends them to Slack, Teams or a webhook. A new one tells you when a machine is
+lost, a connection fails, a budget is reached, a backup or a delivery failed. **Settings, Code hosts** lists what
 did not reach a code host, and sends it again.
 
 Use `GET /healthz` for liveness. `GET /readyz` needs PostgreSQL and a worker recovery pass in the last 30 seconds.

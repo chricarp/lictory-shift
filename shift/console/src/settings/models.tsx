@@ -29,7 +29,6 @@ import { plural } from "../lib/format.ts";
 import { wireLabel } from "../lib/labels.ts";
 import { queries, refreshSettings } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
-import { useNewOnArrival } from "../shell/arrival.ts";
 import { Chip, Time, Tooltip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
@@ -50,7 +49,6 @@ import { Select } from "../ui/select.tsx";
 import { Empty, Problem } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
 import { draftOf, entryOf, freeName, halfPriced, listed, type ModelDraft } from "./model-form.ts";
-import { SettingsActions } from "./settings.tsx";
 
 export type Connection = Awaited<
   ReturnType<NonNullable<ReturnType<typeof queries.models>["queryFn"]>>
@@ -59,10 +57,9 @@ export type Connection = Awaited<
 export default function Models() {
   const query = useQuery(queries.models());
   const [editing, setEditing] = useState<Connection | "new" | null>(null);
-  useNewOnArrival(() => setEditing("new"));
   const [removing, setRemoving] = useState<Connection | null>(null);
   const add = (
-    <Button onClick={() => setEditing("new")}>
+    <Button size="sm" onClick={() => setEditing("new")}>
       <Plus aria-hidden />
       Connect
     </Button>
@@ -84,8 +81,7 @@ export default function Models() {
     });
   return (
     <>
-      {query.data && query.data.length > 0 && <SettingsActions>{add}</SettingsActions>}
-      <Panel>
+      <Panel title="Model connections" action={query.data && query.data.length > 0 && add}>
         <Rows
           query={query}
           empty={

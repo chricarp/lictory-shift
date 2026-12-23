@@ -13,7 +13,7 @@ import {
 import { useState } from "react";
 import type { ProjectInput } from "@lictory/shift-contracts";
 import { api, read } from "../lib/api.ts";
-import { client, queries } from "../lib/queries.ts";
+import { client, queries, type Project } from "../lib/queries.ts";
 import { Page, PageLoading } from "../shell/page.tsx";
 import { KeyTile } from "../shell/sidebar.tsx";
 import { Chip } from "../ui/bits.tsx";
@@ -53,13 +53,17 @@ export function useProject() {
 const tabs = [
   { to: "/projects/$projectId/rules", label: "Rules" },
   { to: "/projects/$projectId/schedules", label: "Automation", ours: true },
-  { to: "/projects/$projectId/environment", label: "Environment" },
+  { to: "/projects/$projectId/environment", label: "Environment", managed: true },
   { to: "/projects/$projectId/access", label: "Access" },
 ] as const;
 
 /** Lictory starts the work of its projects. */
-const tabsOf = (project: { managedBy: "shift" | "lictory" }) =>
-  tabs.filter((t) => project.managedBy === "shift" || !("ours" in t));
+const tabsOf = ({ managedBy, capabilities }: Pick<Project, "managedBy" | "capabilities">) =>
+  tabs.filter(
+    (t) =>
+      (managedBy === "shift" || !("ours" in t)) &&
+      (capabilities.includes("manageProject") || !("managed" in t)),
+  );
 
 /** What is configured for a project. Its jobs are Work, filtered by it. */
 export function ProjectPage() {

@@ -20,16 +20,17 @@ const deeds: Record<string, string> = {
   notify: "Send a notification",
 };
 
-/** What the hub could not do outside after several tries. */
+/** What the hub could not do outside after several tries. Mostly there is nothing to say. */
 export default function Deliveries() {
   const query = useQuery({
     queryKey: ["deliveries"],
     queryFn: () => read(api.deliveries.$get()).then((r) => r.failed),
     refetchInterval: 15_000,
   });
+  if (!query.data?.length) return null;
   return (
-    <Panel>
-      <Rows query={query} empty="Everything the hub sent has arrived.">
+    <Panel title="Failed deliveries">
+      <Rows query={query} empty="">
         {(row) => (
           <Row
             key={row.id}

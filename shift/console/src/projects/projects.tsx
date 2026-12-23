@@ -7,7 +7,6 @@ import { useState, type FormEvent } from "react";
 import { api, messageOf, read } from "../lib/api.ts";
 import { client, queries, type Project } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
-import { useNewOnArrival } from "../shell/arrival.ts";
 import { Page } from "../shell/page.tsx";
 import { KeyTile } from "../shell/sidebar.tsx";
 import { Chip, Segmented } from "../ui/bits.tsx";
@@ -22,7 +21,6 @@ export function ProjectsPage() {
   const { can } = useMe();
   const [archived, setArchived] = useState(false);
   const [creating, setCreating] = useState(false);
-  useNewOnArrival(() => setCreating(true));
   const { data, error, refetch } = useQuery(queries.projects(archived));
   const create = can("createProject") && (
     <Button variant="primary" onClick={() => setCreating(true)}>

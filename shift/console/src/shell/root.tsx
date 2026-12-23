@@ -12,6 +12,7 @@ import { act, Toasts } from "../ui/toast.tsx";
 import { useConnection } from "./connection.ts";
 import { newJob, palette } from "./new-job-state.ts";
 import { BottomBar, Sidebar } from "./sidebar.tsx";
+import { ShortcutHelp } from "./shortcut-help.tsx";
 import { Stopped } from "./stopped.tsx";
 import { useGlobalShortcuts } from "./shortcuts.ts";
 
@@ -101,6 +102,7 @@ function Shell() {
       </div>
       <BottomBar />
       <RouteFocus />
+      <ShortcutHelp />
       <Suspense>
         {composing && <NewJob />}
         {searching && <Palette />}

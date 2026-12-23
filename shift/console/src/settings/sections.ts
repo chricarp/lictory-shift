@@ -4,9 +4,14 @@ import {
   Bot,
   ChartColumn,
   CircleUser,
+  FileClock,
   FolderGit2,
+  KeyRound,
+  LogIn,
+  MessagesSquare,
   Plug,
   Scale,
+  ServerCog,
   Users,
   type LucideIcon,
 } from "lucide-react";
@@ -18,6 +23,7 @@ export type SettingsSection = {
   /** Its address: /settings/<id>. */
   id: string;
   title: string;
+  icon: LucideIcon;
   /** Who sees it. Absent: everyone. The API decides again. */
   needs?: OrganizationCapability;
   /** For tables and charts. */
@@ -25,163 +31,149 @@ export type SettingsSection = {
   /** Loaded when opened. Build it from `Panel`, `Rows`, `FormDialog` and `SettingsForm`. */
   page: LazyExoticComponent<ComponentType>;
 };
-export type SettingsPageEntry = {
-  title: string;
-  /** What a person finds there, for the list a phone opens. */
-  about: string;
-  icon: LucideIcon;
-  /** Its tabs. One needs no tabs. */
-  sections: readonly SettingsSection[];
-};
+export type SettingsGroup = { title: string; sections: readonly SettingsSection[] };
 
+const usage = {
+  id: "usage",
+  icon: ChartColumn,
+  wide: true,
+  page: lazy(() => import("./usage.tsx")),
+};
 /** Every settings page. A section added here has an address, a place in the menu and its own chunk. */
-export const settingsPages: readonly SettingsPageEntry[] = [
+export const settingsGroups: readonly SettingsGroup[] = [
   {
     title: "You",
-    about: "Account, theme, keyboard",
-    icon: CircleUser,
     sections: [
-      { id: "account", title: "Account", page: lazy(() => import("./account.tsx")) },
-      { id: "appearance", title: "Appearance", page: lazy(() => import("./appearance.tsx")) },
-      { id: "about", title: "About", page: lazy(() => import("./about.tsx")) },
-    ],
-  },
-  {
-    title: "Notifications",
-    about: "Email, push, chat, webhooks",
-    icon: Bell,
-    sections: [
+      {
+        id: "account",
+        title: "Account",
+        icon: CircleUser,
+        page: lazy(() => import("./account.tsx")),
+      },
       {
         id: "notifications",
         title: "Notifications",
+        icon: Bell,
         page: lazy(() => import("./notifications.tsx")),
+      },
+      {
+        id: "tokens",
+        title: "Access tokens",
+        icon: KeyRound,
+        page: lazy(() => import("./tokens.tsx")),
       },
     ],
   },
   {
-    // Everyone may add a connection of their own and sees what their work used.
-    title: "Agents and models",
-    about: "Who does the work, with which model",
-    icon: Bot,
+    title: "Connections",
     sections: [
-      { id: "agents", title: "Agents", page: lazy(() => import("./agents.tsx")) },
-      { id: "models", title: "Models", page: lazy(() => import("./models.tsx")) },
-    ],
-  },
-  {
-    title: "Code",
-    about: "GitHub, GitLab, failed deliveries",
-    icon: FolderGit2,
-    sections: [
+      {
+        // Everyone may add a connection of their own.
+        id: "agents",
+        title: "Agents and models",
+        icon: Bot,
+        page: lazy(() => import("./agents-and-models.tsx")),
+      },
       {
         id: "code-hosts",
         title: "Code hosts",
+        icon: FolderGit2,
         needs: "manageConnections",
         page: lazy(() => import("./code-hosts.tsx")),
       },
       {
-        id: "deliveries",
-        title: "Failed deliveries",
+        id: "channels",
+        title: "Channels",
+        icon: MessagesSquare,
         needs: "manageOrganization",
-        page: lazy(() => import("./deliveries.tsx")),
+        page: lazy(() => import("./notifications.tsx").then((m) => ({ default: m.Channels }))),
+      },
+      {
+        id: "lictory",
+        title: "Lictory",
+        icon: Plug,
+        needs: "manageConnections",
+        page: lazy(() => import("./lictory.tsx")),
       },
     ],
   },
+  { title: "Operations", sections: [{ ...usage, title: "Spend", needs: "readUsage" }] },
   {
-    title: "People and access",
-    about: "Members, sign-in, access tokens",
-    icon: Users,
+    title: "Access",
     sections: [
       {
         id: "members",
-        title: "Members",
+        title: "People",
+        icon: Users,
         needs: "manageMembers",
         page: lazy(() => import("./members.tsx")),
       },
       {
         id: "security",
         title: "Sign-in",
+        icon: LogIn,
         needs: "manageOrganization",
         page: lazy(() => import("./security.tsx")),
       },
       {
-        id: "single-sign-on",
-        title: "Single sign-on",
-        needs: "manageSignIn",
-        page: lazy(() => import("./single-sign-on.tsx")),
-      },
-      { id: "tokens", title: "Access tokens", page: lazy(() => import("./tokens.tsx")) },
-    ],
-  },
-  {
-    title: "Usage and budgets",
-    about: "What was spent, and what came of it",
-    icon: ChartColumn,
-    sections: [
-      { id: "usage", title: "Usage", wide: true, page: lazy(() => import("./usage.tsx")) },
-      {
-        id: "budgets",
-        title: "Budgets",
-        needs: "readUsage",
-        page: lazy(() => import("./budgets.tsx")),
+        id: "service-accounts",
+        title: "Service accounts",
+        icon: ServerCog,
+        needs: "manageApiTokens",
+        page: lazy(() => import("./tokens.tsx").then((m) => ({ default: m.ServiceAccounts }))),
       },
     ],
   },
   {
-    title: "Rules and audit",
-    about: "What every project keeps to, and who did what",
-    icon: Scale,
+    title: "Policy",
     sections: [
       {
         id: "rules",
         title: "Rules",
+        icon: Scale,
         needs: "manageOrganization",
         page: lazy(() => import("./rules.tsx")),
       },
       {
-        id: "retention",
-        title: "Retention",
-        needs: "manageOrganization",
-        page: lazy(() => import("./retention.tsx")),
-      },
-      {
         id: "audit",
         title: "Audit log",
+        icon: FileClock,
         needs: "readAudit",
         wide: true,
         page: lazy(() => import("./audit.tsx")),
       },
     ],
   },
-  {
-    title: "Lictory",
-    about: "Work from Lictory, results back",
-    icon: Plug,
-    sections: [
-      {
-        id: "lictory",
-        title: "Lictory",
-        needs: "manageConnections",
-        page: lazy(() => import("./lictory.tsx")),
-      },
-    ],
-  },
 ];
+/** Where a page went that once had an address of its own. Messages and bookmarks still name it. */
+export const moved: Partial<Record<string, string>> = {
+  appearance: "account",
+  about: "account",
+  models: "agents",
+  deliveries: "code-hosts",
+  budgets: "usage",
+  "single-sign-on": "security",
+  retention: "rules",
+};
 
-/** The pages this person may open, each with the tabs they may. */
-export function useSettingsPages() {
+/** The pages this person may open. */
+export function useSettingsGroups(): readonly SettingsGroup[] {
   const { can } = useMe();
   const projects = useProjects();
   const starter =
     can("manageAgents") ||
     can("createProject") ||
     projects.list.some((p) => p.capabilities.includes("startJob"));
-  return settingsPages
-    .map((page) => ({
-      ...page,
-      sections: page.sections.filter(
-        (s) => (!s.needs || can(s.needs)) && (s.id !== "agents" || starter),
-      ),
+  return settingsGroups
+    .map((group) => ({
+      ...group,
+      sections: [
+        ...group.sections.filter(
+          (s) => (!s.needs || can(s.needs)) && (s.id !== "agents" || starter),
+        ),
+        // Who does not see everybody's sees their own.
+        ...(group.title === "You" && !can("readUsage") ? [{ ...usage, title: "Your usage" }] : []),
+      ],
     }))
-    .filter((page) => page.sections.length > 0);
+    .filter((group) => group.sections.length > 0);
 }

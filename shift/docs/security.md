@@ -27,11 +27,11 @@ machine is trusted with the code of every job that runs there.
 
 - **A subscription is readable by its job.** The sign-in of an agent, such as a personal Claude plan, goes into
   the job as it is, because only that agent can use it. A hostile repository can take it. Use API keys for code you do
-  not trust, and turn off personal connections under **Settings, Rules and audit, Rules**. [What its vendor allows](#subscriptions).
+  not trust, and turn off personal connections under **Settings, Rules**. [What its vendor allows](#subscriptions).
 - **A project's own secrets are readable by its jobs** too. Give them only what a test needs.
 - **Transcripts, instructions and diffs are not encrypted by Shift.** Whoever reads the database or a backup reads them,
   and some of the code with them. Encrypt the disks of the hub, of PostgreSQL and of the backups, and keep them for a
-  shorter time under **Settings, Rules and audit, Retention**. Credentials, files given to jobs and saved conversations are encrypted.
+  shorter time under **Settings, Rules**. Credentials, files given to jobs and saved conversations are encrypted.
 - **“Ask before commands” guides an honest agent.** A hostile one can approve its own request. What holds it is its
   container, its network and that only the machine can push.
 - **Your CI runs the agent's branch.** A push can change the workflow and the tests before anybody has read them. Keep
@@ -82,7 +82,7 @@ a machine out at once, quarantine it.
 
 ## Rules for every project
 
-Owners and administrators set them under **Settings, Rules and audit, Rules**: approval, approval by somebody else, required
+Owners and administrators set them under **Settings, Rules**: approval, approval by somebody else, required
 checks, protected paths, hosts, model connections. A project can only be stricter. A change counts for the next merge
 and the next attempt; an agent that runs already keeps the hosts it started with.
 
@@ -101,16 +101,16 @@ Somebody who can write to the database can also compute the whole chain anew. So
 send the log to a system of your own with **Webhook** on its page: in order, signed, and tried again until it is taken.
 The page shows what waits and why.
 
-Auditors need no administrator's role: under **Settings, People and access, Members**, give a viewer **the audit log**. Keep new projects
+Auditors need no administrator's role: under **Settings, People**, give a viewer **the audit log**. Keep new projects
 private if they should not read those either.
 
 ## How long things are kept
 
 - **Transcripts, instructions, diffs, single model calls:** 180 days after the end of a job, or what you set under
-  **Settings, Rules and audit, Retention**. The job, its result, its evidence and its cost stay.
+  **Settings, Rules**. The job, its result, its evidence and its cost stay.
 - **The audit log** stays.
 - **A project** can be deleted once it is archived, with everything in it.
-- **A person who left** can be erased under **Settings, People and access, Members**. What they did stays and says “Former member”.
+- **A person who left** can be erased under **Settings, People**. What they did stays and says “Former member”.
 
 Backups keep what they had. The nightly one deletes all but the newest 14; do the same with your copies.
 
