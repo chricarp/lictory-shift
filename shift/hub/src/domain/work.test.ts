@@ -265,6 +265,32 @@ test("people read the change while the agent works and after, and nobody else do
   expect((await show([], null)).status).toBe(409);
 });
 
+test("a follow-up that failed on the way is not merged automatically", async () => {
+  const { job: row } = await start();
+  await finish(await take(), "updated");
+  await observed(row.id);
+  const before = await gate(row.id);
+  await messageJob(hub, org.owner, row.id, "Fix the leak.");
+  const a = await take();
+  await keep(a, B, "half");
+  const ended = await call(a, "finish", {
+    outcome: "failed",
+    summary: null,
+    error: "The job reached its time limit.",
+    cause: "time_limit",
+    pushed: null,
+    startSha: C,
+    headSha: null,
+    held: null,
+    lastSeq: 0,
+    usage: null,
+  });
+  expect(ended.status).toBe(200);
+  const now = await gate(row.id);
+  expect(now.blockers).toEqual(before.blockers);
+  expect(now.automaticBlockers.length).toBeGreaterThan(before.automaticBlockers.length);
+});
+
 test("a rejected follow-up blocks both merge paths even without a diff", async () => {
   const { job: row } = await start();
   await finish(await take(), "updated");
