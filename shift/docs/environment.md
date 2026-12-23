@@ -25,11 +25,11 @@ PostgreSQL, MySQL, Redis, or any image with a port. A service starts with the jo
 on `127.0.0.1` by that job alone, and is gone with it. The setup command and the agent find these variables, with the port and login
 you gave the service:
 
-| Service    | Variables                                                                       |
-| ---------- | ------------------------------------------------------------------------------- |
-| PostgreSQL | `DATABASE_URL`, `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, database `postgres` |
-| MySQL      | `MYSQL_URL`, `MYSQL_HOST`, `MYSQL_PWD`, user `root`, database `app`             |
-| Redis      | `REDIS_URL`                                                                     |
+| Service    | Variables                                                                |
+| ---------- | ------------------------------------------------------------------------ |
+| PostgreSQL | `DATABASE_URL`, `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` |
+| MySQL      | `MYSQL_URL`, `MYSQL_HOST`, `MYSQL_PWD`, user `root`, database `app`      |
+| Redis      | `REDIS_URL`                                                              |
 
 Each gets up to 1 GB of memory on top of the job's own.
 

@@ -34,12 +34,14 @@ export const serviceKinds = {
     environment: { POSTGRES_PASSWORD: "postgres" },
     gives: (port, e) => {
       const { POSTGRES_USER: user = "postgres", POSTGRES_PASSWORD: password = "" } = e;
+      const name = e.POSTGRES_DB ?? user;
       return {
-        DATABASE_URL: address("postgres", user, password, port, e.POSTGRES_DB ?? user),
+        DATABASE_URL: address("postgres", user, password, port, name),
         PGHOST: "127.0.0.1",
         PGPORT: String(port),
         PGUSER: user,
         PGPASSWORD: password,
+        PGDATABASE: name,
       };
     },
   },

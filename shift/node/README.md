@@ -152,8 +152,9 @@ the repository's own credential, which the agent never sees. Locks are not suppo
 
 Submodules are fetched when they are public and have an `https` address. Others stay empty: the repository's
 credential may not be good for them, and an agent-writable file must not choose where it goes.
-Shift saves the parent repository only. A job that ends with edits to a submodule's own files fails and names it. What
-setup changes there and files that builds and tests add do not count.
+Shift saves the parent repository only. A job that ends with edits to a submodule's own files, or with a commit only that
+submodule has, fails and names it. New files there may come from builds and tests, so the log names them and the machine
+keeps a copy. What setup changes there does not count.
 
 Whatever stays a pointer or empty is named in the job's log.
 

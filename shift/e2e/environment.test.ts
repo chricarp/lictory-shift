@@ -4,10 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { project } from "@lictory/shift-hub/db/schema";
 import { putProjectSecret, saveEnvironment } from "@lictory/shift-hub/domain/environment";
+import { messageJob } from "@lictory/shift-hub/domain/jobs";
 import { eq } from "drizzle-orm";
 import { afterAll, describe, expect, test } from "vitest";
 import { completed } from "./drills.ts";
-import { openFactory, until } from "./world.ts";
+import { openFactory, script, until } from "./world.ts";
 
 /** The engine image, from `node deploy/engine/build.ts`. */
 const image = process.env.SHIFT_E2E_IMAGE;
@@ -69,7 +70,16 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
   const change = (what: object) => saveEnvironment(hub, org.owner, org.project.id, what);
 
   test("its image, a database and its secrets, each where it belongs", async () => {
-    await change({ image: own, services: [{ kind: "postgres" }] });
+    await change({
+      image: own,
+      services: [
+        {
+          kind: "postgres",
+          port: 5544,
+          environment: { PGPORT: "5544", POSTGRES_USER: "ada", POSTGRES_DB: "shop" },
+        },
+      ],
+    });
     await putProjectSecret(hub, org.owner, org.project.id, "NPM_TOKEN", {
       value: "token-for-setup-only",
       scope: "setup",
@@ -82,7 +92,7 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
       .update(project)
       .set({
         setupCommand:
-          'psql "$DATABASE_URL" -c "create table made_in_setup ()" && echo "length ${#NPM_TOKEN}"',
+          'psql "$DATABASE_URL" -c "create table made_in_setup ()" && echo "length ${#NPM_TOKEN}" && [ ! -e broken ]',
       })
       .where(eq(project.id, org.project.id));
     const { id } = await factory.start([
@@ -92,6 +102,7 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
       },
       { run: "echo setup=${#NPM_TOKEN} agent=${#API_KEY}; echo $API_KEY" },
       { write: "done.txt", text: "done" },
+      { write: "broken", text: "for the next setup" },
     ]);
     // The first job on a machine fills its shared tools: 25 s alone, over a minute under load.
     const job = await completed(factory, id, 150_000);
@@ -106,6 +117,13 @@ describe.skipIf(!image)("a job has what its project puts around it", async () =>
     expect(log).toContain("length 20");
     expect(log).not.toContain("key-for-the-agent-too");
     expect(log).not.toContain("token-for-setup-only");
+    await gone();
+
+    // Its setup fails after it made the table, so the second try needs a database without one.
+    await messageJob(hub, org.owner, id, `Go on.\n\n${script([{ say: "Went on." }])}`);
+    await until("the second turn", async () => (await said(id)).includes("Went on."), 100_000);
+    expect(await said(id, "error")).toContain("so it runs on the base branch");
+    await completed(factory, id);
     await gone();
   });
 

@@ -17,6 +17,7 @@ test("a job finds a service where its project put it", () => {
     DATABASE_URL: "postgres://ada%40shop:postgres@127.0.0.1:5544/ada%40shop",
     PGPORT: "5544",
     PGUSER: "ada@shop",
+    PGDATABASE: "ada@shop",
     MYSQL_URL: "mysql://root:mysql@127.0.0.1:3306/shop",
     REDIS_URL: "redis://127.0.0.1:6379",
   });

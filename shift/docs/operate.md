@@ -51,7 +51,7 @@ sh update.sh
 
 It gets the latest release, or the one you name, checks it, saves everything, and starts the new version. The checksum is
 always checked; with `cosign` or `gh` installed, also that our release workflow built it. If it does not come
-up, it puts the old one back with its data. Running jobs go on meanwhile. Machines follow by themselves, one at a time.
+up, or you stop it halfway, it puts the old one back with its data. After a power cut, run it again. Running jobs go on meanwhile. Machines follow by themselves, one at a time.
 
 An older version does not start on the database of a newer one. To go back, restore the backup the update made.
 
