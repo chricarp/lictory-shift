@@ -12,7 +12,7 @@ import { Mail, MessagesSquare, Plus, Smartphone, Webhook } from "lucide-react";
 import { useState } from "react";
 import { api, Failure, read } from "../lib/api.ts";
 import { fullTime, plural } from "../lib/format.ts";
-import { useProjects } from "../lib/queries.ts";
+import { queries, useProjects } from "../lib/queries.ts";
 import { useMe } from "../lib/session.ts";
 import { Segmented, Time } from "../ui/bits.tsx";
 import { Button } from "../ui/button.tsx";
@@ -25,8 +25,8 @@ import { Failed, RowsLoading } from "../ui/states.tsx";
 import { act, toast } from "../ui/toast.tsx";
 import { SettingsActions } from "./settings.tsx";
 
-const load = () => read(api.notifications.$get());
-type Channel = Awaited<ReturnType<typeof load>>["channels"][number];
+type Channel = NonNullable<ReturnType<typeof useChannels>["data"]>["channels"][number];
+const useChannels = () => useQuery(queries.notifications());
 const device = "shift.push";
 type Can = ReturnType<typeof useMe>["can"];
 /** The alerts that can reach this person there. Some are about more than one project's jobs. */
@@ -77,7 +77,7 @@ export default () => <Destinations shared={false} />;
 export const Channels = () => <Destinations shared />;
 /** Where alerts go: a person's own ways, or the organization's channels. */
 function Destinations({ shared }: { shared: boolean }) {
-  const query = useQuery({ queryKey: ["settings", "notifications"], queryFn: load });
+  const query = useChannels();
   const { me, can } = useMe();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);

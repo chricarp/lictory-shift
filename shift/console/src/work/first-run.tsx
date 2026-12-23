@@ -1,6 +1,6 @@
 import { sample } from "@lictory/shift-contracts/sample";
 import { useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Check, X } from "lucide-react";
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { cn } from "../lib/cn.ts";
@@ -54,6 +54,7 @@ export function FirstRun({ started }: { started: boolean }) {
     leftAt() === null ? null : { form: "project" },
   );
   const close = () => setOpen(null);
+  const alerts = useQuery(queries.notifications());
   const models = useQuery(queries.models());
   const hosts = useQuery(queries.connections());
   const fleet = useQuery({ ...queries.fleet(), refetchInterval: 15_000 });
@@ -201,6 +202,18 @@ export function FirstRun({ started }: { started: boolean }) {
             <StepRow key={step.title} step={step} number={i + 1} next={i === next} />
           ))}
         </ol>
+        {alerts.data?.noAlerts && (
+          <p className="mt-3 text-sm text-muted-foreground">
+            Nobody gets alerts yet.{" "}
+            <Link
+              to="/settings/$section"
+              params={{ section: "channels" }}
+              className="font-medium text-foreground underline underline-offset-3"
+            >
+              Set up alerts
+            </Link>
+          </p>
+        )}
       </section>
       <Suspense>
         {open?.form === "model" && <EditConnection connection={open.connection} onClose={close} />}

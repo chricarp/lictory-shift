@@ -48,6 +48,11 @@ const jobQuery = ({ states, changes, mine, limit, projectId, search }: JobFilter
 });
 
 export const queries = {
+  notifications: () =>
+    queryOptions({
+      queryKey: ["settings", "notifications"],
+      queryFn: () => read(api.notifications.$get()),
+    }),
   projects: (archived = false) =>
     queryOptions({
       queryKey: ["projects", { archived }],

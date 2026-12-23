@@ -391,3 +391,15 @@ test("fleet alerts distinguish updates, forgotten drains, missing tools and uncl
   expect(await alerts()).toMatchObject([{ jobId: job.id }]);
   await changeChannel(hub, owner, id, "remove");
 });
+
+test("the first-run hint counts other people's alerts without exposing their destinations", async () => {
+  const { owner, organizationId } = await addOrganization(hub);
+  const other = await addMember(hub, organizationId, "member");
+  expect((await listChannels(hub, owner)).noAlerts).toBe(true);
+  const { id } = await addChannel(hub, other, { method: "email" }, { ...prefs, kinds: [] });
+  expect((await listChannels(hub, owner)).noAlerts).toBe(true);
+  await changeChannel(hub, other, id, prefs);
+  expect(await listChannels(hub, owner)).toMatchObject({ channels: [], noAlerts: false });
+  expect((await listChannels(hub, other)).noAlerts).toBeUndefined();
+  expect((await listChannels(hub, (await addOrganization(hub)).owner)).noAlerts).toBe(true);
+});

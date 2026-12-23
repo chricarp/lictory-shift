@@ -276,6 +276,7 @@ function Overview({
   if (!begun && maySetUp && !filter.mine && !filter.projectId)
     return (
       <div className="pb-8">
+        <Outages all={needs.data?.pages[0]?.outages?.filter((line) => line.kind === "hub") ?? []} />
         <FirstRun started={pendingJobs > 0} />
         {held}
         {queued.length > 0 && working}

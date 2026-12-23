@@ -1,4 +1,4 @@
-import { and, eq, inArray, or, isNull, exists } from "drizzle-orm";
+import { and, eq, inArray, or, isNull, exists, sql } from "drizzle-orm";
 import { type Preferences, type Receiver, receiver } from "@lictory/shift-contracts/notifications";
 import type { Executor } from "../db/client.ts";
 import { user, member } from "../db/auth-schema.ts";
@@ -75,7 +75,23 @@ export async function listChannels(hub: Hub, p: Principal) {
     .from(channel)
     .where(visible(hub.db, requireSession(p)))
     .orderBy(channel.createdAt);
-  return { channels: rows, email: !!(hub.config.SHIFT_SMTP_FROM && hub.config.SHIFT_SMTP_URL) };
+  const [active] = can(p, "manageOrganization")
+    ? await hub.db
+        .select({ id: channel.id })
+        .from(channel)
+        .where(
+          and(
+            eq(channel.organizationId, p.organizationId),
+            sql`${channel.runAt} < '9999-01-01' and jsonb_array_length(${channel.preferences}->'kinds')>0`,
+          ),
+        )
+        .limit(1)
+    : [];
+  return {
+    channels: rows,
+    ...(can(p, "manageOrganization") && { noAlerts: !active }),
+    email: !!(hub.config.SHIFT_SMTP_FROM && hub.config.SHIFT_SMTP_URL),
+  };
 }
 export function addChannel(hub: Hub, p: Principal, to: Receiver, preferences: Preferences) {
   return write(hub, p.organizationId, async (w) => {
