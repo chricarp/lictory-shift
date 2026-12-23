@@ -27,7 +27,15 @@ import {
   setupComplete,
   signInProvider,
 } from "../db/schema.ts";
-import { actor, can, loadPerson, refresh, requireCan, type Principal } from "./access.ts";
+import {
+  actor,
+  can,
+  loadPerson,
+  readableProjects,
+  refresh,
+  requireCan,
+  type Principal,
+} from "./access.ts";
 import {
   hash,
   logError,
@@ -231,15 +239,31 @@ export async function members(hub: Hub, p: Principal) {
     .where(eq(member.organizationId, p.organizationId))
     .orderBy(user.name);
   const ids = rows.map((r) => r.id);
-  const [made, open] = await Promise.all([
+  const [made, open, added] = await Promise.all([
     secretsMadeBy(hub.db, p.organizationId, ids),
     openJobsOf(hub.db, p.organizationId, ids),
+    hub.db
+      .select({
+        userId: projectMember.userId,
+        id: project.id,
+        name: project.name,
+        role: projectMember.role,
+      })
+      .from(projectMember)
+      .innerJoin(project, eq(project.id, projectMember.projectId))
+      .where(and(readableProjects(p), isNull(project.archivedAt)))
+      .orderBy(project.name),
   ]);
-  /** `made`: secrets that go on working without them. `openJobs`: what stops with them. */
+  const seats = Map.groupBy(added, (a) => a.userId);
+  /**
+   * `made`: secrets that go on working without them. `openJobs`: what stops with them. `projects`:
+   * where somebody added them by name, among those the reader may see.
+   */
   return rows.map((row) => ({
     ...row,
     made: made.get(row.id) ?? [],
     openJobs: open.get(row.id) ?? 0,
+    projects: (seats.get(row.id) ?? []).map(({ id, name, role }) => ({ id, name, role })),
   }));
 }
 async function target(w: Write, userId: string, by: Principal) {

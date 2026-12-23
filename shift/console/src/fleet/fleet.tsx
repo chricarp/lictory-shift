@@ -1,7 +1,7 @@
 import type { Band, Bar } from "@lictory/shift-contracts/band";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Ellipsis, OctagonX, Pencil, Plus, Search, Server, Trash2 } from "lucide-react";
+import { Ellipsis, OctagonX, Pencil, Plus, Server, Trash2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api, read } from "../lib/api.ts";
 import { plural } from "../lib/format.ts";
@@ -13,7 +13,8 @@ import { Column, Page } from "../shell/page.tsx";
 import { Chip, Tooltip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
-import { Panel, TextInput } from "../ui/form.tsx";
+import { Find, MANY } from "../ui/find.tsx";
+import { Panel } from "../ui/form.tsx";
 import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
 import { Axis, BandKey, Lanes } from "../work/band.tsx";
@@ -29,8 +30,6 @@ export const refreshFleet = () => client.invalidateQueries({ queryKey: ["fleet"]
 export const useFleet = () =>
   useQuery({ ...queries.fleet(), refetchInterval: 15_000, refetchOnWindowFocus: "always" });
 
-/** Above this many a person looks for a machine by its name. */
-const MANY = 12;
 export function FleetPage() {
   const { can } = useMe();
   const manage = can("manageFleet");
@@ -114,20 +113,7 @@ export function FleetPage() {
               <BandKey outages={band.outages.length > 0} />
             )}
             {data.machines.length > MANY && (
-              <div className="relative w-full sm:w-60">
-                <Search
-                  className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-                  aria-hidden
-                />
-                <TextInput
-                  type="search"
-                  aria-label="Find a machine"
-                  placeholder="Find a machine"
-                  className="h-8 pl-8 touch:h-10"
-                  value={term}
-                  onChange={(e) => setTerm(e.target.value)}
-                />
-              </div>
+              <Find label="Find a machine" value={term} onChange={setTerm} />
             )}
           </div>
           {data.pools.map((p) => {

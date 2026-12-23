@@ -3,7 +3,15 @@ import { and, eq } from "drizzle-orm";
 import { expect, test } from "vitest";
 import { listAudit } from "../auth/audit.ts";
 import { createToken } from "../auth/tokens.ts";
-import { auditEntry, job, modelConnection, secret, trigger } from "../db/schema.ts";
+import {
+  auditEntry,
+  job,
+  modelConnection,
+  project,
+  projectMember,
+  secret,
+  trigger,
+} from "../db/schema.ts";
 import { apiOf } from "../gateway/test/attempt.ts";
 import { addMember, addNode, addOrganization, machine, openWorld } from "../test/world.ts";
 import { can, loadPerson, type Person } from "./access.ts";
@@ -156,4 +164,20 @@ test("an auditor reads the audit log without an administrator's rights", async (
   await setAuditReader(hub, owner, viewer.userId, false);
   const again = (await loadPerson(hub.db, organizationId, viewer.userId))!;
   await expect(listAudit(hub, again, all)).rejects.toMatchObject({ kind: "forbidden" });
+});
+
+test("the list of people names the projects they were added to, except those its reader may not see", async () => {
+  const { organizationId, owner, project: open } = await addOrganization(hub);
+  const admin = await addMember(hub, organizationId, "admin");
+  const [row] = await hub.db.select().from(project).where(eq(project.id, open.id));
+  await hub.db
+    .insert(project)
+    .values({ ...row!, id: "hidden", key: "HID", name: "Hidden", visibility: "private" });
+  await hub.db
+    .insert(projectMember)
+    .values({ projectId: "hidden", userId: owner.userId, role: "developer" });
+  const seen = async (by: typeof owner) =>
+    (await members(hub, by)).find((m) => m.id === owner.userId)!.projects.map((p) => p.name);
+  expect(await seen(owner)).toEqual(["Hidden", open.name]);
+  expect(await seen(admin)).toEqual([open.name]);
 });

@@ -1,15 +1,30 @@
-import { organizationGrants, type OrganizationRole } from "@lictory/shift-contracts";
+import {
+  organizationGrants,
+  type OrganizationRole,
+  type ProjectRole,
+} from "@lictory/shift-contracts";
 import { useQuery } from "@tanstack/react-query";
-import { Ellipsis, KeyRound, ScrollText, ShieldOff, UserMinus, UserPlus, X } from "lucide-react";
+import { Link as A } from "@tanstack/react-router";
+import {
+  Ellipsis,
+  Folder,
+  KeyRound,
+  ScrollText,
+  ShieldOff,
+  UserMinus,
+  UserPlus,
+  X,
+} from "lucide-react";
 import { useState } from "react";
 import { api, read } from "../lib/api.ts";
-import { since, fullTime } from "../lib/format.ts";
-import { organizationRoleLabel } from "../lib/labels.ts";
+import { since, fullTime, plural } from "../lib/format.ts";
+import { organizationRoleLabel, projectRoleLabel } from "../lib/labels.ts";
 import { client, queries, refreshSettings } from "../lib/queries.ts";
 import { meQuery, useMe } from "../lib/session.ts";
 import { Avatar } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm, Dialog } from "../ui/dialog.tsx";
+import { Find, MANY } from "../ui/find.tsx";
 import { Field, Panel, TextInput, Toggle } from "../ui/form.tsx";
 import { FormDialog } from "../ui/form-dialog.tsx";
 import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
@@ -25,6 +40,7 @@ const meaning: Record<OrganizationRole, string> = {
   viewer: "Reads projects and jobs",
 };
 type Made = { kind: "token" | "trigger"; id: string; name: string }[];
+type Seat = { name: string; projects: { id: string; name: string; role: ProjectRole }[] };
 type Link = { title: string; link: string; expiresAt: string };
 
 export default function Members() {
@@ -43,10 +59,18 @@ export default function Members() {
   const [keep, setKeep] = useState(false);
   const [settling, setSettling] = useState<{ id: string; name: string; made: Made } | null>(null);
   const [link, setLink] = useState<Link | null>(null);
+  const [term, setTerm] = useState("");
+  const [seat, setSeat] = useState<Seat | null>(null);
   const owners = can("manageOwners");
   const roles = (Object.keys(meaning) as OrganizationRole[])
     .filter((role) => role !== "owner" || owners)
     .map((value) => ({ value, label: organizationRoleLabel[value], note: meaning[value] }));
+  const wanted = term.trim().toLowerCase();
+  const found = members.data?.filter((m) =>
+    `${m.name} ${m.email} ${organizationRoleLabel[m.role as OrganizationRole]}`
+      .toLowerCase()
+      .includes(wanted),
+  );
   const nameOf = (id: string) => members.data?.find((m) => m.id === id)?.name;
   const refresh = () =>
     Promise.all([refreshSettings(), client.invalidateQueries({ queryKey: meQuery.queryKey })]);
@@ -58,8 +82,11 @@ export default function Members() {
           Invite
         </Button>
       </SettingsActions>
+      {(members.data?.length ?? 0) > MANY && (
+        <Find label="Find by name or role" value={term} onChange={setTerm} />
+      )}
       <Panel>
-        <Rows query={members} empty="Nobody is here.">
+        <Rows query={{ ...members, data: found }} empty="Nobody matches.">
           {(m) => {
             const role = m.role as OrganizationRole;
             const mayEdit = role !== "owner" || owners;
@@ -108,6 +135,11 @@ export default function Members() {
                       </IconButton>
                     }
                   >
+                    {m.projects.length > 0 && (
+                      <MenuItem icon={<Folder aria-hidden />} onSelect={() => setSeat(m)}>
+                        Added to {plural(m.projects.length, "project")}
+                      </MenuItem>
+                    )}
                     <MenuItem
                       icon={<KeyRound aria-hidden />}
                       onSelect={() =>
@@ -266,6 +298,27 @@ export default function Members() {
             Send it yourself: it is not emailed and not shown again. Works once, until{" "}
             {fullTime(link.expiresAt)}.
           </p>
+        </Dialog>
+      )}
+      {seat && (
+        <Dialog open onClose={() => setSeat(null)} title={`Projects of ${seat.name}`}>
+          <p className="mb-2 text-xs text-muted-foreground">
+            Added by name. Their role in the organization may open more.
+          </p>
+          <ul className="space-y-1.5">
+            {seat.projects.map((p) => (
+              <li key={p.id} className="flex justify-between gap-3">
+                <A
+                  to="/projects/$projectId/access"
+                  params={{ projectId: p.id }}
+                  className="min-w-0 font-medium wrap-anywhere hover:underline"
+                >
+                  {p.name}
+                </A>
+                <span className="text-muted-foreground">{projectRoleLabel[p.role]}</span>
+              </li>
+            ))}
+          </ul>
         </Dialog>
       )}
       {removing && (

@@ -45,8 +45,6 @@ export default function Deliveries() {
                 key={id}
                 title={
                   <>
-                    {deed}
-                    {(job || project) && " · "}
                     {job ? (
                       <Link
                         to="/jobs/$jobId"
@@ -58,6 +56,8 @@ export default function Deliveries() {
                     ) : (
                       project?.name
                     )}
+                    {(job || project) && " · "}
+                    {deed}
                   </>
                 }
                 meta={
