@@ -2,7 +2,7 @@
 # Prepares and starts Lictory Shift on this machine. Run it again after every change.
 set -eu
 cd "$(dirname "$0")"
-sh database.sh
+sh database.sh rules
 
 usage() {
   cat <<TEXT
@@ -39,7 +39,7 @@ done
 old=$(value SHIFT_URL)
 url=${url:-$old}
 [ -n "$url" ] || { usage >&2; exit 64; }
-[ -n "$proxy" ] || proxy=$(value COMPOSE_PROFILES)
+[ -n "$proxy" ] || case ",$(value COMPOSE_PROFILES)," in *,proxy,*) proxy=proxy ;; esac
 [ "$proxy" = proxy ] || proxy=
 
 command -v curl >/dev/null || fail "Install curl so setup can check $url."
@@ -77,7 +77,6 @@ if [ -n "$proxy" ]; then
   esac
 fi
 
-fresh=; [ -e .env ] || fresh=1
 put SHIFT_URL "$url"
 put SHIFT_DOMAIN "$host"
 # Where the hub listens follows the address, unless somebody chose otherwise.
@@ -85,10 +84,19 @@ if [ -z "$(value SHIFT_BIND)" ] || { [ -n "$old" ] && [ "$(value SHIFT_BIND)" = 
   put SHIFT_BIND "$(bind_of "$url")"
   put SHIFT_PROXY_HOPS "$hops"
 fi
-[ "$proxy" = "$(value COMPOSE_PROFILES)" ] || put COMPOSE_PROFILES "$proxy"
 key SHIFT_SECRET
 key SHIFT_ENCRYPTION_KEY
-key POSTGRES_PASSWORD
+own= profiles=$proxy
+if sh database.sh own; then
+  own=1
+  # The line for the one that came with Shift, if there was one.
+  [ -z "$(value SHIFT_DATABASE_URL_FILE)" ] || case "$(value SHIFT_DATABASE_URL)" in *@postgres:5432/shift) put SHIFT_DATABASE_URL "" >/dev/null ;; esac
+else
+  profiles=database${proxy:+,proxy}
+  key POSTGRES_PASSWORD
+  put SHIFT_DATABASE_URL "postgres://shift:$(value POSTGRES_PASSWORD)@postgres:5432/shift" >/dev/null
+fi
+[ "$profiles" = "$(value COMPOSE_PROFILES)" ] || put COMPOSE_PROFILES "$profiles"
 # These files belong to one version. An image of your own stays.
 if [ -e IMAGE ]; then image=$(cat IMAGE)
 else image=ghcr.io/chricarp/lictory-shift:$(sed -n 's/.*"version": "\(.*\)".*/\1/p' ../hub/package.json); fi
@@ -99,7 +107,7 @@ case "$(value SHIFT_IMAGE)" in
   *) say "Using your own image, $(value SHIFT_IMAGE)." ;;
 esac
 [ -e ca.pem ] || echo "# Certificates of your own authorities, one after another. Then run setup.sh again." > ca.pem
-[ -z "$fresh" ] || say "Wrote $(pwd)/.env. Keep its SHIFT_ENCRYPTION_KEY and SHIFT_SECRET somewhere safe: backups leave them out, and without them stored credentials are lost."
+[ -n "$old" ] || say "Wrote $(pwd)/.env. Keep its SHIFT_ENCRYPTION_KEY and SHIFT_SECRET somewhere safe: backups leave them out, and without them stored credentials are lost."
 if [ -n "$old" ] && [ "$old" != "$url" ]; then
   say "Machines still use $old. Run the install command again on each: curl -fsSL $url/install.sh | sudo sh"
   say "Webhooks at your code hosts and your identity provider's redirect address need the new one too."
@@ -108,13 +116,27 @@ if [ "$hops" = 0 ] && [ "$host" != localhost ] && [ "$host" != 127.0.0.1 ]; then
   say "Note: over plain HTTP anyone on this network can read passwords. GitHub and GitLab cannot call back; Shift asks them instead."
 fi
 
+bundled=
+if [ -n "$own" ]; then
+  say "Checking your PostgreSQL"
+  state=$(sh database.sh check 2>&1) || fail "$state"
+  bundled=$(docker compose --profile database ps --all --quiet postgres)
+  # Otherwise everybody would find an empty Shift.
+  [ "$state" != empty ] || [ -z "$bundled" ] || fail "It is empty, and Shift's data is still in the PostgreSQL here. Move it first, see 'Your own PostgreSQL' in docs/operate.md."
+fi
+
 [ -n "$proxy" ] || docker compose --profile proxy rm --stop --force proxy >/dev/null 2>&1 || true
 say "Starting"
-# Compose starts the hub again when this changes, and it cannot see into the file.
-put SHIFT_CA "$(cksum < ca.pem | tr ' ' -)" >/dev/null
+# Compose starts the hub again when this changes, and it cannot see into the files.
+outside=$(value SHIFT_DATABASE_URL_FILE)
+put SHIFT_CA "$(cat ca.pem ${outside:+"$outside"} | cksum | tr ' ' -)" >/dev/null
 if ! docker compose up --detach --wait --wait-timeout 300; then
   docker compose logs --no-log-prefix --tail 20 hub >&2 || true
   fail "Shift did not start. The lines above say why. All of it: cd $(pwd) && docker compose logs"
+fi
+if [ -n "$bundled" ]; then
+  docker compose --profile database rm --stop --force postgres >/dev/null
+  say "The PostgreSQL that came with Shift is off. Its data stays until you delete it: docker volume ls, docker volume rm"
 fi
 
 # Copies, not links: systemd reads them at boot, before other disks are there.

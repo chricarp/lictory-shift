@@ -1,19 +1,30 @@
 #!/bin/sh
-# Brings Shift to another version: sh update.sh [--unverified] [version | file of the release]
+# Brings Shift to another version: sh update.sh [--unverified] [--snapshot-taken] [version | file of the release]
 # Saves everything first, and goes back by itself when the new version does not start.
+# --snapshot-taken is for a PostgreSQL of your own: you saved it, so this does not, and cannot put it back.
 set -eu
 cd "$(dirname "$0")"
-sh database.sh
+sh database.sh rules
 say() { echo "$*"; }
 fail() { echo "$*" >&2; exit 1; }
 sum256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 releases=https://github.com/chricarp/lictory-shift/releases
 # Who may have built a release: the release workflow of this repository, from a version's tag.
 workflow=chricarp/lictory-shift/.github/workflows/shift-release.yml
-usage() { echo "Usage: sh update.sh [--unverified] [version | file of the release]" >&2; exit 64; }
-unverified=
-if [ "${1:-}" = --unverified ]; then unverified=1; shift; fi
-case "${1:-}" in -*) usage ;; esac
+usage() { echo "Usage: sh update.sh [--unverified] [--snapshot-taken] [version | file of the release]" >&2; exit 64; }
+unverified= snapshot=
+while :; do
+  case "${1:-}" in
+    --unverified) unverified=1 ;;
+    --snapshot-taken) snapshot=1 ;;
+    -*) usage ;;
+    *) break ;;
+  esac
+  shift
+done
+own=
+if sh database.sh own; then own=1; fi
+[ -z "$snapshot" ] || [ -n "$own" ] || fail "--snapshot-taken is for a PostgreSQL of your own. The one here is saved by this script."
 [ $# -le 1 ] || usage
 # Refuses a file that is not what the release says, or that somebody else built.
 check() {
@@ -48,7 +59,14 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
     for part in "$stage"/before/*; do
       cp -p "$part" "$stage/back" && mv "$stage/back" "${part##*/}" || return 1
     done
-    sh restore.sh "$backup" --yes && rm -rf "$stage" && record "$to -> $from went back"
+    if sh restore.sh "$backup" --yes; then
+      rm -rf "$stage" && record "$to -> $from went back" && say "Version $from runs again."
+    elif [ -e "$stage/snapshot" ]; then
+      # Trying again changes nothing before the snapshot is back.
+      rm -rf "$stage"
+      record "$to -> $from went back, without the database"
+      say "The files and settings of $from are back. Version $to has changed your database, if the lines above say so. Then put your snapshot back and run: sh setup.sh"
+    else return 1; fi
   }
   ended() {
     status=$?
@@ -60,8 +78,7 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
       changing)
         if [ -e "$stage/VERSION.next" ]; then
           say "Version $to did not start. Going back to $from."
-          rollback && say "Version $from runs again." ||
-            say "That failed too. Your data is in $(pwd)/$backup."
+          rollback || say "That failed too. Your data is in $(pwd)/$backup."
           status=1
         fi ;;
     esac
@@ -124,6 +141,15 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
   case "$(image)" in
     ghcr.io/chricarp/lictory-shift:*) docker pull --quiet "$(cat "$new/IMAGE")" >/dev/null || fail "Cannot get version $to. Nothing changed." ;;
   esac
+  with=
+  if [ -n "$snapshot" ]; then
+    say "If $to does not start, the files and settings of $from come back, and your database stays as $to left it. Then you put your snapshot back."
+  elif [ -n "$own" ]; then
+    sh database.sh dump --schema-only >/dev/null ||
+      fail "Cannot save your database from here. Take a snapshot of it, then: sh update.sh --snapshot-taken. Nothing changed."
+    with=--with-database
+    say "Your database is saved from here first. If $to does not start, $from comes back with it."
+  fi
   mkdir -m 700 "$stage"
   mkdir "$stage/before"
   for part in "$new"/*; do
@@ -135,9 +161,10 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
   say "Saving version $from. Running jobs go on without the hub."
   backup=backups/before-$to-$(date +%Y-%m-%d-%H%M%S)-$$.tar
   echo "$backup" > "$stage/saving"
+  [ -z "$snapshot" ] || touch "$stage/snapshot"
   at=saving
   docker compose stop hub
-  sh backup.sh "$backup" || fail "No backup, so no update."
+  sh backup.sh "$backup" $with || fail "No backup, so no update.${with:+ With a snapshot that you took: sh update.sh --snapshot-taken}"
   mv "$stage/saving" "$stage/backup"
   record "$from -> $to sha256:$want $by"
   install

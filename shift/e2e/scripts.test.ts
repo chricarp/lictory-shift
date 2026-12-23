@@ -38,7 +38,10 @@ case "$*" in
     # Whoever runs setup.sh.
     if [ -e "${root}/signal" ]; then signal=$(cat "${root}/signal"); rm "${root}/signal"; kill -"$signal" "$(ps -o ppid= -p $PPID | tr -d ' ')"; fi
     [ ! -e "${root}/broken" ] || ! grep -q "^SHIFT_IMAGE=.*:$(cat "${root}/broken")$" .env ;;
-  *pg_dump*) [ ! -e "${root}/no-dump" ] && echo "dump of $(cat VERSION)" ;;
+  *pg_dump*|*"client dump"*) [ ! -e "${root}/no-dump" ] && echo "dump of $(cat VERSION)" ;;
+  *"client load"*) [ ! -e "${root}/damaged" ] && cat > "${root}/restored" ;;
+  *db/check.ts*) if [ -e "${root}/unfit" ]; then echo "Use another one." >&2; exit 1; elif [ -e "${root}/restored" ]; then echo ready; else echo empty; fi ;;
+  *"ps --all --quiet postgres"*) [ ! -e "${root}/bundled" ] || echo postgres ;;
   info) [ ! -e "${root}/not-allowed" ] ;;
   *pg_restore*) cat > "${root}/restored"; [ ! -e "${root}/damaged" ] ;;
   *"exec -T hub node"*) if [ -e "${root}/owner" ]; then echo '{"needsSetup":false}'; else echo '{"needsSetup":true}'; fi ;;
@@ -94,7 +97,10 @@ test("the first start pins the version, makes keys only their owner reads, and e
     SHIFT_URL: "https://shift.example.com",
     SHIFT_DOMAIN: "shift.example.com",
     SHIFT_IMAGE: "ghcr.io/chricarp/lictory-shift:1.0.0",
-    COMPOSE_PROFILES: "proxy",
+    COMPOSE_PROFILES: "database,proxy",
+    SHIFT_DATABASE_URL: expect.stringMatching(
+      /^postgres:\/\/shift:[0-9a-f]{64}@postgres:5432\/shift$/,
+    ),
     SHIFT_BIND: "127.0.0.1:4800",
     SHIFT_PROXY_HOPS: "1",
     SHIFT_ENCRYPTION_KEY: expect.stringMatching(/^[0-9a-f]{64}$/),
@@ -202,7 +208,7 @@ test("a backup holds no key, says which one it needs, and restores on a new mach
   writeFileSync(join(home, ".env"), keys(before.SHIFT_SECRET!));
   expect(sh("restore.sh", saved).status).toBe(0);
   expect(env()).toEqual(before);
-  expect(env().COMPOSE_PROFILES).toBe("proxy");
+  expect(env().COMPOSE_PROFILES).toBe("database,proxy");
   expect(readFileSync(join(root, "restored"), "utf8")).toBe("dump of 1.0.0\n");
 });
 test("the nightly backup keeps the newest 14 and notes for the hub how it went", () => {
@@ -556,35 +562,165 @@ test("a server that cannot reach its own address is updated and restored all the
   expect(sh("restore.sh", saved, "--yes").status).toBe(0);
   expect(asked()).toContain("drop database shift_before");
 });
-test("a database the hub does not use is refused where it is set, and never stops a backup", () => {
+test("a PostgreSQL is named in one place, so the hub and the scripts use the same", () => {
   const { saved } = backup();
   const file = next("1.1.0");
   const setting = "postgres://unrelated.invalid/elsewhere";
-  const refused = (script: string, ...args: string[]) => {
-    const calls = asked();
-    const result = sh(script, ...args);
-    expect(result.status).toBe(1);
-    expect(result.said).not.toContain(setting);
-    expect(asked()).toBe(calls);
+  const refused = () => {
+    for (const [script, ...args] of [
+      ["setup.sh"],
+      ["backup.sh"],
+      ["restore.sh", saved, "--yes"],
+      ["update.sh", file],
+    ]) {
+      const calls = asked();
+      const result = sh(script!, ...args);
+      expect(result.status, script).toBe(1);
+      expect(result.said).not.toContain(setting);
+      expect(asked()).toBe(calls);
+    }
   };
-  writeFileSync(join(home, ".env"), "export SHIFT_DATABASE_URL = " + setting + "\n", { flag: "a" });
-  refused("setup.sh");
-  refused("update.sh", file);
-  const inert = join(root, "inert.tar");
-  expect(sh("backup.sh", inert).status).toBe(0);
-  expect(sh("restore.sh", inert, "--yes").status).toBe(0);
-  expect(readFileSync(join(home, ".env"), "utf8")).not.toContain(setting);
-  const override = (url: string) =>
-    writeFileSync(
-      join(home, "compose.override.yaml"),
-      `services: { hub: { environment: {\n  SHIFT_DATABASE_URL: ${url} } } }\n`,
-    );
-  // Now the bundled one is not what the hub writes to.
-  override(setting);
-  refused("setup.sh");
-  refused("backup.sh");
-  refused("restore.sh", saved, "--yes");
-  refused("update.sh", file);
-  override("postgres://shift:local@postgres:5432/shift?max=20");
-  expect(sh("backup.sh").status).toBe(0);
+  const before = readFileSync(join(home, ".env"), "utf8");
+  writeFileSync(join(home, ".env"), `${before}export SHIFT_DATABASE_URL = ${setting}\n`);
+  refused();
+  writeFileSync(join(home, ".env"), before);
+  writeFileSync(
+    join(home, "compose.override.yaml"),
+    `services: { hub: { environment: {\n  SHIFT_DATABASE_URL: ${setting} } } }\n`,
+  );
+  refused();
+});
+
+const address = "postgres://shift:synthetic@db.example.com/shift?sslmode=verify-full";
+const name = (url: string, more = "") => {
+  const file = join(home, ".env");
+  const rest = existsSync(file)
+    ? readFileSync(file, "utf8").replace(/^SHIFT_DATABASE_URL.*\n/gm, "")
+    : "";
+  writeFileSync(file, `${rest}${url && `SHIFT_DATABASE_URL=${url}\n`}${more}`);
+};
+const inside = (file: string) =>
+  execFileSync("tar", ["-tf", file], { encoding: "utf8" }).includes("shift.dump");
+test("a PostgreSQL of your own is checked first, and the one that comes with Shift never starts", () => {
+  name(address);
+  writeFileSync(join(root, "unfit"), "");
+  const refused = sh("setup.sh", "https://shift.example.com");
+  expect(refused.status).toBe(1);
+  expect(refused.said).toMatch(/Use another one\.\n$/);
+  expect(asked()).not.toContain("up --detach");
+  rmSync(join(root, "unfit"));
+  const { status, said } = sh("setup.sh", "--proxy");
+  expect(status, said).toBe(0);
+  expect(said).not.toContain("synthetic");
+  expect(env()).toMatchObject({ SHIFT_DATABASE_URL: address, COMPOSE_PROFILES: "proxy" });
+  expect(env()).not.toHaveProperty("POSTGRES_PASSWORD");
+  // The same from a file, which may stand beside the line that setup once wrote.
+  const file = join(root, "address");
+  writeFileSync(file, address);
+  name("postgres://shift:x@postgres:5432/shift", `SHIFT_DATABASE_URL_FILE=${file}\n`);
+  expect(sh("setup.sh").status).toBe(0);
+  expect(env()).toMatchObject({ SHIFT_DATABASE_URL: "", COMPOSE_PROFILES: "proxy" });
+});
+test("moving to a PostgreSQL of your own never leaves people with an empty Shift", () => {
+  const { saved } = backup();
+  writeFileSync(join(root, "bundled"), "");
+  name(address);
+  // The nightly one would save neither.
+  expect(sh("backup.sh").status).toBe(1);
+  writeFileSync(join(root, "asked"), "");
+  expect(sh("setup.sh").status).toBe(1);
+  expect(asked()).not.toMatch(/up --detach|rm --stop/);
+  expect(sh("restore.sh", saved, "--yes").status).toBe(0);
+  expect(readFileSync(join(root, "restored"), "utf8")).toBe("dump of 1.0.0\n");
+  expect(env().SHIFT_DATABASE_URL).toBe(address);
+  expect(asked().indexOf("rm --stop --force postgres")).toBeGreaterThan(
+    asked().indexOf("--wait-timeout"),
+  );
+});
+test("backup and restore leave a database of your own alone, unless the backup has one", () => {
+  name(address);
+  sh("setup.sh", "https://shift.example.com");
+  const nightly = sh("backup.sh");
+  expect(nightly.status, nightly.said).toBe(0);
+  const [settings] = readdirSync(join(home, "backups")).map((file) => join(home, "backups", file));
+  expect(inside(settings!)).toBe(false);
+  expect(asked()).toContain("values ('backup')");
+  const all = join(root, "all.tar");
+  expect(sh("backup.sh", all, "--with-database").status).toBe(0);
+  expect(inside(all)).toBe(true);
+
+  sh("setup.sh", "https://work.example.com");
+  expect(sh("restore.sh", settings!, "--yes").status).toBe(0);
+  expect(env()).toMatchObject({
+    SHIFT_URL: "https://shift.example.com",
+    SHIFT_DATABASE_URL: address,
+  });
+  expect(existsSync(join(root, "restored"))).toBe(false);
+
+  // Where the database moved, the address here is the right one. What does not go in changes nothing.
+  const moved = address.replace("db.", "db2.");
+  name(moved);
+  const before = env();
+  writeFileSync(join(root, "damaged"), "");
+  writeFileSync(join(root, "asked"), "");
+  expect(sh("restore.sh", all, "--yes").status).toBe(1);
+  expect(env()).toEqual(before);
+  expect(asked()).toMatch(/start hub\n$/);
+  rmSync(join(root, "damaged"));
+  expect(sh("restore.sh", all, "--yes").status).toBe(0);
+  expect(env().SHIFT_DATABASE_URL).toBe(moved);
+  const kept = readdirSync(join(home, "backups")).filter((file) =>
+    file.startsWith("before-restore"),
+  );
+  expect(kept.some((file) => inside(join(home, "backups", file)))).toBe(true);
+
+  // On a new server it still asks: the database may hold more than the backup.
+  const keys = env();
+  elsewhere();
+  writeFileSync(
+    join(home, ".env"),
+    `SHIFT_ENCRYPTION_KEY=${keys.SHIFT_ENCRYPTION_KEY}\nSHIFT_SECRET=${keys.SHIFT_SECRET}\n`,
+  );
+  writeFileSync(join(root, "asked"), "");
+  expect(sh("restore.sh", all).status).toBe(1);
+  expect(asked()).not.toContain("client load");
+  expect(sh("restore.sh", settings!).status).toBe(0);
+});
+test("an update saves a database of your own, or leaves it to your snapshot, and says so first", () => {
+  name(address);
+  sh("setup.sh", "https://shift.example.com");
+  const before = env();
+  const version = () => readFileSync(join(home, "VERSION"), "utf8").trim();
+  const update = (...args: string[]) => {
+    writeFileSync(join(root, "asked"), "");
+    return sh("update.sh", ...args, next("1.1.0"));
+  };
+  writeFileSync(join(root, "no-dump"), "");
+  expect(update().said).toContain("--snapshot-taken");
+  expect(asked()).not.toContain("stop hub");
+  rmSync(join(root, "no-dump"));
+
+  writeFileSync(join(root, "broken"), "1.1.0");
+  expect(update().status).toBe(1);
+  expect([version(), env()]).toEqual(["1.0.0", before]);
+  expect(readFileSync(join(root, "restored"), "utf8")).toBe("dump of 1.0.0\n");
+  expect(updates()).toMatch(/went back\n$/);
+
+  // The old one does not start on what the new one left either, so there is nothing more to try.
+  rmSync(join(root, "restored"));
+  writeFileSync(join(root, "broken"), "1.[01].0");
+  expect(update("--snapshot-taken").status).toBe(1);
+  expect([version(), env()]).toEqual(["1.0.0", before]);
+  expect(asked()).not.toMatch(/client (dump|load)/);
+  expect(existsSync(join(home, ".shift-update"))).toBe(false);
+  expect(updates()).toMatch(/without the database\n$/);
+
+  rmSync(join(root, "broken"));
+  expect(update("--snapshot-taken").status).toBe(0);
+  expect(version()).toBe("1.1.0");
+});
+test("--snapshot-taken is not for the database that comes with Shift", () => {
+  backup();
+  expect(sh("update.sh", "--snapshot-taken", next("1.1.0")).status).toBe(1);
+  expect(asked()).not.toContain("stop hub");
 });

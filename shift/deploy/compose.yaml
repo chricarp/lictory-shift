@@ -4,11 +4,10 @@ services:
   hub:
     image: ${SHIFT_IMAGE:?Run setup.sh first}
     restart: unless-stopped
-    depends_on: { postgres: { condition: service_healthy } }
-    # Keep the bundled database in sync with backup.sh and restore.sh.
+    depends_on: { postgres: { condition: service_healthy, required: false } }
+    # With SHIFT_DATABASE_URL, which the scripts read there too.
     env_file: .env
     environment:
-      SHIFT_DATABASE_URL: postgres://shift:${POSTGRES_PASSWORD}@postgres:5432/shift
       SHIFT_HOST: 0.0.0.0
       SHIFT_PORT: 4800
       # Model servers on this machine: entered as localhost, asked under this name.
@@ -17,7 +16,9 @@ services:
     # Behind your own proxy, which ends TLS. The proxy profile below brings one.
     ports: ["${SHIFT_BIND:-127.0.0.1:4800}:4800"]
     extra_hosts: ["host.docker.internal:host-gateway"]
-    volumes: ["./ca.pem:/etc/lictory-shift/ca.pem:ro"]
+    volumes:
+      - ./ca.pem:/etc/lictory-shift/ca.pem:ro
+      - ${SHIFT_DATABASE_URL_FILE:-./ca.pem}:${SHIFT_DATABASE_URL_FILE:-/run/no-file}:ro
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
@@ -25,20 +26,33 @@ services:
     stop_grace_period: 20s
     logging: &logging { driver: local, options: { max-size: 20m, max-file: "5" } }
 
+  # Unless .env names a PostgreSQL of your own.
   postgres:
-    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    profiles: [database]
+    image: &postgres postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
     restart: unless-stopped
     environment:
-      {
-        POSTGRES_USER: shift,
-        POSTGRES_DB: shift,
-        POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Run setup.sh first}",
-      }
+      { POSTGRES_USER: shift, POSTGRES_DB: shift, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}" }
     volumes: ["postgres:/var/lib/postgresql/data"]
     healthcheck:
       { test: ["CMD", "pg_isready", "-U", "shift"], interval: 5s, timeout: 3s, retries: 20 }
     shm_size: 256m
     logging: *logging
+
+  # pg_dump and psql for a PostgreSQL of your own, for a moment: see database.sh.
+  client:
+    profiles: [client]
+    image: *postgres
+    entrypoint: [sh, /database.sh, client]
+    environment:
+      SHIFT_DATABASE_URL: ${SHIFT_DATABASE_URL:-}
+      SHIFT_DATABASE_URL_FILE: ${SHIFT_DATABASE_URL_FILE:-}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - ./database.sh:/database.sh:ro
+      - ./ca.pem:/etc/lictory-shift/ca.pem:ro
+      - ${SHIFT_DATABASE_URL_FILE:-./ca.pem}:${SHIFT_DATABASE_URL_FILE:-/run/no-file}:ro
+    tmpfs: [/tmp, /var/lib/postgresql/data]
 
   # `setup.sh --proxy`: HTTPS with certificates from Let's Encrypt.
   proxy:

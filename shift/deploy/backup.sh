@@ -1,21 +1,24 @@
 #!/bin/sh
-# Saves the database and the settings in one file: sh backup.sh [file] [--with-keys]
+# Saves the database and the settings in one file: sh backup.sh [file] [--with-keys] [--with-database]
+# A PostgreSQL of your own is yours to back up, and stays out unless you say --with-database.
 # Without a file it is the one for every night: it goes under backups/, where the newest 14 stay, and
 # Shift tells people when it fails. Any backup counts when Shift tells how old the last one is.
 # SHIFT_BACKUP_COMMAND in .env then takes it somewhere else, and a copy that fails is a failed backup.
 # The keys that open stored credentials stay out, so the file and the keys can be kept apart.
 set -eu
 cd "$(dirname "$0")"
-sh database.sh compose.override.yaml
+sh database.sh rules
 fail() { echo "$*" >&2; exit 1; }
 sum256() { if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi | cut -c1-8; }
 [ -e .env ] || fail "Shift is not set up here: there is no $(pwd)/.env."
 umask 077
-file= all=
+file= all= database=1
+if sh database.sh own; then database=; fi
 for given in "$@"; do
   case "$given" in
     --with-keys) all=1 ;;
-    -*) echo "Usage: sh backup.sh [file] [--with-keys]" >&2; exit 64 ;;
+    --with-database) database=1 ;;
+    -*) echo "Usage: sh backup.sh [file] [--with-keys] [--with-database]" >&2; exit 64 ;;
     *) file=$given ;;
   esac
 done
@@ -25,7 +28,7 @@ part=$file.$$.part
 work=
 # What the hub reads for its alerts and /metrics.
 note() {
-  docker compose exec -T postgres psql -qU shift shift -c "$1" >/dev/null 2>&1 ||
+  sh database.sh sql "$1" >/dev/null 2>&1 ||
     echo "Could not note this in the database, so Shift may say that the backup failed." >&2
 }
 ended() {
@@ -37,12 +40,17 @@ trap ended EXIT
 trap 'exit 130' INT TERM HUP
 mkdir -p "$(dirname "$file")"
 work=$(mktemp -d)
-docker compose exec -T postgres pg_dump -U shift -Fc shift > "$work/shift.dump" ||
-  fail "PostgreSQL gave no backup. Does it run? docker compose ps"
+if [ -n "$database" ]; then
+  sh database.sh dump > "$work/shift.dump" || fail "PostgreSQL gave no backup. Does it run? docker compose ps"
+elif [ -n "$nightly" ] && [ -n "$(docker compose --profile database ps --all --quiet postgres)" ]; then
+  fail "Shift still runs on the PostgreSQL that came with it, and .env names another one. Finish the move, or put the line back."
+fi
 for name in .env ca.pem compose.yaml compose.override.yaml Caddyfile VERSION workspace-tls; do
   [ ! -e "$name" ] || cp -R "$name" "$work/"
 done
-told="It holds the keys: keep it like a password"
+holds="It holds"
+[ -n "$database" ] || holds="The database is not in it: you back that up. It holds"
+told="the keys: keep it like a password"
 if [ -z "$all" ]; then
   # Of each key only a fingerprint, so a restore can say which one it needs.
   for name in SHIFT_ENCRYPTION_KEY SHIFT_ENCRYPTION_KEY_OLD SHIFT_SECRET; do
@@ -50,7 +58,7 @@ if [ -z "$all" ]; then
     [ -z "$key" ] || echo "$name $(printf %s "$key" | sum256)" >> "$work/KEYS"
   done
   grep -Ev '^SHIFT_(ENCRYPTION_KEY|ENCRYPTION_KEY_OLD|SECRET)=' .env > "$work/.env" || true
-  told="It holds passwords: keep it private. A restore needs SHIFT_ENCRYPTION_KEY and SHIFT_SECRET from .env too: keep them somewhere else"
+  told="passwords: keep it private. A restore needs SHIFT_ENCRYPTION_KEY and SHIFT_SECRET from .env too: keep them somewhere else"
 fi
 tar -cf "$part" -C "$work" .
 # The timer runs as root. Whoever owns the installation goes on using this folder.
@@ -73,4 +81,4 @@ if [ -n "$nightly" ]; then
   fi
 fi
 note "with ok as (delete from worker_pass where id = 'backup-failed') insert into worker_pass (id) values ('backup') on conflict (id) do update set at = now()"
-echo "Saved $file ($(du -h "$file" | cut -f1)). $told, and neither only on this machine."
+echo "Saved $file ($(du -h "$file" | cut -f1)). $holds $told, and neither only on this machine."

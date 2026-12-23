@@ -287,7 +287,10 @@ async function noticeBack(hub: Hub, by: NodeRow): Promise<void> {
 /** The nightly backup counts as failed once it is this late, whatever became of it. */
 const BACKUP_HOURS = 48;
 /** What backup.sh noted. No age: it never made one here. Outside of Compose that is no problem: others save it. */
-export async function lastBackup(hub: Pick<Hub, "db">) {
+export async function lastBackup(hub: Pick<Hub, "db" | "config">) {
+  // As `deploy/database.sh` tells them apart. Of a PostgreSQL that is not ours, backup.sh saves only the settings.
+  const ours = hub.config.SHIFT_DATABASE_URL.endsWith("@postgres:5432/shift");
+  const what = ours ? "backup" : "copy of the settings";
   const rows = await hub.db
     .select({
       id: workerPass.id,
@@ -299,11 +302,15 @@ export async function lastBackup(hub: Pick<Hub, "db">) {
   const failed = rows.some((r) => r.id === "backup-failed");
   const elapsed = age ?? rows.find((r) => r.id === "backup-start")?.age ?? 0;
   const problem = failed
-    ? "Nightly backup failed."
+    ? `Nightly ${what} failed.`
     : elapsed > BACKUP_HOURS * 3600
-      ? "No nightly backup in two days."
+      ? `No nightly ${what} in two days.`
       : null;
-  return { age, failed, problem };
+  return {
+    age,
+    failed,
+    problem: problem && (ours ? problem : `${problem} The database is backed up by you.`),
+  };
 }
 
 /** Set by deploy/compose.yaml, from the disk of the installation. */
