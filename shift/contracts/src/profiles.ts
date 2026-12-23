@@ -194,12 +194,12 @@ export const providerFacts: Record<ModelProvider, ProviderFacts> = {
     secretHint: "API key, if the server asks for one",
   },
   "coding-tool-login": {
-    label: "The agent's own sign-in",
+    label: "The coding tool's own sign-in",
     wires: [],
     baseUrl: null,
     baseUrlHint: null,
     secret: "required",
-    secretHint: "Token of the agent's own sign-in",
+    secretHint: "Token of the coding tool's own sign-in",
   },
 };
 

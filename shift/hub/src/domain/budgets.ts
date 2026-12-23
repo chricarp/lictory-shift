@@ -113,7 +113,7 @@ function spentText({ budget: b, tokens }: Spend): string {
 /** Why nobody can say what this agent's work costs, or null. */
 export function priceProblem({ agent: p, connection }: Chosen): string | null {
   if (!connection || connection.provider === "coding-tool-login")
-    return `${p.name} uses the agent's own sign-in, so its cost is unknown.`;
+    return `${p.name} uses its coding tool's own sign-in, so its cost is unknown.`;
   if (p.model !== null && !priceOf(connection, p.model))
     return `The price of ${p.model} is unknown. Set it on ${connection.name}.`;
   const { fastMode, serviceTier = "default" } = p.options;

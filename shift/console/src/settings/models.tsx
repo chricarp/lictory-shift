@@ -208,7 +208,7 @@ const readableNote = "Every job that uses it can read this sign-in";
 const providers = (Object.keys(providerFacts) as ModelProvider[]).map((value) => ({
   value,
   label: providerFacts[value].label,
-  ...(value === "coding-tool-login" && { note: "A subscription or key the agent signs in with" }),
+  ...(value === "coding-tool-login" && { note: "A subscription or key the tool signs in with" }),
 }));
 const signIns = codingToolIds
   .filter((h) => codingTools[h].signIn)
@@ -307,7 +307,7 @@ export function EditConnection({
         </Field>
       )}
       {signIn && !connection && (
-        <Field label="Agent">
+        <Field label="Coding tool">
           {({ id }) => (
             <Select id={id} value={codingTool} onChange={setCodingTool} options={signIns} />
           )}

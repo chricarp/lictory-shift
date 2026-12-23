@@ -121,7 +121,7 @@ function checkConnection(hub: Hub, input: ConnectionInput): ConnectionInput {
     return { ...input, wires: [], baseUrl: null };
   }
   const baseUrl = fromContainer(hub, provider, input.baseUrl);
-  if (input.codingTool) invalid("Only an agent's own sign-in belongs to one agent.");
+  if (input.codingTool) invalid("Only a coding tool's own sign-in belongs to one tool.");
   if (baseUrl) invalid(urlProblem(baseUrl, kind === "person"));
   invalid(hostProblem(provider, baseUrl));
   const other = input.wires.find((w) => !facts.wires.includes(w));
