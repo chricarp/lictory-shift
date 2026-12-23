@@ -256,6 +256,8 @@ test("work a killed node left on its disk is saved, or put aside when the job is
   const held = [
     { attemptId: "mine", held: true },
     { attemptId: "gone", held: false },
+    // Its secret has another value now, and nobody knows the one its work may have.
+    { attemptId: "blind", held: true },
   ];
   const { supervisor, config, calls } = await node({}, () => [
     200,
@@ -270,7 +272,13 @@ test("work a killed node left on its disk is saved, or put aside when the job is
     git(join(root, "workspace"), "config", "user.email", "agent@example.test");
     writeFileSync(join(root, "workspace/late.txt"), attemptId);
     const { leaseToken, ...rest } = assignment(1, repo.url);
-    const work = { ...rest, attemptId, environment: assignedEnvironment.parse({}) };
+    const work = {
+      ...rest,
+      profile: { ...rest.profile, helpers: [] },
+      attemptId,
+      environment: assignedEnvironment.parse({}),
+      secretIds: attemptId === "blind" ? ["sec_old"] : [],
+    };
     const start = { branch: null, base, start: base, earlier: null, undo: false };
     const begun = { assignment: work, start, heard: 0, about: null };
     const note = JSON.stringify({ attemptId, leaseToken, begun });
@@ -283,8 +291,8 @@ test("work a killed node left on its disk is saved, or put aside when the job is
   const refs = git(repo.bare, "for-each-ref", "--format=%(refname)", "refs/lictory-shift");
   expect(refs.split("\n")).toHaveLength(1);
   expect(git(repo.bare, "show", `${refs}:late.txt`)).toBe("mine");
-  expect(count(calls, "release")).toBe(1);
-  expect(readdirSync(join(dir, "kept"))).toEqual(["job.gone.tar.gz"]);
+  expect(count(calls, "release")).toBe(2);
+  expect(readdirSync(join(dir, "kept"))).toEqual(["job.blind.tar.gz", "job.gone.tar.gz"]);
   expect(readdirSync(join(dir, "attempts"))).toEqual([]);
 });
 

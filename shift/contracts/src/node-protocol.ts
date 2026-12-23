@@ -170,6 +170,8 @@ export const assignment = z.object({
   }),
   /** What the project puts around its repository. Its secrets reach the setup command or the agent, never a log. */
   environment: assignedEnvironment.prefault({}),
+  /** Names the values among its secrets and sign-ins, so that a node knows later whether it is given the same ones. */
+  secretIds: z.array(z.string()).default([]),
   /** The project's own list of reachable hosts, inside what the node allows. Null: no list of its own. */
   allowedHosts: z.array(z.string()).nullable().default(null),
   /** Steering after this sequence belongs to this attempt. */
@@ -204,9 +206,9 @@ export const gitCredentialResponse = z
   .nullable();
 
 export const secretsRequest = leased;
-/** What the assignment gave the attempt, by name. A node keeps none of it on its disk. */
+/** What the assignment names in `secretIds`, as it is now. A node keeps no value on its disk. */
 export const secretsResponse = z.object({
-  secrets: z.array(z.object({ name: z.string(), value: z.string() })),
+  secrets: z.array(z.object({ id: z.string(), name: z.string(), value: z.string() })),
 });
 
 export const eventsRequest = leased.extend({

@@ -352,8 +352,10 @@ export async function archive(
       done(null, chunk);
     },
   });
-  const script =
-    'cd "$1" && git ls-files -co --exclude-standard -z | tar --ignore-failed-read --exclude=.git -czf - --null -T -';
+  // A power cut can leave a repository that git does not read. Then it is all files, also those it ignores.
+  const script = `cd "$1"; list=$(mktemp /tmp/files.XXXXXX); trap 'rm -f "$list"' EXIT
+git ls-files -co --exclude-standard -z > "$list" || find . -name .git -prune -o ! -type d -print0 > "$list"
+tar --ignore-failed-read --exclude=.git -czf - --null -T "$list"`;
   await mkdir(dir, { recursive: true, mode: 0o700 });
   try {
     await pipeline(
@@ -1108,7 +1110,7 @@ export class Workspace {
         // A number is never used twice: the push before may have arrived without us knowing.
         const ref = `refs/lictory-shift/${this.#work.job.id}/${this.#work.generation}/${++this.#checkpoints}`;
         const host = await this.#host("publish");
-        if (await this.#mirror.push(host, sha, ref, null, this.#patience)) return ref;
+        if (await this.#mirror.push(host, sha, ref, null, this.#patience, true)) return ref;
       } catch (error) {
         this.#signal.throwIfAborted();
         if (isHubError(error)) throw error;

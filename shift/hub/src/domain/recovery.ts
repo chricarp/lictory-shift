@@ -124,21 +124,41 @@ export async function giveBack(
   }
 
   const recoveries = row.recoveries + 1;
-  if (recoveries > MAX_RECOVERIES) {
+  // New work starts the count over, but not for a job that takes one machine after another down.
+  const [lost] = await w.tx
+    .select({
+      times: sql<number>`count(*)::int`,
+      machines: sql<number>`count(distinct ${attempt.nodeId})::int`,
+    })
+    .from(attempt)
+    .where(
+      and(
+        eq(attempt.organizationId, w.organizationId),
+        eq(attempt.jobId, row.id),
+        eq(attempt.state, "lost"),
+        isNull(attempt.cause),
+        gt(attempt.endedAt, sql`now() - interval '1 hour'`),
+      ),
+    );
+  const { times, machines } = lost!;
+  if (recoveries > MAX_RECOVERIES || machines > MAX_RECOVERIES) {
+    const often =
+      recoveries > MAX_RECOVERIES
+        ? `This was attempt ${recoveries} in a row to end that way`
+        : `This job lost ${machines} machines within an hour`;
     await moveJob(w, row, "requeue", "failed", {
       recoveries,
       cause: cause ?? "node",
-      error: `${how.text} This was attempt ${recoveries} in a row to end that way, so Shift stopped. Retry when the cause is fixed.`,
+      error: `${how.text} ${often}, so Shift stopped. Retry when the cause is fixed.`,
     });
     const key = `gave-up:${row.id}:${row.generation}`;
     if (row.sourceKind === "review") await w.enqueue("job.finished", key, { jobId: row.id });
     return;
   }
   // A machine that went silent once says nothing about the next one.
+  const before = Math.max(recoveries, times) - 1;
   const until =
-    how.state === "lost" && recoveries === 1
-      ? null
-      : new Date(Date.now() + backoffMs(hub.config, recoveries - 1));
+    how.state === "lost" && !before ? null : new Date(Date.now() + backoffMs(hub.config, before));
   await moveJob(w, row, "requeue", "queued", {
     recoveries,
     nextReason,

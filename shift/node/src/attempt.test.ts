@@ -488,6 +488,35 @@ test("a machine whose disk is full gives finished work back and never says that 
   expect(a.ends).toEqual([["release", expect.stringContaining("could not be published")]]);
 });
 
+test("work that a full disk has no room to copy stays in its sandbox until there is room", async () => {
+  const a = attempt({});
+  const kept = join(a.sandbox, "../../kept");
+  const file = `job1.${ID}.tar.gz`;
+  quietAgent().mockImplementation(async function (this: Engine) {
+    writeFileSync(join(a.sandbox, "workspace/refund.ts"), "late");
+    mkdirSync(kept, { recursive: true });
+    symlinkSync("/dev/full", join(kept, `${file}.part`));
+    setTimeout(() => this.onIdle({ outcome: "completed", error: null }));
+  });
+  const full = new MirrorError("The machine could not read the agent's work.", {
+    cause: new Error("fatal: write error: No space left on device"),
+  });
+  const mocks = [
+    vi.spyOn(Workspace.prototype, "publish").mockRejectedValue(full),
+    vi.spyOn(Workspace.prototype, "keep").mockRejectedValue(full),
+    vi.spyOn(Workspace.prototype, "archive").mockResolvedValue("Could not keep a local copy."),
+  ];
+  onTestFinished(() => mocks.forEach((mock) => mock.mockRestore()));
+  await a.running.run();
+  expect(a.ends).toMatchObject([["release", {}]]);
+  expect(a.running.clean).toBe(false);
+  expect(readFileSync(join(a.sandbox, "workspace/refund.ts"), "utf8")).toBe("late");
+  // Now there is.
+  await a.running.discard();
+  expect(existsSync(a.sandbox)).toBe(false);
+  expect(readdirSync(kept)).toEqual([file]);
+});
+
 test("an edit known to a conversation is in the checkpoint before the hub accepts it", async () => {
   const start = quietAgent();
   let present = false;

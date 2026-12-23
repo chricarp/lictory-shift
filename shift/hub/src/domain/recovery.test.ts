@@ -156,7 +156,7 @@ describe("what passes by itself", () => {
     expect((await claim(hub, second))?.job.id).toBe(row.id);
   });
 
-  test("a job that keeps saving something new may lose any number of machines", async () => {
+  test("a job that keeps saving something new may lose the same machine any number of times", async () => {
     const row = await start();
     for (let i = 1; i <= MAX_RECOVERIES + 2; i++) {
       await skipWait(row.id);
@@ -165,6 +165,23 @@ describe("what passes by itself", () => {
       await lose(a.given);
     }
     expect((await status(row.id)).state).toBe("queued");
+  });
+
+  test("a job that takes one machine after another down waits longer each time and then stops, whatever it saves", async () => {
+    const row = await start();
+    const pauses: number[] = [];
+    for (let i = 1; i <= MAX_RECOVERIES + 1; i++) {
+      expect((await status(row.id)).state).toBe("queued");
+      await skipWait(row.id);
+      const a = await run((await addNode(hub, org.owner, org.poolId, {}, `lost-${i}`)).node);
+      await a.save(i + 1);
+      await lose(a.given);
+      const [now] = await hub.db.select().from(job).where(eq(job.id, row.id));
+      if (now!.state === "queued") pauses.push(now!.notBefore ? +now!.notBefore - Date.now() : 0);
+    }
+    expect(pauses[0]).toBe(0);
+    expect(pauses[2]).toBeGreaterThan(pauses[1]!);
+    expect(await status(row.id)).toMatchObject({ state: "failed" });
   });
 
   test("memory that runs out again and again fails the job and says so", async () => {

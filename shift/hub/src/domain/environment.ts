@@ -6,7 +6,7 @@ import {
   type ProjectEnvironmentView,
   type secretScopes,
 } from "@lictory/shift-contracts/environment";
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import type { z } from "zod";
 import type { Config } from "../config.ts";
 import type { Executor } from "../db/client.ts";
@@ -181,36 +181,69 @@ export async function assignEnvironment(
   return { ...projectEnvironment.parse(row.environment), trusted: [], secrets };
 }
 
+/** Where the values are that an attempt gets as they are: its project's, and the sign-ins of its agents. */
+async function givenTo(tx: Executor, row: ProjectRow, agentId: string) {
+  const { organizationId } = row;
+  const [lead] = await tx
+    .select({ helpers: agent.helpers })
+    .from(agent)
+    .where(and(eq(agent.id, agentId), eq(agent.organizationId, organizationId)));
+  // Every other connection's key stays in the hub.
+  const signIns = await tx
+    .selectDistinct({ secretId: modelConnection.secretId })
+    .from(agent)
+    .innerJoin(
+      modelConnection,
+      and(
+        eq(modelConnection.id, agent.connectionId),
+        eq(modelConnection.organizationId, organizationId),
+        eq(modelConnection.provider, "coding-tool-login"),
+      ),
+    )
+    .where(
+      and(
+        eq(agent.organizationId, organizationId),
+        inArray(agent.id, [agentId, ...(lead?.helpers ?? [])]),
+      ),
+    );
+  return [
+    ...(await secretsOf(tx, row)).map(({ name, secretId: id }) => ({ id, name, purpose: PURPOSE })),
+    ...signIns.flatMap(({ secretId: id }) =>
+      id ? [{ id, name: "SIGN_IN", purpose: MODEL_SECRET }] : [],
+    ),
+  ];
+}
+/** A new value has a new ID. */
+export const secretIdsFor = async (tx: Executor, row: ProjectRow, agentId: string) =>
+  (await givenTo(tx, row, agentId)).map(({ id }) => id);
+
 /**
- * The secrets that an attempt was given, by name, for its node after a crash: it takes the work out of
- * the sandbox and has to know what must not leave the machine in it.
+ * The secrets of a live attempt once more, for its node after a crash: it takes the work out of the
+ * sandbox and has to know what must not leave the machine in it.
  */
 export const secretsAgain = (
   hub: Hub,
   by: NodeRow,
   lease: { attemptId: string; leaseToken: string },
-): Promise<{ name: string; value: string }[]> =>
+): Promise<{ id: string; name: string; value: string }[]> =>
   withLease(hub, by, lease, async (w, row) => {
-    const [found] = await w.tx
-      .select({ project, connection: modelConnection })
+    const [target] = await w.tx
+      .select()
       .from(project)
-      .leftJoin(agent, and(eq(agent.id, row.agentId!), eq(agent.organizationId, w.organizationId)))
-      .leftJoin(
-        modelConnection,
-        and(
-          eq(modelConnection.id, agent.connectionId),
-          eq(modelConnection.organizationId, w.organizationId),
-        ),
-      )
       .where(and(eq(project.id, row.projectId), eq(project.organizationId, w.organizationId)));
-    const { secrets } = await assignEnvironment(w.tx, hub.config, found!.project);
-    const signIn = found!.connection;
-    // Every other connection's key stays in the hub.
-    if (signIn?.provider === "coding-tool-login" && signIn.secretId)
+    const secrets = [];
+    for (const { id, name, purpose } of await givenTo(w.tx, target!, row.agentId))
       secrets.push({
-        name: "SIGN_IN",
-        scope: "agent",
-        value: await readSecret(w.tx, hub.config, w.organizationId, MODEL_SECRET, signIn.secretId),
+        id,
+        name,
+        value: await readSecret(w.tx, hub.config, w.organizationId, purpose, id),
       });
-    return secrets.map(({ name, value }) => ({ name, value }));
+    if (secrets.length)
+      await w.audit(
+        { kind: "machine", id: by.id, name: by.name },
+        "job.secrets_reread",
+        { kind: "job", id: row.id },
+        { names: secrets.map(({ name }) => name) },
+      );
+    return secrets;
   });

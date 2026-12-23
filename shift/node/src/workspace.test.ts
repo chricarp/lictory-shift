@@ -927,6 +927,17 @@ test("a checkpoint whose answer was lost does not stop the next ones", async () 
   expect(repo.has(second.ref)).toBe(second.sha);
 });
 
+test("files of a repository that a power cut broke are kept all the same", async () => {
+  const a = await attempt(repository());
+  await a.workspace.prepare(signal);
+  a.write("late.txt", "late");
+  writeFileSync(join(a.sandbox.paths.workspace, ".git/index"), "torn");
+  await a.workspace.archive();
+  const names = execFileSync("tar", ["-tzf", a.archive], { encoding: "utf8" });
+  expect(names).toContain("late.txt");
+  expect(names).not.toContain(".git/");
+});
+
 test("a silent host costs one checkpoint a wait, and the hub has them all", async () => {
   const repo = repository();
   git(repo.bare, "config", "http.receivepack", "true");

@@ -67,6 +67,13 @@ const saying = (stderr: string, max: number) =>
     .slice(-max);
 
 const SILENT_MS = 5 * 60_000;
+/** A line that is slow but moves may take this long for a large repository. */
+const TRANSFER_MS = 6 * 60 * 60_000;
+/**
+ * How much longer than for a question a host may be silent over a transfer. It checks what it got or
+ * packs what it sends meanwhile, and the few bytes git says then are too few for curl to count.
+ */
+const PATIENCE = 5;
 /** The base branches of earlier jobs. The next one downloads only what is new since then. */
 const KEEP = "refs/keep";
 
@@ -115,7 +122,7 @@ export class Mirror {
   }
 
   /** Git reads no settings but these. The credential is in the environment of this one process. */
-  #options(host: Host | null, protocols: string, extra: RunOptions): RunOptions {
+  #options(host: Host | null, protocols: string, extra: RunOptions, patience = 1): RunOptions {
     if (host && !/^(https?|file):\/\/[^\s]+$/.test(host.url))
       throw new Error("The repository address must start with https:// or file://.");
     const settings: [string, string][] = [
@@ -132,9 +139,9 @@ export class Mirror {
       ["core.bigFileThreshold", "16m"],
       ["pack.windowMemory", "64m"],
       ["pack.threads", "2"],
-      // For a host that takes the request and says nothing. One at work says so every few seconds.
+      // For a host that takes the request and says nothing.
       ["http.lowSpeedLimit", "1"],
-      ["http.lowSpeedTime", String(this.#silenceSeconds)],
+      ["http.lowSpeedTime", String(this.#silenceSeconds * patience)],
       ...(host?.credential
         ? [
             [
@@ -174,13 +181,14 @@ export class Mirror {
   #git(args: string[], extra: RunOptions = {}): Promise<string> {
     return must(["git", ...args], this.#options(null, "", extra));
   }
-  async #remote(args: string[], host: Host, extra: RunOptions): Promise<RunResult> {
-    const result = await run(["git", ...args], this.#options(host, "https:http:file", extra)).catch(
-      (error) => {
-        if (error instanceof TooSlow) return null;
-        throw error;
-      },
-    );
+  async #remote(args: string[], host: Host, extra: RunOptions, patience = 1): Promise<RunResult> {
+    const result = await run(
+      ["git", ...args],
+      this.#options(host, "https:http:file", { timeoutMs: TRANSFER_MS, ...extra }, patience),
+    ).catch((error) => {
+      if (error instanceof TooSlow) return null;
+      throw error;
+    });
     if (result?.code === 0) this.#silentUntil = 0;
     // What the host itself says begins with `remote:`.
     else if (
@@ -281,11 +289,11 @@ export class Mirror {
     ];
     signal.throwIfAborted();
     if (!this.#sample) await this.#make(sample);
-    let result = await this.#remote(args, host, { signal });
+    let result = await this.#remote(args, host, { signal }, PATIENCE);
     if (result.code !== 0 && (await this.#damaged(result.stderr))) {
       signal.throwIfAborted();
       await this.#make(sample, true);
-      result = await this.#remote(args, host, { signal });
+      result = await this.#remote(args, host, { signal }, PATIENCE);
     }
     if (result.code !== 0) {
       if (diskFailed(result.stderr)) throw new Error(result.stderr.trim().slice(-600));
@@ -892,7 +900,7 @@ export class Mirror {
   /**
    * Moves one ref of the host from exactly `expected` (null: it must not exist) to `sha`. A push
    * whose answer was lost counts as done when the host shows its result. False: someone else moved it,
-   * and it is as they left it.
+   * and it is as they left it. `hasty`: what a host does not take soon can go elsewhere.
    */
   async push(
     host: Host,
@@ -900,6 +908,7 @@ export class Mirror {
     ref: string,
     expected: string | null,
     signal: AbortSignal,
+    hasty = false,
   ): Promise<boolean> {
     if (!SHA.test(sha)) throw new Error("Not a commit.");
     const result = await this.#remote(
@@ -915,6 +924,7 @@ export class Mirror {
       ],
       host,
       { signal },
+      hasty ? 1 : PATIENCE,
     );
     if (result.code === 0) return true;
     signal.throwIfAborted();

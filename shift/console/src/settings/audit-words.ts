@@ -57,6 +57,7 @@ const deeds: Record<string, string> = {
   "model_connection.enable": "turned on *",
   "model_connection.remove": "removed the models of *",
   "model_connection.update": "changed *",
+  "job.secrets_reread": "read the secrets of * again after a restart",
   "machine.admit": "allowed the machine * more projects",
   "machine.drain": "drained the machine *",
   "machine.invite": "made a join command for *",

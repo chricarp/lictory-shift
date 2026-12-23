@@ -103,6 +103,21 @@ test("a host that takes a request and never answers is the host's failure, and s
   expect(mirror.silent).toBe(false);
 }, 15_000);
 
+test("a host that works on a transfer without a word gets time for it, unless something else can take it", async () => {
+  const repo = repository();
+  git(repo.bare, "config", "http.receivepack", "true");
+  writeFileSync(join(repo.bare, "hooks/pre-receive"), "#!/bin/sh\nsleep 4\n", { mode: 0o755 });
+  const host = await serve(repo.dir, credential);
+  const mirror = new Mirror(join(folder(), "copy.git"), { silenceSeconds: 1 });
+  const base = repo.has("refs/heads/main");
+  await mirror.fetch(host, main, base, signal);
+  const push = (name: string, hasty: boolean) =>
+    mirror.push(host, base, `refs/heads/${name}`, null, signal, hasty);
+  const [last, checkpoint] = await Promise.allSettled([push("last", false), push("early", true)]);
+  expect(last).toMatchObject({ status: "fulfilled", value: true });
+  expect(checkpoint).toMatchObject({ status: "rejected", reason: { silent: true } });
+}, 15_000);
+
 test("a damaged copy is made again, and copies nobody uses give way", async () => {
   const repo = repository();
   const host = { url: repo.url, credential: null };

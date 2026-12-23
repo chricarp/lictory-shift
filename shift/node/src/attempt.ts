@@ -182,7 +182,7 @@ export class Attempt {
   #noting: Promise<void> = Promise.resolve();
   #noted: About | null = null;
   /** What the hub gave again after a crash. */
-  #secrets: Secret[] = [];
+  #secrets: (Secret & { id: string })[] = [];
   /** Ends a save that takes too long, once the agent is over. */
   #limit = new AbortController();
   /** What makes the redactors forget this attempt's secrets, its git credentials apart. */
@@ -207,8 +207,10 @@ export class Attempt {
     this.#clock.stop("preparing");
     const known = [
       leaseToken,
-      profile.gateway?.key,
-      ...Object.values(profile.environment),
+      ...[profile, ...profile.helpers].flatMap(({ gateway, environment }) => [
+        gateway?.key,
+        ...Object.values(environment),
+      ]),
       ...input.assignment.environment.secrets.map((s) => s.value),
     ];
     this.#redact.add(...known);
@@ -227,11 +229,14 @@ export class Attempt {
     return [
       ...environment.secrets,
       ...this.#secrets,
-      ...Object.entries({ ...profile.environment, ...shared })
-        // A region or a profile name is no secret; keys and tokens are longer.
-        .filter(([name, value]) => name in profile.environment || value.length >= 16)
+      ...[profile, ...profile.helpers].flatMap(({ environment, gateway }) => [
+        ...Object.entries(environment).map(([name, value]) => ({ name, value })),
+        ...(gateway ? [{ name: "MODEL_KEY", value: gateway.key }] : []),
+      ]),
+      // A region or a profile name is no secret; keys and tokens are longer.
+      ...Object.entries(shared)
+        .filter(([name, value]) => !(name in profile.environment) && value.length >= 16)
         .map(([name, value]) => ({ name, value })),
-      ...(profile.gateway ? [{ name: "MODEL_KEY", value: profile.gateway.key }] : []),
     ];
   }
 
@@ -449,11 +454,19 @@ export class Attempt {
           AbortSignal.timeout(RESCUE_MS),
         ).then(
           (file) => warn("Work that was not saved is in a file here", { attempt: this.id, file }),
-          (error) => warn("Work was lost", { attempt: this.id, error: reason(error) }),
+          async (error) => {
+            // It is safe where it is until there is room.
+            if (diskFailed(reason(error))) {
+              await files.destroy(true);
+              throw error;
+            }
+            warn("Work was lost", { attempt: this.id, error: reason(error) });
+          },
         );
       await files?.destroy();
     }
     await (sandbox?.destroy() ?? host.remove(this.id));
+    if (this.#atStake && anyway) warn("Work was lost", { attempt: this.id });
     this.#atStake = false;
     this.#clean = true;
   }
@@ -541,6 +554,14 @@ export class Attempt {
     await this.#outbox.takeUp();
     this.#outbox.add("status", { phase: "saving" });
     this.#secrets = await hub.secrets();
+    // The old value may be in the work, and nobody can look for it any more.
+    if (begun.assignment.secretIds.some((id) => !this.#secrets.some((s) => s.id === id)))
+      return this.#end({
+        kind: "release",
+        reason:
+          "The machine restarted, and a secret of the job changed. Its newest work stays there.",
+        cause: "node",
+      });
     const known = this.#secrets.map(({ value }) => value);
     this.#redact.add(...known);
     this.#forget.push(secrets.add(...known));
@@ -1098,10 +1119,10 @@ export class Attempt {
   }
 
   /** Saves while nothing else is left to do: the code host gets little time, and then the hub has it. */
-  async #promptly<T>(save: () => Promise<T>): Promise<T> {
+  async #promptly<T>(save: () => Promise<T>, hostMs = HOST_MS): Promise<T> {
     const timers = [
       setTimeout(() => this.#outbox.add("status", { phase: "saving" }), 3000),
-      setTimeout(() => this.#hurry.abort(tooLong()), HOST_MS),
+      setTimeout(() => this.#hurry.abort(tooLong()), hostMs),
     ];
     try {
       return await save();
@@ -1253,7 +1274,8 @@ export class Attempt {
     else await collected;
     if (verdict.kind === "completed" && !assignment.job.readOnly && this.#workspace) {
       ({ ending, outcome, held } = await this.#publish(this.#workspace));
-      this.#atStake = false;
+      // A full disk can keep it in the sandbox. A finished job says how it was kept.
+      this.#atStake = ending.kind === "release" && !outcome.publication;
     } else if (this.#engine) {
       const { saved, waited } = await this.#saveLast();
       if (waited && ending.kind === "release" && !ending.cause)
@@ -1340,7 +1362,10 @@ export class Attempt {
       const timer = this.rescue
         ? setTimeout(() => this.#limit.abort(new Error("Saving took too long.")), RESCUE_MS)
         : undefined;
-      const saved = await this.#save();
+      // The hub needs some of that time when the host is slow.
+      const saved = await (this.rescue
+        ? this.#promptly(() => this.#save(), 4 * HOST_MS)
+        : this.#save());
       clearTimeout(timer);
       if (saved) this.#atStake = false;
       this.lease.signal.throwIfAborted();

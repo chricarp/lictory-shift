@@ -43,16 +43,32 @@ test("a secret reaches the project's jobs and nobody else, whatever else tells a
   expect(kept[0]!.ciphertext.includes(VALUE)).toBe(false);
 
   await startJob(hub, org.owner, { projectId: id, title: "Pay", task: "Do it." });
-  const { environment, ...lease } = (await claim(hub, node))!;
+  const { environment, secretIds, ...lease } = (await claim(hub, node))!;
   expect(environment.secrets).toEqual([{ name: "API_KEY", value: VALUE, scope: "agent" }]);
   // The node that holds the job hears them again after a crash, and no other one.
-  expect(await secretsAgain(hub, node, lease)).toEqual([{ name: "API_KEY", value: VALUE }]);
+  const again = () => secretsAgain(hub, node, lease);
+  expect(await again()).toEqual([{ id: secretIds[0], name: "API_KEY", value: VALUE }]);
   const other = await addNode(hub, org.owner, org.poolId);
   await expect(secretsAgain(hub, other.node, lease)).rejects.toThrow();
   await expect(secretsAgain(hub, node, { ...lease, leaseToken: "another" })).rejects.toThrow();
   expect(environment.services).toMatchObject([{ kind: "redis" }]);
   // The value stays a reference: the machine fills it in.
   expect(JSON.stringify(environment.mcpServers)).toContain("${API_KEY}");
+  // Another value is another secret, so the node knows that it cannot look for the one it gave the agent.
+  await putProjectSecret(hub, org.owner, id, "API_KEY", { value: "the-next-one", scope: "agent" });
+  expect((await again()).map((s) => s.id)).not.toContain(secretIds[0]);
+  const read = await hub.db
+    .select({ actor: auditEntry.actor })
+    .from(auditEntry)
+    .where(
+      and(
+        eq(auditEntry.organizationId, org.organizationId),
+        eq(auditEntry.action, "job.secrets_reread"),
+      ),
+    );
+  expect(read.map(({ actor }) => actor)).toEqual(
+    [2, 2].map(() => ({ kind: "machine", id: node.id })),
+  );
 });
 
 test("only who manages a project sees or changes what is around it", async () => {
