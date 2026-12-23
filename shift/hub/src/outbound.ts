@@ -54,6 +54,20 @@ export const direct = new Agent({
   },
 });
 
+/** What is wrong with the certificate of a server the hub asked, or undefined. */
+export const certificateProblem = (error: unknown): string | undefined => {
+  const { code, cause } = error as NodeJS.ErrnoException;
+  return (
+    {
+      DEPTH_ZERO_SELF_SIGNED_CERT: "Its certificate is self-signed. Add it to the hub's ca.pem.",
+      SELF_SIGNED_CERT_IN_CHAIN:
+        "Its certificate comes from a private authority. Add that to the hub's ca.pem.",
+      UNABLE_TO_VERIFY_LEAF_SIGNATURE:
+        "Its certificate cannot be verified. Add its authority to the hub's ca.pem.",
+    }[code ?? ""] ?? (cause ? certificateProblem(cause) : undefined)
+  );
+};
+
 /** One of each kind for a proxy, kept so that connections are used again. */
 const kept = <T>(make: (proxy: string) => T) => {
   const all = new Map<string, T>();

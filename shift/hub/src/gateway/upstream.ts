@@ -6,7 +6,14 @@ import https from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { reach } from "@lictory/shift-contracts/addresses";
 import { ShiftError } from "../domain/core.ts";
-import { addressesOf, closed, closedUrl, proxyAgent, proxyOf } from "../outbound.ts";
+import {
+  addressesOf,
+  certificateProblem,
+  closed,
+  closedUrl,
+  proxyAgent,
+  proxyOf,
+} from "../outbound.ts";
 
 // Requests to addresses people typed. A self-hosted model normally has a private address, so an
 // administrator may use one. Nobody may reach link-local or metadata addresses, where a cloud machine
@@ -173,12 +180,9 @@ const readable = (error: NodeJS.ErrnoException) =>
     EHOSTUNREACH: "Its host cannot be reached.",
     ENETUNREACH: "Its network cannot be reached.",
     ETIMEDOUT: "It did not accept a connection in time.",
-    DEPTH_ZERO_SELF_SIGNED_CERT: "Its certificate is self-signed. Add it to the hub's ca.pem.",
-    SELF_SIGNED_CERT_IN_CHAIN:
-      "Its certificate comes from a private authority. Add that to the hub's ca.pem.",
-    UNABLE_TO_VERIFY_LEAF_SIGNATURE:
-      "Its certificate cannot be verified. Add its authority to the hub's ca.pem.",
-  })[error.code ?? ""] ?? error.message;
+  })[error.code ?? ""] ??
+  certificateProblem(error) ??
+  error.message;
 
 /** Some providers gzip even with Accept-Encoding: identity. Decode before inspecting or forwarding. */
 export function decoded(response: IncomingMessage) {

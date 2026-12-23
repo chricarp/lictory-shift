@@ -1,5 +1,7 @@
 import dns from "node:dns";
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
+import https from "node:https";
 import type { AddressInfo } from "node:net";
 import { afterAll, expect, onTestFinished, test, vi } from "vitest";
 import { z } from "zod";
@@ -44,4 +46,19 @@ test("a name with several addresses is tried until one answers", async () => {
   onTestFinished(() => void vi.restoreAllMocks());
   const named = client(base.replace("127.0.0.1", "localhost"), { Authorization: "eve" });
   expect(await named.api("/b", answer)).toMatchObject({ for: "eve" });
+});
+
+test("a certificate nobody vouches for is named, with what to do", async () => {
+  const pem = execFileSync(
+    "openssl",
+    "req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=localhost -keyout - -out -".split(
+      " ",
+    ),
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  const own = https.createServer({ key: pem, cert: pem }, (_, res) => res.end("{}"));
+  await new Promise<void>((resolve) => own.listen(0, "127.0.0.1", resolve));
+  onTestFinished(() => void own.close());
+  const at = `https://127.0.0.1:${(own.address() as AddressInfo).port}`;
+  await expect(client(at, {}).api("/c", answer)).rejects.toThrow("Add it to the hub's ca.pem.");
 });

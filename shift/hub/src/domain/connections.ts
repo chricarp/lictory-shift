@@ -91,7 +91,7 @@ export function saveConnection(hub: Hub, p: Principal, input: Input, id?: string
   )
     throw new ShiftError(
       "invalid",
-      "Use a GitLab webhook signing secret, or omit it to use polling.",
+      "Use the signing token GitLab generates for a webhook. It starts with whsec_.",
     );
   if (
     (config.appId || config.installationId) &&

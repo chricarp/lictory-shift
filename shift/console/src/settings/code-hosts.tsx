@@ -147,7 +147,7 @@ const home = (way: Way) => (way === "gitlab" ? "https://gitlab.com" : "https://g
 /** The page that makes a token, with what Shift needs already ticked. */
 const tokenPage = (way: Way, baseUrl: string) =>
   way === "gitlab"
-    ? `${baseUrl}/-/user_settings/personal_access_tokens?name=Shift&scopes=api,write_repository`
+    ? `${baseUrl}/-/user_settings/personal_access_tokens?name=Shift&scopes=api`
     : `${baseUrl}/settings/personal-access-tokens/new?${new URLSearchParams({
         name: "Shift",
         contents: "write",
@@ -373,7 +373,12 @@ export function EditHost({ host, onClose }: { host: Host | null; onClose: () => 
           )}
           {host && webhook && (
             <>
-              <Field label="Webhook secret">
+              <Field
+                label={way === "gitlab" ? "Signing token" : "Webhook secret"}
+                {...(way === "gitlab" && {
+                  hint: "GitLab generates it with the webhook. Triggers: push, comments, work items, merge requests, pipelines.",
+                })}
+              >
                 {(wiring) => (
                   <TextInput
                     wiring={wiring}

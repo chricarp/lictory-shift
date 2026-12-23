@@ -3,7 +3,15 @@ import { createHash } from "node:crypto";
 import { fetch, type RequestInit, type Response } from "undici";
 import { z } from "zod";
 import { ShiftError } from "../domain/core.ts";
-import { addressesOf, closed, closedUrl, direct, proxyAgent, proxyOf } from "../outbound.ts";
+import {
+  addressesOf,
+  certificateProblem,
+  closed,
+  closedUrl,
+  direct,
+  proxyAgent,
+  proxyOf,
+} from "../outbound.ts";
 
 const badAddress = () =>
   new ShiftError(
@@ -38,7 +46,7 @@ export class HostError extends ShiftError {
   readonly status: number;
   /** Seconds the host asked us to stay away. */
   readonly retryAfter: number;
-  constructor(status = 0, retryAfter = 0) {
+  constructor(status = 0, retryAfter = 0, why = "Check the address and retry.") {
     super(
       "unavailable",
       status === 401 || status === 403
@@ -51,7 +59,7 @@ export class HostError extends ShiftError {
               ? "Code host rate limit reached. Shift tries again when it is lifted."
               : status
                 ? "Code host returned HTTP " + status + ". Check the host and retry."
-                : "Could not reach the code host. Check the address and retry.",
+                : "Could not reach the code host. " + why,
     );
     this.status = status;
     this.retryAfter = retryAfter;
@@ -92,7 +100,7 @@ export async function send(url: string, options: RequestInit = {}) {
     if (!response.ok && response.status !== 304) throw await refusal(response);
     return response;
   } catch (error) {
-    throw error instanceof HostError ? error : new HostError();
+    throw error instanceof HostError ? error : new HostError(0, 0, certificateProblem(error));
   }
 }
 /** Like `send` for a file: storage may answer with the address of another server, which gets no headers. */
