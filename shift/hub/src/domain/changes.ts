@@ -204,11 +204,14 @@ async function linked(w: Write, j: Pick<JobRow, "projectId">): Promise<Map<strin
   return identities;
 }
 /** The members who made a pull request, by a linked account or the address in their commits. */
-async function membersOf(w: Write, j: JobRow, { accounts, emails }: Authors): Promise<string[]> {
+async function membersOf(w: Write, j: JobRow, pull: NonNullable<Change["pull"]>, seen?: Authors) {
+  const accounts = [...new Set([...(pull.unknown?.accounts ?? []), ...(seen?.accounts ?? [])])];
+  const emails = [...new Set([...(pull.unknown?.emails ?? []), ...(seen?.emails ?? [])])];
+  if (!accounts.length && !emails.length) return pull;
   const users = accounts.length ? await linked(w, j) : new Map<string, string>();
   const written = emails.length
     ? await w.tx
-        .select({ id: user.id })
+        .select({ id: user.id, email: user.email })
         .from(member)
         .innerJoin(user, eq(user.id, member.userId))
         .where(
@@ -218,7 +221,22 @@ async function membersOf(w: Write, j: JobRow, { accounts, emails }: Authors): Pr
           ),
         )
     : [];
-  return [...accounts.flatMap((id) => users.get(id) ?? []), ...written.map(({ id }) => id)];
+  const known = new Set(written.map((u) => u.email.toLowerCase()));
+  const unknown = {
+    accounts: accounts.filter((id) => !users.has(id)),
+    emails: emails.filter((e) => !known.has(e) && e !== "shift@users.noreply.invalid"),
+  };
+  return {
+    ...pull,
+    authors: [
+      ...new Set([
+        ...pull.authors,
+        ...accounts.flatMap((id) => users.get(id) ?? []),
+        ...written.map(({ id }) => id),
+      ]),
+    ],
+    unknown: unknown.accounts.length || unknown.emails.length ? unknown : null,
+  };
 }
 // Store changes only. A check disappearing or a review being dismissed must retire old proof too.
 async function observe(w: Write, j: JobRow, head: string, proof: Proof[]) {
@@ -435,6 +453,7 @@ export async function refuse(w: Write, c: Change, problem: string) {
 export type MergeOrder = { intent: string; headSha: string; version: number };
 export type Snapshot = {
   dequeued?: boolean;
+  authorized?: boolean;
   pull: Pull;
   proof: Proof[];
   files: string[];
@@ -523,7 +542,9 @@ export async function report(w: Write, ctx: Context) {
               c.headSha!.slice(0, 7) +
               ". Merging it is up to you.";
   // Quoted, a host takes nothing in it for a command.
-  const summary = jobMachine.allows(j.state, "followUp") && j.summary;
+  const summary = jobMachine.allows(j.state, "retry")
+    ? (j.error ?? j.reason)
+    : jobMachine.allows(j.state, "followUp") && j.summary;
   await say(
     w,
     ctx,
@@ -533,24 +554,26 @@ export async function report(w: Write, ctx: Context) {
 /** A new job on a pull request people made gets what is wrong with it. False: nothing is, so far. */
 export async function adopt(w: Write, id: string, { pull, proof, files, authors }: Snapshot) {
   const { p, j, c: made } = await locked(w, id);
+  if (!changeMachine.allows(made.state, "requestMerge"))
+    requireStep(changeMachine, made.state, "open");
+  if (made.headSha !== pull.headSha) await cancelReview(w, made);
   const c = await updateChange(w, id, {
+    state: "open",
+    headSha: pull.headSha,
+    problem: null,
+    ...(made.headSha !== pull.headSha && { reviewJobId: null }),
     files,
     baseSha: pull.baseSha ?? null,
     mergeIssue: pull.draft ? DRAFT : conflictWith(pull),
     observedAt: await databaseNow(w.tx),
-    pull: {
-      ...made.pull!,
-      authors: [
-        ...new Set([...made.pull!.authors, ...(authors ? await membersOf(w, j, authors) : [])]),
-      ],
-    },
+    pull: await membersOf(w, j, made.pull!, authors),
   });
   const ctx = { p, j, c };
   await say(w, ctx, WORKING);
   await observe(w, j, pull.headSha, proof);
   const { failures, keys } = failuresOf(ctx, await readiness(w, ctx), proof, conflictWith(pull));
   if (!failures.length) return false;
-  await updateChange(w, id, { repairs: keys });
+  await updateChange(w, id, { repairs: [...new Set([...c.repairs, ...keys])] });
   const [first, ...rest] = repairMessages(failures, proof);
   await addMessage(w, j, first!, system);
   for (const text of rest) await addInput(w, j, "message", { text, from: system.name }, system);
@@ -598,6 +621,10 @@ export async function applyObservation(
     requireStep(changeMachine, old.state, "open");
   if (old.pull && pull.base !== j.baseBranch)
     j = await saveJob(w, j, { baseBranch: pull.base, baseSha: null });
+  // A new head observed after the job finished starts another repair. Shift records
+  // its own pushes before observing them, so they cannot replenish their own limit.
+  if (old.pull && old.headSha !== headSha && jobMachine.allows(j.state, "followUp") && j.followUps)
+    j = await saveJob(w, j, { followUps: 0 });
   const draft = pull.draft ? DRAFT : null;
   // Keeping theirs up to date is their choice.
   const moved =
@@ -605,14 +632,11 @@ export async function applyObservation(
     (pull.update === "behind" ||
       !!(old.baseSha && pull.baseSha && old.baseSha !== pull.baseSha && old.headSha === headSha));
   const update = conflictWith(pull) ?? (moved ? "Update from " + j.baseBranch : null);
-  const authors = snapshot.authors && old.pull && (await membersOf(w, j, snapshot.authors));
   const c = await updateChange(w, j.id, {
     ...common,
     files,
     // Whoever took part once stays: a rewritten branch hides them.
-    ...(authors && {
-      pull: { ...old.pull!, authors: [...new Set([...old.pull!.authors, ...authors])] },
-    }),
+    ...(old.pull && { pull: await membersOf(w, j, old.pull, snapshot.authors) }),
     mergeIssue:
       draft ??
       update ??
@@ -655,7 +679,8 @@ export async function applyObservation(
   }
   if (order || (draft && !old.pull) || p.pausedAt || p.archivedAt) return false;
   // The agent is not done with it. Its next commit is the one to judge.
-  if (jobMachine.allows(j.state, "cancel")) return false;
+  if (snapshot.authorized === false || (old.pull && jobMachine.allows(j.state, "cancel")))
+    return false;
   const agent = p.policy.reviewAgentId;
   if (agent) {
     try {
@@ -668,6 +693,10 @@ export async function applyObservation(
   }
   const gate = await readiness(w, { p, j, c });
   const { failures, keys, verdict } = failuresOf({ p, j, c }, gate, proof, update);
+  if (c.pull && !failures.length && gate.checks === "passed") {
+    const repairs = c.repairs.filter((key) => !key.startsWith(headSha + ":check:"));
+    if (repairs.length !== c.repairs.length) await updateChange(w, j.id, { repairs });
+  }
   if (verdict?.conclusion === "neutral")
     await updateChange(w, j.id, {
       problem: "No valid verdict. Run the review again or override it with a reason.",

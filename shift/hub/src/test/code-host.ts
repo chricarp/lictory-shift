@@ -52,6 +52,8 @@ export async function openCodeHost(
 ) {
   const at = "2026-01-02T00:00:00.000Z";
   const state = {
+    calls: 0,
+    branchTip: null as string | null,
     users: [
       { id: 1, login: "token", email: "token@example.test", write: true },
       { id: 4, login: "sam", email: "sam@example.test", write: true },
@@ -158,7 +160,7 @@ export async function openCodeHost(
       if (rest === "merge") return { merged: merge(pull, body.sha) };
     }
     const branch = path.match(/^\/git\/ref\/heads\/(.+)$/)?.[1];
-    if (branch) return { object: { sha: git.head(branch) } };
+    if (branch) return { object: { sha: state.branchTip ?? git.head(branch) } };
     const [, sha = "", what] = path.match(/^\/commits\/(\w+)\/(check-runs|statuses)$/) ?? [];
     if (what === "statuses") return [];
     if (what)
@@ -268,6 +270,7 @@ export async function openCodeHost(
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const raw = Buffer.concat(chunks).toString();
     const path = url.pathname.replace(root, "").replace(/^\/api(?=\/graphql$)/, "");
+    state.calls++;
     const call = {
       method: req.method!,
       path,

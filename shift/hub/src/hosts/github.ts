@@ -322,8 +322,11 @@ export function github({ api, pages, log }: Client, repo: string, slug?: string)
         ),
       );
       return people(
-        [opened?.id, ...commits.flatMap((c) => [c.author?.id, c.committer?.id])],
-        commits.flatMap((c) => [c.commit.author?.email, c.commit.committer?.email]),
+        [opened?.id ?? "unknown", ...commits.flatMap((c) => [c.author?.id, c.committer?.id])],
+        commits.flatMap((c) => [
+          c.author?.id ? null : c.commit.author?.email || "unknown",
+          c.committer?.id ? null : c.commit.committer?.email || "unknown",
+        ]),
       );
     },
     async head(branch) {

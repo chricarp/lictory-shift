@@ -182,7 +182,11 @@ export async function savedWork(w: Write, row: JobRow) {
  * the job back since, who decides about the branch as it is now.
  */
 export async function lastBranch(w: Write, row: JobRow): Promise<string | null> {
-  if (row.nextReason === "retry" || (row.nextReason === "follow_up" && !row.followUps)) return null;
+  if (
+    row.sourceKind !== "pull" &&
+    (row.nextReason === "retry" || (row.nextReason === "follow_up" && !row.followUps))
+  )
+    return null;
   const [last] = await w.tx
     .select({
       sha: sql<string>`case when ${attempt.publication} in ('updated','unchanged','emptied')

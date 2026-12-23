@@ -177,6 +177,7 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
   const waiting = [...known].flatMap(([key, waits]) => (waits ? [key] : []));
   if (p.pausedAt || (!labels.length && !waiting.length)) return;
   // An older poll that finishes last cannot reinstate work after a label was removed.
+  const after = Number(p.issuePoll?.split(":")[1] ?? 0);
   const ticket = newId("poll");
   await write(hub, org, async (w) => {
     await w.tx.update(project).set({ issuePoll: ticket }).where(where);
@@ -186,6 +187,15 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
   const issues = new Map<string, Issue>();
   for (const label of new Set(labels))
     for (const issue of await host.issues(label)) issues.set(keyOf(issue), issue);
+  // A full look costs about sixteen host calls even on a green pull request.
+  // Rotate through new ones. Always recheck the labels of jobs waiting to start.
+  const pulls = [...issues.values()]
+    .filter((i) => i.pull && !known.has(keyOf(i)))
+    .toSorted(
+      (a, b) => Number(a.number <= after) - Number(b.number <= after) || a.number - b.number,
+    );
+  for (const i of pulls.slice(6)) issues.delete(keyOf(i));
+  const next = pulls[5]?.number ?? 0;
   // An absent search result does not prove a queued issue was closed or unlabelled.
   const keys = new Set([...issues.keys(), ...(labels.length ? waiting : [])]);
   const accepted = new Map<string, { label: string; user: string; account: string | null }>();
@@ -309,7 +319,7 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
             text: found.refused,
           });
         // Whoever set the label asked for it, and so cannot be the second person.
-        if (account) found.seen.authors?.accounts.push(account);
+        found.seen.authors?.accounts.push(account ?? "unknown");
         const { begin, ...on } = jobOn(number, found);
         const { job: row, created } = await createJob(
           w,
@@ -331,8 +341,16 @@ async function poll(hub: Hub, org: string, p: ProjectRow) {
       // Green now is not green forever: it is looked at again.
       if (error instanceof NothingToRepair) continue;
       unreadable.set(key, error);
+      if (error instanceof HostError && (error.retryAfter || !error.status)) down = error;
     }
   }
+  if (next)
+    await write(hub, org, async (w) => {
+      await w.tx
+        .update(project)
+        .set({ issuePoll: ticket + ":" + next })
+        .where(and(where, eq(project.issuePoll, ticket)));
+    });
   if (unreadable.size) throw down ?? unreadable.values().next().value;
 }
 export const intakeEffects: Effects = {

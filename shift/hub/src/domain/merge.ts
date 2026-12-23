@@ -133,7 +133,11 @@ export function mergeReadiness(
     j.runBy === id ||
     facts.authors.get(j.id)?.has(id) ||
     c.pull?.authors.includes(id);
-  const independent = (id: string) => !second || !steered(id);
+  const unknown =
+    second && c.pull?.unknown
+      ? "Shift cannot verify a second person. Link the pull request’s authors, committers and labeler to their accounts."
+      : null;
+  const independent = (id: string) => !second || (!unknown && !steered(id));
   const evidence = (facts.proof.get(j.id) ?? []).map((e) => {
     const vote =
       e.kind === "approval" || e.kind === "review" || (e.kind === "agent_review" && e.userId);
@@ -144,9 +148,11 @@ export function mergeReadiness(
       else if (!e.userId && (second || e.kind === "approval"))
         discounted = "This approval has no linked account.";
       else if (e.userId && !independent(e.userId))
-        discounted = c.pull?.authors.includes(e.userId)
-          ? "The approver worked on this pull request."
-          : "The approver started or steered this job.";
+        discounted =
+          unknown ??
+          (c.pull?.authors.includes(e.userId)
+            ? "The approver worked on this pull request."
+            : "The approver started or steered this job.");
     }
     const required =
       e.kind === "check"
@@ -167,7 +173,7 @@ export function mergeReadiness(
     evidence: evidence.map((e) => (e.discounted ? { ...e, conclusion: "neutral" as const } : e)),
   });
   if (p.policy.mergeBy !== "shift") result.automaticBlockers.push("A person merges this change.");
-  const reasons: string[] = [];
+  const reasons: string[] = unknown ? [unknown] : [];
   if (!c.observedAt || !c.number) reasons.push("Refresh the pull request first.");
   if (j.authority !== "shift") reasons.push("Review this change in Lictory.");
   if (p.pausedAt || p.archivedAt) reasons.push("Resume the project first.");

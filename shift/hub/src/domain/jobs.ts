@@ -374,8 +374,8 @@ export async function startJob(
   raw: z.input<typeof startJobInput>,
   idempotencyKey?: string,
   pull?: {
-    /** The job this request already started. Throws when the pull request has another one. */
-    find(db: Executor, asked?: string): Promise<JobRow | null>;
+    /** A replay or a finished repair on this pull request. */
+    find(db: Executor): Promise<JobRow | null>;
     /** Reads the pull request on its host. */
     read(): Promise<OnPull>;
   },
@@ -388,8 +388,23 @@ export async function startJob(
   const hashed = JSON.stringify(files.length ? { ...input, files } : input);
   // A pull request is its own key, so there the caller's goes into the hash.
   const sourceHash = key && hash(pull ? key + hashed : hashed);
-  const replayed = await pull?.find(hub.db, sourceHash);
-  if (replayed) return { job: replayed, created: false };
+  const receipt = idempotencyKey && "pull:" + hash(idempotencyKey);
+  const existingPull = async (db: Executor) => {
+    const row = await pull?.find(db);
+    if (!row) return null;
+    const replay =
+      sourceHash &&
+      (row.sourceHash === sourceHash ||
+        (await seenReceipt(db, row, actor(principal), hashed, receipt!)));
+    if (!replay && jobMachine.allows(row.state, "cancel"))
+      throw new ShiftError(
+        "conflict",
+        `${jobName((await requireProject(db, principal, input.projectId, "startJob")).key, row.number)} already works on pull request #${input.pull}. Send it a message.`,
+      );
+    return { row, replay };
+  };
+  const prior = await existingPull(hub.db);
+  if (prior?.replay) return { job: prior.row, created: false };
   const on = await pull?.read();
   return write(hub, principal.organizationId, async (w) => {
     const now = await refresh(w.tx, principal);
@@ -406,11 +421,46 @@ export async function startJob(
     };
     if (pull) {
       await lockProject(w, target.id);
-      const existing = await pull.find(w.tx, sourceHash);
-      if (existing) return { job: existing, created: false };
+      const existing = await existingPull(w.tx);
+      if (existing) {
+        const row = await lockJob(w.tx, w.organizationId, existing.row.id);
+        if (existing.replay) return { job: row, created: false };
+        await requireProject(w.tx, now, target.id, "steerJob");
+        await repeated(w, row, by, hashed, receipt);
+        requireStartable(target);
+        if (
+          files.length ||
+          (input.agentId && input.agentId !== row.agentId) ||
+          row.branch !== on!.branch
+        )
+          throw new ShiftError(
+            "conflict",
+            "Send the existing job a message or retry it with its agent and branch.",
+          );
+        await requireOwnCredential(w.tx, row, by);
+        const taken = await takeOver(w, row, target, by);
+        const current = await saveJob(w, row, {
+          ...taken,
+          baseBranch: on!.baseBranch!,
+          baseSha: null,
+          followUps: 0,
+        });
+        await on!.begin(w, current);
+        const text = input.task || input.title || "Repair the current pull request.";
+        if (jobMachine.allows(row.state, "followUp"))
+          await followUpLocked(w, current, text, by, false);
+        else {
+          await addMessage(w, current, text, by);
+          await retryLocked(w, current, by, {});
+        }
+        return { job: await lockJob(w.tx, w.organizationId, row.id), created: false };
+      }
     }
     const started = await createJob(w, target, shared, by);
-    if (started.created) await on?.begin(w, started.job);
+    if (started.created && on) {
+      await repeated(w, started.job, by, hashed, receipt);
+      await on.begin(w, started.job);
+    }
     if (!started.created || !files.length) return started;
     // In the same step: a machine that takes the job finds them.
     const links: string[] = [];
@@ -552,18 +602,26 @@ export const wakeParked = (w: Write, row: JobRow, nextReason: "answer" | "publis
 // Both endpoints share the receipt. After a lost follow-up response the job may already be running.
 async function repeated(w: Write, row: JobRow, by: Actor, text: string, key?: string) {
   if (!checkKey(key)) return false;
-  const receipt = {
-    organizationId: w.organizationId,
+  if (await seenReceipt(w.tx, row, by, text, key!)) return true;
+  await w.tx.insert(messageReceipt).values(receiptOf(row, by, text, key!));
+  return false;
+}
+function receiptOf(row: JobRow, by: Actor, text: string, key: string) {
+  return {
+    organizationId: row.organizationId,
     jobId: row.id,
     key: hash(JSON.stringify([keyOwner(by), key])),
     digest: hash(text),
   };
-  const [found] = await w.tx
+}
+async function seenReceipt(db: Executor, row: JobRow, by: Actor, text: string, key: string) {
+  const receipt = receiptOf(row, by, text, key);
+  const [found] = await db
     .select()
     .from(messageReceipt)
     .where(
       and(
-        eq(messageReceipt.organizationId, w.organizationId),
+        eq(messageReceipt.organizationId, row.organizationId),
         eq(messageReceipt.jobId, row.id),
         eq(messageReceipt.key, receipt.key),
       ),
@@ -572,7 +630,6 @@ async function repeated(w: Write, row: JobRow, by: Actor, text: string, key?: st
     if (found.digest !== receipt.digest) throw keyConflict();
     return true;
   }
-  await w.tx.insert(messageReceipt).values(receipt);
   return false;
 }
 
@@ -903,26 +960,40 @@ export const retryJob = (
       requireBranches(target, baseBranch, row.branch);
     }
     if (input.message) await addMessage(w, row, input.message, by);
-    await moveJob(
+    await retryLocked(
       w,
       row,
-      "retry",
-      "queued",
-      {
-        ...runBy(by),
-        ...taken,
-        agentId,
-        ...(baseBranch && { baseBranch, baseSha: null }),
-        nextReason: "retry",
-        handoff: row.error,
-        recoveries: 0,
-        notBefore: null,
-        error: null,
-      },
       by,
+      { ...taken, agentId, ...(baseBranch && { baseBranch, baseSha: null }) },
+      input,
     );
-    await w.audit(by, "job.retry", { kind: "job", id: row.id }, input);
   });
+
+async function retryLocked(
+  w: Write,
+  row: JobRow,
+  by: Actor,
+  set: Changes,
+  input: z.input<typeof retryInput> = {},
+) {
+  await moveJob(
+    w,
+    row,
+    "retry",
+    "queued",
+    {
+      ...runBy(by),
+      ...set,
+      nextReason: "retry",
+      handoff: row.error,
+      recoveries: 0,
+      notBefore: null,
+      error: null,
+    },
+    by,
+  );
+  await w.audit(by, "job.retry", { kind: "job", id: row.id }, input);
+}
 
 export function answerRequest(
   hub: Hub,

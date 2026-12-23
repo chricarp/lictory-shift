@@ -195,8 +195,8 @@ export function gitlab({ api, pages, log }: Client, repo: string): Host {
         z.array(z.object({ author_email: email, committer_email: email })),
       );
       return people(
-        [author?.id],
-        commits.flatMap((c) => [c.author_email, c.committer_email]),
+        [author?.id ?? "unknown"],
+        commits.flatMap((c) => [c.author_email || "unknown", c.committer_email || "unknown"]),
       );
     },
     head,

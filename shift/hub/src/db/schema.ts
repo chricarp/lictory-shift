@@ -895,7 +895,11 @@ export const change = pgTable(
     mergedSha: text("merged_sha"),
     publishedHeadSha: text("published_head_sha"),
     /** For a pull request people made: the users behind it, and what Shift's comment there says. */
-    pull: jsonb("pull").$type<{ authors: string[]; said: string | null }>(),
+    pull: jsonb("pull").$type<{
+      authors: string[];
+      said: string | null;
+      unknown?: { accounts: string[]; emails: string[] } | null;
+    }>(),
     baseSha: text("base_sha"),
     mergeIssue: text("merge_issue"),
     reviewJobId: text("review_job_id"),

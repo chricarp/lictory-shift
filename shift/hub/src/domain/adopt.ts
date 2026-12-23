@@ -53,11 +53,10 @@ async function taken(db: Executor, p: ProjectRow, number: number) {
     );
   return rows.find((r) => r.job.projectId === p.id) ?? rows[0];
 }
-/** The same request again gets its job. Any other one is refused. */
-async function again(db: Executor, p: ProjectRow, number: number, asked?: string) {
+async function again(db: Executor, p: ProjectRow, number: number) {
   const found = await taken(db, p, number);
   if (!found) return null;
-  if (asked && found.job.projectId === p.id && found.job.sourceHash === asked) return found.job;
+  if (found.job.projectId === p.id && found.job.sourceKind === "pull") return found.job;
   throw new ShiftError(
     "conflict",
     found.job.projectId === p.id
@@ -131,7 +130,7 @@ export async function start(
   if (baseBranch)
     throw new ShiftError("invalid", "A pull request has its base branch. Leave that field out.");
   return startJob(hub, principal, raw, key, {
-    find: (db, asked) => again(db, p, number, asked),
+    find: (db) => again(db, p, number),
     async read() {
       const found = await look(hub, p, number);
       if (found.refused !== null) throw new ShiftError("invalid", found.refused);
