@@ -448,6 +448,9 @@ export class Attempt {
     });
     this.#engine = engine;
     engine.onLost = (error) => this.#end(this.#failure(error));
+    engine.onCheckpoint = () => {
+      if (!this.#over.signal.aborted) void this.#save();
+    };
     engine.onWorking = () => {
       this.#turns++;
       this.#quiet = false;

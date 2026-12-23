@@ -38,7 +38,7 @@ const MAX_DIFF = 10_000;
 const MAX_OPTIONS = 20;
 
 export type OpenRequest =
-  | { kind: "permission"; engineId: string; options: Set<string> }
+  | { kind: "permission"; engineId: string; command: string | null; options: Set<string> }
   | { kind: "question"; engineId: string; question: Question; all: Question[] };
 
 export type TranscriptPort = {
@@ -54,6 +54,7 @@ export type TranscriptPort = {
   refuse(engineId: string, why: string, questions?: Question[]): void;
   /** Something changed that may start or end the agent's turn. */
   changed(): void;
+  checkpoint(): void;
   workspace: string;
 };
 
@@ -76,6 +77,7 @@ export class Transcript {
   readonly #growing = new Map<string, { at: number; wait: number }>();
   readonly #open = new Map<string, OpenRequest>();
   /** Requests answered from the console, which knows it. */
+  readonly #approved = new Map<string, string>();
   readonly #answered = new Set<string>();
   /** What an earlier attempt's log has already. Null until the first snapshot says what that is. */
   #past: Set<string> | null;
@@ -182,12 +184,17 @@ export class Transcript {
     const open = this.#open.get(id);
     return open && this.#pending(open.engineId) ? open : null;
   }
-  answered(engineId: string): void {
+  answered(engineId: string, approved = false): void {
+    if (approved)
+      for (const request of this.#open.values())
+        if (request.engineId === engineId && request.kind === "permission" && request.command)
+          this.#approved.set(engineId, request.command);
     this.#answered.add(engineId);
   }
   /** The engine did not take the answer. */
   unanswered(engineId: string): void {
     this.#answered.delete(engineId);
+    this.#approved.delete(engineId);
   }
   #pending(engineId: string) {
     return (this.#requests.get(engineId) ?? "pending") === "pending";
@@ -364,7 +371,7 @@ export class Transcript {
 
   #step(id: string, item: TurnItem) {
     const status = settled(item.status);
-    if (item.type === "command_execution")
+    if (item.type === "command_execution") {
       this.#write(id, "command", {
         itemId: id,
         command: item.input,
@@ -372,7 +379,14 @@ export class Transcript {
         ...(item.exitCode !== undefined && { exitCode: item.exitCode }),
         status,
       });
-    else if (item.type === "dynamic_tool")
+      if (status !== "running")
+        for (const [request, command] of this.#approved)
+          if (item.input.trim() === command) {
+            this.#approved.delete(request);
+            this.#port.checkpoint();
+            break;
+          }
+    } else if (item.type === "dynamic_tool")
       this.#tool(id, {
         itemId: id,
         name: (item.toolName ?? item.title ?? "Tool").slice(0, 400),
@@ -412,6 +426,7 @@ export class Transcript {
     const open: OpenRequest = {
       kind: "permission",
       engineId: item.requestId,
+      command: item.requestKind === "command" ? what : null,
       options: new Set(options.map((o) => o.decision)),
     };
     this.#ask(id, open, {

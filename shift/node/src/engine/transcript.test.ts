@@ -31,7 +31,11 @@ function open(
 ) {
   const log: { type: NodeEventType; data: Record<string, unknown> }[] = [];
   const refused: string[] = [];
+  const saved: number[] = [];
   const transcript = new Transcript({
+    checkpoint: () => {
+      saved.push(log.length);
+    },
     workspace: "/shift/workspace",
     partial: (text) => text,
     item: whole,
@@ -46,7 +50,7 @@ function open(
       return true;
     },
   });
-  return { transcript, log, refused };
+  return { transcript, log, refused, saved };
 }
 
 test("a new connection repeats nothing, and brings what was missed", () => {
@@ -307,4 +311,26 @@ test("a turn the engine holds back is neither at work nor the last one", () => {
   // The next message lets go of it.
   transcript.read(event("run.updated", { ...held, queueHeld: false }));
   expect(transcript.activeRun?.id).toBe("b");
+});
+test("an approved command checkpoints once when its result arrives", () => {
+  const { transcript, log, saved } = open();
+  transcript.read(
+    update(
+      item("approval_request", {
+        status: "waiting",
+        requestId: "req",
+        requestKind: "command",
+        prompt: "make publish",
+      }),
+    ),
+  );
+  transcript.answered("req", true);
+  const step = (input: string, status: string) =>
+    update(item("command_execution", { id: input, input, status }));
+  transcript.read(step("make publish", "running"));
+  transcript.read(step("make check", "completed"));
+  expect(saved).toHaveLength(0);
+  transcript.read(step("make publish", "completed"));
+  transcript.read(step("make publish", "completed"));
+  expect(saved).toEqual([log.length]);
 });

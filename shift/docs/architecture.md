@@ -29,7 +29,7 @@ every write names it, so a node that lost its lease can change nothing. Executio
 effects are deduplicated by key.
 
 **Work survives its machine.** The node pushes checkpoints to `refs/lictory-shift/<job>/<generation>/<n>`
-on the code host: the first seconds after the agent's first edit, then every few minutes. A number is never used
+on the code host: after the first edits, after an approved command ends, and every three minutes (`SHIFT_NODE_CHECKPOINT_SECONDS`). A number is never used
 twice, so an answer that got lost stops nothing. The next attempt starts from the newest, checked by its commit; when
 it is gone, the job says so. While the host takes no checkpoints, they go to the hub as a git bundle (`job_work`).
 

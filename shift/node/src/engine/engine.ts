@@ -99,6 +99,7 @@ export class Engine {
   /** The agent's turn ended and nothing else is about to start. */
   onIdle: (result: Result) => void = () => {};
   onWorking: () => void = () => {};
+  onCheckpoint: () => void = () => {};
   /** The engine is gone and will not come back. */
   onLost: (error: Error) => void = () => {};
 
@@ -153,6 +154,7 @@ export class Engine {
               )
         ).catch(() => {});
       },
+      checkpoint: () => this.onCheckpoint(),
       changed: () => {
         this.#news = true;
         this.#look();
@@ -650,7 +652,7 @@ export class Engine {
     if (!asked) return;
     const { thread, open } = asked;
     const respond = async (body: Record<string, unknown>) => {
-      thread.transcript.answered(open.engineId);
+      thread.transcript.answered(open.engineId, input.decision === "approve");
       try {
         await this.#command(thread.id, {
           type: "runtime-request.respond",
