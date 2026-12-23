@@ -69,6 +69,7 @@ export async function othersFailed(
         eq(job.state, "failed"),
         sql`${job.stateSince} > now() - interval '1 day'
           and ${job.requestedBy} is distinct from ${p.userId}
+          and (num_nonnulls(${job.requestedBy}, ${job.requestedByToken}) > 0 or ${job.sourceKind} = 'review')
           and ${job.dismissedGeneration} is distinct from ${job.generation}`,
       ),
     )

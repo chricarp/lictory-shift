@@ -941,6 +941,8 @@ test("a failed repair nobody asked for by hand is shown to all who can retry it"
     expect((await attention(hub, person)).items).toMatchObject([
       { kind: "failed", action: "retry", mine: false, reason: "The agent stopped." },
     ]);
+  // Once is enough, also for whoever sees what failed for others.
+  expect((await attention(hub, t.owner)).others).toEqual([]);
   expect((await attention(hub, viewer)).total).toBe(0);
   const { generation } = (await t.jobs())[0]!;
   await dismissJob(hub, colleague, row!.id, generation, true);
