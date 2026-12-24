@@ -1,6 +1,6 @@
 name: Shift release
 
-# A tag like shift-v1.2.0, which must match the version in shift/hub/package.json.
+# A tag like shift-v1.2.0, which must match the version in hub/package.json.
 on:
   push:
     tags: ["shift-v*"]
@@ -25,14 +25,13 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          sparse-checkout: shift
           persist-credentials: false
       - id: version
         run: |
           version=${GITHUB_REF_NAME#shift-v}
           for part in hub node; do
-            [ "$(jq -r .version "shift/$part/package.json")" = "$version" ] || {
-              echo "::error::shift/$part/package.json does not say $version."; exit 1; }
+            [ "$(jq -r .version "$part/package.json")" = "$version" ] || {
+              echo "::error::$part/package.json does not say $version."; exit 1; }
           done
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -70,9 +69,8 @@ jobs:
       - name: Build the engine
         run: |
           npm install --global pnpm@12.26.0
-          pnpm install --frozen-lockfile --filter "t3..." --filter "@t3tools/web..." --filter "@t3tools/monorepo" --filter "@t3tools/scripts..."
-          node_modules/.bin/vp run --filter t3 build
-      - run: node shift/deploy/engine/build.ts "$ENGINE:$VERSION-$ARCH" --push --sbom=true --provenance=mode=max
+          node deploy/engine/fetch.ts
+      - run: node deploy/engine/build.ts "$ENGINE:$VERSION-$ARCH" --push --sbom=true --provenance=mode=max
         env:
           VERSION: ${{ needs.version.outputs.version }}
           ARCH: ${{ matrix.arch }}
@@ -120,7 +118,6 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          sparse-checkout: shift
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -130,8 +127,8 @@ jobs:
           password: ${{ github.token }}
       # Nodes get exactly the engine built with this version.
       - run: >-
-          docker buildx build --push --sbom=true --provenance=mode=max --file shift/deploy/hub/Dockerfile
-          --build-arg "ENGINE_IMAGE=$ENGINE@$DIGEST" --tag "$HUB:$VERSION-$ARCH" shift
+          docker buildx build --push --sbom=true --provenance=mode=max --file deploy/hub/Dockerfile
+          --build-arg "ENGINE_IMAGE=$ENGINE@$DIGEST" --tag "$HUB:$VERSION-$ARCH" .
         env:
           VERSION: ${{ needs.version.outputs.version }}
           DIGEST: ${{ needs.engine-image.outputs.digest }}
@@ -152,7 +149,6 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          sparse-checkout: shift
           persist-credentials: false
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -171,7 +167,7 @@ jobs:
       # What people download: the files of an installation and the trial, which name both images by digest,
       # and what is in those.
       - run: |
-          sh shift/deploy/archive.sh "$VERSION" out "$HUB_DIGEST" "$DIGEST"
+          sh deploy/archive.sh "$VERSION" out "$HUB_DIGEST" "$DIGEST"
           contents() { docker buildx imagetools inspect "$1" --format '{{ json (index .SBOM "linux/amd64").SPDX }}'; }
           contents "$HUB@$HUB_DIGEST" > out/lictory-shift.spdx.json
           contents "$ENGINE@$DIGEST" > out/lictory-shift-engine.spdx.json

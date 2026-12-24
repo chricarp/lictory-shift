@@ -1,8 +1,0 @@
-**/node_modules
-**/dist
-**/*.test.ts
-**/.env*
-hub/src/test
-e2e
-docs/*
-!docs/brand
