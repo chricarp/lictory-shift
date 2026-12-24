@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { cpus } from "node:os";
 import { expect, test } from "vitest";
 import { jobsOn, memoryOf, readConfig } from "./config.ts";
 
@@ -23,4 +24,11 @@ test("more jobs at once means less for each, unless a limit is set", () => {
     readConfig({ SHIFT_URL: "http://hub.test", ...over }).SHIFT_NODE_MEMORY_MB;
   expect(read({ SHIFT_NODE_SLOTS: "8" })).toBeLessThan(read({ SHIFT_NODE_SLOTS: "4" }));
   expect(read({ SHIFT_NODE_SLOTS: "8", SHIFT_NODE_MEMORY_MB: "3000" })).toBe(3000);
+});
+test("a job asks for no more cores than the machine has, which Docker refuses", () => {
+  const read = (over: Record<string, string>) =>
+    readConfig({ SHIFT_URL: "http://hub.test", ...over }).SHIFT_NODE_CPUS;
+  expect(read({ SHIFT_NODE_CPUS: "9999" })).toBe(cpus().length);
+  expect(read({ SHIFT_NODE_CPUS: "0.5" })).toBe(0.5);
+  expect(read({})).toBe(Math.min(4, cpus().length));
 });

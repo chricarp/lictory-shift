@@ -88,7 +88,11 @@ export const configSchema = z.object({
     .describe(
       "Memory limit of one job's container. Default: its share of the machine, 8 GB at most.",
     ),
-  SHIFT_NODE_CPUS: positive.default(4).describe("CPU limit of one job's container."),
+  SHIFT_NODE_CPUS: positive
+    .default(4)
+    // Docker starts no container that may use more cores than there are.
+    .transform((cores) => Math.min(cores, cpus().length))
+    .describe("CPU limit of one job's container. The machine's cores at most."),
   SHIFT_NODE_PIDS: positive.default(4096).describe("Process limit of one job's container."),
   SHIFT_ENGINE: z
     .string()
