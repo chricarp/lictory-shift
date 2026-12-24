@@ -123,6 +123,13 @@ describe("jobs", () => {
     expect(await claim(hub, shop.node)).toBeNull();
     expect(await waitOf(row.id)).toMatchObject({ on: "sign_in", connectionId });
   });
+  test("a job says why a sign-in cannot be checked", async () => {
+    const { connectionId, agentId } = await plan();
+    const row = await start(agentId);
+    const problem = "This machine cannot ask.";
+    await beat(shop.node, [signedIn(connectionId, { state: "checking", problem })]);
+    expect((await waitOf(row.id))!.text).toBe(problem);
+  });
   test("a sign-in serves one job at a time on each machine", async () => {
     const { connectionId, agentId } = await plan();
     await beat(shop.node, [signedIn(connectionId)]);
@@ -316,8 +323,13 @@ describe("the end", () => {
     await removeConnection(hub, shop.owner, first.connectionId);
     await removeConnection(hub, shop.owner, own.connectionId);
     expect((await beat(shop.node, reports)).signedOut).toEqual(reports.map((r) => r.serial));
-    await setNode(hub, shop.owner, second.id, "remove");
     const { connectionId } = await plan();
+    await beat(second, [signedIn(connectionId)]);
+    await setNode(hub, shop.owner, second.id, "remove");
+    // Nor as whom somebody was signed in there.
+    expect(
+      await hub.db.select().from(machineSignIn).where(eq(machineSignIn.nodeId, second.id)),
+    ).toEqual([]);
     expect((await listPlans(hub, shop.owner))[0]).toMatchObject({
       id: connectionId,
       machines: [{ id: shop.node.id }],

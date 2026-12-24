@@ -13,7 +13,16 @@ import type { Executor } from "../db/client.ts";
 import { organization } from "../db/auth-schema.ts";
 import { tokenEnd } from "../auth/principal.ts";
 import { organizationRules } from "./settings.ts";
-import { apiToken, attempt, enrollmentToken, job, node, pool, project } from "../db/schema.ts";
+import {
+  apiToken,
+  attempt,
+  enrollmentToken,
+  job,
+  machineSignIn,
+  node,
+  pool,
+  project,
+} from "../db/schema.ts";
 import { readVersions } from "./agent-versions.ts";
 import { actor, can, loadPerson, refresh, requireCan, type Principal } from "./access.ts";
 import {
@@ -287,6 +296,12 @@ export const setNode = (
         .update(node)
         .set({ state: nodeMachine.steps[step].to[0]! })
         .where(own(node, w.organizationId, id));
+      if (step === "remove")
+        await w.tx
+          .delete(machineSignIn)
+          .where(
+            and(eq(machineSignIn.organizationId, w.organizationId), eq(machineSignIn.nodeId, id)),
+          );
       // An expired lease is what the recovery sweep looks for.
       if (stops)
         await w.tx

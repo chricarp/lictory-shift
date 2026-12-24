@@ -104,6 +104,9 @@ export class SignIns {
 
   /** `saving`: attempts of a killed run whose work is still to be saved. Their copies come back later. */
   async open(saving: readonly string[]): Promise<void> {
+    // A killed node may have left one half written, with a login in it.
+    for (const name of await readdir(this.#in.dir).catch((): string[] => []))
+      if (!name.endsWith(".json")) await rm(join(this.#in.dir, name), { force: true });
     await this.#read();
     for (const e of this.#entries.values()) {
       if (!e.lentTo || saving.includes(e.lentTo)) continue;
@@ -135,10 +138,18 @@ export class SignIns {
   async #read() {
     const found = new Set<string>();
     let changed = false;
-    for (const name of await readdir(this.#in.dir).catch((): string[] => [])) {
+    const gone = (error: NodeJS.ErrnoException) => error.code === "ENOENT";
+    // What cannot be read right now is not removed, and no reason to forget anybody.
+    const names = await readdir(this.#in.dir).catch((error) => (gone(error) ? [] : null));
+    if (!names) return;
+    for (const name of names) {
       const id = /^([A-Za-z0-9_-]{1,100})\.json$/.exec(name)?.[1];
       if (!id) continue;
-      const text = await readFile(this.#path(id), "utf8").catch(() => "");
+      const text = await readFile(this.#path(id), "utf8").catch((error) => {
+        if (!gone(error)) found.add(id);
+        return null;
+      });
+      if (text === null) continue;
       let read;
       try {
         read = entry.parse(JSON.parse(text));
@@ -181,6 +192,7 @@ export class SignIns {
       }
       await rename(`${path}.${process.pid}`, path);
     } catch (error) {
+      await rm(`${path}.${process.pid}`, { force: true }).catch(() => {});
       warn("Could not store a sign-in", { plan: e.connectionId, error: reason(error) });
     }
   }
@@ -272,6 +284,9 @@ export class SignIns {
     this.#hide(e, e.login);
     if (seen.state === "unknown") {
       e.lookAfter = Date.now() + Math.min(HOUR / 2, 60_000 * 2 ** e.tries++);
+      // Jobs wait for it, and by now somebody has to know why.
+      if (e.doubt && e.tries > 2)
+        e.problem = `This machine cannot ask ${codingTools[e.tool].label} whether the sign-in works. Look whether it reaches ${planOf(e.tool).hosts[0]}.`;
       return;
     }
     if (e.id !== null && e.id !== seen.id)
@@ -448,6 +463,9 @@ export class SignIns {
         };
       const seen = await look(sandbox, login, false);
       signal.throwIfAborted();
+      // One that worked before stays.
+      if (seen.state === "ended")
+        return { account: null, problem: `${label} did not accept this sign-in.` };
       const e = this.#take({
         connectionId,
         tool,
@@ -462,7 +480,7 @@ export class SignIns {
         lentTo: null,
         login,
       });
-      this.#learn(e, seen, `${label} did not accept this sign-in.`);
+      this.#learn(e, seen, "");
       await this.#save(e);
       info("Signed in to a plan", { plan: connectionId, tool });
       this.#in.changed?.();

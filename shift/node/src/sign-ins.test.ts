@@ -1,6 +1,7 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 import { expect, onTestFinished, test, vi } from "vitest";
 import { readConfig } from "./config.ts";
 import { logins, type PlanTool } from "./logins.ts";
@@ -93,6 +94,64 @@ test("a wrong code signs nobody in, and somebody who leaves ends the program", a
   await expect(waiting).rejects.toThrow("Left.");
   expect(m.signIns.report).toEqual([]);
   expect(readdirSync(join(m.dir, "attempts"))).toEqual([]);
+});
+
+test("a sign-in that the vendor refuses at once leaves the one that worked", async () => {
+  const m = machine();
+  await signIn(m);
+  const before = now(m);
+  vi.spyOn(logins.claude, "look").mockResolvedValueOnce({ state: "ended" });
+  onTestFinished(() => void vi.restoreAllMocks());
+  expect((await signIn(m, "grace")).result).toMatchObject({ account: null });
+  expect(now(m)).toEqual(before);
+});
+
+test("a login half written by a killed node is gone after its next start", async () => {
+  const m = machine();
+  await signIn(m);
+  writeFileSync(join(m.files, "con1.json.4242"), '{"login":"half');
+  const next = m.make();
+  await next.open([]);
+  expect(readdirSync(m.files)).toEqual(["con1.json"]);
+});
+
+test("files that cannot be read for a moment cost nobody a sign-in", async () => {
+  const m = machine();
+  await signIn(m);
+  const loan = await lend(m);
+  const path = join(m.files, "con1.json");
+  for (const [of, mode] of [
+    [path, 0o600],
+    [m.files, 0o700],
+  ] as const) {
+    chmodSync(of, 0);
+    await m.signIns.tend();
+    chmodSync(of, mode);
+    expect(now(m)).toMatchObject({ state: "signed_in" });
+  }
+  const renewed = m.vendor.issue("ada");
+  await loan.back(claude({ refresh: renewed }), false);
+  await looked(m);
+  expect(m.vendor.tokens[renewed]).toBeUndefined();
+});
+
+test("a machine that cannot ask the vendor for long says so", async () => {
+  const m = machine();
+  await signIn(m);
+  const loan = await lend(m);
+  m.vendor.set({ away: true });
+  await loan.back(claude({ refresh: m.vendor.issue("ada") }), false);
+  const later = vi.spyOn(Date, "now");
+  onTestFinished(() => later.mockRestore());
+  for (let i = 1; !now(m)!.problem && i < 5; i++) {
+    later.mockReturnValue(performance.timeOrigin + performance.now() + i * 3600_000);
+    await m.signIns.tend();
+    await sleep(700);
+  }
+  expect(now(m)).toMatchObject({
+    state: "checking",
+    problem: expect.stringContaining("claude.ai"),
+  });
 });
 
 test("a sign-in outlives a restart, and one from the command on this machine is found", async () => {

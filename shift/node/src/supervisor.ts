@@ -211,10 +211,13 @@ export class Supervisor {
           (await readFile(SHIFT_NODE_TOKEN_FILE, "utf8").catch(() => "")).trim());
       secrets.add(token);
       const machine = report(config, found, await state.freeDiskMb(host));
+      let removed = false;
       // The installer ran again: with a token because the machine was removed, or with the hub's new address.
       if (identity && (token || identity.url !== config.SHIFT_URL)) {
-        if (!(await known(config.SHIFT_URL, identity, machine))) identity = null;
-        else if (identity.url !== config.SHIFT_URL) {
+        if (!(await known(config.SHIFT_URL, identity, machine))) {
+          identity = null;
+          removed = true;
+        } else if (identity.url !== config.SHIFT_URL) {
           identity = { ...identity, url: config.SHIFT_URL };
           await state.saveIdentity(identity);
         }
@@ -250,6 +253,8 @@ export class Supervisor {
       });
       await supervisor.#mirrors.sweep(begun);
       await supervisor.#agents?.open();
+      // Who removed the machine ended its sign-ins, too.
+      if (removed) await rm(state.signIns, { recursive: true, force: true });
       await supervisor.#signIns.open(begun);
       return supervisor;
     } catch (error) {

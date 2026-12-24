@@ -47,7 +47,7 @@ const maySee = (p: Principal, c: Connection) =>
 
 export type SignIns = (Pick<
   Row,
-  "connectionId" | "nodeId" | "serial" | "state" | "until" | "leaving"
+  "connectionId" | "nodeId" | "serial" | "state" | "until" | "leaving" | "problem"
 > & { busy: boolean })[];
 /** The sign-ins jobs could use, and whether one uses them. A machine gives each to one job at a time. */
 export const signInsOf = (
@@ -63,6 +63,7 @@ export const signInsOf = (
       state: machineSignIn.state,
       until: machineSignIn.until,
       leaving: machineSignIn.leaving,
+      problem: machineSignIn.problem,
       busy: sql<boolean>`exists (select 1 from attempt a where a.organization_id = ${organizationId}
         and a.machine_id = "machine_sign_in"."machine_id" and a.state in ('assigned','running','waiting')
         and a.plans ? "machine_sign_in"."connection_id")`,
@@ -90,8 +91,9 @@ export function signInWait(
   const there = signIns.filter(
     (s) => s.connectionId === id && !s.leaving && nodeIds.includes(s.nodeId),
   );
-  const text = there.some((s) => s.state === "checking")
-    ? `Shift is checking the sign-in to ${name}.`
+  const checking = there.find((s) => s.state === "checking");
+  const text = checking
+    ? (checking.problem ?? `Shift is checking the sign-in to ${name}.`)
     : there.length
       ? `The sign-in to ${name} ended. Sign in again.`
       : `Nobody is signed in to ${name} on a machine that can take this.`;
@@ -164,7 +166,12 @@ export async function reportSignIns(
         target: [machineSignIn.connectionId, machineSignIn.nodeId],
         set: next,
       });
-    if (!same || row.state !== next.state || String(row.until) !== String(next.until))
+    if (
+      !same ||
+      row.state !== next.state ||
+      row.problem !== next.problem ||
+      String(row.until) !== String(next.until)
+    )
       changed.add(connectionId);
     if (!same)
       await w.audit(

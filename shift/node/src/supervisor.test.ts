@@ -168,7 +168,12 @@ test("a machine that was removed stops, and joins again with a fresh token", asy
   await expect(same.run()).rejects.toThrow("token");
   expect(count(calls, "enroll")).toBe(1);
 
+  // It was away when somebody removed it. Its sign-ins ended with it.
+  const signIns = join(config.SHIFT_NODE_DIR, "sign-ins");
+  mkdirSync(signIns, { recursive: true });
+  writeFileSync(join(signIns, "con1.json"), "{}");
   const again = await Supervisor.open({ ...config, SHIFT_NODE_TOKEN: "a-fresh-token" });
+  expect(existsSync(signIns)).toBe(false);
   expect(calls.at(-1)).toMatchObject({ path: "enroll", body: { token: "a-fresh-token" } });
   removed = false;
   const over = again.run();

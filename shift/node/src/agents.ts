@@ -20,6 +20,8 @@ export class Agents {
   readonly #changed: () => void;
   readonly #copies = new Map<string, AgentCopy & { notBefore?: number }>();
   #order: AgentOrder = { registry: "", versions: [] };
+  /** Installing may take disk now. */
+  #room = false;
   #working = false;
   constructor(input: {
     store: AgentStore;
@@ -77,20 +79,21 @@ export class Agents {
     }));
   }
 
-  /** Takes the hub's list. `room`: installing may take disk now. */
+  /** Takes the hub's list. */
   order(order: AgentOrder, room: boolean): void {
     this.#order = order;
+    this.#room = room;
     if (this.#working) return;
     this.#working = true;
-    void this.#work(room)
+    void this.#work()
       .catch((error) => warn("Could not look after the coding agents", { error: reason(error) }))
       .finally(() => {
         this.#working = false;
         // A failure that is no longer asked about must not answer the next time somebody asks.
-        if (this.#order !== order) this.order(this.#order, room);
+        if (this.#order !== order) this.order(this.#order, this.#room);
       });
   }
-  async #work(room: boolean) {
+  async #work() {
     const there = new Set(await this.#store.list());
     let changed = false;
     // Somebody may have cleaned up Docker.
@@ -114,7 +117,7 @@ export class Agents {
         const copy = this.#copies.get(nameOf(v));
         return !copy || (copy.unreached && performance.now() >= copy.notBefore!);
       });
-      if (!next || !room) break;
+      if (!next || !this.#room) break;
       const name = nameOf(next);
       this.#note(name, "installing");
       this.#changed();
