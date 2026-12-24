@@ -131,7 +131,7 @@ The last line matters: a node does not start with an image whose user is root.
 The image is 400 MB to download and 1.5 GB on disk. Claude Code, Codex, Copilot, OpenCode and Pi are not in it. The
 machine installs them [in the versions the hub names](../docs/operate.md#coding-agents), each into a Docker volume that
 jobs can only read, also jobs with an image of their own. What an install script does, it does in a container with a
-job's limits. A new machine has its first agent after about ten seconds.
+job's limits. A new machine has its first agent after about twenty seconds.
 
 ## When something goes wrong
 
