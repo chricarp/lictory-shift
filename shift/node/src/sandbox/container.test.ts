@@ -297,12 +297,21 @@ test.skipIf(!image)(
 );
 
 test.skipIf(!image)(
-  "the node finds every agent of the image, or the hub would never send it their jobs",
+  "an agent that somebody built into an image is found, and Shift's own image has none",
   async () => {
-    const { harnesses } = await inspect(host, ["node"]);
-    expect(harnesses.map((h) => h.id)).toEqual(
-      expect.arrayContaining(["claude", "codex", "copilot", "opencode", "pi"]),
-    );
+    expect((await inspect(host, ["node"])).harnesses).toEqual([]);
+    const own = `shift-test-${id()}`;
+    const install = `printf '#!/bin/sh\\necho 1.2.3\\n' > /usr/local/bin/pi && chmod +x /usr/local/bin/pi`;
+    execFileSync("docker", ["build", "--quiet", `--tag=${own}`, "-"], {
+      input: `FROM ${image}\nUSER root\nRUN ${install}\nUSER shift\n`,
+    });
+    const its = node({ SHIFT_NODE_IMAGE: own });
+    try {
+      expect((await inspect(its, ["node"])).harnesses).toEqual([{ id: "pi", version: "1.2.3" }]);
+    } finally {
+      await its.sweep();
+      execFileSync("docker", ["image", "rm", "--force", own]);
+    }
   },
   60_000,
 );

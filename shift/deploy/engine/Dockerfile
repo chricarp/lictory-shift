@@ -51,17 +51,18 @@ RUN ln -s /opt/shift/bin/* /usr/local/bin/ && shift-install pnpm@12.26.0
 RUN npm install --prefix /usr/local/lib/corepack --no-audit --no-fund corepack@0.37.0 && npm cache clean --force \
   && for name in corepack yarn; do ln -s "/usr/local/lib/corepack/node_modules/corepack/dist/$name.js" "/usr/local/bin/$name"; done
 # The machine installs the agents below /opt/agents, each in a volume of its own. For machines without a
-# way to npm, a version here puts an agent into the image, and Shift then leaves that one alone.
+# way to npm, a version here puts an agent into the image, and Shift then leaves that one alone. It may be
+# newer than the day above.
 ARG CLAUDE=
-RUN [ -z "$CLAUDE" ] || shift-install "@anthropic-ai/claude-code@$CLAUDE"
+RUN [ -z "$CLAUDE" ] || env -u npm_config_before shift-install "@anthropic-ai/claude-code@$CLAUDE"
 ARG CODEX=
-RUN [ -z "$CODEX" ] || shift-install "@openai/codex@$CODEX"
+RUN [ -z "$CODEX" ] || env -u npm_config_before shift-install "@openai/codex@$CODEX"
 ARG COPILOT=
-RUN [ -z "$COPILOT" ] || shift-install "@github/copilot@$COPILOT"
+RUN [ -z "$COPILOT" ] || env -u npm_config_before shift-install "@github/copilot@$COPILOT"
 ARG OPENCODE=
-RUN [ -z "$OPENCODE" ] || shift-install "@opencode/cli@$OPENCODE"
+RUN [ -z "$OPENCODE" ] || env -u npm_config_before shift-install "@opencode/cli@$OPENCODE"
 ARG PI=
-RUN [ -z "$PI" ] || shift-install "@earendil-works/pi-coding-agent@$PI"
+RUN [ -z "$PI" ] || env -u npm_config_before shift-install "@earendil-works/pi-coding-agent@$PI"
 COPY --from=packages /opt/shift/engine /opt/shift/engine
 COPY apps /opt/shift/engine/apps
 COPY LICENSE /opt/shift/engine/LICENSE
