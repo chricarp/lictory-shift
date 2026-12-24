@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-// T3 Code speaks to its agents as an app on a person's desk. What is not true in a job is changed
+// The engine speaks to its agents as an app on a person's desk. What is not true in a job is changed
 // here, in memory, when the engine loads: its files stay as upstream built them. Every change must
 // find its place exactly once, or the engine does not start and says which one failed.
 // `seams.json` lists these places; `upstream.test.ts` checks them against the built engine.
@@ -15,7 +15,7 @@ export type Change = {
   put: string;
 };
 
-/** The tools of T3 Code that do in a job what they say. The agent does not see the others. */
+/** The tools of the engine that do in a job what they say. The agent does not see the others. */
 export const tools = [
   "orchestrator_capabilities",
   "delegate_task",
@@ -45,7 +45,7 @@ You work on one job, in a sandbox made for it. Nobody watches: people read your 
 
 export const changes: Change[] = [
   {
-    name: "what T3 Code tells its agents",
+    name: "what the engine tells its agents",
     file: "orchestrationInstructions-",
     find: "const t3CodeOrchestrationSections=\\(",
     put: `const t3CodeOrchestrationSections=()=>[${JSON.stringify(briefing).replaceAll("$", "$$$$")}],upstreamSections=(`,
@@ -89,7 +89,7 @@ export function changed(text: string, wanted: Change[]): string {
     const found = text.match(new RegExp(find, "g"))?.length ?? 0;
     if (found !== 1)
       throw new Error(
-        `This version of T3 Code does not fit this version of Shift: "${name}" is there ${found} times instead of once.`,
+        `This version of the engine does not fit this version of Shift: "${name}" is there ${found} times instead of once.`,
       );
     text = text.replace(new RegExp(find), put);
   }
@@ -111,7 +111,7 @@ for (const file of new Set(changes.map((c) => c.file))) {
     const text = readFileSync(join(folder, n), "utf8");
     return changes.some((c) => c.file === file && new RegExp(c.find).test(text));
   });
-  if (fits.length !== 1) throw new Error("This version of T3 Code does not fit this version of Shift: " + file + "*.mjs");
+  if (fits.length !== 1) throw new Error("This version of the engine does not fit this version of Shift: " + file + "*.mjs");
   const path = join(folder, fits[0]);
   texts.set(path, changed(readFileSync(path, "utf8"), changes.filter((c) => c.file === file)));
 }

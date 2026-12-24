@@ -120,8 +120,7 @@ test.skipIf(!output)("real engine, chat, shell, reconnect and loss of access", a
     await screenshot("chat");
     expect(await page.title()).toContain("Lictory Shift");
     const shown = await page.locator("body").innerText();
-    expect(shown).toMatch(/Unofficial fork of T3\sCode/);
-    expect(shown.replace(/Unofficial fork of T3\sCode/, "")).not.toMatch(/\bT3\b/);
+    expect(shown).not.toMatch(/\bT3\b/);
     expect((await page.request.get(host + "/notices.txt")).status()).toBe(200);
     // What an agent's page could try: send the work elsewhere, or call Shift as the viewer.
     const blocked = await page.evaluate(

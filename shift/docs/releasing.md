@@ -11,7 +11,7 @@
 Before each release look at the vendors' prices again: `contracts/src/prices.ts` names the pages and the day they were
 read.
 
-Never push upstream's tags: they would start upstream's workflows. Push `shift/main` and one `shift-v` tag by name.
+Never push upstream's tags: they would start upstream's workflows. Push `main` and one `shift-v` tag by name.
 
 ## What is pinned
 
@@ -21,7 +21,7 @@ When the daily check of `shift-engine.yml` fails, move the one that has the fix 
 
 ## A new upstream version
 
-`node scripts/sync-upstream.ts <tag>` merges it. Then rebuild the engine, run all tests, also with the engine image, and
+`node scripts/sync-upstream.ts <tag>` merges it. Where its docs conflict with our wording, take theirs and reword them again. Then rebuild the engine, run all tests, also with the engine image, and
 look at a live workspace. `deploy/engine/brand` fails the build when upstream changed something it has to rename.
 
 ## The repository on GitHub
@@ -34,7 +34,7 @@ gh workflow list --all --limit 200 --json id,path,state \
   --jq '.[] | select(.state == "active") | select(.path | test("/shift-") | not) | .id' | xargs -rn1 gh workflow disable
 ```
 
-`shift-engine.yml` also tries the agents every morning, in the versions Automatic would take. When one fails, T3 Code or our start of it needs
+`shift-engine.yml` also tries the agents every morning, in the versions Automatic would take. When one fails, the engine or our start of it needs
 a fix; until then people fix the version before.
 
 Before the repository goes public: make both packages on GHCR public after the first release, and turn on private vulnerability reporting.

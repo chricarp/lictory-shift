@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 type Package = { name: string; version: string; license?: string };
 
 /**
- * The packages whose code is in a bundle, from the source maps beside it. T3 Code copies its web client
+ * The packages whose code is in a bundle, from the source maps beside it. The engine copies its web client
  * into the server's, where the maps' paths lead nowhere. It is read where it was built.
  */
 export function bundledPackages(dist: string): Package[] {

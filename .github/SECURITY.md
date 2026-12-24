@@ -6,5 +6,4 @@ issue. Test only on a Shift of your own.
 
 [What holds Shift safe, and what does not](../shift/docs/security.md).
 
-A vulnerability in T3 Code itself, which Shift is built on, belongs to
-[its maintainers](https://github.com/pingdotgg/t3code/security/policy).
+If it is in [the engine](../README.md#built-on-t3-code) and also there without Shift, tell its own maintainers too.

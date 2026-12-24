@@ -1,7 +1,7 @@
 # Lictory Shift
 
 A control plane for coding agents that run on a company's own machines: queue, leases, permissions,
-model access, evidence, merges. The rest of this repository is T3 Code, the engine that runs one
+model access, evidence, merges. The rest of this repository is the engine that runs one
 agent job. Read [architecture](docs/architecture.md) first.
 
 # Rules

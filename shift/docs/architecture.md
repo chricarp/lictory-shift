@@ -2,7 +2,7 @@
 
 ```text
 people, CI, Lictory ──▶ hub ◀── outbound only ── node (one per machine)
-                         │                          ├─ engine: T3 Code, one per attempt, sandboxed
+                         │                          ├─ engine: one per attempt, sandboxed
    PostgreSQL ◀──────────┤                          │    └─ harness: Claude Code, Codex, Copilot, …
    code host, models ◀───┘                          └─ git mirror and credentials, outside the sandbox
 ```
@@ -19,7 +19,7 @@ people, CI, Lictory ──▶ hub ◀── outbound only ── node (one per m
 
 ## Decisions
 
-**The engine is disposable.** Whoever can use a T3 Code server can use everything in it. So each
+**The engine is disposable.** Whoever can use an engine can use everything in it. So each
 attempt gets its own, with its own home, settings, model key and sandbox, and permissions per job are
 real. Shift drives it only through what it offers everyone: its CLI, HTTP and MCP tools.
 

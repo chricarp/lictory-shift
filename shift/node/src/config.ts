@@ -97,7 +97,7 @@ export const configSchema = z.object({
   SHIFT_ENGINE: z
     .string()
     .default(built("apps/server/dist/bin.mjs"))
-    .describe("The T3 Code server, for `process` isolation. The container image brings its own."),
+    .describe("The engine's server, for `process` isolation. The container image brings its own."),
   SHIFT_NODE_PASS_ENV: list.describe(
     "Variables every engine gets from this machine, such as a cloud identity. Agents can read them.",
   ),

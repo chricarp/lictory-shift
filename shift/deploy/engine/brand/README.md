@@ -5,7 +5,7 @@ Use the printed `SHIFT_ENGINE` path on a development node. The image build runs 
 The overlay copies the web source to a temporary directory, replaces icons and branding, removes
 single-user setup surfaces and actions the hub refuses, and fails on missing patch targets or
 residual marks. Run `node shift/deploy/engine/brand/verify.mjs` to recheck the output. Third-party
-notices stay intact. The page names its origin and serves [our notices](../../../docs/notices.md)
+notices stay intact. The page serves [our notices](../../../docs/notices.md)
 at `/notices.txt`.
 
 Hiding an action is not what stops it. `hub/src/workspaces/policy.ts` lists the engine calls a

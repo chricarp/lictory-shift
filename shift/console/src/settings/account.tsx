@@ -79,16 +79,7 @@ export default function Account() {
         </div>
       </Panel>
       <p className="text-xs leading-5 text-muted-foreground">
-        Lictory Shift {me.version ?? "development version"}. Includes an unofficial fork of{" "}
-        <a
-          href="https://github.com/pingdotgg/t3code"
-          className="underline"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          T3 Code
-        </a>
-        , under the MIT license.{" "}
+        Lictory Shift {me.version ?? "development version"}.{" "}
         <a href="/notices.txt" className="underline" target="_blank" rel="noopener noreferrer">
           Notices and licenses
         </a>

@@ -3,7 +3,7 @@ name: Shift CI
 on:
   pull_request:
   push:
-    branches: [shift/main]
+    branches: [main]
   workflow_dispatch:
 
 permissions:

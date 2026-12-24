@@ -10,8 +10,80 @@
       "why": "Keeps upstream's Effect lint rules out of shift/, which has its own."
     },
     {
+      "path": "README.md",
+      "why": "Presents Lictory Shift and credits the project it is built on."
+    },
+    {
+      "path": "LICENSE",
+      "why": "Names both copyright holders."
+    },
+    {
+      "path": "TRADEMARK.md",
+      "why": "Removed. The README says whose the names and logos are."
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "why": "How to contribute to Shift."
+    },
+    {
       "path": ".github/SECURITY.md",
-      "why": "A vulnerability in Shift is reported to us, not to T3 Code."
+      "why": "A vulnerability in Shift is reported to us."
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/",
+      "why": "Issues are for Shift."
+    },
+    {
+      "path": ".github/pull_request_template.md",
+      "why": "Pull requests are for Shift."
+    },
+    {
+      "path": ".agents/skills/",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
+    },
+    {
+      "path": ".cursor/rules/cursor-cloud.mdc",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
+    },
+    {
+      "path": ".devcontainer/devcontainer.json",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
+    },
+    {
+      "path": ".github/triage/PLAYBOOK.md",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
+    },
+    {
+      "path": "AGENTS.md",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
+    },
+    {
+      "path": "SECURITY.md",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
+    },
+    {
+      "path": "apps/mobile-nitro/README.md",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
+    },
+    {
+      "path": "apps/mobile/README.md",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
+    },
+    {
+      "path": "apps/server/README.md",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
+    },
+    {
+      "path": "docs/",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
+    },
+    {
+      "path": "infra/relay/README.md",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
+    },
+    {
+      "path": "skills/t3-workflows/SKILL.md",
+      "why": "Says Lictory Shift, or the engine: only the README names where the code comes from."
     }
   ],
   "built": [
@@ -41,9 +113,9 @@
     },
     {
       "by": "node/src/engine/upstream.ts",
-      "why": "What T3 Code tells its agents and asks people has to be true in a job. Changes the built server in memory when it starts.",
+      "why": "What the engine tells its agents and asks people has to be true in a job. Changes the built server in memory when it starts.",
       "places": [
-        "what T3 Code tells its agents",
+        "what the engine tells its agents",
         "linking pull requests",
         "how to show files to a person",
         "the list of tools to search for",

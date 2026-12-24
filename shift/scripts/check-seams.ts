@@ -19,17 +19,18 @@ const { upstream, files, built }: Seams = JSON.parse(
 );
 
 const ours = (path: string) =>
-  path.startsWith("shift/") ||
-  path === ".github/README.md" ||
-  /^\.github\/workflows\/shift-[^/]+$/.test(path);
+  path.startsWith("shift/") || /^\.github\/workflows\/shift-[^/]+$/.test(path);
 const changed = git("diff", "--name-only", "--no-renames", upstream.commit)
   .split("\n")
   .filter((path) => path && !ours(path));
 const declared = new Set(files.map((f) => f.path));
 
 if (process.argv.includes("--list")) console.log(changed.join("\n") || "No upstream file differs.");
-const undeclared = changed.filter((path) => !declared.has(path));
-const stale = [...declared].filter((path) => !changed.includes(path));
+// A name that ends in a slash stands for all below it.
+const covers = (name: string, path: string) =>
+  name.endsWith("/") ? path.startsWith(name) : path === name;
+const undeclared = changed.filter((path) => ![...declared].some((name) => covers(name, path)));
+const stale = [...declared].filter((name) => !changed.some((path) => covers(name, path)));
 for (const path of undeclared)
   console.error(
     `${path} differs from ${upstream.tag}. Undo it, or add it to shift/seams.json with the reason.`,

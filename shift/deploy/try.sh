@@ -4,7 +4,7 @@
 #
 # Only for trying. The machine that runs the agents is a container that controls this Docker, which on
 # Linux is as good as root here. The agents themselves never see Docker. An installation keeps the two
-# apart: https://github.com/chricarp/lictory-shift/blob/shift/main/shift/docs/install.md
+# apart: https://github.com/chricarp/lictory-shift/blob/main/shift/docs/install.md
 set -eu
 VERSION=latest
 HUB=${SHIFT_TRY_HUB:-ghcr.io/chricarp/lictory-shift:$VERSION}

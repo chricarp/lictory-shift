@@ -136,7 +136,7 @@ export function processHost(input: { dir: string; nodeId: string; engine: string
         timeoutMs: 30_000,
       });
       if (engine.code !== 0)
-        throw new Error(`No T3 Code server at ${input.engine}. Set SHIFT_ENGINE to its bin.mjs.`);
+        throw new Error(`No engine at ${input.engine}. Set SHIFT_ENGINE to its bin.mjs.`);
     },
     open,
     async reopen(attemptId) {

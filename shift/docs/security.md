@@ -193,7 +193,7 @@ cosign verify-blob-attestation --new-bundle-format --bundle attestation.json --t
 ```
 
 Every day we look up the published images in the known advisories. For the image jobs run in, that includes what is
-bundled into T3 Code's server and pages. What Shift's own console, CLI and node bundle is in no list yet.
+bundled into the engine's server and pages. What Shift's own console, CLI and node bundle is in no list yet.
 
 ## Report a vulnerability
 

@@ -1,6 +1,6 @@
 # Machines
 
-The program on a machine is called the node. It runs jobs. It takes them from the hub, gives each a T3 Code engine in a sandbox of its own, reports what
+The program on a machine is called the node. It runs jobs. It takes them from the hub, gives each an engine in a sandbox of its own, reports what
 happens and pushes the result. It only calls out: the hub never needs to reach it.
 
 ## Add a machine

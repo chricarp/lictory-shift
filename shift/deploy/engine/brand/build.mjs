@@ -106,13 +106,11 @@ try {
     "const [hiddenEntries] = useHiddenNavigationEntries();",
     'const hiddenEntries = ["pullRequests", "issues", "usage"];',
   );
-  // The no-break space keeps the one permitted use of the name out of copy.mjs's reach.
   patch(
     chrome,
     "<SidebarUtilityMenu />",
     `$&
         <p className="px-2 pt-1 text-xs text-muted-foreground">
-          {"Unofficial fork of T3\\u00a0Code. "}
           <a className="underline" href="/notices.txt" target="_blank" rel="noopener">Notices</a>
         </p>`,
   );

@@ -1,7 +1,5 @@
 # About Lictory Shift
 
-Lictory Shift includes an unofficial fork of T3 Code. It is independent of T3 Tools, Inc., which does not endorse, maintain or sponsor it.
-
 The workspace includes third-party software. The engine serves the web build's license inventory at `/third-party-licenses.json`. Models have their own terms.
 
 ## Coding agents
@@ -25,11 +23,12 @@ Whoever builds an image with it (`--build-arg CLAUDE=…`) and passes that on ne
 **GitHub Copilot CLI** is not open source either. Its `LICENSE.md` allows passing on unmodified copies as part of a
 product that does more than the CLI itself, with that licence included. The file stays beside the program.
 
-## Engine source license
+## Source license
 
 MIT License
 
 Copyright (c) 2026 T3 Tools Inc.
+Copyright (c) 2026 Christian Carpinelli
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

@@ -69,7 +69,7 @@ const stable = (kind: string, jobId: string) => {
 /** One conversation: the job's own agent, or a subagent or helper of it. */
 type Thread = { id: string; transcript: Transcript; metered: boolean };
 
-/** One attempt's T3 Code server, driven only through its public interface. */
+/** One attempt's engine, driven only through its public interface. */
 export class Engine {
   readonly #sandbox: Sandbox;
   readonly #redact: Redactor;
@@ -594,7 +594,7 @@ export class Engine {
     );
   }
   /**
-   * Whether something is still at work that will wake the agent. T3 Code's own rule: subagents, and
+   * Whether something is still at work that will wake the agent. The engine's own rule: subagents, and
    * whatever the agent said it waits for. It cannot tell a test suite from a development server when
    * the agent said nothing, so then what they do decides.
    */

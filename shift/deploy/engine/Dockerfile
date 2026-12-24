@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# The machine an agent works on: T3 Code and common build tools. `build.ts` makes the
+# The machine an agent works on: the engine and common build tools. `build.ts` makes the
 # context. A project adds what it needs in an image of its own: FROM this one, or any other, which
 # then gets /opt/shift beside its own files.
 FROM node:26.14-bookworm@sha256:9f86aa4ebc43c4d83c6c53ed61ec5b969a5204c6c59af9ff36a1d566b9b6218f AS packages

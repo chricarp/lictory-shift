@@ -1,4 +1,4 @@
-// The part of T3 Code's public orchestration protocol (version 2) this node uses, as it is on the wire.
+// The part of the engine's public orchestration protocol (version 2) this node uses, as it is on the wire.
 export const ORCHESTRATION_PROTOCOL = "2";
 
 export type Run = {

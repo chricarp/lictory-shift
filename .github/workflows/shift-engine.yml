@@ -27,7 +27,7 @@ on:
       - "shift/seams.json"
       - ".github/workflows/shift-engine.yml"
   push:
-    branches: [shift/main]
+    branches: [main]
     paths: *paths
   schedule:
     - cron: "17 5 * * *"
@@ -98,12 +98,12 @@ jobs:
           node-version: 26.14.0
       - run: npm install --global pnpm@12.26.0
       - run: pnpm install --frozen-lockfile
-      - name: Build T3 Code
+      - name: Build the engine
         working-directory: .
         run: |
           pnpm install --frozen-lockfile
           node_modules/.bin/vp run --filter t3 build
-      - name: Build the image, our changes to T3 Code included
+      - name: Build the image, our changes to the engine included
         run: node deploy/engine/build.ts lictory-shift-engine:ci
       - name: Try the agents, the sandbox and a project's own environment in it
         env:
