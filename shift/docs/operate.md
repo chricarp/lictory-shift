@@ -79,12 +79,12 @@ Claude Code, Codex, Copilot, OpenCode and Pi have versions of their own, apart f
 which one each machine has. A machine installs them from the vendor's npm package, checked against its checksum.
 
 - **Automatic** takes the vendor's stable version, or the newest once it is two days old. The hub looks every six hours.
-- One machine of each pool goes first. The others follow once a job there ended well, or after an hour without one that
-  failed because of it.
+- A version no machine of a pool has run a job with goes to one of them first, whoever started it. The others follow
+  once a job there ended well, or after an hour without one that failed because of it.
 - A version that does not install, start or begin its first job stops there. The machine goes back to the one before,
   no other gets it, and whoever is on call hears of it once.
-- **Update now**, **Go back** and **Fix a version** act on all machines at once. After going back nothing moves until
-  you take a newer version.
+- **Update to** takes a version before its two days are over. **Fix a version** keeps one until you change it. **Go back**
+  acts on all machines at once, and nothing moves after it until you take a newer version.
 - Running jobs keep the version they began with. Each job's log names it.
 
 `lictory-shift machines agents` does the same from a terminal, and `machines check`, `update`, `back`, `fix`, `automatic`

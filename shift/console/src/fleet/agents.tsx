@@ -22,7 +22,7 @@ import { act } from "../ui/toast.tsx";
 import { refreshFleet, useFleet, type Node } from "./fleet.tsx";
 import { Dot, FleetTabs } from "./parts.tsx";
 import { SignInFromLink, SignIns, SignInSummary } from "./sign-ins.tsx";
-import { due, rollout } from "./versions.ts";
+import { due, goesFirst, rollout } from "./versions.ts";
 
 const PAGE = 25;
 
@@ -253,6 +253,7 @@ function Version({
   };
   const { have, of } = rollout(machines, id, version);
   const next = due(agent);
+  const first = goesFirst(machines, id);
   const menu = manage && (
     <Menu
       trigger={
@@ -311,6 +312,11 @@ function Version({
         )}
         {mode !== "automatic" && <Chip>{modeLabel[mode]}</Chip>}
       </p>
+      {first && (
+        <p className="text-xs text-muted-foreground">
+          {first} first. The rest follow after a job there, or in an hour.
+        </p>
+      )}
       {stopped && (
         <p className="text-xs text-destructive">
           <Tooltip label={visibleText(stopped.reason)}>
@@ -394,7 +400,10 @@ function Fix({
       }}
       onClose={onClose}
     >
-      <Field label="Version" hint="Machines keep it until somebody changes it.">
+      <Field
+        label="Version"
+        hint="One machine tries a new one first. It stays until somebody changes it."
+      >
         {(wiring) => (
           <Select
             {...wiring}
@@ -452,7 +461,9 @@ export function Cell({ node, tool }: { node: Node; tool: CodingTool }) {
       {its.version && <p>{its.version}</p>}
       {its.state === "image" && <p className="text-xs text-muted-foreground">From the image</p>}
       {its.state === "waiting" && (
-        <p className="text-xs text-muted-foreground">Waits for {its.next}</p>
+        <p className="text-xs text-muted-foreground">
+          {its.next} {its.first ? `after ${its.first}` : "waits"}
+        </p>
       )}
       {its.state === "installing" && (
         <p className="flex items-center gap-1 text-xs text-muted-foreground max-md:justify-end">

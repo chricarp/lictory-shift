@@ -30,3 +30,14 @@ export function rollout(machines: readonly Node[], tool: CodingTool, version: st
     .filter((a) => a.id === tool && counted.includes(a.state));
   return { have: all.filter((a) => a.version === version).length, of: all.length };
 }
+
+/** Which machine tries a version while others wait for it. */
+export function goesFirst(machines: readonly Node[], tool: CodingTool): string | null {
+  const names = new Set(
+    machines
+      .flatMap((n) => n.agents)
+      .filter((a) => a.id === tool && a.state === "waiting" && a.first)
+      .map((a) => a.first!),
+  );
+  return names.size > 1 ? `${names.size} machines` : ([...names][0] ?? null);
+}

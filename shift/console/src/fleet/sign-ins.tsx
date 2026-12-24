@@ -71,7 +71,10 @@ function signInsAt(plans: readonly PlanView[], tool: CodingTool, machineId: stri
   return all.get(`${tool} ${machineId}`) ?? [];
 }
 
-/** The plans a coding agent is signed in to on one machine: a line each, and nothing without one. */
+/**
+ * The plans a coding agent is signed in to on one machine: a line each, and nothing without one.
+ * Where to sign in next is asked once, above the machines, not in every row.
+ */
 export function SignIns({ node, tool }: { node: Node; tool: CodingTool }) {
   const { data: plans } = usePlans();
   if (!plans) return null;
@@ -81,7 +84,7 @@ export function SignIns({ node, tool }: { node: Node; tool: CodingTool }) {
   return (
     <>
       {mine.map(({ plan, at }) => (
-        <SignInLine key={plan.id} plan={plan} at={at} named={mine.length > 1} />
+        <SignInLine key={plan.id} plan={plan} at={at} />
       ))}
       {theirs.length > 0 && (
         <p className="mt-1 text-xs text-muted-foreground max-md:text-right">
@@ -91,29 +94,29 @@ export function SignIns({ node, tool }: { node: Node; tool: CodingTool }) {
     </>
   );
 }
-function SignInLine({ plan, at, named }: At & { named: boolean }) {
+function SignInLine({ plan, at }: At) {
   const open = useOpen();
   const [leaving, setLeaving] = useState<"here" | "all" | null>(null);
   const { state, soon, until } = at;
   if (at.leaving)
     return <p className="mt-1 text-xs text-muted-foreground">Signing out of {plan.name}</p>;
-  if (state === "none" || state === "ended" || soon) {
-    const said =
-      state === "ended"
-        ? `${plan.name} signed out`
-        : soon && `${plan.name} ends in ${plural(daysLeft(until!), "day")}`;
+  if (state === "none") return null;
+  if (state === "ended" || soon) {
     return (
       <div className="mt-1 max-md:text-right">
-        {said && <p className="text-xs text-destructive">{said}</p>}
+        <p className="text-xs text-destructive">
+          {state === "ended"
+            ? `${plan.name} signed out`
+            : `${plan.name} ends in ${plural(daysLeft(until!), "day")}`}
+        </p>
         {at.online && (
           <Button
             size="sm"
-            variant={said ? "secondary" : "ghost"}
-            className={said ? "mt-1" : "-ml-2.5 max-md:-mr-2.5"}
+            className="mt-1"
             aria-label={`Sign in to ${plan.name} on ${at.name}`}
             onClick={() => open(plan.id, at.id)}
           >
-            {named && !said ? `Sign in to ${plan.name}` : "Sign in"}
+            Sign in
           </Button>
         )}
       </div>
@@ -200,39 +203,43 @@ export function SignOut({
   );
 }
 
-/** Whether every plan of this person is signed in, and what to press when not. */
+/** Where every plan of this person is signed in, and what to press for one more machine. */
 export function SignInSummary() {
   const { data: plans } = usePlans();
   const open = useOpen();
   const mine = plans?.filter((p) => p.yours && p.machines.length) ?? [];
   if (!mine.length) return null;
-  const troubled = mine.filter(
-    (p) => !p.machines.some(works) || p.machines.some((m) => m.state === "ended" || m.soon),
-  );
-  if (!troubled.length)
-    return (
-      <p className="text-muted-foreground">Signed in to {mine.map((p) => p.name).join(", ")}</p>
-    );
-  const lines = troubled.slice(0, 3).map((plan) => {
+  const lines = mine.map((plan) => {
     const over = plan.machines.filter((m) => m.state === "ended").length;
     const soon = plan.machines.filter((m) => m.soon).length;
+    const have = plan.machines.filter(works).length;
     const said = over
       ? `signed out on ${plural(over, "machine")}`
       : soon
         ? `ends soon on ${plural(soon, "machine")}`
-        : "signed in nowhere";
+        : have
+          ? `signed in on ${have} of ${plural(plan.machines.length, "machine")}`
+          : "signed in nowhere";
+    const well = have > 0 && !over && !soon;
     return (
-      <p key={plan.id} className="flex items-center gap-2">
-        <span>
+      <p key={plan.id} className="flex min-h-7 items-center gap-2">
+        <span className={well ? "text-muted-foreground" : undefined}>
           <strong className="font-medium">{plan.name}</strong> {said}
         </span>
-        <Button size="sm" onClick={() => open(plan.id)}>
-          Sign in
-        </Button>
+        {plan.machines.some(lacks) && (
+          <Button
+            size="sm"
+            variant={well ? "ghost" : "secondary"}
+            aria-label={`Sign in to ${plan.name}`}
+            onClick={() => open(plan.id)}
+          >
+            {well ? "Sign in on another" : "Sign in"}
+          </Button>
+        )}
       </p>
     );
   });
-  return <div className="basis-full space-y-2">{lines}</div>;
+  return <div className="basis-full space-y-1">{lines}</div>;
 }
 /** Where a plan is signed in, in a few words. */
 export const whereSignedIn = ({ machines }: PlanView) => {

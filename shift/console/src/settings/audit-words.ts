@@ -65,7 +65,7 @@ const deeds: Record<string, string> = {
   "coding_agent.fix": "fixed the version of *",
   "coding_agent.off": "turned * off",
   "coding_agent.stop": "stopped the update to *",
-  "coding_agent.update": "updated * everywhere",
+  "coding_agent.update": "updated *",
   "machine.admit": "allowed the machine * more projects",
   "machine.drain": "drained the machine *",
   "machine.invite": "made a join command for *",

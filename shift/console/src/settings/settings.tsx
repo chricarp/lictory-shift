@@ -64,19 +64,20 @@ function Sections({ current }: { current: string | undefined }) {
 export function SettingsPage() {
   const phone = usePhone();
   const { section } = useParams({ strict: false });
-  if (phone)
-    return section ? (
-      <Outlet />
-    ) : (
+  if (phone && !section)
+    return (
       <Page title="Settings">
         <Sections current={undefined} />
       </Page>
     );
+  // The page keeps its place when a phone is turned: what is open in it stays open.
   return (
     <div className="flex h-full min-h-0 short:h-auto short:min-h-full">
-      <div className="w-52 shrink-0 overflow-y-auto border-r short:overflow-visible">
-        <Sections current={section ?? "account"} />
-      </div>
+      {!phone && (
+        <div className="w-52 shrink-0 overflow-y-auto border-r short:overflow-visible">
+          <Sections current={section ?? "account"} />
+        </div>
+      )}
       <div className="min-w-0 flex-1">
         <Outlet />
       </div>
