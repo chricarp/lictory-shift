@@ -25,7 +25,8 @@ server can be both to begin with. In production keep them apart: a machine runs 
 | Hub     | Linux with systemd, Docker Compose, curl, HTTPS, `gh` or `cosign` | 1 GB   | 5 GB      |
 | Machine | Linux with systemd, Docker, git, curl                             | 4 GB   | 20 GB     |
 
-The agents' image takes 4 GB of a machine's disk, and a machine starts nothing with less than 5 GB free.
+On a machine the image jobs run in takes 1.5 GB of the disk, and the five coding agents 1.7 GB, twice that while it keeps
+the version before. It starts nothing with less than 5 GB free. Turn off agents you do not use under **Machines, Agents**.
 
 Point a name such as `shift.example.com` at the server and open ports 80 and 443. Then:
 

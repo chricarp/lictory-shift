@@ -7,8 +7,10 @@
 | People     | Hub                                                          | 443        |
 | Machines   | Hub                                                          | 443        |
 | Machines   | Public repositories without a connection                     | 443        |
+| Machines   | npm's registry, for the coding agents                        | 443        |
 | Jobs       | What the machine lets through, and always the hub            | 80 and 443 |
 | Hub        | Your model providers, code hosts, identity provider, Lictory | 443        |
+| Hub        | npm's registry, for the versions of the coding agents        | 443        |
 | Code hosts | Hub, for webhooks. Without them Shift asks every two minutes | 443        |
 
 Nothing connects to a machine.
@@ -48,6 +50,21 @@ out which protocol it speaks and which models it has.
   stays refused. If it cannot look up the names of the internet, name your identity provider in
   `SHIFT_IDENTITY_PRIVATE_HOSTS` too, and connect models as an administrator.
 
+## Coding agents from your own registry
+
+The hub looks up which versions there are, and each machine installs them, both from `https://registry.npmjs.org`. For
+a mirror of yours, enter its address in **Machines, Agents**. It has to carry npm's packages unchanged: machines check
+them against the checksum the hub read.
+
+When a machine needs another address or a sign-in, give it a file with npm's settings and name it in `node.env`. It wins
+over the address in the console, and jobs do not see it. The service's user has to be able to read it.
+
+```sh
+SHIFT_NODE_NPMRC=/etc/lictory-shift-node/npmrc   # registry=https://npm.example.com/ and what npm needs to sign in there
+```
+
+The hub itself does not sign in to a registry.
+
 ## Closed networks
 
 Jobs reach the internet and none of your private networks. To change that on a machine, set in `node.env`:
@@ -61,3 +78,7 @@ Jobs reach the internet and none of your private networks. To change that on a m
 
 Copy the images `lictory-shift` and `lictory-shift-engine` to a registry of yours. Set `SHIFT_IMAGE` in `.env` and add
 machines with `--image registry.example.com/lictory-shift-engine:<version>`. Update with the release's file.
+
+Coding agents come from [your registry](#coding-agents-from-your-own-registry). Without one, build an image that has them,
+with internet: `node deploy/engine/build.ts my-engine --build-arg CLAUDE=2.1.352`, also `CODEX`, `COPILOT`, `OPENCODE` and
+`PI`. The console then shows them as “from the image”, and a newer version is a new image.

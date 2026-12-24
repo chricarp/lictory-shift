@@ -29,7 +29,14 @@ main() {
       [ -e "$DIR/compose.yaml" ] || fail "There is no trial in $DIR."
       say "Removing the trial"
       # Stopping lets the machine clear away its jobs.
+      node=$(compose cp machine:/machine/state/node.json - 2>/dev/null | tar -xOf - 2>/dev/null |
+        sed -n 's/.*"nodeId":"\([A-Za-z0-9_-]*\)".*/\1/p') || true
       compose down --volumes --timeout 60
+      # The coding agents it installed.
+      [ -z "$node" ] ||
+        for id in $(docker volume ls --quiet --filter "label=sh.lictory.shift.holder=$node"); do
+          docker volume rm "$id"
+        done >/dev/null
       say "Removed. What is left: the folder $DIR and the images $HUB and $ENGINE."
       return ;;
     *) echo "Usage: sh try.sh [--remove]" >&2; exit 64 ;;

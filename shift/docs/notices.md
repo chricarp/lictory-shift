@@ -4,27 +4,26 @@ Lictory Shift includes an unofficial fork of T3 Code. It is independent of T3 To
 
 The workspace includes third-party software. The engine serves the web build's license inventory at `/third-party-licenses.json`. Models have their own terms.
 
-## Agents in the engine image
+## Coding agents
 
-They are installed unmodified from npm, in the versions `deploy/engine/Dockerfile` names. The licence is the one the
-package carries in the image.
+Shift brings none of them. Each machine installs them unmodified from npm, and your use of them is between you and the
+vendor. The licence is the one in the package.
 
-| Agent              | npm package                       | Version set by | Licence                    |
-| ------------------ | --------------------------------- | -------------- | -------------------------- |
-| Claude Code        | `@anthropic-ai/claude-code`       | `CLAUDE`       | Not an open one            |
-| Codex              | `@openai/codex`                   | `CODEX`        | Apache-2.0                 |
-| GitHub Copilot CLI | `@github/copilot`                 | `COPILOT`      | GitHub Copilot CLI License |
-| OpenCode           | `@opencode/cli`                   | `OPENCODE`     | MIT                        |
-| Pi                 | `@earendil-works/pi-coding-agent` | `PI`           | MIT                        |
+| Agent              | npm package                       | Licence                    |
+| ------------------ | --------------------------------- | -------------------------- |
+| Claude Code        | `@anthropic-ai/claude-code`       | Not an open one            |
+| Codex              | `@openai/codex`                   | Apache-2.0                 |
+| GitHub Copilot CLI | `@github/copilot`                 | GitHub Copilot CLI License |
+| OpenCode           | `@opencode/cli`                   | MIT                        |
+| Pi                 | `@earendil-works/pi-coding-agent` | MIT                        |
 
 **Claude Code** is not under an open licence. Its `LICENSE.md` says "All rights reserved" and points to
 [Anthropic's legal agreements](https://code.claude.com/docs/en/legal-and-compliance). Read on 2026-12-23, they ask
 whoever preinstalls it in a product to agree to the Commercial Terms of Service first and to keep further conditions.
-Shipping it in a public image needs that agreement with Anthropic first, and it is not settled. An image without it:
-`--build-arg CLAUDE=`.
+Whoever builds an image with it (`--build-arg CLAUDE=…`) and passes that on needs this agreement.
 
 **GitHub Copilot CLI** is not open source either. Its `LICENSE.md` allows passing on unmodified copies as part of a
-product that does more than the CLI itself, with that licence included. The image keeps the file beside the program.
+product that does more than the CLI itself, with that licence included. The file stays beside the program.
 
 ## Engine source license
 

@@ -16,7 +16,7 @@ Never push upstream's tags: they would start upstream's workflows. Push `shift/m
 ## What is pinned
 
 Base images by digest in `deploy/`, the engine's own packages in `deploy/engine/pnpm-lock.yaml`
-(`node deploy/engine/build.ts --lock` writes it), and what the agents bring by the day in `deploy/engine/Dockerfile`.
+(`node deploy/engine/build.ts --lock` writes it). The coding agents are not in it: machines install them.
 When the daily check of `shift-engine.yml` fails, move the one that has the fix and release.
 
 ## A new upstream version
@@ -34,5 +34,7 @@ gh workflow list --all --limit 200 --json id,path,state \
   --jq '.[] | select(.state == "active") | select(.path | test("/shift-") | not) | .id' | xargs -rn1 gh workflow disable
 ```
 
-Before the repository goes public: settle [Claude Code in the engine image](notices.md#agents-in-the-engine-image), make
-both packages on GHCR public after the first release, and turn on private vulnerability reporting.
+`shift-engine.yml` also tries the agents every morning, in the versions Automatic would take. When one fails, T3 Code or our start of it needs
+a fix; until then people fix the version before.
+
+Before the repository goes public: make both packages on GHCR public after the first release, and turn on private vulnerability reporting.

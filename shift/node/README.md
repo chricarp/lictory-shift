@@ -18,7 +18,7 @@ The token works once, for an hour. To keep it out of the shell's history and the
 It installs exactly the hub's version of the node, checked by its checksum, takes Node itself from the engine image,
 makes the user `lictory-shift` and the service `lictory-shift-node`, and says whether the node joined. Run it again to
 repair or update. `--uninstall` gives running jobs back first, then removes everything but Docker and the image, also
-what a killed node left in Docker.
+the coding agents and what a killed node left in Docker.
 `--help` lists the options.
 
 Join each machine by itself. A copy of one that has joined is the same node to the hub, and the two take each other's
@@ -128,9 +128,10 @@ USER shift
 
 The last line matters: a node does not start with an image whose user is root.
 
-The image is 1.2 GB to download and 4.1 GB on disk. Claude Code, Codex, Copilot, OpenCode and Pi are in it, each with a
-pinned version you can change or leave out:
-`node deploy/engine/build.ts my-engine --build-arg CODEX=`.
+The image is 400 MB to download and 1.5 GB on disk. Claude Code, Codex, Copilot, OpenCode and Pi are not in it. The
+machine installs them [in the versions the hub names](../docs/operate.md#coding-agents), each into a Docker volume that
+jobs can only read, also jobs with an image of their own. What an install script does, it does in a container with a
+job's limits. A new machine has its first agent after about ten seconds.
 
 ## When something goes wrong
 

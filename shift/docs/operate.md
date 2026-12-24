@@ -73,6 +73,23 @@ Without access to GitHub: `sh update.sh ./lictory-shift.tar.gz`, with `SHA256SUM
 `cosign` and `gh` ask Sigstore for its keys. If this server cannot reach it either, check the file where you downloaded it,
 [as for a first installation](install.md#on-a-server), and add `--unverified` here.
 
+### Coding agents
+
+Claude Code, Codex, Copilot, OpenCode and Pi have versions of their own, apart from Shift's. **Machines, Agents** shows
+which one each machine has. A machine installs them from the vendor's npm package, checked against its checksum.
+
+- **Automatic** takes the vendor's stable version, or the newest once it is two days old. The hub looks every six hours.
+- One machine of each pool goes first. The others follow once a job there ended well, or after an hour without one that
+  failed because of it.
+- A version that does not install, start or begin its first job stops there. The machine goes back to the one before,
+  no other gets it, and whoever is on call hears of it once.
+- **Update now**, **Go back** and **Fix a version** act on all machines at once. After going back nothing moves until
+  you take a newer version.
+- Running jobs keep the version they began with. Each job's log names it.
+
+`lictory-shift machines agents` does the same from a terminal, and `machines check`, `update`, `back`, `fix`, `automatic`
+and `off` with the name of an agent.
+
 ## Your own PostgreSQL
 
 Shift runs on PostgreSQL 17 of your own, a managed one included, in place of the one it brings. It needs a database for

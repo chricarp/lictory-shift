@@ -1,7 +1,8 @@
 name: Shift engine
 
-# The image jobs run in, with the real agents: built and tried whenever something that goes into it changes.
-# Every morning it also looks up what the published images contain in the advisories known by then.
+# The image jobs run in, and in it the vendors' agents as a machine installs them: tried whenever something that goes
+# into it changes, and every morning, because a vendor's new version comes without a change here.
+# Then it also looks up what the published images contain in the advisories known by then.
 on:
   pull_request:
     paths: &paths
@@ -15,6 +16,8 @@ on:
       - "shift/docs/notices.md"
       - "shift/e2e/{agent.mjs,provider.mjs,world.ts,drills.ts}"
       - "shift/e2e/{container,contents,environment,harnesses}.test.ts"
+      - "shift/hub/src/domain/{agent-versions,registry}.ts"
+      - "shift/node/src/agents.ts"
       - "shift/node/src/egress.ts"
       - "shift/node/src/engine/**"
       - "shift/node/src/sandbox/**"
@@ -66,7 +69,6 @@ jobs:
 
   image:
     name: Shift engine image
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     services:
