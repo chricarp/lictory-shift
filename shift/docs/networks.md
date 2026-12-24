@@ -63,7 +63,8 @@ over the address in the console, and jobs do not see it. The service's user has 
 SHIFT_NODE_NPMRC=/etc/lictory-shift-node/npmrc   # registry=https://npm.example.com/ and what npm needs to sign in there
 ```
 
-The hub itself does not sign in to a registry.
+The hub itself does not sign in to a registry. A machine that does not reach its registry says so under
+**Machines, Agents**, and tries again by itself.
 
 ## Closed networks
 
