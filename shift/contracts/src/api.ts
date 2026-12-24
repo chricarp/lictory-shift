@@ -365,5 +365,7 @@ export type MachineAgentView = {
   /** `waiting`: another machine of its pool goes first. `image`: its image brings it. */
   state: "current" | "installing" | "waiting" | "failed" | "image" | "off" | "none";
   next?: string | null;
+  /** With `waiting`: the machine that tries it. */
+  first?: string | null;
   error?: string | null;
 };

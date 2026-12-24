@@ -13,14 +13,15 @@ import {
 import type { AgentVersionsView, MachineAgentView } from "@lictory/shift-contracts/api";
 import { and, asc, eq, isNull, ne, notInArray, sql } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
-import { agent, agentVersions, attempt, node, type MachineAgent } from "../db/schema.ts";
+import { agent, agentVersions, attempt, job, node, type MachineAgent } from "../db/schema.ts";
 import { can, refresh, requireCan, actor, type Principal } from "./access.ts";
 import { logError, own, ShiftError, write, type Hub, type Write } from "./core.ts";
 import { listVersions, readVersion } from "./registry.ts";
 import { organizationRules } from "./settings.ts";
 
 // Which version of each coding agent a machine's next job gets. The hub decides, and machines hold what
-// it names. One machine of a pool goes first; the others follow once a job there ended well.
+// it names. A version that no machine of a pool has run a job with goes to one of them first, whoever
+// asked for it. The others follow once a job there ended well.
 
 export type VersionsRow = typeof agentVersions.$inferSelect;
 type NodeRow = typeof node.$inferSelect;
@@ -30,6 +31,10 @@ export const toolIds = Object.keys(agentPackages) as CodingTool[];
 /** How long a vendor's newest is out before `automatic` takes it, where the vendor calls none stable. */
 const RIPE_MS = 2 * 86_400_000;
 const HOUR_MS = 3_600_000;
+/** As many versions that ran on a machine are remembered. */
+const RAN = 5;
+const remember = (version: string, ran: string[]) =>
+  [version, ...ran.filter((v) => v !== version)].slice(0, RAN);
 const CHECK_MS = 6 * HOUR_MS;
 const RETRY_MS = 10 * 60_000;
 const newer = (a: string | null | undefined, b: string | null | undefined) =>
@@ -82,13 +87,14 @@ export function wanted(
 const complete = (row: VersionsRow, version: string | null) =>
   row.releases.find((r): r is AgentRelease => r.version === version && !!r.parts);
 
-/** Somebody asked for it, so nobody waits for a first machine. */
-const atOnce = (row: VersionsRow, version: string) =>
-  row.mode !== "automatic" || row.taken === version;
-
 /** Another machine of the pool. `stuck`: it cannot download, so it does not hold up the rest. */
 export type Other = { agent: MachineAgent | undefined; online: boolean; stuck: boolean };
-const settled = (a: MachineAgent, now: number) => a.proven || now - Date.parse(a.since) > HOUR_MS;
+/** A job ended well with this version there, or none failed because of it for an hour. */
+const settled = (a: MachineAgent | undefined, version: string, now: number) =>
+  !!a && (a.ran.includes(version) || (a.use === version && now - Date.parse(a.since) > HOUR_MS));
+/** It is there, or on its way, and the others wait for what comes of it. */
+const goesFirst = ({ agent: a, online, stuck }: Other, version: string) =>
+  online && !stuck && (a?.next === version || a?.use === version);
 
 /**
  * Moves one coding agent of one machine by one step. Without `others` it says when it needs them: `turn`.
@@ -103,10 +109,14 @@ export function step(
 ): { agent?: MachineAgent; stop?: { version: string; reason: string }; turn?: true } {
   const copies = machine.agents?.filter((c) => c.id === row.tool);
   const fromImage = machine.harnesses.some((h) => h.id === row.tool && !h.installed);
-  if (row.mode === "off" || !copies || fromImage) return {};
+  if (row.mode === "off" || fromImage) return {};
+  // It says nothing of its agents while its Docker is away, and still has them.
+  if (!copies) return before ? { agent: before } : {};
   const since = new Date(now).toISOString();
-  const agent = before ?? { use: null, since, proven: false, previous: null, next: null };
-  const { use, previous, next, proven } = agent;
+  const agent = before ?? { use: null, since, ran: [], previous: null, next: null };
+  const { use, previous, next, ran } = agent;
+  const back = row.mode === "held";
+  const proven = use !== null && ran.includes(use);
 
   const bad = copies.find(
     (c) =>
@@ -117,7 +127,7 @@ export function step(
   );
   if (bad) return { agent, stop: { version: bad.version, reason: bad.error ?? "Not installed." } };
   if (use && row.stopped[use] && !proven && previous)
-    return { agent: { use: previous, since, proven: true, previous: null, next: null } };
+    return { agent: { ...agent, use: previous, since, previous: null, next: null } };
 
   const target = wanted(row, now);
   const stay = { agent: next ? { ...agent, next: null } : agent };
@@ -127,33 +137,36 @@ export function step(
 
   const ready = (v: string | null) =>
     !!complete(row, v) && copies.some((c) => c.version === v && c.state === "ready");
-  if (target === previous && ready(target))
+  // Who goes back to it says that it works.
+  if (back && ready(target))
     return {
-      agent: { use: target, since, proven: row.mode !== "automatic", previous: use, next: null },
+      agent: { use: target, since, ran: remember(target, ran), previous: use, next: null },
     };
   if (next && (next === target || !use) && ready(next))
     return {
       agent: {
+        ...agent,
         use: next,
         since,
-        proven: false,
-        previous: use && !row.stopped[use] ? use : previous,
+        // One that worked, if there is one.
+        previous:
+          use && !row.stopped[use] && (ran.includes(use) || !previous || !ran.includes(previous))
+            ? use
+            : previous,
         next: null,
       },
     };
   if (next === target || !complete(row, target)) return { agent };
   const go = { agent: { ...agent, next: target } };
-  if (atOnce(row, target)) return go;
+  if (back || ran.includes(target)) return go;
   if (!others) return { agent, turn: true };
-  if (others.some((o) => o.agent?.use === target && settled(o.agent, now))) return go;
-  const underWay = others.some(
-    ({ agent: a, online, stuck }) => online && !stuck && (a?.next === target || a?.use === target),
-  );
-  if (!underWay) return go;
+  if (others.some((o) => settled(o.agent, target, now))) return go;
+  if (!others.some((o) => goesFirst(o, target))) return go;
   if (use) return stay;
   // A new machine starts with what the others use.
-  const usual = others.find(({ agent: a }) => a?.use && a.use !== target && complete(row, a.use))
-    ?.agent?.use;
+  const usual = others.find(
+    ({ agent: a }) => a?.use && a.use !== target && !row.stopped[a.use] && complete(row, a.use),
+  )?.agent?.use;
   return { agent: { ...agent, next: usual ?? target } };
 }
 
@@ -172,6 +185,8 @@ const usable = (rows: VersionsRow[], machine: Self["machine"], agents: NodeRow["
 ];
 
 const inService = notInArray(node.state, ["quarantined", "removed"]);
+const isStuck = (copies: Self["machine"]["agents"] | null, tool: CodingTool, a?: MachineAgent) =>
+  !!copies?.some((c) => c.id === tool && c.version === a?.next && c.unreached);
 /** The other machines of its pool. Until the transaction ends no second one reads them to go first. */
 async function othersOf(w: Write, self: Self) {
   await w.tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`agents:${self.poolId}`}))`);
@@ -194,24 +209,24 @@ async function othersOf(w: Write, self: Self) {
     rows.map(({ agents, copies, online }) => ({
       agent: agents[tool],
       online,
-      stuck: !!copies?.some(
-        (c) => c.id === tool && c.version === agents[tool]?.next && c.unreached,
-      ),
+      stuck: isStuck(copies, tool, agents[tool]),
     }));
 }
 
-/** A job ended well here with what it runs now. */
+/** A job ended well here with what it runs now. Whether a helper did anything in it nobody knows. */
 async function prove(w: Write, self: Self, agents: NodeRow["agents"]) {
-  const open = toolIds.filter((id) => agents[id]?.use && !agents[id].proven);
+  const open = toolIds.filter((id) => agents[id]?.use && !agents[id].ran.includes(agents[id].use));
   if (!open.length) return;
   const [found] = await w.tx
     .select({
       tools: sql<CodingTool[]>`coalesce(to_jsonb(array_agg(distinct t.tool)), '[]')`,
     })
     .from(attempt)
+    .innerJoin(job, own(job, w.organizationId, attempt.jobId))
+    .innerJoin(agent, own(agent, w.organizationId, job.agentId))
     .innerJoin(
       sql`jsonb_to_recordset(${JSON.stringify(open.map((tool) => ({ tool, version: agents[tool]!.use, since: agents[tool]!.since })))}::jsonb) as t(tool text, version text, since timestamptz)`,
-      sql`${attempt.agents}->>t.tool = t.version and ${attempt.endedAt} >= t.since`,
+      sql`${agent.codingTool} = t.tool and ${attempt.agents}->>t.tool = t.version and ${attempt.endedAt} >= t.since`,
     )
     .where(
       and(
@@ -220,7 +235,10 @@ async function prove(w: Write, self: Self, agents: NodeRow["agents"]) {
         eq(attempt.state, "completed"),
       ),
     );
-  for (const tool of found!.tools) agents[tool] = { ...agents[tool]!, proven: true };
+  for (const tool of found!.tools) {
+    const its = agents[tool]!;
+    agents[tool] = { ...its, ran: remember(its.use!, its.ran) };
+  }
 }
 
 async function stop(
@@ -264,10 +282,9 @@ export async function settle(
     for (let i = 0; i < 6; i++) {
       const before = agents[row.tool];
       const next = step(row, self.machine, before, others?.(row.tool) ?? null);
-      if (next.turn) {
-        others = await othersOf(w, self);
-        continue;
-      }
+      // Always before a version is written down as stopped, or two machines could wait for each other.
+      if (next.turn || next.stop) others ??= await othersOf(w, self);
+      if (next.turn) continue;
       if (next.stop) {
         const { version, reason } = next.stop;
         const entry = await stop(w, row.tool, version, {
@@ -341,9 +358,9 @@ export const assignedVersions = (
   tools: readonly CodingTool[],
 ) =>
   [...new Set(tools)].flatMap((id) => {
-    const { use, proven, previous } = agents[id] ?? {};
+    const { use, ran, previous } = agents[id] ?? {};
     return use
-      ? [{ id, version: use, ...(!proven && previous !== null && { unproven: true }) }]
+      ? [{ id, version: use, ...(!ran!.includes(use) && previous && { unproven: true }) }]
       : [];
   });
 
@@ -363,7 +380,7 @@ export async function blameVersion(
     .from(node)
     .where(own(node, w.organizationId, held.nodeId));
   const here = at?.agents[tool];
-  if (here?.use === version && !here.proven && here.previous) {
+  if (here?.use === version && !here.ran.includes(version) && here.previous) {
     const reason = "The agent did not begin its first job.";
     await stop(w, tool, version, {
       nodeId: held.nodeId,
@@ -423,6 +440,11 @@ export async function checkVersions(
     const { releases: all, newest, stable } = await listVersions(registry, tool);
     if (also && !all.some((r) => r.version === also))
       throw new ShiftError("not_found", `The registry has no ${agentPackages[tool].name}@${also}.`);
+    if (!all.length)
+      throw new ShiftError(
+        "unavailable",
+        `${new URL(registry).host} lists no version of ${agentPackages[tool].name} with its date and checksum.`,
+      );
     const releases = all
       .filter((r, i) => i < KEPT || r.version === stable || needed.has(r.version))
       .map((r) => {
@@ -627,23 +649,29 @@ export async function stoppedVersions(tx: Executor, org: string) {
     return stopped ? [{ tool: row.tool, label: codingTools[row.tool].label, ...stopped }] : [];
   });
 }
-/** What an organization turned off, and what it waits for. */
+/** What an organization turned off, and why a machine may have none. */
 export async function agentModesOf(tx: Executor, org: string) {
   const rows = await tx
-    .select({ tool: agentVersions.tool, mode: agentVersions.mode, problem: agentVersions.problem })
+    .select({
+      tool: agentVersions.tool,
+      mode: agentVersions.mode,
+      problem: agentVersions.problem,
+      stopped: sql<boolean>`${agentVersions.stopped} <> '{}'`,
+    })
     .from(agentVersions)
     .where(eq(agentVersions.organizationId, org));
   return new Map(rows.map((r) => [r.tool, r]));
 }
 
+type Shown = Self & { online: boolean };
 export async function readVersions(
   hub: Hub,
   principal: Principal,
-  machines: Pick<NodeRow, "id" | "agents" | "machine">[],
+  machines: Shown[],
 ): Promise<{
   registry: string;
   agents: AgentVersionsView[];
-  of: (machine: Pick<NodeRow, "id" | "agents" | "machine">) => MachineAgentView[];
+  of: (machine: Shown) => MachineAgentView[];
 }> {
   const [rows, { agentRegistry }] = await Promise.all([
     versionsOf(hub.db, principal.organizationId),
@@ -673,7 +701,18 @@ export async function readVersions(
       choices: row.releases.slice(0, KEPT).map((r) => r.version),
     };
   });
-  const of = ({ id, agents: its, machine }: Pick<NodeRow, "id" | "agents" | "machine">) =>
+  /** The machine of a pool that has a version before the others. */
+  const firsts = new Map<string, string>();
+  for (const row of rows) {
+    const target = wanted(row, now);
+    for (const { poolId, name, agents: its, machine, online } of machines) {
+      const a = its[row.tool];
+      const stuck = isStuck(machine.agents, row.tool, a);
+      if (target && goesFirst({ agent: a, online, stuck }, target))
+        firsts.set(`${poolId} ${row.tool}`, name);
+    }
+  }
+  const of = ({ id, poolId, agents: its, machine }: Shown) =>
     rows.map((row): MachineAgentView => {
       const tool = row.tool;
       if (row.mode === "off") return { id: tool, version: null, state: "off" };
@@ -690,7 +729,13 @@ export async function readVersions(
       const target = wanted(row, now);
       if (!use) return { id: tool, version: null, state: "none" };
       return target && target !== use && !(row.stopped[use] && newer(use, target))
-        ? { id: tool, version: use, state: "waiting", next: target }
+        ? {
+            id: tool,
+            version: use,
+            state: "waiting",
+            next: target,
+            first: firsts.get(`${poolId} ${tool}`) ?? null,
+          }
         : { id: tool, version: use, state: "current" };
     });
   return { registry: agentRegistry ?? NPM_REGISTRY, agents, of };

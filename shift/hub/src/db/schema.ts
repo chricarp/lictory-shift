@@ -66,8 +66,8 @@ export type StoppedVersion = {
 export type MachineAgent = {
   use: string | null;
   since: string;
-  /** A job ended well with it on this machine. */
-  proven: boolean;
+  /** The versions a job ended well with on this machine, the last one first. */
+  ran: string[];
   previous: string | null;
   /** What it is on its way to. */
   next: string | null;

@@ -144,6 +144,13 @@ export async function availability(tx: Executor, org: string, projects: string[]
     });
 }
 
+const isOnline = ({ node: n }: Placement) =>
+  !!n &&
+  nodeMachine.allows(n.state, "drain") &&
+  Date.now() - n.lastSeenAt.getTime() < ONLINE_SECONDS * 1000;
+const refusing =
+  "Machines for this project are refusing work. Ask an administrator to check Machines.";
+
 export function eligibility(
   p: Target | null,
   chosen: Choice,
@@ -216,17 +223,28 @@ export function eligibility(
         "machine",
         `${label} is turned off. An administrator turns it on under Machines.`,
       );
-    const coming = pools.flatMap(({ node: n }) => {
-      const { use, next } = n?.agents[f.codingTool] ?? {};
-      const version = next ?? use;
-      return version && n!.state === "active"
-        ? [n!.machine.agents?.find((c) => c.id === f.codingTool && c.version === version)]
-        : [];
-    });
-    if (coming.some((c) => c?.state !== "failed")) return waits("slot", `Installing ${label}.`);
-    const why = coming[0] ? "No machine can install" : policy?.problem && "The hub cannot look up";
-    if (why)
-      return waits("machine", `${why} ${label}. An administrator looks under Machines, Agents.`);
+    // Machines that install agents by themselves will have it, or say why not.
+    const installing = pools.filter(({ node: n }) => n?.state === "active" && n.machine.agents);
+    if (installing.length) {
+      const there = installing.filter(isOnline);
+      if (!there.length) return waits("machine", "Waiting for a machine to come online.");
+      const working = there.filter(({ node: n }) => !n!.refusing);
+      if (!working.length) return waits("machine", refusing);
+      const look = "An administrator looks under Machines, Agents.";
+      const coming = working.map(({ node: n }) => {
+        const { use, next } = n!.agents[f.codingTool] ?? {};
+        const version = next ?? use;
+        const copy = n!.machine.agents!.find((c) => c.id === f.codingTool && c.version === version);
+        return version ? (copy?.state ?? "installing") : null;
+      });
+      if (coming.some((state) => state && state !== "failed"))
+        return waits("slot", `Installing ${label}.`);
+      if (coming.includes("failed"))
+        return waits("machine", `No machine can install ${label}. ${look}`);
+      if (policy?.problem) return waits("machine", `The hub cannot look up ${label}. ${look}`);
+      if (policy?.stopped) return waits("machine", `No version of ${label} works here. ${look}`);
+      return waits("slot", `Installing ${label}.`);
+    }
     return {
       missingTool: true,
       ...waits(
@@ -255,12 +273,7 @@ export function eligibility(
         admitted.map((m) => m.node!.id),
       ),
     };
-  const online = signedIn.filter(
-    ({ node: n }) =>
-      n &&
-      nodeMachine.allows(n.state, "drain") &&
-      Date.now() - n.lastSeenAt.getTime() < ONLINE_SECONDS * 1000,
-  );
+  const online = signedIn.filter(isOnline);
   if (!online.length)
     return waits(
       "machine",
@@ -271,11 +284,7 @@ export function eligibility(
   const accepting = online.filter((m) => !m.node!.refusing && !m.node!.machine.updating);
   if (!accepting.length && online.some((m) => m.node!.machine.updating))
     return waits("slot", "Waiting for a machine to finish updating.");
-  if (!accepting.length)
-    return waits(
-      "machine",
-      "Machines for this project are refusing work. Ask an administrator to check Machines.",
-    );
+  if (!accepting.length) return waits("machine", refusing);
   const room = accepting.filter((m) => m.running < m.node!.machine.slots);
   if (!room.length) return waits("slot", "Every available machine is busy.");
   if (plan && room.every((m) => signIn(m)!.busy))

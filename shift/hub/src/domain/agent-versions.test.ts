@@ -1,11 +1,11 @@
 import type { AgentCopy, CodingTool } from "@lictory/shift-contracts";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeEach, expect, test } from "vitest";
-import { agentVersions, job } from "../db/schema.ts";
+import { agentVersions, attempt, job, node } from "../db/schema.ts";
 import { addNode, addOrganization, machine, openWorld } from "../test/world.ts";
 import { integrityOf, openRegistry } from "../test/registry.ts";
 import { changeAgent, checkNow, checkVersions, lookForVersions } from "./agent-versions.ts";
-import { nodeByCredential, readFleet } from "./fleet.ts";
+import { createPool, nodeByCredential, readFleet } from "./fleet.ts";
 import { startJob } from "./jobs.ts";
 import { claim, finished, heartbeat, started } from "./leases.ts";
 import { outages } from "./outages.ts";
@@ -251,13 +251,168 @@ test("a job that begins with no version stops none", async () => {
   expect((await view()).stopped).toBeNull();
 });
 
+type Joined = Awaited<ReturnType<typeof join>>;
+/** Of two machines the one that tries a version, its name, and the other. */
+async function ahead(a: Joined, b: Joined): Promise<[Joined, string, Joined]> {
+  await a.rest();
+  await b.rest();
+  const { machines } = await view();
+  return machines.a!.state === "waiting" ? [b, "b", a] : [a, "a", b];
+}
+test.each([
+  ["taken before it is due", { step: "update" }],
+  ["fixed", { step: "fix", version: "1.1.0" }],
+] as const)("a version that is %s goes to one machine of a pool first", async (_, step) => {
+  await release("1.0.0");
+  const pool = await createPool(hub, org.owner, { name: "Apart", projectIds: null });
+  const [a, b, apart] = [await join("a"), await join("b"), await join("c", { poolId: pool.id })];
+  await release("1.1.0", { days: 0 });
+  await changeAgent(hub, org.owner, "claude", step);
+  const [first, name, other] = await ahead(a, b);
+  expect(await other.rest()).toMatchObject({ version: "1.0.0", state: "waiting", first: name });
+  // What works in one pool says nothing about the machines of another.
+  expect(await apart.rest()).toMatchObject({ version: "1.1.0" });
+  await queue();
+  await first.job();
+  await first.beat();
+  expect(await other.rest()).toMatchObject({ version: "1.1.0", state: "current" });
+});
+
+test("a version that ran a job in the pool is everywhere at once when somebody wants it again", async () => {
+  await release("1.0.0");
+  const [a, b] = [await join("a"), await join("b")];
+  await queue();
+  await a.job();
+  await a.beat();
+  await release("1.1.0", { days: 0 });
+  await changeAgent(hub, org.owner, "claude", { step: "update" });
+  const [first, , other] = await ahead(a, b);
+  await queue();
+  await first.job();
+  await first.rest();
+  expect(await other.rest()).toMatchObject({ version: "1.1.0" });
+  await changeAgent(hub, org.owner, "claude", { step: "fix", version: "1.0.0" });
+  for (const m of [b, a]) expect(await m.rest()).toMatchObject({ version: "1.0.0" });
+  await changeAgent(hub, org.owner, "claude", { step: "update" });
+  for (const m of [b, a]) expect(await m.rest()).toMatchObject({ version: "1.1.0" });
+});
+
+test("a machine whose Docker is away remembers what works there", async () => {
+  await release("1.0.0");
+  const [a, b] = [await join("a"), await join("b")];
+  await queue();
+  await a.job();
+  await a.beat();
+  await release("1.1.0");
+  await a.rest();
+  const before = (await a.node()).agents.claude;
+  await heartbeat(hub, await a.node(), {
+    machine: { ...machine, harnesses: [], hostname: "a" },
+    attempts: [],
+    lastError: null,
+    refusing: true,
+  });
+  expect((await a.node()).agents.claude).toEqual(before);
+  // Without what it had there would be no way back.
+  await queue();
+  await a.beat();
+  await a.job("neverBegan");
+  expect(await a.rest()).toMatchObject({ version: "1.0.0", state: "failed", next: "1.1.0" });
+  expect(await b.rest()).toMatchObject({ version: "1.0.0" });
+});
+
+test("a job in which only the lead worked says nothing about the version of a helper", async () => {
+  registry.publish("codex", "1.0.0");
+  await release("1.0.0");
+  const a = await join("a");
+  const { id, agents: has } = await a.node();
+  const codex = { ...has.claude!, use: "1.0.0", since: new Date(0).toISOString() };
+  await hub.db
+    .update(node)
+    .set({ agents: { ...has, codex } })
+    .where(eq(node.id, id));
+  await queue();
+  const given = await claim(hub, await a.node());
+  await hub.db
+    .update(attempt)
+    .set({ agents: { claude: "1.0.0", codex: "1.0.0" }, state: "completed", endedAt: new Date() })
+    .where(eq(attempt.id, given!.attemptId));
+  await a.beat();
+  const { agents } = await a.node();
+  expect([agents.claude!.ran, agents.codex?.ran ?? []]).toEqual([["1.0.0"], []]);
+});
+
+const waitOf = async (id: string) =>
+  (await listJobs(hub, org.owner, {})).jobs.find((j) => j.id === id)!.wait!;
+test("a job says truly why no machine has its agent yet", async () => {
+  const { job: waiting } = await queue();
+  // Joined, and the hub has not asked the registry yet.
+  const a = await join("a");
+  expect(await waitOf(waiting.id)).toMatchObject({ on: "slot" });
+  await release("1.0.0");
+  a.says["1.0.0"] = { state: "installing" };
+  await a.rest();
+  expect(await waitOf(waiting.id)).toMatchObject({
+    on: "slot",
+    text: expect.stringMatching(/^Installing/),
+  });
+  // Nothing is installed on a machine that is away.
+  await sql`update machine set last_seen_at = now() - interval '7 days' where organization_id = ${org.organizationId}`;
+  expect(await waitOf(waiting.id)).toMatchObject({
+    on: "machine",
+    text: expect.stringMatching(/online/),
+  });
+  // Nor on one without room for it.
+  await a.beat();
+  await sql`update machine set refusing = true where organization_id = ${org.organizationId}`;
+  expect(await waitOf(waiting.id)).toMatchObject({
+    on: "machine",
+    text: expect.stringMatching(/refus/),
+  });
+  a.says["1.0.0"] = { state: "failed", error: "It does not start." };
+  await a.rest();
+  expect((await waitOf(waiting.id)).text).toMatch(/No version/);
+});
+
+test("a registry that lists nothing usable is said to be the reason", async () => {
+  await release("1.0.0", { deprecated: "All of it." });
+  const a = await join("a");
+  const { job: waiting } = await queue();
+  await a.rest();
+  expect((await view()).problem).toContain("lists no version");
+  expect((await waitOf(waiting.id)).text).toMatch(/cannot look up/);
+});
+
+test("machines that say several things at once never wait for each other", async () => {
+  await release("1.0.0");
+  const a = await join("a");
+  await release("1.1.0");
+  await a.beat();
+  a.says["1.1.0"] = { state: "failed", error: "It does not start." };
+  await a.beat();
+  // Another one is being served: it has the pool, and then wants to write that a version failed.
+  let beating: Promise<unknown>;
+  await sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext(${"agents:" + org.poolId}))`;
+    beating = a.beat();
+    await new Promise((done) => setTimeout(done, 500));
+    await tx`set local lock_timeout = '2s'`;
+    await tx`update agent_versions set problem = problem where organization_id = ${org.organizationId}`;
+  });
+  await beating!;
+  expect((await view()).stopped).toMatchObject({ version: "1.1.0" });
+});
+
 test("going back is instant everywhere, and holds until somebody takes the newer one", async () => {
   await release("1.0.0");
   const [a, b] = [await join("a"), await join("b")];
   await release("1.1.0");
   await changeAgent(hub, org.owner, "claude", { step: "update" });
-  await a.rest();
-  await b.rest();
+  const [first, , other] = await ahead(a, b);
+  await queue();
+  await first.job();
+  await first.rest();
+  await other.rest();
   expect(await view()).toMatchObject({ version: "1.1.0", back: "1.0.0" });
 
   await changeAgent(hub, org.owner, "claude", { step: "back" });
@@ -273,8 +428,9 @@ test("going back is instant everywhere, and holds until somebody takes the newer
   expect(await a.rest()).toMatchObject({ version: "1.0.0", state: "current" });
 
   await changeAgent(hub, org.owner, "claude", { step: "update" });
-  expect(await a.rest()).toMatchObject({ version: "1.2.0" });
-  expect(await b.rest()).toMatchObject({ version: "1.2.0" });
+  const [again, , waits] = await ahead(a, b);
+  expect(await again.rest()).toMatchObject({ version: "1.2.0" });
+  expect(await waits.rest()).toMatchObject({ version: "1.0.0", state: "waiting" });
   expect((await view()).mode).toBe("automatic");
 });
 

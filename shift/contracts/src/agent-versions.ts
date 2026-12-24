@@ -57,7 +57,7 @@ export const agentOrder = z.object({
 export type AgentOrder = z.infer<typeof agentOrder>;
 
 export const agentStep = z.discriminatedUnion("step", [
-  /** Every machine takes the vendor's newest now. */
+  /** The vendor's newest now, without waiting until it is due. One machine of each pool still goes first. */
   z.object({ step: z.literal("update") }),
   z.object({ step: z.literal("back") }),
   z.object({ step: z.literal("automatic") }),
