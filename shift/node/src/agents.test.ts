@@ -103,6 +103,14 @@ test("what a killed node left half installed is not taken for whole", async () =
   expect(JSON.parse(readFileSync(join(folder, "agents.json"), "utf8"))).toEqual(["claude@1.0.0"]);
 });
 
+test("one that is installed again is not whole until it is done", async () => {
+  await (await open()).told("1.0.0");
+  // Somebody deleted it while the node was away. It begins again, and is killed on the way.
+  await open([]);
+  const after = await open(["claude@1.0.0"]);
+  expect(after.agents.report).toEqual([]);
+});
+
 test("one that somebody deleted is installed again", async () => {
   const m = await open();
   await m.told("1.0.0");

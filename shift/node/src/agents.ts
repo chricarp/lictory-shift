@@ -47,6 +47,8 @@ export class Agents {
     for (const name of await this.#store.list())
       if (known.includes(name)) this.#note(name, "ready");
       else await this.#store.remove(name);
+    // One that is gone is installed again, and until then its name stands for a half.
+    await this.#save();
   }
   #note(
     name: string,
