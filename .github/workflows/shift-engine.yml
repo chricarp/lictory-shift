@@ -18,10 +18,12 @@ on:
       - "shift/e2e/{container,contents,environment,harnesses}.test.ts"
       - "shift/hub/src/domain/{agent-versions,registry}.ts"
       - "shift/node/src/agents.ts"
+      - "shift/node/src/config.ts"
       - "shift/node/src/egress.ts"
       - "shift/node/src/engine/**"
       - "shift/node/src/sandbox/**"
       - "shift/node/src/setup.ts"
+      - "shift/node/src/sign-ins.ts"
       - "shift/seams.json"
       - ".github/workflows/shift-engine.yml"
   push:
