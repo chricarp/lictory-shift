@@ -78,6 +78,15 @@ const settings = {
    * required, because then everybody in the directory may come in.
    */
   privateProjects: z.boolean().nullable(),
+  /** The npm registry the coding agents come from. Null: the public one. */
+  agentRegistry: z
+    .url({ protocol: /^https?$/ })
+    .max(2048)
+    .refine((value) => {
+      const url = URL.parse(value);
+      return !!url && !url.username && !url.password && !url.search && !url.hash;
+    }, "Leave credentials, ? and # out of the address.")
+    .nullable(),
   floor: policyFloor,
 };
 export const organizationSettings = z.object({
@@ -87,6 +96,7 @@ export const organizationSettings = z.object({
   requireSecondFactor: settings.requireSecondFactor.default(false),
   retentionDays: settings.retentionDays.default(180),
   privateProjects: settings.privateProjects.default(null),
+  agentRegistry: settings.agentRegistry.default(null),
   floor: settings.floor.default(policyFloor.parse({})),
 });
 /** What is left out stays as it is, so nothing here has a default. */

@@ -12,6 +12,9 @@ import {
   setNode,
   updatePool,
 } from "../domain/fleet.ts";
+import { agentStep, codingTool } from "@lictory/shift-contracts";
+import { changeAgent, checkNow } from "../domain/agent-versions.ts";
+import { notFound } from "../domain/core.ts";
 import { body, done, router } from "./kit.ts";
 
 const poolInput = z.object({
@@ -21,6 +24,16 @@ const poolInput = z.object({
 
 export const fleet = router()
   .get("/machines", async (c) => c.json(await readFleet(c.var.hub, c.var.principal)))
+  .post("/machines/agents/check", async (c) => {
+    await checkNow(c.var.hub, c.var.principal);
+    return c.json(done);
+  })
+  .post("/machines/agents/:tool", body(agentStep), async (c) => {
+    const tool = codingTool.safeParse(c.req.param("tool"));
+    if (!tool.success) throw notFound("coding agent");
+    await changeAgent(c.var.hub, c.var.principal, tool.data, c.req.valid("json"));
+    return c.json(done);
+  })
   .post("/pools", body(poolInput), async (c) =>
     c.json({ id: (await createPool(c.var.hub, c.var.principal, c.req.valid("json"))).id }, 201),
   )

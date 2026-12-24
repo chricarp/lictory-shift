@@ -24,8 +24,18 @@ export async function inspect(
     );
   const engineVersion = versionIn(started);
   const harnesses: MachineReport["harnesses"] = [];
+  // Shift's image has none. One of the operator's own may.
+  const { stdout } = await host.probe([
+    "sh",
+    "-c",
+    'for p in "$@"; do ! command -v "$p" >/dev/null || echo "$p"; done',
+    "sh",
+    ...Object.values(programs),
+  ]);
+  const there = new Set(stdout.split("\n"));
   // One after another: each may start a container.
   for (const [id, program] of Object.entries(programs) as [Harness, string][]) {
+    if (!there.has(program)) continue;
     const found = await host.probe([program, "--version"]).catch(() => null);
     if (found?.code === 0) harnesses.push({ id, version: versionIn(found) });
   }

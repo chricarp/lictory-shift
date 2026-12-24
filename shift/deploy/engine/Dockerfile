@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# The machine an agent works on: T3 Code, the agents and common build tools. `build.ts` makes the
+# The machine an agent works on: T3 Code and common build tools. `build.ts` makes the
 # context. A project adds what it needs in an image of its own: FROM this one, or any other, which
 # then gets /opt/shift beside its own files.
 FROM node:26.14-bookworm@sha256:9f86aa4ebc43c4d83c6c53ed61ec5b969a5204c6c59af9ff36a1d566b9b6218f AS packages
@@ -27,7 +27,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f /uv /uvx /usr/local/bin/
 COPY --from=node /opt/shift /opt/shift
-# What the programs below depend on is taken as it was on this day. Move it with their versions.
+# What the programs below depend on is taken as it was on this day.
 ARG npm_config_before=2026-12-23
 # Installs a program below /opt/shift. It starts with the Node there, whatever Node an image has.
 COPY --chmod=0755 <<'INSTALL' /usr/local/sbin/shift-install
@@ -50,16 +50,17 @@ RUN ln -s /opt/shift/bin/* /usr/local/bin/ && shift-install pnpm@12.26.0
 # For Yarn, in the version a repository names. pnpm finds that by itself.
 RUN npm install --prefix /usr/local/lib/corepack --no-audit --no-fund corepack@0.37.0 && npm cache clean --force \
   && for name in corepack yarn; do ln -s "/usr/local/lib/corepack/node_modules/corepack/dist/$name.js" "/usr/local/bin/$name"; done
-# One layer each, so a new version of one agent moves only that. Empty leaves an agent out.
-ARG CLAUDE=2.1.354
+# The machine installs the agents below /opt/agents, each in a volume of its own. For machines without a
+# way to npm, a version here puts an agent into the image, and Shift then leaves that one alone.
+ARG CLAUDE=
 RUN [ -z "$CLAUDE" ] || shift-install "@anthropic-ai/claude-code@$CLAUDE"
-ARG CODEX=0.179.0
+ARG CODEX=
 RUN [ -z "$CODEX" ] || shift-install "@openai/codex@$CODEX"
-ARG COPILOT=1.0.129
+ARG COPILOT=
 RUN [ -z "$COPILOT" ] || shift-install "@github/copilot@$COPILOT"
-ARG OPENCODE=2.6.7
+ARG OPENCODE=
 RUN [ -z "$OPENCODE" ] || shift-install "@opencode/cli@$OPENCODE"
-ARG PI=1.11.0
+ARG PI=
 RUN [ -z "$PI" ] || shift-install "@earendil-works/pi-coding-agent@$PI"
 COPY --from=packages /opt/shift/engine /opt/shift/engine
 COPY apps /opt/shift/engine/apps
@@ -67,7 +68,8 @@ COPY LICENSE /opt/shift/engine/LICENSE
 RUN ln -s /opt/shift/engine /opt/engine
 # The attempt's volume starts as a copy of this folder, with its owner. Nothing else is writable.
 RUN useradd --uid 10001 --user-group --no-create-home --home-dir /shift/home shift \
-  && install --directory --owner=shift --group=shift --mode=0700 /shift
+  && install --directory --owner=shift --group=shift --mode=0700 /shift \
+  && install --directory --owner=shift --group=shift /opt/agents/claude /opt/agents/codex /opt/agents/copilot /opt/agents/opencode /opt/agents/pi
 USER shift
 WORKDIR /shift
-ENV HOME=/shift/home COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+ENV HOME=/shift/home COREPACK_ENABLE_DOWNLOAD_PROMPT=0 PATH=/opt/agents/claude/bin:/opt/agents/codex/bin:/opt/agents/copilot/bin:/opt/agents/opencode/bin:/opt/agents/pi/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

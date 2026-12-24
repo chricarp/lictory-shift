@@ -1,5 +1,6 @@
 import type { AttemptReason } from "./labels.ts";
 import type { JobEventView } from "@lictory/shift-contracts/api";
+import { codingTools, type CodingTool } from "@lictory/shift-contracts/profiles";
 import { requestedAction } from "@lictory/shift-contracts/requests";
 import { titled } from "@lictory/shift-contracts/title";
 import { clock } from "./format.ts";
@@ -137,6 +138,14 @@ function evidence(
   return passed ? marker(`Checks passed: ${passed}`, "success") : null;
 }
 
+const versions = (agents: unknown) =>
+  Array.isArray(agents)
+    ? agents
+        .map((a: { id: CodingTool; version: unknown }) => {
+          return ` · ${codingTools[a.id]?.label ?? a.id} ${text(a.version)}`;
+        })
+        .join("")
+    : "";
 const without = (missing: unknown) =>
   Array.isArray(missing)
     ? missing
@@ -277,7 +286,7 @@ function read(event: JobEventView, task: string): Entry | null {
     case "assigned": {
       const reason = text(data.reason) as AttemptReason;
       return marker(
-        `${attemptText[reason] ?? "Started"} on ${text(data.machine) || "a machine"}${generation > 1 ? ` · attempt ${generation}` : ""}${without(data.missingHelpers)}`,
+        `${attemptText[reason] ?? "Started"} on ${text(data.machine) || "a machine"}${versions(data.agents)}${generation > 1 ? ` · attempt ${generation}` : ""}${without(data.missingHelpers)}`,
       );
     }
     case "status":

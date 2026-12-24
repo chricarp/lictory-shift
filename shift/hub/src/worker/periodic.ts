@@ -1,3 +1,4 @@
+import { lookForVersions } from "../domain/agent-versions.ts";
 import { recoverCalls } from "../domain/budgets.ts";
 import { scanNotifications } from "../domain/notify.ts";
 import { deliverAudit } from "../auth/audit.ts";
@@ -13,6 +14,7 @@ export const periodic: { name: string; everyMs: number; run: (hub: Hub) => Promi
   { name: "schedules", everyMs: 15000, run: runSchedules },
   { name: "hosts", everyMs: 120000, run: pollHosts },
   { name: "connections", everyMs: 60000, run: checkConnections },
+  { name: "agent versions", everyMs: 15000, run: lookForVersions },
   { name: "audit", everyMs: 5000, run: deliverAudit },
   { name: "notifications", everyMs: 5000, run: scanNotifications },
   { name: "retention", everyMs: 3600000, run: expireDetails },

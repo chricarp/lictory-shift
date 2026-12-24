@@ -1,6 +1,7 @@
 import type { Isolation } from "@lictory/shift-contracts/node-protocol";
 import type { Egress } from "../egress.ts";
 import type { RunOptions, RunResult } from "../proc.ts";
+import type { AgentId, AgentStore } from "./agent-volumes.ts";
 import type { Exit } from "./leash.ts";
 
 /** Folders of one attempt, as the agent sees them. */
@@ -79,7 +80,15 @@ export type SandboxHost = {
   /** Fails with what to do when sandboxes cannot be made here. */
   check(): Promise<void>;
   /** `egress`: the only way out, where the sandbox can hold its agent to it. */
-  open(attemptId: string, egress?: Egress | null, needs?: Needs | null): Promise<Sandbox>;
+  open(
+    attemptId: string,
+    egress?: Egress | null,
+    needs?: Needs | null,
+    /** Which of its versions the job finds in there. */
+    agents?: readonly AgentId[],
+  ): Promise<Sandbox>;
+  /** Absent: jobs get what the machine itself has. */
+  readonly agents?: AgentStore;
   /** Opens what is left of an attempt to take its work out: nothing of it runs, and there is no way out. */
   reopen(attemptId: string): Promise<Sandbox>;
   /** Ends and removes what is left of one attempt. */

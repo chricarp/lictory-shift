@@ -14,6 +14,7 @@ import { organization } from "../db/auth-schema.ts";
 import { tokenEnd } from "../auth/principal.ts";
 import { organizationRules } from "./settings.ts";
 import { apiToken, attempt, enrollmentToken, job, node, pool, project } from "../db/schema.ts";
+import { readVersions } from "./agent-versions.ts";
 import { actor, can, loadPerson, refresh, requireCan, type Principal } from "./access.ts";
 import {
   hash,
@@ -372,6 +373,7 @@ export async function readFleet(hub: Hub, principal: Principal) {
       state: node.state,
       reach: node.reach,
       machine: node.machine,
+      agents: node.agents,
       lastSeenAt: node.lastSeenAt,
       refusing: node.refusing,
       lastError: node.lastError,
@@ -382,7 +384,10 @@ export async function readFleet(hub: Hub, principal: Principal) {
     .from(node)
     .where(and(eq(node.organizationId, principal.organizationId), ne(node.state, "removed")))
     .orderBy(asc(node.name));
+  const versions = await readVersions(hub, principal, nodes);
   return {
+    registry: versions.registry,
+    agents: versions.agents,
     trialMachine: nodes.length ? null : await trialMachine(hub, principal.organizationId),
     /** The version this hub gives to nodes. Null: it was started without one. */
     release: bundleIn(hub.config.SHIFT_NODE_BUNDLE)?.version ?? null,
@@ -392,11 +397,15 @@ export async function readFleet(hub: Hub, principal: Principal) {
       isDefault,
       projectIds,
     })),
-    machines: nodes.map(({ machine: { harnesses, ...machine }, ...n }) => ({
-      ...n,
-      machine: { ...machine, codingTools: harnesses },
-      steps: nodeMachine.available(n.state),
-    })),
+    machines: nodes.map(({ agents: _, ...n }, i) => {
+      const { harnesses, agents: __, ...machine } = n.machine;
+      return {
+        ...n,
+        machine: { ...machine, codingTools: harnesses.map(({ id, version }) => ({ id, version })) },
+        agents: versions.of(nodes[i]!),
+        steps: nodeMachine.available(n.state),
+      };
+    }),
   };
 }
 

@@ -8,6 +8,7 @@ import { PROXY_PORT, type Egress } from "../egress.ts";
 import { networkEnvironment } from "../environment.ts";
 import { must, run } from "../proc.ts";
 import { JobError } from "../workspace.ts";
+import { agentVolumes, type AgentId } from "./agent-volumes.ts";
 import { Leash, leashCommand, SandboxTimeout } from "./leash.ts";
 import { adapt, refresh, TOOLS } from "./own-image.ts";
 import { pathsIn, SandboxGone, type Needs, type Sandbox, type SandboxHost } from "./sandbox.ts";
@@ -199,13 +200,37 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
     };
   }
 
+  const store = agentVolumes({
+    label: `${LABEL}.holder=${nodeId}`,
+    nodeId,
+    call,
+    run: theirs.run,
+    confined: (args, argv, options) =>
+      run(
+        [
+          runtime,
+          "run",
+          "--rm",
+          ...confined,
+          `--label=${mine}`,
+          ...args,
+          config.SHIFT_NODE_IMAGE,
+          ...argv,
+        ],
+        { ...options, env: { ...env, ...options.env } },
+      ),
+  });
+
   /** `old`: its volume is there from before, and only the work in it matters. */
   async function make(
     attemptId: string,
     egress: Egress | null,
     image: Image,
+    agents: readonly AgentId[] = [],
     old = false,
   ): Promise<Sandbox> {
+    // Before anything is made: it may be gone.
+    const installed = await store.mounts(agents);
     const name = nameOf(attemptId);
     const paths = pathsIn("/shift");
     const network = old ? "none" : await connect(attemptId, egress !== null);
@@ -241,6 +266,8 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       // By name only: a proxy address may hold a password.
       ...(recover ? ["--pull=never"] : Object.keys(way).map((k) => `--env=${k}`)),
       ...image.mounts,
+      // Saving what is left takes no agent.
+      ...(recover ? [] : installed),
       image.name,
       ...leashCommand(image.node),
     ];
@@ -409,6 +436,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
 
   return {
     isolation: "container",
+    agents: store,
     async fetch(image, folder) {
       await pull(image);
       const id = (await call(["create", `--label=${mine}`, image, "true"])).trim();
@@ -458,13 +486,13 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
           `Jobs would run as root in ${config.SHIFT_NODE_IMAGE}. End its Dockerfile with USER shift.`,
         );
     },
-    async open(attemptId, egress = null, needs = null) {
+    async open(attemptId, egress = null, needs = null, agents = []) {
       const admit = (image: string) => {
         const why = egress?.refusesImage(image);
         if (why) throw new Error(why);
       };
       const once = (image: Image) =>
-        make(attemptId, egress, image).catch(async (error) => {
+        make(attemptId, egress, image, agents).catch(async (error) => {
           await clear(ofAttempt(attemptId)).catch(() => {});
           throw error;
         });
@@ -505,7 +533,7 @@ export function containerHost(input: { config: Config; nodeId: string }): Sandbo
       ]);
       const image = JSON.parse(label) as Image;
       const here = await idOf(image.name).catch(() => null);
-      return make(attemptId, null, here ? image : usual, true);
+      return make(attemptId, null, here ? image : usual, [], true);
     },
     remove: async (attemptId) => void (await clear(ofAttempt(attemptId))),
     probe: (argv) =>

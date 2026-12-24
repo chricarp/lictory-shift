@@ -97,6 +97,12 @@ export const configSchema = z.object({
   SHIFT_NODE_PASS_ENV: list.describe(
     "Variables every engine gets from this machine, such as a cloud identity. Agents can read them.",
   ),
+  SHIFT_NODE_NPMRC: z
+    .string()
+    .optional()
+    .describe(
+      "File with npm settings for installing coding agents here, such as another registry and its credential. Wins over the organization's registry. Jobs do not see it.",
+    ),
   SHIFT_NODE_MIN_DISK_MB: positive
     .default(5000)
     .describe("Takes no work below this much free disk."),

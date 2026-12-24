@@ -2,10 +2,14 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { codingToolIds } from "@lictory/shift-contracts/profiles";
 import type { RunResult } from "../proc.ts";
 
-/** Where Shift's image has the engine, the agents and a Node for them, all in one folder. */
+/** Where Shift's image has the engine and a Node for it, all in one folder. */
 export const TOOLS = "/opt/shift";
+/** Where jobs find each coding agent the machine installed. Shift's image has these folders, empty and theirs. */
+export const AGENTS = "/opt/agents";
+const agentPath = codingToolIds.map((id) => `${AGENTS}/${id}/bin`).join(":");
 
 /** The user jobs run as, for programs that ask the system instead of the environment. */
 const USER = "shift:x:10001:10001::/shift/home:/bin/sh";
@@ -17,7 +21,7 @@ const GROUP = "shift:x:10001:";
 const recipe = (image: string) => `FROM ${image}
 COPY passwd group /etc/
 COPY --chown=10001:10001 --chmod=0700 home /shift
-ENV PATH="\${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}:${TOOLS}/bin" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 GOPATH=/shift/home/go CARGO_HOME=/shift/home/.cargo MAVEN_CONFIG=
+ENV PATH="${agentPath}:\${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}:${TOOLS}/bin" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 GOPATH=/shift/home/go CARGO_HOME=/shift/home/.cargo MAVEN_CONFIG=
 USER 10001:10001
 WORKDIR /shift
 ENTRYPOINT []
