@@ -9,6 +9,7 @@ import {
   inputsResponse,
   MAX_SESSION,
   NODE_API,
+  plansResponse,
   protocolErrors,
   secretsResponse,
   type claimRequest,
@@ -156,6 +157,9 @@ export class HubClient {
   }
   heartbeat(body: z.input<typeof heartbeatRequest>, options: Options) {
     return this.#call("/heartbeat", body, heartbeatResponse, { ...options, retry: false });
+  }
+  plans() {
+    return this.#call("/plans", {}, plansResponse, { retry: false });
   }
   claim(body: z.input<typeof claimRequest>, signal: AbortSignal) {
     return this.#call("/claim", body, claimResponse, {

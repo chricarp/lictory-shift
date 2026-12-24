@@ -17,6 +17,7 @@ HOME_DIR=/var/lib/$UNIT
 CONFIG_DIR=/etc/$UNIT
 PROGRAM_DIR=/opt/$UNIT
 UNIT_FILE=/etc/systemd/system/$UNIT.service
+COMMAND=/usr/local/bin/$UNIT
 SERVICE_USER=lictory-shift
 
 usage() {
@@ -77,6 +78,7 @@ uninstall() {
   fi
   clear_docker || say "Docker did not answer. Volumes labelled sh.lictory.shift.node may be left in it."
   rm -rf "$HOME_DIR" "$CONFIG_DIR" "$PROGRAM_DIR"
+  rm -f "$COMMAND"
   # Only the user this script made.
   if [ "$(getent passwd "$SERVICE_USER" | cut -d: -f6)" = "$HOME_DIR" ]; then userdel "$SERVICE_USER"; fi
   say "Removed. Remove it under Machines too: $HUB"
@@ -297,6 +299,18 @@ SystemCallErrorNumber=EPERM
 [Install]
 WantedBy=multi-user.target
 UNIT
+  # As the service itself runs, with a terminal.
+  cat > "$COMMAND" <<SCRIPT
+#!/bin/sh
+# Made by $HUB/install.sh, which overwrites it.
+[ "\$1" = sign-in ] || { echo "Usage: sudo $UNIT sign-in <plan>" >&2; exit 64; }
+[ "\$(id -u)" = 0 ] || { echo "Run this as root: sudo $UNIT \$*" >&2; exit 1; }
+exec systemd-run --quiet --pty --wait --collect --uid=$runs_as --gid=$runs_in ${access:+--property=$access} \\
+  --property=EnvironmentFile=$CONFIG_DIR/node.env --property=NoNewPrivileges=yes --property=UMask=0077 \\
+  --setenv=HOME=$HOME_DIR --setenv=DOCKER_HOST=unix://$socket --setenv=SHIFT_NODE_INSTALL=$HOME_DIR --setenv=SHIFT_NODE_DIR=$HOME_DIR/state \\
+  $PROGRAM_DIR/launch.sh "\$@"
+SCRIPT
+  chmod 0755 "$COMMAND"
   systemctl daemon-reload
   systemctl enable "$UNIT" >/dev/null 2>&1
   after_all=$(cat "$UNIT_FILE" "$CONFIG_DIR/node.env" "$PROGRAM_DIR/launch.sh" | sha256sum)

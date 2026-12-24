@@ -1,6 +1,7 @@
 import { readConfig } from "./config.ts";
-import { info, reason, secrets, warn } from "./log.ts";
+import { info, onlyWarn, reason, secrets, warn } from "./log.ts";
 import { release } from "./release.ts";
+import { signInHere } from "./sign-in-here.ts";
 import { Supervisor } from "./supervisor.ts";
 
 // Names are looked up on these threads, and each job may keep a few of them waiting.
@@ -17,6 +18,10 @@ if (process.argv.includes("--version")) {
 }
 try {
   const config = readConfig();
+  if (process.argv[2] === "sign-in") {
+    onlyWarn();
+    process.exit(await signInHere(config, process.argv.slice(3).join(" ")));
+  }
   secrets.add(config.SHIFT_NODE_TOKEN);
   // Nothing that starts from here on inherits it.
   delete process.env.SHIFT_NODE_TOKEN;

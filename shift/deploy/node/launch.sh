@@ -2,7 +2,8 @@
 # Starts this machine's node. A new version that does not come up in three starts is taken back.
 set -eu
 cd "${SHIFT_NODE_INSTALL:?}"
-if [ -e pending ]; then
+# Only a start of the node itself counts.
+if [ $# = 0 ] && [ -e pending ]; then
   tries=$(cat tries 2>/dev/null || echo 0)
   if [ "$tries" -ge 3 ] && [ -e previous ]; then
     cp pending failed
@@ -23,4 +24,4 @@ export NODE_USE_ENV_PROXY=1 NO_PROXY no_proxy="$NO_PROXY"
 if [ -n "${HTTP_PROXY:-}" ]; then export http_proxy="${http_proxy:-$HTTP_PROXY}"; fi
 # A company's own authority is trusted here once the system trusts it: update-ca-certificates.
 export NODE_USE_SYSTEM_CA=1
-exec runtime/node node/src/main.ts
+exec runtime/node node/src/main.ts "$@"
