@@ -514,9 +514,14 @@ export async function lookForVersions(hub: Hub): Promise<void> {
       returning organization_id, tool
     )
     select organization_id as "organizationId", tool from missing union all select * from due`);
-  for (const { organizationId, tool } of due)
-    await checkVersions(hub, organizationId, tool).catch((error: unknown) =>
-      logError(error, { task: "agent versions", organizationId, tool }),
+  // All of one organization together: a new machine first installs what jobs use, once the hub knows it.
+  for (const [organizationId, its] of Map.groupBy(due, (d) => d.organizationId))
+    await Promise.all(
+      its.map(({ tool }) =>
+        checkVersions(hub, organizationId, tool).catch((error: unknown) =>
+          logError(error, { task: "agent versions", organizationId, tool }),
+        ),
+      ),
     );
 }
 
