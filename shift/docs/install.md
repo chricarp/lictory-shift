@@ -52,6 +52,8 @@ out.
 - **Your own PostgreSQL**, managed or not: [name it in `.env` first](operate.md#your-own-postgresql).
 - **Your own proxy:** leave out `--proxy` and send traffic to `127.0.0.1:4800`. It must stream answers without
   buffering, allow WebSocket upgrades and set `X-Forwarded-For`.
+- **Only for your team, from anywhere, without a public address:** `sudo sh setup.sh --tailscale`
+  [puts Shift on your tailnet](networks.md#a-private-network-with-tailscale).
 - **A private network without HTTPS:** `sh setup.sh http://192.168.1.20:4800`. Whoever is on that network can read
   passwords, and code hosts cannot call back, so Shift asks them instead.
 

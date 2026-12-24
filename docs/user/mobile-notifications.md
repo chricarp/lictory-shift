@@ -1,5 +1,7 @@
 # Mobile notifications
 
+> Not part of Lictory Shift: it uses no hosted relay and releases no phone apps for now. See [Remote access](./remote-access.md).
+
 Get push alerts, Live Activities, and home-screen widgets on iOS and Android when agents finish, fail, or need your approval or input.
 
 ## Prerequisites

@@ -1,6 +1,6 @@
 # Install the engine
 
-The engine runs coding agents on your computer (or server) and lets you control them from the desktop app, web app, or mobile app. Install the engine on the machine where your agents will run first.
+The engine runs coding agents on your computer (or server) and lets you control them from the desktop app or the web app. Install the engine on the machine where your agents will run first.
 
 ## Requirements
 
@@ -73,12 +73,9 @@ The desktop app bundles `t3` and sets it up on first launch (manage anytime unde
 
 Select a WSL distro in **Settings → Sharing & access** to run agents and projects inside WSL (install provider CLIs inside that distro). The engine manages its own server runtime inside WSL automatically. With **WSL only** on, the `t3` command installs inside that distro, where it uses the same server and data as the app.
 
-## Mobile app
+## On a phone
 
-Install from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code) (QR codes are also in **Settings → About → Mobile app**). The mobile app connects to a server on another machine via [remote access](./remote-access.md).
-
-- Store builds work with both Stable and Nightly servers. Optional Android beta APKs are under [Android beta releases](https://github.com/pingdotgg/t3code/releases?q=android-beta-).
-- If the mobile app crashes on launch, open **Settings → Diagnostics** on the next launch to copy recent startup crash reports.
+There is no phone app for now. Open the web app in the phone's browser over [your own network](./remote-access.md).
 
 ## Providers
 

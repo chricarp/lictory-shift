@@ -13,7 +13,10 @@ The rest of this file is about the engine. Its rules are good defaults; the deve
 
 - **Performance.** Regressions often come from too much data over websockets, CSS animations that spike the GPU, and
   lists that are hard to render.
-- **Remote.** Features must also work over the local network, Tailscale and the relay.
+- **Remote.** Features must also work over the local network and Tailscale. We use no hosted relay, so nothing may depend
+  on T3 Connect.
+- **Phones.** We do not build or release `apps/mobile` and `apps/mobile-nitro` for now. Their code stays, so that merges stay
+  easy. On a phone Shift is its console in the browser.
 - **Simplicity.** Understand the real constraint, then take the smallest model that makes the correct behavior
   unsurprising. Fight scope creep.
 - **The running instance.** You may be running inside the engine yourself. Be careful with its data and dev servers.
@@ -71,7 +74,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 - Conventional commit titles, plain language: `fix(web): new threads no longer spike CPU`.
 - Body: the problem in a sentence or two, then how you fixed it. In Verification, list your proof (including ephemeral repro output or captures); `Tests kept: none` is normal when a fix does not clear the keep bar. End with the model and harness that did the work.
 - UI changes need before/after images; motion or timing needs a short video. Upload PR evidence to GitHub—never commit PR-only screenshots or assets.
-- One request is one PR. Split only when asked. Outside contributions follow [CONTRIBUTING.md](CONTRIBUTING.md#one-problem).
+- One request is one PR. Split only when asked. Outside contributions follow [CONTRIBUTING.md](CONTRIBUTING.md#pull-requests).
 - When babysitting: call `watch_pull_request` and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; stop when bots are green on the latest commit.
 
 ## Documentation

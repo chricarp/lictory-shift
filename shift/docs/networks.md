@@ -15,6 +15,31 @@
 
 Nothing connects to a machine.
 
+## A private network with Tailscale
+
+People on laptops and phones, and machines anywhere, reach a hub that the internet does not see. The traffic goes through
+your own [tailnet](https://tailscale.com/docs), encrypted from end to end. Shift opens no port.
+
+1. [Install Tailscale](https://tailscale.com/download) on the hub's server and run `sudo tailscale up`. Turn on
+   [MagicDNS and HTTPS](https://login.tailscale.com/admin/dns) for the tailnet.
+2. In the hub's folder: `sudo sh setup.sh --tailscale`. The address is the server's name there, such as
+   `https://shift.tail1234.ts.net`, with a certificate that browsers trust.
+3. Put the machines into the tailnet too, then [add them](../node/README.md) as usual.
+
+- **Phones:** install the Tailscale app, open the address in the browser and choose **Add to Home Screen**. Shift opens like
+  an app and can notify you. There is nothing to get from a store.
+- **Who gets in:** Tailscale's access rules decide which devices reach the hub, Shift's accounts what a person may do. Both
+  apply. Allow port 443 of the hub to your team and your machines.
+- **Jobs** reach the hub and nothing else in the tailnet, unless you [name a host](#closed-networks).
+- **Code hosts** outside the tailnet cannot call back. Shift asks them every two minutes instead. What
+  [a trigger](automation.md) of yours sends has to come from inside.
+- **Live workspaces** need a domain of your own, because Tailscale has no wildcard names. Point both names at the
+  server's address in the tailnet, get their certificates with a DNS challenge, and use your own proxy with `--no-proxy`.
+- **Leaving:** `sh setup.sh https://shift.example.com --proxy`. Then run the install command again on each machine.
+
+WireGuard, NetBird, Headscale or a company VPN work as well: give the server a name there and use
+[your own proxy](install.md#on-a-server) with a certificate.
+
 ## A certificate authority of your own
 
 - **Hub:** put its certificate into `ca.pem` next to `setup.sh`, several one after another, and run `sh setup.sh`. The

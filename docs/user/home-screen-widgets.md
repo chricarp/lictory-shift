@@ -1,5 +1,7 @@
 # Home Screen widgets
 
+> Not part of Lictory Shift: it uses no hosted relay and releases no phone apps for now. See [Remote access](./remote-access.md).
+
 > Home Screen widgets are in preview. Start the engine server with `T3CODE_FEATURE_FLAGS=home_widgets` to give agents the widget tools. Placing a widget also needs the next version of the engine mobile app; the current App Store and Google Play release cannot place them yet.
 
 Ask any agent to make a widget for your phone, such as "a widget with my open PRs and which ones fail CI" or "a scoreboard for tonight's game". The agent gathers the data and lays it out as text, gauges and checklists. You then place it on your iOS or Android Home Screen with the engine app.

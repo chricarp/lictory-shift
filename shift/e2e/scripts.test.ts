@@ -22,14 +22,14 @@ const deploy = fileURLToPath(new URL("../deploy", import.meta.url));
 let root: string;
 let home: string;
 let bin: string;
+const program = (name: string, text: string) => {
+  writeFileSync(join(bin, name), `#!/bin/sh\n${text}`);
+  chmodSync(join(bin, name), 0o755);
+};
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "shift-deploy-"));
   bin = join(root, "bin");
   mkdirSync(bin);
-  const program = (name: string, text: string) => {
-    writeFileSync(join(bin, name), `#!/bin/sh\n${text}`);
-    chmodSync(join(bin, name), 0o755);
-  };
   program(
     "docker",
     `echo "$*" >> "${root}/asked"
@@ -129,6 +129,60 @@ test("a new address is taken, everything else stays, and both are said", () => {
   // There is an owner: no link to make another, but never silence.
   expect(said).not.toContain("token=");
   expect(said.trim().split("\n").at(-1)).toContain("https://work.example.com");
+});
+/** A `tailscale` that keeps what it serves on port 443, as the real one prints it. */
+function tailscale(certificates = true) {
+  program(
+    "tailscale",
+    `case "$*" in
+  "status --json"*) [ ! -e "${root}/no-tailnet" ] || exit 1; cat <<'J'
+{
+  "BackendState": "Running",
+  "Self": { "ID": "1", "HostName": "hub", "DNSName": "hub.tail1.ts.net.", "CapMap": { "ssh": null } },
+  "CertDomains": ${certificates ? '["hub.tail1.ts.net"]' : "null"}
+}
+J
+  ;;
+  "serve status --json") cat "${root}/serving" 2>/dev/null || echo '{}' ;;
+  "serve --https=443 --set-path=/ off") rm "${root}/serving" ;;
+  "serve --bg --https=443 "*) echo '{ "TCP": { "443": { "HTTPS": true } }, "Web": { "hub.tail1.ts.net:443": { "Handlers": { "/": { "Proxy": "'"$4"'" } } } } }' > "${root}/serving" ;;
+esac`,
+  );
+}
+const serving = () => readFileSync(join(root, "serving"), "utf8");
+
+test("on a tailnet the address is the server's name there, and nothing else is opened", () => {
+  tailscale();
+  expect(sh("setup.sh", "https://shift.example.com", "--tailscale").status).toBe(1);
+  expect(sh("setup.sh", "--tailscale").status).toBe(0);
+  expect(env()).toMatchObject({
+    SHIFT_URL: "https://hub.tail1.ts.net",
+    SHIFT_BIND: "127.0.0.1:4800",
+    SHIFT_PROXY_HOPS: "1",
+    COMPOSE_PROFILES: "database",
+  });
+  expect(serving()).toContain("http://127.0.0.1:4800");
+  // It is remembered, and an update goes through while Tailscale is away.
+  rmSync(join(root, "serving"));
+  writeFileSync(join(root, "no-tailnet"), "");
+  expect(sh("setup.sh").status).toBe(0);
+  expect(serving()).toContain("http://127.0.0.1:4800");
+  // Another address needs a word on how it is reached. Then the tailnet no longer serves it.
+  expect(sh("setup.sh", "https://shift.example.com").status).toBe(1);
+  expect(sh("setup.sh", "https://shift.example.com", "--proxy").status).toBe(0);
+  expect(existsSync(join(root, "serving"))).toBe(false);
+  expect(env()).toMatchObject({ SHIFT_URL: "https://shift.example.com", SHIFT_TAILSCALE: "" });
+});
+test("a tailnet without certificates is refused, and what it serves already stays", () => {
+  tailscale(false);
+  expect(sh("setup.sh", "--tailscale").status).toBe(1);
+  expect(existsSync(join(home, ".env"))).toBe(false);
+  tailscale();
+  const other =
+    '{"Web":{"hub.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:9000"}}}}}';
+  writeFileSync(join(root, "serving"), other);
+  expect(sh("setup.sh", "--tailscale").status).toBe(1);
+  expect(serving()).toBe(other);
 });
 test("without an address it starts what is there, and has nothing to start the first time", () => {
   expect(sh("setup.sh").status).toBe(64);

@@ -5,6 +5,7 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -226,6 +227,13 @@ try {
       APP_VERSION: JSON.parse(read(join(web, "package.json"))).version,
     },
   });
+  // A relay or sign-in of somebody's hosted service would let a job be reached from outside Shift.
+  const server = join(root, "apps/server/dist");
+  for (const name of readdirSync(server).filter((n) => n.endsWith(".mjs")))
+    if (/relay\.t3\.codes|hzxSgY2cH10sDU2r|pk_live_Y2xlcm/.test(read(join(server, name))))
+      throw new Error(
+        `${name} was built with a hosted relay. Take it out of .env and build again.`,
+      );
   const client = join(web, "dist");
   verify(client);
   rmSync(out, { force: true, recursive: true });

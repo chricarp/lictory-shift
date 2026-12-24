@@ -28,6 +28,8 @@ It opens on `localhost` with a machine and a small sample repository in place. `
 - **Work is not lost.** Shift saves it as it goes. When a machine, a provider or the hub stops, the job goes on from there.
 - **You set the limits:** who may start what, what it may cost, and what has to pass before a merge.
 - **It is yours.** One server, PostgreSQL and MIT-licensed code. Nothing is sent to us.
+- **Your team reaches it from anywhere,** phones included, over [your own Tailscale network](shift/docs/networks.md#a-private-network-with-tailscale).
+  No hosted relay, no account with us.
 
 ## What it is not
 

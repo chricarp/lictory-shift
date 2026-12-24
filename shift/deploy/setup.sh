@@ -10,6 +10,7 @@ Usage: sh setup.sh [address] [options]
   address      Where people open Shift, such as https://shift.example.com. Needed the first time.
   --proxy      Start a proxy that gets its own certificate. Needs ports 80 and 443. Remembered.
   --no-proxy   Use your own proxy, which sends traffic to 127.0.0.1:4800.
+  --tailscale  Only for your tailnet, with a certificate from Tailscale. Needs no address and no open port. Remembered.
 TEXT
 }
 say() { echo "$*"; }
@@ -25,11 +26,12 @@ put() {
 }
 key() { [ -n "$(value "$1")$(value "$1_FILE")" ] || put "$1" "$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"; }
 
-url= proxy= changed=
+url= proxy= tailnet= changed=
 while [ $# -gt 0 ]; do
   case "$1" in
-    --proxy) proxy=proxy ;;
-    --no-proxy) proxy=none ;;
+    --proxy) proxy=proxy tailnet=off ;;
+    --no-proxy) proxy=none tailnet=off ;;
+    --tailscale) proxy=none tailnet=new ;;
     -h|--help) usage; exit ;;
     -*) usage >&2; exit 64 ;;
     *) [ -z "$url" ] || { usage >&2; exit 64; }; url=${1%/} ;;
@@ -37,6 +39,33 @@ while [ $# -gt 0 ]; do
   shift
 done
 old=$(value SHIFT_URL)
+
+# Tailscale ends TLS on this server's name in the tailnet and hands what arrives to the hub.
+served() { tailscale serve status --json 2>/dev/null | tr -d ' \t\n'; }
+hub_at() { echo "http://$(value SHIFT_BIND | sed 's/^0\.0\.0\.0:/127.0.0.1:/')"; }
+ours() { case "$(served)" in *":443\":{\"Handlers\":{\"/\":{\"Proxy\":\"$(hub_at)\""*) ;; *) return 1 ;; esac; }
+serve() {
+  if ours; then return; fi
+  # What else is there belongs to somebody.
+  case "$(served)" in *':443"'*|*'"443":'*)
+    echo "Tailscale serves something else on port 443 of this server. See: tailscale serve status" >&2
+    return 1 ;;
+  esac
+  timeout 60 tailscale serve --bg --https=443 "$(hub_at)" </dev/null >/dev/null
+}
+if [ "$tailnet" = new ]; then
+  command -v tailscale >/dev/null || fail "Tailscale is missing. Install it first: https://tailscale.com/download/linux"
+  state=$(tailscale status --json --peers=false 2>/dev/null | tr -d ' \t\n')
+  case "$state" in *'"BackendState":"Running"'*) ;; *) fail "This server is in no tailnet. Run: tailscale up" ;; esac
+  name=$(echo "$state" | sed -n 's/.*"Self":{[^}]*"DNSName":"\([^"]*[^".]\)\.*".*/\1/p')
+  [ -n "$name" ] || fail "This server has no name in the tailnet. Turn on MagicDNS: https://login.tailscale.com/admin/dns"
+  case "$state" in *'"CertDomains":["'*) ;; *) fail "Tailscale gives out no certificates yet. Turn on HTTPS: https://login.tailscale.com/admin/dns" ;; esac
+  [ -z "$url" ] || [ "$url" = "https://$name" ] || fail "In the tailnet this server is https://$name. Leave the address out."
+  url=https://$name
+elif [ -z "$tailnet" ] && [ -n "$(value SHIFT_TAILSCALE)" ]; then
+  [ -z "$url" ] || [ "$url" = "$old" ] || fail "Shift is on your tailnet. For another address say --proxy or --no-proxy, too."
+  tailnet=on
+fi
 url=${url:-$old}
 [ -n "$url" ] || { usage >&2; exit 64; }
 [ -n "$proxy" ] || case ",$(value COMPOSE_PROFILES)," in *,proxy,*) proxy=proxy ;; esac
@@ -77,6 +106,10 @@ if [ -n "$proxy" ]; then
   esac
 fi
 
+if [ "$tailnet" = off ] && [ -n "$(value SHIFT_TAILSCALE)" ]; then
+  if ours; then tailscale serve --https=443 --set-path=/ off </dev/null >/dev/null || say "Turn it off yourself: tailscale serve --https=443 off"; fi
+  put SHIFT_TAILSCALE "" >/dev/null
+fi
 put SHIFT_URL "$url"
 put SHIFT_DOMAIN "$host"
 # Where the hub listens follows the address, unless somebody chose otherwise.
@@ -135,6 +168,13 @@ if ! docker compose up --detach --wait --wait-timeout 300; then
   docker compose logs --no-log-prefix --tail 20 hub >&2 || true
   fail "Shift did not start. The lines above say why. All of it: cd $(pwd) && docker compose logs"
 fi
+case "$tailnet" in
+  new) serve || fail "Shift runs, but Tailscale does not serve it. When the cause above is gone, run this again."
+    put SHIFT_TAILSCALE on >/dev/null
+    say "Everybody has to be in your tailnet, machines too. GitHub and GitLab cannot call back; Shift asks them instead." ;;
+  # An update must not fail because Tailscale is away for a moment.
+  on) serve || say "Warning: Tailscale does not serve Shift. Run setup.sh again when it is back." >&2 ;;
+esac
 if [ -n "$bundled" ]; then
   docker compose --profile database rm --stop --force postgres >/dev/null
   say "The PostgreSQL that came with Shift is off. Its data stays until you delete it: docker volume ls, docker volume rm"
@@ -174,6 +214,7 @@ nightly || say "No nightly timer installed. Run setup with sudo on a systemd ser
 # From here on Shift runs. A server may not reach its own public address while everybody else does.
 if ! ready=$(curl -fsS --max-time 20 --retry 3 --retry-all-errors "$url/readyz") || [ "$ready" != '{"ok":true}' ]; then
   if [ -n "$proxy" ]; then check="DNS, ports 80 and 443 and docker compose logs proxy"
+  elif [ -n "$(value SHIFT_TAILSCALE)" ]; then check="tailscale status and tailscale serve status"
   else check="the route to $(value SHIFT_BIND)"; fi
   say "Warning: this server does not reach $url. If other computers can open it, go on. If not, check $check." >&2
 fi

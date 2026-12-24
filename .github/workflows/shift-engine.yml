@@ -101,7 +101,7 @@ jobs:
       - name: Build the engine
         working-directory: .
         run: |
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --filter "t3..." --filter "@t3tools/web..." --filter "@t3tools/monorepo" --filter "@t3tools/scripts..."
           node_modules/.bin/vp run --filter t3 build
       - name: Build the image, our changes to the engine included
         run: node deploy/engine/build.ts lictory-shift-engine:ci

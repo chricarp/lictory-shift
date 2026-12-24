@@ -10,6 +10,10 @@
       "why": "Keeps upstream's Effect lint rules out of shift/, which has its own."
     },
     {
+      "path": ".env.example",
+      "why": "Shift uses no hosted relay, so it names none."
+    },
+    {
       "path": "README.md",
       "why": "Presents Lictory Shift and credits the project it is built on."
     },
