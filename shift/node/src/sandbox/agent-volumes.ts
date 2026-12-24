@@ -31,19 +31,42 @@ const { name, version, before, want, npmrc, ca } = JSON.parse(readFileSync(0, "u
 for (const old of readdirSync(".")) rmSync(old, { recursive: true, force: true });
 writeFileSync("/tmp/npmrc", npmrc, { mode: 0o600 });
 if (ca) writeFileSync("/tmp/ca.pem", ca);
-writeFileSync("package.json", JSON.stringify({ private: true, dependencies: { [name]: version } }));
+const dependencies = { [name]: version };
 const env = { ...process.env, HOME: "/tmp", npm_config_userconfig: "/tmp/npmrc", npm_config_cache: process.cwd() + "/.npm", npm_config_update_notifier: "false", ...(ca && { NODE_EXTRA_CA_CERTS: "/tmp/ca.pem" }) };
 const npm = (...args) => {
-  const { status } = spawnSync("npm", [...args, "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], { env, stdio: ["ignore", 2, 2] });
-  if (status !== 0) process.exit(1);
-};
-npm("install", "--package-lock-only", "--before=" + before);
-const { packages } = JSON.parse(readFileSync("package-lock.json", "utf8"));
-for (const part of want)
-  if (packages["node_modules/" + part.name]?.integrity !== part.integrity) {
-    console.error("The registry has another " + part.name + " for " + version + " than the one the hub chose.");
-    process.exit(${OTHER});
+  const { status, stderr } = spawnSync("npm", [...args, "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], { env, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+  if (status === 0) return;
+  // A damaged archive may fail to unpack before its checksum is known.
+  if (!/EINTEGRITY|Z_DATA_ERROR/.test(stderr)) {
+    console.error(stderr);
+    process.exit(1);
   }
+  console.error("What the registry sent for " + version + " is not what its checksum says.");
+  process.exit(${OTHER});
+};
+const resolve = () => {
+  writeFileSync("package.json", JSON.stringify({ private: true, dependencies }));
+  npm("install", "--package-lock-only", "--before=" + before);
+  const { packages } = JSON.parse(readFileSync("package-lock.json", "utf8"));
+  for (const part of want)
+    if (packages["node_modules/" + part.name]?.integrity !== part.integrity) {
+      console.error("The registry has another " + part.name + " for " + version + " than the one the hub chose.");
+      process.exit(${OTHER});
+    }
+  return packages;
+};
+const packages = resolve();
+// The program itself is often in an optional package for this platform. npm says nothing when it cannot get one of
+// those, unless it is asked for by name.
+const here = (list, own) => !list || list.includes(own);
+const options = Object.entries(packages["node_modules/" + name].optionalDependencies ?? {}).filter(([part]) => {
+  const { os, cpu, libc } = packages["node_modules/" + part] ?? { os: [] };
+  return want.some((w) => w.name === part) && here(os, "linux") && here(cpu, process.arch) && here(libc, "glibc");
+});
+if (options.length) {
+  Object.assign(dependencies, Object.fromEntries(options));
+  resolve();
+}
 npm("ci");
 rmSync(".npm", { recursive: true, force: true });
 `;

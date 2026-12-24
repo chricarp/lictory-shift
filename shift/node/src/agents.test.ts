@@ -20,7 +20,7 @@ const order = (...versions: string[]) => ({
   registry: "https://npm.example.test",
   versions: versions.map(versionOf),
 });
-async function open(there: string[] = []) {
+async function open(there: string[] = [], changed = () => {}) {
   const volumes = new Set(there);
   const inUse = new Set<string>();
   const fails = new Map<string, Error>();
@@ -39,7 +39,7 @@ async function open(there: string[] = []) {
     store,
     file: join(folder, "agents.json"),
     inUse: () => inUse,
-    changed: () => {},
+    changed,
   });
   await agents.open();
   return {
@@ -117,4 +117,14 @@ test("without room nothing is installed, and what nobody wants still goes", asyn
   m.agents.order(order("1.1.0"), false);
   await vi.waitFor(() => expect(m.agents.report).toEqual([]));
   expect(m.installs).toEqual(["claude@1.0.0"]);
+});
+
+test("a version that is taken back as it fails is tried when somebody asks for it again", async () => {
+  const m = await open([], () => {
+    if (m.agents.report.some((c) => c.state === "failed")) m.agents.order(order("1.0.0"), true);
+  });
+  m.fails.set("claude@1.1.0", new Broken("It does not start."));
+  expect(await m.told("1.0.0", "1.1.0")).toEqual({ "1.0.0": "ready" });
+  m.fails.clear();
+  expect(await m.told("1.0.0", "1.1.0")).toEqual({ "1.0.0": "ready", "1.1.0": "ready" });
 });

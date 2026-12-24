@@ -26,42 +26,52 @@ describe.skipIf(!image)(
     let registry: string;
     let server: string;
     const docker = (...args: string[]) => execFileSync("docker", args).toString().trim();
-    const manifests = new Map<string, object>();
+    const known = new Map<string, Record<string, object>>();
+    const served = (file: string) => join(folder, "served", file);
+    const serve = () => docker("cp", served("") + "/.", `${server}:/tmp/served`);
 
-    const pack = (version: string, program: string, scripts: object = {}): AgentRelease => {
-      const at = join(folder, version, "package");
+    /** Publishes a package and says what the hub would know of it. */
+    const publish = (its: string, version: string, program: string, more: object = {}) => {
+      const short = its.split("/")[1]!;
+      const at = join(folder, `${short}-${version}`, "package");
       mkdirSync(at, { recursive: true });
-      const manifest = { name, version, bin: { pi: "pi.js" }, scripts };
+      const manifest = { name: its, version, bin: { pi: "pi.js" }, ...more };
       writeFileSync(join(at, "package.json"), JSON.stringify(manifest));
       writeFileSync(join(at, "pi.js"), program);
-      const file = join(folder, "served", `${version}.tgz`);
-      execFileSync("tar", ["-czf", file, "-C", join(folder, version), "package"]);
+      const file = `${short}-${version}.tgz`;
+      execFileSync("tar", ["-czf", served(file), "-C", join(at, ".."), "package"]);
       const integrity =
-        "sha512-" + createHash("sha512").update(readFileSync(file)).digest("base64");
-      const tarball = `${registry}/${version}.tgz`;
-      manifests.set(version, { ...manifest, dist: { tarball, integrity } });
+        "sha512-" +
+        createHash("sha512")
+          .update(readFileSync(served(file)))
+          .digest("base64");
+      const dist = { tarball: `${registry}/${file}`, integrity };
+      const versions = { ...known.get(its), [version]: { ...manifest, dist } };
+      known.set(its, versions);
+      const time = Object.fromEntries(Object.keys(versions).map((v) => [v, publishedAt]));
       writeFileSync(
-        join(folder, "served", "package.json"),
-        JSON.stringify({
-          name,
-          "dist-tags": {},
-          versions: Object.fromEntries(manifests),
-          time: Object.fromEntries([...manifests.keys()].map((v) => [v, publishedAt])),
-        }),
+        served(short + ".json"),
+        JSON.stringify({ name: its, "dist-tags": {}, versions, time }),
       );
-      docker("cp", join(folder, "served") + "/.", `${server}:/tmp/served`);
-      return { version, integrity, publishedAt, parts: [] };
+      serve();
+      return integrity;
     };
+    const pack = (version: string, program: string, more: object = {}): AgentRelease => ({
+      version,
+      integrity: publish(name, version, program, more),
+      publishedAt,
+      parts: [],
+    });
     const prints = (version: string) => `#!/usr/bin/env node\nconsole.log("${version}");\n`;
 
     beforeAll(() => {
       mkdirSync(join(folder, "served"));
       // In a container: Docker may have a network that this process is not on.
-      const serve = `require("http").createServer((q, r) => {
-      const tarball = /[\\d.]+\\.tgz$/.exec(q.url);
-      r.end(require("fs").readFileSync("/tmp/served/" + (tarball ? tarball[0] : "package.json")));
+      const program = `require("http").createServer((q, r) => {
+      const file = "/tmp/served/" + decodeURIComponent(q.url).split("/").at(-1).replace(/(?<!\\.tgz)$/, ".json");
+      require("fs").readFile(file, (missing, data) => { if (missing) r.statusCode = 404; r.end(data); });
     }).listen(8080)`;
-      server = docker("run", "--detach", "--rm", "--entrypoint=node", image!, "-e", serve);
+      server = docker("run", "--detach", "--rm", "--entrypoint=node", image!, "-e", program);
       const format = "--format={{.NetworkSettings.Networks.bridge.IPAddress}}";
       registry = `http://${docker("inspect", format, server)}:8080`;
     });
@@ -76,7 +86,7 @@ describe.skipIf(!image)(
 
     test("it runs in a job from a folder the job cannot change, and its scripts had no network", async () => {
       const reach = `node -e "fetch('${"${npm_config_registry}"}').then(()=>'open',()=>'closed').then(s=>require('fs').writeFileSync('net',s))"`;
-      const release = pack("1.0.0", prints("1.0.0"), { postinstall: reach });
+      const release = pack("1.0.0", prints("1.0.0"), { scripts: { postinstall: reach } });
       await install(release);
       expect(await agents.list()).toEqual(["pi@1.0.0"]);
       const box = await host.open(randomBytes(8).toString("hex"), null, undefined, [
@@ -99,6 +109,23 @@ describe.skipIf(!image)(
       const chosen = pack("1.1.0", prints("1.1.0"));
       pack("1.1.0", prints("1.1.0") + "// changed\n");
       await expect(install(chosen)).rejects.toThrow(Broken);
+      expect(await agents.list()).toEqual([]);
+    });
+
+    test("a program in an optional package is held to the same, though npm would leave it out", async () => {
+      const part = { name: `${name}-linux`, file: "pi-coding-agent-linux-1.4.0.tgz" };
+      const integrity = publish(part.name, "1.4.0", "", { os: ["linux"] });
+      const main = pack("1.4.0", prints("1.4.0"), {
+        optionalDependencies: { [part.name]: "1.4.0" },
+      });
+      const release = { ...main, parts: [{ name: part.name, integrity }] };
+      writeFileSync(served(part.file), "something else");
+      serve();
+      await expect(install(release)).rejects.toThrow(Broken);
+      docker("exec", "--user=root", server, "rm", `/tmp/served/${part.file}`);
+      const failed = install(release);
+      await expect(failed).rejects.toThrow();
+      await expect(failed).rejects.not.toBeInstanceOf(Broken);
       expect(await agents.list()).toEqual([]);
     });
 

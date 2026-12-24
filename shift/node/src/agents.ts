@@ -78,7 +78,11 @@ export class Agents {
     this.#working = true;
     void this.#work(room)
       .catch((error) => warn("Could not look after the coding agents", { error: reason(error) }))
-      .finally(() => (this.#working = false));
+      .finally(() => {
+        this.#working = false;
+        // A failure that is no longer asked about must not answer the next time somebody asks.
+        if (this.#order !== order) this.order(this.#order, room);
+      });
   }
   async #work(room: boolean) {
     const there = new Set(await this.#store.list());
@@ -94,7 +98,10 @@ export class Agents {
       changed = this.#copies.delete(name);
       if (copy.state === "ready") info("Removed a coding agent", { agent: name });
     }
-    if (changed) await this.#save();
+    if (changed) {
+      await this.#save();
+      this.#changed();
+    }
     // The list may change while one is installed: always the first that is missing now.
     for (;;) {
       const next = this.#order.versions.find((v) => {
