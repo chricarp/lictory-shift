@@ -65,6 +65,15 @@ async function versionsOf(tx: Executor, organizationId: string): Promise<Version
   return toolIds.map((id) => rows.find((r) => r.tool === id) ?? blank(organizationId, id));
 }
 
+/** What `automatic` takes. */
+export const due = (
+  { stable, releases }: Pick<VersionsRow, "stable" | "releases">,
+  now = Date.now(),
+) =>
+  stable
+    ? releases.find((r) => !newer(r.version, stable))
+    : (releases.find((r) => Date.parse(r.publishedAt) <= now - RIPE_MS) ?? releases.at(-1));
+
 /** What every machine is to have in the end. Null: nothing is known, or nothing is left. */
 export function wanted(
   row: Pick<VersionsRow, "mode" | "version" | "taken" | "stable" | "releases" | "stopped">,
@@ -73,11 +82,9 @@ export function wanted(
   const { mode, version, taken, stable, stopped } = row;
   if (mode === "off") return null;
   if (mode !== "automatic") return version && !stopped[version] ? version : null;
-  const open = row.releases.filter((r) => !stopped[r.version]);
-  const due = stable
-    ? open.find((r) => !newer(r.version, stable))
-    : (open.find((r) => Date.parse(r.publishedAt) <= now - RIPE_MS) ?? open.at(-1));
-  return newer(taken, due?.version) && !stopped[taken!] ? taken : (due?.version ?? null);
+  const releases = row.releases.filter((r) => !stopped[r.version]);
+  const { version: ripe } = due({ stable, releases }, now) ?? {};
+  return newer(taken, ripe) && !stopped[taken!] ? taken : (ripe ?? null);
 }
 const complete = (row: VersionsRow, version: string | null) =>
   row.releases.find((r): r is AgentRelease => r.version === version && !!r.parts);
@@ -430,11 +437,11 @@ export async function checkVersions(
     for (const old of known.releases)
       if (needed.has(old.version) && !releases.some((r) => r.version === old.version))
         releases.push(old);
-    const due = wanted({ ...known, stable, releases });
+    const target = wanted({ ...known, stable, releases });
     await Promise.all(
       releases.map(async (release) => {
         const { version, integrity } = release;
-        if (release.parts || !(needed.has(version) || version === due || newer(version, due)))
+        if (release.parts || !(needed.has(version) || version === target || newer(version, target)))
           return;
         try {
           const read = await readVersion(registry, tool, version);
@@ -444,7 +451,7 @@ export async function checkVersions(
         } catch (error) {
           if (!(error instanceof ShiftError)) throw error;
           if (version === also) throw error;
-          if (version === due) problem = error.message;
+          if (version === target) problem = error.message;
         }
       }),
     );
@@ -606,11 +613,11 @@ function stepped(row: VersionsRow, input: AgentStep, back: string | null): Polic
 
 /** The version the organization wants and does not get. */
 function refused(row: VersionsRow) {
-  const due = wanted(row);
+  const target = wanted(row);
   const version =
     row.mode === "automatic"
       ? Object.keys(row.stopped)
-          .filter((v) => newer(v, due))
+          .filter((v) => newer(v, target))
           .toSorted((a, b) => compareVersions(b, a))[0]
       : row.mode === "fixed" && row.version && row.stopped[row.version]
         ? row.version

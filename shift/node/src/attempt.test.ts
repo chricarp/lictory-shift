@@ -41,6 +41,7 @@ function attempt(over: {
   environment?: Record<string, string>;
   secrets?: Assignment["environment"]["secrets"];
   job?: Partial<Assignment["job"]>;
+  agents?: Assignment["agents"];
   hub?: Partial<AttemptHub>;
   host?: (host: SandboxHost) => SandboxHost;
   profile?: Partial<Assignment["profile"]>;
@@ -123,6 +124,7 @@ function attempt(over: {
         helpers: [],
         ...over.profile,
       },
+      agents: over.agents ?? [],
       environment: {
         trusted: [],
         services: [],
@@ -964,6 +966,31 @@ test("an engine killed at startup leaves the machine available", async () => {
   });
   await a.running.run();
   expect(a.ends).toMatchObject([["release", expect.any(String)]]);
+  expect(a.running.unfit).toBe(false);
+});
+
+test.each([
+  ["said nothing", false, true],
+  ["said something", true, undefined],
+])("an agent that %s before it failed says so to the hub", async (_, speaks, neverBegan) => {
+  quietAgent().mockImplementation(async function (this: Engine) {
+    if (speaks) this.emit("message", { itemId: "1", text: "Hello" });
+    this.onIdle({ outcome: "failed", error: "It is over." });
+  });
+  const a = attempt({
+    job: { interactive: true },
+    agents: [{ id: "copilot", version: "2.0.0", unproven: true }],
+  });
+  const over = a.running.run();
+  // One that did begin stays for the person.
+  if (speaks) {
+    await vi.waitUntil(() => a.said.some((e) => e.data.phase === "idle"), { timeout: 10_000 });
+    a.running.release("Enough");
+  }
+  await over;
+  const [[how, end]] = a.ends as [[string, Finish]];
+  expect(how).toBe(speaks ? "release" : "finish");
+  expect(end.neverBegan).toBe(neverBegan);
   expect(a.running.unfit).toBe(false);
 });
 

@@ -126,8 +126,8 @@ export function agentVolumes(input: {
             version: wanted.version,
             before: new Date(Date.parse(wanted.publishedAt) + WITHIN_MS).toISOString(),
             want: [{ name, integrity: wanted.integrity }, ...wanted.parts],
-            // The machine's own settings come last, and win.
-            npmrc: `registry=${registry}\n${npmrc}\n`,
+            // The machine's own settings come last, and win. The node itself tries again later.
+            npmrc: `registry=${registry}\nfetch-retry-mintimeout=1000\nfetch-retry-maxtimeout=5000\n${npmrc}\n`,
             ca: ownAuthorities(),
           }),
         );
