@@ -79,6 +79,11 @@ const fleet = createRoute({
   path: "/machines",
   component: lazy(() => import("./fleet/fleet.tsx"), "FleetPage"),
 });
+const agents = createRoute({
+  getParentRoute: () => root,
+  path: "/machines/agents",
+  component: lazy(() => import("./fleet/agents.tsx"), "AgentsPage"),
+});
 const machine = createRoute({
   getParentRoute: () => root,
   path: "/machines/$nodeId",
@@ -117,6 +122,7 @@ export const router = createRouter({
       projectAccess,
     ]),
     fleet,
+    agents,
     machine,
     ...links,
     settings.addChildren([settingsIndex, settingsSection]),

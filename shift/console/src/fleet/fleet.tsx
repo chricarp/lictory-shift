@@ -19,7 +19,7 @@ import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
 import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
 import { Axis, BandKey, Lanes } from "../work/band.tsx";
 import { AddNode, EditPool } from "./dialogs.tsx";
-import { Dot, MachineChips, MachineMenu, Slots, Troubles } from "./parts.tsx";
+import { Dot, FleetTabs, MachineChips, MachineMenu, Slots, Troubles } from "./parts.tsx";
 import { troubles } from "./trouble.ts";
 import { versionState } from "./versions.ts";
 
@@ -53,6 +53,7 @@ export function FleetPage() {
   return (
     <Page
       title="Machines"
+      toolbar={<FleetTabs />}
       actions={
         <>
           {(manage || can("manageOrganization")) && (

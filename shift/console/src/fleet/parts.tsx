@@ -1,6 +1,6 @@
 import { nodeReachOf, type NodeState, type OrganizationRole } from "@lictory/shift-contracts";
 import type { Bar } from "@lictory/shift-contracts/band";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Ban,
   CirclePause,
@@ -22,6 +22,7 @@ import { Chip, Tooltip } from "../ui/bits.tsx";
 import { Button, IconButton } from "../ui/button.tsx";
 import { Confirm } from "../ui/dialog.tsx";
 import { Menu, MenuItem, MenuLine } from "../ui/menu.tsx";
+import { tabClass } from "../ui/tabs.ts";
 import { act, copy } from "../ui/toast.tsx";
 import { waitsNow } from "../work/band.tsx";
 import { EditNode } from "./dialogs.tsx";
@@ -61,6 +62,30 @@ const useSteps = (node: Node) => {
       ),
   };
 };
+
+export function FleetTabs() {
+  const here = useRouterState({ select: (s) => s.location.pathname.replace(/\/$/, "") });
+  return (
+    <nav aria-label="Machines" className="flex gap-1 overflow-x-auto px-3 md:px-4">
+      {(
+        [
+          ["/machines", "Machines"],
+          ["/machines/agents", "Agents"],
+        ] as const
+      ).map(([to, label]) => (
+        <Link
+          key={to}
+          to={to}
+          activeOptions={{ exact: true }}
+          className={tabClass(here === to)}
+          activeProps={{ "aria-current": "page" }}
+        >
+          {label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
 
 const stateTone = {
   active: "success",
