@@ -70,7 +70,7 @@ export default function Terminal({
       });
       return term;
     });
-    ws.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
+    ws.addEventListener("message", ({ data }: MessageEvent<string | ArrayBuffer>) => {
       if (typeof data === "string") return end(JSON.parse(data) as SignInResult);
       void ready.then((term) =>
         term.write(new Uint8Array(data), () => {
@@ -78,8 +78,10 @@ export default function Terminal({
           frame = requestAnimationFrame(() => setLines(linesOf(term)));
         }),
       );
-    };
-    ws.onclose = () => end({ account: null, problem: "The connection broke. Start again." });
+    });
+    ws.addEventListener("close", () =>
+      end({ account: null, problem: "The connection broke. Start again." }),
+    );
     return () => {
       over = true;
       cancelAnimationFrame(frame);

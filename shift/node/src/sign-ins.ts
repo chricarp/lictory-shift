@@ -477,7 +477,7 @@ export class SignIns {
 
   /** The hub says that these are over: nobody has them any more, and the vendor hears of it too. */
   async forget(serials: readonly string[]): Promise<void> {
-    for (const e of [...this.#entries.values()]) {
+    for (const e of this.#entries.values()) {
       if (!serials.includes(e.serial)) continue;
       this.#entries.delete(e.connectionId);
       await rm(this.#path(e.connectionId), { force: true });

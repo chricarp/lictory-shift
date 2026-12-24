@@ -34,7 +34,7 @@ async function signIn(
   const out = new Writable({
     write(chunk: Buffer, _, done) {
       seen += chunk.toString();
-      if (/prompted > $/.test(seen)) typed.write(`code-${who}\r`);
+      if (seen.endsWith("prompted > ")) typed.write(`code-${who}\r`);
       if (/enter/.test(seen)) vendor.set({ approved: who });
       done();
     },

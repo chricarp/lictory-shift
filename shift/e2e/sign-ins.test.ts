@@ -84,11 +84,11 @@ else require(${JSON.stringify(join(github.bin, "copilot"))});
     } as unknown as string[]);
     socket.binaryType = "arraybuffer";
     let [screen, result] = ["", null as SignInResult | null];
-    socket.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
+    socket.addEventListener("message", ({ data }: MessageEvent<string | ArrayBuffer>) => {
       if (typeof data === "string") result = JSON.parse(data) as SignInResult;
       else screen += new TextDecoder().decode(data);
-    };
-    socket.onerror = () => (result ??= { account: null, problem: "no socket" });
+    });
+    socket.addEventListener("error", () => (result ??= { account: null, problem: "no socket" }));
     await until("the link", () => result?.problem || screen.includes("github.com/login/device"));
     github.set({ approved: who });
     return until("the result", () => result);

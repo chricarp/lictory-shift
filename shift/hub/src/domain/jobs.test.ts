@@ -28,7 +28,6 @@ import {
   type NodeRow,
 } from "./leases.ts";
 import { MAX_RECOVERIES, recoverLost } from "./recovery.ts";
-import { storeSecret } from "./secrets.ts";
 import { listJobs, listRequests, readJob, readJobEvents } from "./views.ts";
 
 const { hub } = await openWorld();
