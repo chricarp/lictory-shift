@@ -88,6 +88,8 @@ export class State {
   readonly mirrors: string;
   /** Work that only this machine has. */
   readonly kept: string;
+  /** The plans somebody signed in to on this machine. */
+  readonly signIns: string;
   readonly #leases: string;
   readonly #identity: string;
   readonly #lock: string;
@@ -98,6 +100,7 @@ export class State {
     this.attempts = join(dir, "attempts");
     this.mirrors = join(dir, "mirrors");
     this.kept = join(dir, "kept");
+    this.signIns = join(dir, "sign-ins");
     this.#leases = join(dir, "leases");
     this.#identity = join(dir, "node.json");
     this.#lock = join(dir, "node.pid");

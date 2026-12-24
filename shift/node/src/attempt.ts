@@ -34,6 +34,8 @@ import { pick } from "./environment.ts";
 import { Outbox } from "./outbox.ts";
 import type { Secret } from "./leaks.ts";
 import { redactor } from "./redact.ts";
+import { place, taken } from "./logins.ts";
+import { SignInGone, type Loan, type SignIns } from "./sign-ins.ts";
 import { SandboxGone, type Needs, type Sandbox, type SandboxHost } from "./sandbox/sandbox.ts";
 import { DEV_CONTAINER, devContainerImage, servicesOf } from "./setup.ts";
 import { titled } from "@lictory/shift-contracts/title";
@@ -64,6 +66,9 @@ const AWAY_MS = 120_000;
 const LOOK_MS = 45_000;
 const STALLED = 6;
 
+/** What people read in place of a plan's login. */
+const SIGN_IN = "SIGN_IN";
+
 /** An agent's first work is saved this soon. After that the interval decides. */
 const FIRST_CHECKPOINT_SECONDS = 15;
 
@@ -89,6 +94,8 @@ export type AttemptInput = {
   config: Config;
   host: SandboxHost;
   mirrors: Mirrors;
+  /** The plans this machine is signed in to. */
+  signIns?: Pick<SignIns, "lend" | "lentTo">;
   /** Writes down what it takes to save the work after a crash. */
   note?: (begun: Begun) => Promise<void>;
   /** Set: a killed run left it. Its work is saved, once it is its turn, and the job given back. */
@@ -174,6 +181,7 @@ export class Attempt {
   #worked = false;
   #unfit = false;
   #killed = false;
+  #began = false;
   #opening = false;
   #clean = true;
   /** Its sandbox has work that nothing else has. */
@@ -183,6 +191,11 @@ export class Attempt {
   #noted: About | null = null;
   /** What the hub gave again after a crash. */
   #secrets: (Secret & { id: string })[] = [];
+  /** Sign-ins of this machine that its agents use, and which of them their vendors refused. */
+  #loans: Loan[] = [];
+  readonly #refused = new Set<string>();
+  /** The copies are in the sandbox. */
+  #lent = false;
   /** Ends a save that takes too long, once the agent is over. */
   #limit = new AbortController();
   /** What makes the redactors forget this attempt's secrets, its git credentials apart. */
@@ -229,6 +242,7 @@ export class Attempt {
     return [
       ...environment.secrets,
       ...this.#secrets,
+      ...this.#loans.flatMap(({ tokens }) => tokens.map((value) => ({ name: SIGN_IN, value }))),
       ...[profile, ...profile.helpers].flatMap(({ environment, gateway }) => [
         ...Object.entries(environment).map(([name, value]) => ({ name, value })),
         ...(gateway ? [{ name: "MODEL_KEY", value: gateway.key }] : []),
@@ -240,6 +254,14 @@ export class Attempt {
     ];
   }
 
+  /** The versions of coding agents it began with. */
+  get agents() {
+    return this.#in.left ? [] : this.#in.assignment.agents;
+  }
+  /** Its agent was started and did nothing at all, not even badly. */
+  get #neverBegan(): boolean {
+    return !!this.#engine && !this.#began && !this.#killed && !this.#in.left;
+  }
   /** The engine, while it runs: `address` and `pair()` are what a live workspace needs. */
   get engine(): Engine | null {
     return this.#in.left ? null : this.#engine;
@@ -255,6 +277,8 @@ export class Attempt {
   }
   /** It ended where only the machine is to blame, not the job's repository or its setup. */
   get unfit(): boolean {
+    // A version of an agent that is new here is looked at first.
+    if (this.#neverBegan && this.agents.some((a) => a.unproven)) return false;
     return this.#unfit && this.#problem !== null;
   }
   /** False: something of its sandbox may still be here. */
@@ -345,6 +369,7 @@ export class Attempt {
         ...(error instanceof MovedError && { moved: true }),
       };
     }
+    if (error instanceof SignInGone) return { kind: "release", reason: said, cause: "node" };
     if (error instanceof HubAway) return { kind: "release", reason: said, cause: "hub" };
     if (error instanceof HostError) return { kind: "release", reason: said, cause: "host" };
     if (error instanceof Error && error.cause instanceof Error && !this.#over.signal.aborted)
@@ -409,6 +434,9 @@ export class Attempt {
             }
           info(lease.signal.aborted ? "Stopped, lease lost" : "Ended", { ...at, ...verdict });
           this.#egress?.close();
+          await this.#giveBack().catch((error) =>
+            warn("Could not take a sign-in back", { ...at, error: reason(error) }),
+          );
           await this.discard().catch((error) => {
             this.#problem = reason(error);
             warn("Could not remove the sandbox", { ...at, error: reason(error) });
@@ -510,6 +538,36 @@ export class Attempt {
       say: (message) => this.#outbox.add("error", { message }),
     }));
   }
+  /** The sign-ins its agents need. Nobody else has them until it is over. */
+  async #borrow(signal: AbortSignal) {
+    const { signIns, assignment } = this.#in;
+    const { profile } = assignment;
+    const wanted = new Map(
+      [profile, ...profile.helpers].flatMap(({ signIn: s }) => (s ? [[s.connectionId, s]] : [])),
+    );
+    for (const signIn of wanted.values()) {
+      if (!signIns) throw new SignInGone("This machine is not signed in to any plan.");
+      const loan = await signIns.lend(this.id, signIn, signal);
+      this.#loans.push(loan);
+      this.#redact.add(...loan.tokens);
+    }
+  }
+  /** Keeps what the vendors' programs renewed in there, before anything else is looked at for secrets. */
+  async #renewed(sandbox: Sandbox) {
+    for (const loan of this.#loans) {
+      const tokens = await loan.keep(await taken(sandbox, loan.tool).catch(() => null));
+      this.#redact.add(...tokens);
+      this.#workspace?.hide(tokens.map((value) => ({ name: SIGN_IN, value })));
+    }
+  }
+  async #giveBack() {
+    const loans = this.#in.signIns?.lentTo(this.id) ?? [];
+    const sandbox = loans.length && this.#lent ? await this.#sandbox?.catch(() => null) : null;
+    for (const loan of loans) {
+      const text = sandbox ? await taken(sandbox, loan.tool).catch(() => null) : null;
+      await loan.back(this.#lent ? text : loan.login, this.#refused.has(loan.connectionId));
+    }
+  }
   #handOver(workspace: Workspace): Handed {
     const { hub } = this.#in;
     return (this.#handed = new Handed({
@@ -565,8 +623,13 @@ export class Attempt {
     const known = this.#secrets.map(({ value }) => value);
     this.#redact.add(...known);
     this.#forget.push(secrets.add(...known));
+    this.#loans = this.#in.signIns?.lentTo(this.id) ?? [];
+    this.#lent = true;
     const sandbox = await this.#patiently(() => (this.#sandbox = host.reopen(this.id)));
     if (sandbox) {
+      for (const { tokens } of this.#loans) this.#redact.add(...tokens);
+      await this.#renewed(sandbox);
+      this.#loans = this.#in.signIns?.lentTo(this.id) ?? [];
       const workspace = this.#prepare(mirror, null);
       await workspace.takeUp(sandbox, begun.start);
       this.#engine = new Engine({ sandbox, redact: this.#redact, emit: () => true });
@@ -606,6 +669,7 @@ export class Attempt {
       times.push(what + " " + ((now - since) / 1000).toFixed(1) + "s");
       since = now;
     };
+    if (!job.publishOnly) await this.#borrow(signal);
     const egress = job.publishOnly ? null : this.#wayOut();
     const open = async () => {
       timed(times.length ? "Setup" : "Fetch");
@@ -613,7 +677,7 @@ export class Attempt {
       signal.throwIfAborted();
       this.#clean = false;
       this.#unfit = this.#opening = true;
-      this.#sandbox = host.open(this.id, egress, needs);
+      this.#sandbox = host.open(this.id, egress, needs, this.agents);
       const sandbox = await this.#sandbox;
       this.#unfit = this.#opening = false;
       signal.throwIfAborted();
@@ -683,6 +747,12 @@ export class Attempt {
           ["message", "request", "command", "tool", "file_change"].includes(type)
         )
           this.#unanswered.length = 0;
+        if (type !== "error" && type !== "status") this.#began = true;
+        if (type === "error" && data.signInRefused) {
+          const { profile } = assignment;
+          const which = data.agent ? profile.helpers.find((h) => h.name === data.agent) : profile;
+          if (which?.signIn) this.#refused.add(which.signIn.connectionId);
+        }
         const fits = this.#outbox.add(type, data);
         if (["command", "tool", "file_change"].includes(type)) this.#acts++;
         if (type === "command" && data.status !== "running" && isCheck(String(data.command)))
@@ -747,6 +817,8 @@ export class Attempt {
           .join("\n\n"),
       ),
     };
+    this.#lent = true;
+    for (const { tool, login } of this.#loans) await place(sandbox, tool, login);
     signal.throwIfAborted();
     since = performance.now();
     this.#clock.goOn("preparing");
@@ -987,7 +1059,8 @@ export class Attempt {
       const starved = this.#starved();
       if (this.#hubWasAway)
         return this.#end({ kind: "release", reason: "The hub was away.", cause: "hub" });
-      if (!this.#open || (await starved))
+      const unproven = this.agents.some((a) => a.unproven) && this.#neverBegan;
+      if (!this.#open || unproven || (await starved))
         return this.#end({ kind: "failed", error: result.error ?? "The agent failed." });
       return this.#stay({ turn, message: result.error, failed: true });
     }
@@ -1139,6 +1212,7 @@ export class Attempt {
         if (!this.#engine || !this.#workspace || this.#away?.frozen) return false;
         this.lease.signal.throwIfAborted();
         this.#report();
+        await this.#renewed((await this.#sandbox)!);
         // Read conversations first. An edit arriving during that read must be in the files.
         const inputSeq = this.#heard;
         const archive = this.#in.assignment.job.reviewHeadSha
@@ -1308,6 +1382,7 @@ export class Attempt {
           reason: this.#redact.text(ending.reason).slice(0, 400),
           lastSeq: this.#outbox.lastSeq,
           ...(ending.cause && { cause: ending.cause }),
+          ...(this.#neverBegan && { neverBegan: true }),
           ...(ending.parked && { parked: true }),
           ...(ending.done && { done: { summary: this.#words().summary, title: this.#title } }),
         },
@@ -1324,6 +1399,7 @@ export class Attempt {
           title: this.#title,
           error: ending.kind === "failed" ? this.#redact.text(ending.error).slice(0, 4000) : null,
           ...(ending.kind === "failed" && ending.cause && { cause: ending.cause }),
+          ...(ending.kind === "failed" && this.#neverBegan && { neverBegan: true }),
           ...(ending.kind === "failed" && ending.moved && { moved: true }),
           pushed: outcome.pushed ?? null,
           ...(outcome.publication && { publication: outcome.publication }),

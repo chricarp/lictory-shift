@@ -93,7 +93,10 @@ async function open(over: { hub?: Hub; through?: (port: number) => Promise<numbe
   const stop = startTunnels(
     ["http://127.0.0.1:" + ((await over.through?.(port)) ?? port)],
     credential,
-    (id) => (id === given.attemptId ? attempt : null),
+    {
+      attempt: (id) => (id === given.attemptId ? attempt : null),
+      signIns: { terminal: () => Promise.reject(new Error()) },
+    },
   );
   ending.push(stop);
   const origin = "http://" + job.id + ".localhost";

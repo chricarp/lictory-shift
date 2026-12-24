@@ -1053,6 +1053,10 @@ export class Workspace {
     await this.#mirror.point(`${this.#ours}/${name}`, back);
     return back;
   }
+  /** From now on these are secrets too. Under a name that is known. */
+  hide(more: Secret[]): void {
+    this.#marks.push(...marksOf(more));
+  }
   /** The secrets a file of the agent has in it. */
   async secretsIn(content: Buffer): Promise<string[]> {
     const found = await search(Readable.from([content]), this.#marks);

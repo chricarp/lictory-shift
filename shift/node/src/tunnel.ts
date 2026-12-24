@@ -10,8 +10,12 @@ import {
   maxQueued,
   maxStreams,
 } from "@lictory/shift-contracts/workspaces";
+import { signInOpen, type SignInResult } from "@lictory/shift-contracts/sign-ins";
+import { PassThrough, Writable } from "node:stream";
 import type { Attempt } from "./attempt.ts";
 import type { Engine } from "./engine/engine.ts";
+import { reason } from "./log.ts";
+import type { SignIns } from "./sign-ins.ts";
 
 // Pair inside the supervisor. The browser only ever sees the hub's cookie. Cache by
 // engine object (not port, which can be reused) and by digest of the workspace grant.
@@ -42,13 +46,13 @@ function session(engine: Engine, browser: string) {
   return issued;
 }
 
+/** What the hub can open here. */
+export type Doors = {
+  attempt(id: string): Attempt | null;
+  signIns: Pick<SignIns, "terminal">;
+};
 type Stream = { close: () => void; read: (type: number, data: Buffer) => void };
-function connect(
-  url: string,
-  credential: string,
-  find: (id: string) => Attempt | null,
-  signal: AbortSignal,
-) {
+function connect(url: string, credential: string, doors: Doors, signal: AbortSignal) {
   const address = new URL(NODE_API + "/tunnel", url);
   const socket = new WebSocket(address, {
     // Node's own agent goes through this machine's proxy. Alone, the library would not.
@@ -62,9 +66,7 @@ function connect(
   const stop = () => socket.terminate();
   signal.addEventListener("abort", stop, { once: true });
   let alive = true;
-  let disabled = false;
   socket.on("unexpected-response", (_, response) => {
-    disabled = response.statusCode === 404;
     response.destroy();
     stop();
   });
@@ -86,9 +88,9 @@ function connect(
       const retry = setTimeout(
         () => {
           signal.removeEventListener("abort", cancel);
-          connect(url, credential, find, signal);
+          connect(url, credential, doors, signal);
         },
-        disabled ? 60000 : 1000 + Math.random() * 2000,
+        1000 + Math.random() * 2000,
       );
       const cancel = () => clearTimeout(retry);
       signal.addEventListener("abort", cancel, { once: true });
@@ -104,7 +106,7 @@ function connect(
       if (type === f.open) {
         if (stream || streams.size >= maxStreams) throw new Error();
         const input = tunnelOpen.parse(JSON.parse(body.toString()));
-        const attempt = find(input.attemptId);
+        const attempt = doors.attempt(input.attemptId);
         if (
           !attempt?.engine?.address ||
           attempt.workspaceSignal.aborted ||
@@ -112,12 +114,60 @@ function connect(
         )
           throw new Error();
         open(id, input, attempt, attempt.engine);
+      } else if (type === f.signIn) {
+        if (stream || streams.size >= maxStreams) throw new Error();
+        signIn(id, signInOpen.parse(JSON.parse(body.toString())));
       } else stream?.read(type, body);
     } catch {
       stream?.close();
       send(f.reset, id);
     }
   });
+
+  /** A person at a vendor's own sign-in. Its bytes only pass through. */
+  function signIn(id: number, plan: z.output<typeof signInOpen>) {
+    const window = new Window();
+    const stop = new AbortController();
+    const typed = new PassThrough();
+    let goOn: (() => void) | null = null;
+    const out = new Writable({
+      write(chunk: Buffer, _, done) {
+        if (!streams.has(id)) return done();
+        window.send(chunk.length);
+        send(f.data, id, chunk);
+        if (window.full) goOn = done;
+        else done();
+      },
+    });
+    const close = () => {
+      streams.delete(id);
+      stop.abort(new Error("Nobody is there any more."));
+      goOn?.();
+    };
+    streams.set(id, {
+      close,
+      read(type, body) {
+        if (type === f.reset || type === f.end) return close();
+        if (type === f.ack) {
+          window.ack();
+          if (window.full) return;
+          const next = goOn;
+          goOn = null;
+          next?.();
+        } else if (type === f.data) typed.write(body, () => send(f.ack, id));
+        else throw new Error();
+      },
+    });
+    void doors.signIns
+      .terminal(plan, { typed, out }, stop.signal)
+      .catch((error): SignInResult => ({ account: null, problem: reason(error) }))
+      .then((result) => {
+        if (!streams.has(id)) return;
+        send(f.text, id, JSON.stringify(result));
+        send(f.end, id);
+        close();
+      });
+  }
 
   function open(id: number, input: z.infer<typeof tunnelOpen>, attempt: Attempt, engine: Engine) {
     const window = new Window();
@@ -210,12 +260,8 @@ function connect(
   }
 }
 
-export function startTunnels(
-  urls: string[],
-  credential: string,
-  find: (id: string) => Attempt | null,
-) {
+export function startTunnels(urls: string[], credential: string, doors: Doors) {
   const stop = new AbortController();
-  for (const url of new Set(urls)) connect(url, credential, find, stop.signal);
+  for (const url of new Set(urls)) connect(url, credential, doors, stop.signal);
   return () => stop.abort();
 }

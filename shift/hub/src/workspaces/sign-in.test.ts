@@ -14,6 +14,12 @@ import { createConnection } from "../domain/models.ts";
 import { acceptInvitation, invite } from "../domain/organizations.ts";
 import { loadPerson } from "../domain/access.ts";
 import { addNode, addOrganization, openWorld } from "../test/world.ts";
+import { readConfig } from "../../../node/src/config.ts";
+import { processHost } from "../../../node/src/sandbox/process.ts";
+import { SignIns } from "../../../node/src/sign-ins.ts";
+import { folder } from "../../../node/src/test/host.ts";
+import { vendors } from "../../../node/src/test/vendors.ts";
+import { startTunnels } from "../../../node/src/tunnel.ts";
 import { workspaceServer } from "./server.ts";
 
 // Without live workspaces: signing in needs none.
@@ -187,4 +193,35 @@ test("closing the page ends the program, and a machine that goes away says so", 
   expect((await second.result()).problem).toBeTruthy();
   const third = dial(mika.cookie, path);
   expect((await third.result()).problem).toBeTruthy();
+});
+
+test("a person signs in through the whole of it, to a program that asks for a code", async () => {
+  const org = await addOrganization(hub);
+  const mika = await person(org, "member");
+  const { node, credential } = await addNode(hub, org.owner, org.poolId);
+  const id = await connect(mika.by);
+  const dir = folder();
+  vendors(dir);
+  const url = `http://127.0.0.1:${port}`;
+  const signIns = new SignIns({
+    dir: `${dir}/sign-ins`,
+    config: readConfig({ SHIFT_URL: url, SHIFT_NODE_DIR: dir }),
+    host: processHost({ dir: `${dir}/attempts`, nodeId: node.id, engine: "none" }),
+    agent: () => null,
+  });
+  ending.push(startTunnels([url], credential, { attempt: () => null, signIns }));
+  let page = dial(mika.cookie, signInPath(id, node.id));
+  // The tunnel may still be on its way.
+  await vi.waitFor(
+    () => {
+      if (page.ws.readyState === WebSocket.CLOSED)
+        page = dial(mika.cookie, signInPath(id, node.id));
+      expect(page.heard.map((h) => h.data).join("")).toMatch(/https:\/\/claude\.ai.*prompted > $/s);
+    },
+    { timeout: 10_000, interval: 200 },
+  );
+  page.ws.send("code-mika\r");
+  expect(await page.result()).toEqual({ account: "mika@example.test", problem: null });
+  await expect.poll(() => page.ws.readyState).toBe(WebSocket.CLOSED);
+  expect(signIns.report).toMatchObject([{ connectionId: id, state: "signed_in" }]);
 });

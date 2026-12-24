@@ -13,7 +13,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileLink } from "@lictory/shift-contracts/files";
 import type { Assignment } from "@lictory/shift-contracts/node-protocol";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
-import { Attempt } from "./attempt.ts";
+import { Attempt, type AttemptInput } from "./attempt.ts";
 import { readConfig } from "./config.ts";
 import { Engine } from "./engine/engine.ts";
 import { Mirror, MirrorError, Mirrors } from "./git.ts";
@@ -22,6 +22,7 @@ import { Lease } from "./lease.ts";
 import { reason } from "./log.ts";
 import { processHost } from "./sandbox/process.ts";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
+import { SignInGone, type Loan } from "./sign-ins.ts";
 import { folder, git, repository } from "./test/host.ts";
 import { Workspace } from "./workspace.ts";
 
@@ -42,6 +43,8 @@ function attempt(over: {
   job?: Partial<Assignment["job"]>;
   hub?: Partial<AttemptHub>;
   host?: (host: SandboxHost) => SandboxHost;
+  profile?: Partial<Assignment["profile"]>;
+  signIns?: AttemptInput["signIns"];
 }) {
   const repo = repository();
   const dir = folder();
@@ -83,6 +86,7 @@ function attempt(over: {
     host: over.host?.(host) ?? host,
     config: readConfig({ SHIFT_URL: "http://127.0.0.1:1", SHIFT_NODE_DIR: dir }),
     mirrors: new Mirrors(join(dir, "mirrors")),
+    ...(over.signIns && { signIns: over.signIns }),
     assignment: {
       attemptId: ID,
       leaseToken: "lease-token",
@@ -117,6 +121,7 @@ function attempt(over: {
         gateway: null,
         environment: over.environment ?? {},
         helpers: [],
+        ...over.profile,
       },
       environment: {
         trusted: [],
@@ -382,6 +387,75 @@ test("what the agent hands over is kept once, without a secret, a link or what i
     expect.stringMatching(/film\.mp4.*10 MB/),
     expect.stringMatching(/log\.txt.*API_KEY/),
   ]);
+});
+
+describe("a machine's own sign-in", () => {
+  const login = (token: string) =>
+    JSON.stringify({
+      claudeAiOauth: { accessToken: `${token}-a`, refreshToken: `${token}-r`, expiresAt: 1 },
+    });
+  const signIn = { connectionId: "con1", serial: "s1" };
+  const lender = () => {
+    const back = vi.fn<Loan["back"]>(async () => {});
+    const loan: Loan = {
+      connectionId: "con1",
+      tool: "claude",
+      login: login("sk-lent-0123456789"),
+      tokens: ["sk-lent-0123456789-a", "sk-lent-0123456789-r"],
+      keep: async (text) => (text?.includes("renewed") ? ["sk-renewed-0123456789-r"] : []),
+      back,
+    };
+    let lent = false;
+    return {
+      back,
+      signIns: {
+        lend: async () => ((lent = true), loan),
+        lentTo: () => (lent ? [loan] : []),
+      },
+    };
+  };
+  const profile = { harness: "claude" as const, signIn };
+
+  test("is in the job's home, never in its log or on its branch, and goes back as it is then", async () => {
+    const { back, signIns } = lender();
+    let given = "";
+    quietAgent().mockImplementation(async function (this: Engine) {
+      const file = join(a.sandbox, "home/.claude/.credentials.json");
+      given = readFileSync(file, "utf8");
+      writeFileSync(file, login("sk-renewed-0123456789"));
+      writeFileSync(join(a.sandbox, "workspace/notes.md"), "sk-renewed-0123456789-r");
+      this.emit("message", { itemId: "1", text: "I have sk-lent-0123456789-a" });
+      setTimeout(() => this.onIdle({ outcome: "completed", error: null }));
+    });
+    const a = attempt({ profile, signIns });
+    await a.running.run();
+    expect(given).toBe(login("sk-lent-0123456789"));
+    expect(JSON.stringify([a.said, a.ends])).not.toMatch(/sk-lent|sk-renewed/);
+    expect(back.mock.calls).toEqual([[login("sk-renewed-0123456789"), false]]);
+    expect(a.repo.has("refs/heads/shift/pay-1")).toBe("");
+  });
+
+  test("that its vendor refuses says so to the machine", async () => {
+    const { back, signIns } = lender();
+    quietAgent().mockImplementation(async function (this: Engine) {
+      this.emit("error", { message: "Refused.", signInRefused: true });
+      setTimeout(() => this.onIdle({ outcome: "failed", error: "Refused." }));
+    });
+    await attempt({ profile, signIns }).running.run();
+    expect(back.mock.calls).toEqual([[login("sk-lent-0123456789"), true]]);
+  });
+
+  test("that is gone sends the job to another machine", async () => {
+    const release = vi.fn<AttemptHub["release"]>(async () => ({}));
+    const a = attempt({
+      profile,
+      hub: { release },
+      signIns: { lend: () => Promise.reject(new SignInGone("Gone.")), lentTo: () => [] },
+    });
+    await a.running.run();
+    expect(release.mock.calls[0]![0]).toMatchObject({ cause: "node", reason: "Gone." });
+    expect(a.running.unfit).toBe(false);
+  });
 });
 
 /** An agent that has something to remember and never ends by itself. */

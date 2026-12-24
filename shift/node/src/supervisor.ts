@@ -7,6 +7,7 @@ import {
   type Assignment,
   type MachineReport,
 } from "@lictory/shift-contracts/node-protocol";
+import { Agents } from "./agents.ts";
 import { Attempt, type AttemptInput } from "./attempt.ts";
 import type { Config } from "./config.ts";
 import { Mirrors } from "./git.ts";
@@ -15,9 +16,12 @@ import { Lease } from "./lease.ts";
 import { info, reason, secrets, warn } from "./log.ts";
 import { inspect, report } from "./machine.ts";
 import { containerHost, ENGINE_IN_IMAGE } from "./sandbox/container.ts";
+import { nameOf } from "./sandbox/agent-volumes.ts";
 import { processHost } from "./sandbox/process.ts";
 import type { SandboxHost } from "./sandbox/sandbox.ts";
 import { readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { SignIns } from "./sign-ins.ts";
 import { expire, State, type Identity } from "./state.ts";
 import { Installation } from "./update.ts";
 
@@ -86,6 +90,8 @@ export class Supervisor {
   readonly #met = Promise.withResolvers<void>();
   #stopped = false;
   readonly #installation: Installation | null;
+  readonly #agents: Agents | null;
+  readonly #signIns: SignIns;
   /** The version this node is on its way to. */
   #updating: string | null = null;
   /** Running jobs may end, new ones do not start. */
@@ -130,6 +136,25 @@ export class Supervisor {
     this.#host = input.host;
     this.#mirrors = new Mirrors(input.state.mirrors);
     this.#found = input.found;
+    this.#agents = input.host.agents
+      ? new Agents({
+          store: input.host.agents,
+          file: join(input.config.SHIFT_NODE_DIR, "agents.json"),
+          npmrc: input.config.SHIFT_NODE_NPMRC,
+          inUse: () =>
+            new Set(
+              [...this.#attempts.values()].flatMap(({ attempt }) => attempt.agents.map(nameOf)),
+            ),
+          changed: () => this.#sleeper?.abort(),
+        })
+      : null;
+    this.#signIns = new SignIns({
+      dir: input.state.signIns,
+      config: input.config,
+      host: input.host,
+      agent: (tool) => this.#agents?.current(tool) ?? null,
+      changed: () => this.#sleeper?.abort(),
+    });
   }
 
   /** Joins the hub if this machine has not, and ends what an earlier run left. */
@@ -224,6 +249,8 @@ export class Supervisor {
         installation,
       });
       await supervisor.#mirrors.sweep(begun);
+      await supervisor.#agents?.open();
+      await supervisor.#signIns.open(begun);
       return supervisor;
     } catch (error) {
       await state.close();
@@ -237,7 +264,7 @@ export class Supervisor {
     const disconnect = startTunnels(
       SHIFT_TUNNEL_HUBS.length ? SHIFT_TUNNEL_HUBS : [SHIFT_URL],
       this.#credential,
-      (id) => this.attempt(id),
+      { attempt: (id) => this.attempt(id), signIns: this.#signIns },
     );
     await this.#takeUp();
     const beating = this.#beat();
@@ -256,6 +283,7 @@ export class Supervisor {
     } finally {
       this.#drain.abort();
       this.#met.resolve();
+      void this.#signIns.close();
       // Even sandbox creation or cleanup may hang. The next start sweeps leftovers and
       // returns outstanding leases. Fence the old attempts before switching versions.
       const finished = taking
@@ -269,6 +297,7 @@ export class Supervisor {
       limit.abort();
       for (const { attempt } of this.#attempts.values()) attempt.lease.lose("The node stopped.");
 
+      await this.#signIns.close();
       this.#sleeper?.abort();
       this.#stopped = true;
       disconnect();
@@ -395,6 +424,7 @@ export class Supervisor {
           {
             machine: {
               ...report(this.#config, this.#found, this.#freeDisk),
+              ...(this.#agents && { agents: this.#agents.report }),
               ...(this.#installation && {
                 updates: this.#installation.takesUpdates,
                 updating: this.#updating,
@@ -403,6 +433,7 @@ export class Supervisor {
             },
             attempts: running.map((a) => ({ attemptId: a.id, leaseToken: a.leaseToken })),
             refusing: this.#refusing,
+            signIns: this.#signIns.report,
             lastError:
               this.#lastError ??
               (running.some((a) => a.rescue)
@@ -432,11 +463,16 @@ export class Supervisor {
             () => (this.#worked = true),
             (error) => this.#failed(`Could not finish the update: ${reason(error)}`),
           );
+        if (answer.agents)
+          this.#agents?.order(answer.agents, this.#freeDisk >= this.#config.SHIFT_NODE_MIN_DISK_MB);
+        if (answer.signedOut) await this.#signIns.forget(answer.signedOut);
+        await this.#signIns.tend();
         if (answer.update && !this.#updating && this.#installation)
           void this.#update(answer.update);
       } catch (error) {
         if (isHubError(error, "unauthorized")) {
           for (const { attempt } of this.#attempts.values()) attempt.lease.lose();
+          await this.#signIns.clear();
           throw forgotten(error);
         }
         this.#hubAway(true, error);
@@ -579,6 +615,7 @@ export class Supervisor {
       config: this.#config,
       host: this.#host,
       mirrors: this.#mirrors,
+      signIns: this.#signIns,
       note: (begun) => this.#state.saveLease({ attemptId, leaseToken, begun }),
       stopping: () => this.#drain.signal.aborted,
       ...(left && { left }),

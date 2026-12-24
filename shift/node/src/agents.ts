@@ -60,6 +60,13 @@ export class Agents {
     await rename(`${this.#file}.new`, this.#file);
   }
 
+  /** The one a job gets here now. Null: what the image brings. */
+  current(id: CodingTool): { id: CodingTool; version: string } | null {
+    const ready = [...this.#copies.values()].filter((c) => c.id === id && c.state === "ready");
+    const wanted = this.#order.versions.filter((v) => v.id === id).map((v) => v.version);
+    const { version } = ready.find((c) => wanted.includes(c.version)) ?? ready[0] ?? {};
+    return version ? { id, version } : null;
+  }
   get report(): AgentCopy[] {
     return [...this.#copies.values()].map(({ notBefore: _, ...copy }) => copy);
   }

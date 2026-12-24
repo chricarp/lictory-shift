@@ -177,7 +177,10 @@ test("two API replicas reach the same attempt, isolate headers and make progress
     engine: { address, pair: async () => ({ credential: newSecret("sample") }) },
     workspaceSignal: new AbortController().signal,
   } as unknown as Attempt;
-  const stop = startTunnels(urls, credential, (id) => (id === given.attemptId ? attempt : null));
+  const stop = startTunnels(urls, credential, {
+    attempt: (id) => (id === given.attemptId ? attempt : null),
+    signIns: { terminal: () => Promise.reject(new Error()) },
+  });
   const read = (index: number, path = "/", origin?: string) =>
     new Promise<IncomingMessage>((resolve, reject) => {
       get(
