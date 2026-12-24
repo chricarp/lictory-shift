@@ -11,6 +11,7 @@ const healthy = {
   lastError: null,
   lastSeenAt: new Date(0).toISOString(),
   machine: { version: "2", updates: true, codingTools: [{ id: "claude" }] },
+  agents: [{ id: "claude", version: "1.0.0", state: "current" }],
 } as unknown as Node;
 const fixes = (over: object, release: string | null = "2") =>
   troubles({ ...healthy, ...over } as Node, release).map((t) => t.fix);
@@ -25,6 +26,15 @@ test("a machine that works has no trouble, also while it waits for its update", 
 
 test("a machine that was taken out of service may be off", () => {
   expect(fixes({ online: false, state: "draining" })).toEqual([]);
+});
+
+test("a version that failed is trouble, and an agent that only moves is none", () => {
+  const its = (state: string) => ({
+    agents: [{ id: "claude", version: "1.0.0", state, next: "1.1.0" }],
+  });
+  expect(fixes(its("failed"))).toEqual([null]);
+  expect(fixes(its("installing"))).toEqual([]);
+  expect(fixes(its("none"))).toEqual([null]);
 });
 
 test("every cause is said once, with its own remedy", () => {

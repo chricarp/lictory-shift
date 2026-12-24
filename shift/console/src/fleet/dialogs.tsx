@@ -113,8 +113,9 @@ export function AddNode({
 }
 
 /** Up when it answers and says what it can run. Joining alone starts no job. */
-function Joined({ node: { name, online, machine } }: { node: Node }) {
+function Joined({ node: { name, online, machine, agents: all } }: { node: Node }) {
   const agents = machine.codingTools.map((h) => codingToolLabel[h.id]);
+  const installing = all.some((a) => a.state === "installing");
   return (
     <div className="flex gap-2">
       {online ? (
@@ -127,7 +128,8 @@ function Joined({ node: { name, online, machine } }: { node: Node }) {
           {name} {online ? "is online" : "joined and does not answer yet"}
         </p>
         <p className="text-xs">
-          {plural(machine.slots, "slot")} · {agents.join(", ") || "No agents installed"}
+          {plural(machine.slots, "slot")} ·{" "}
+          {agents.join(", ") || (installing ? "Installing agents" : "No agents installed")}
         </p>
       </div>
     </div>

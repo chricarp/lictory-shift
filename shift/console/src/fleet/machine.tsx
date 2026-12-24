@@ -235,13 +235,19 @@ function Machine({
         </dl>
         <div className="border-t px-4 py-3">
           <p className="text-xs text-muted-foreground">Coding agents</p>
-          <p>
-            {machine.codingTools.length
-              ? machine.codingTools
-                  .map((h) => `${codingToolLabel[h.id]}${h.version ? ` ${h.version}` : ""}`)
-                  .join(", ")
-              : "None"}
-          </p>
+          <ul>
+            {node.agents
+              .filter((a) => a.version)
+              .map(({ id, version, state }) => (
+                <li key={id}>
+                  {codingToolLabel[id]} {version}
+                  {state === "image" && (
+                    <span className="text-muted-foreground"> from the image</span>
+                  )}
+                </li>
+              ))}
+          </ul>
+          {!node.agents.some((a) => a.version) && <p>None</p>}
         </div>
       </Panel>
     </Column>

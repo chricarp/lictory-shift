@@ -6,13 +6,25 @@
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Cause } from "@lictory/shift-contracts/causes";
-import { projectPolicy, type MachineReport, type NodeEventType } from "@lictory/shift-contracts";
+import {
+  projectPolicy,
+  type CodingTool,
+  type MachineReport,
+  type NodeEventType,
+} from "@lictory/shift-contracts";
 import { createAuth } from "../../hub/src/auth/auth.ts";
 import { readConfig } from "../../hub/src/config.ts";
 import { member } from "../../hub/src/db/auth-schema.ts";
 import { connect } from "../../hub/src/db/client.ts";
 import { migrateDatabase } from "../../hub/src/db/migrate.ts";
-import { connection as link, jobChange, pool, usageRecord } from "../../hub/src/db/schema.ts";
+import {
+  agentVersions,
+  connection as link,
+  jobChange,
+  pool,
+  usageRecord,
+  type KnownRelease,
+} from "../../hub/src/db/schema.ts";
 import { createToken } from "../../hub/src/auth/tokens.ts";
 import { loadPerson, type Person } from "../../hub/src/domain/access.ts";
 import { reportFailure } from "../../hub/src/domain/breaker.ts";
@@ -137,18 +149,16 @@ const gpu = await createConnection(hub, olivia, {
 });
 const mine = await createConnection(hub, olivia, {
   name: "My Claude subscription",
-  provider: "coding-tool-login",
+  provider: "plan",
   codingTool: "claude",
   credentialKind: "person",
-  secret: "synthetic",
 });
 // One sign-in of the company: every job that uses it can read it.
 await createConnection(hub, olivia, {
   name: "Company Codex seat",
-  provider: "coding-tool-login",
+  provider: "plan",
   codingTool: "codex",
   credentialKind: "workload",
-  secret: "synthetic",
 });
 const makeAgent = async (over: Parameters<typeof createAgent>[2]) => ({
   ...over,
@@ -257,11 +267,7 @@ const machine: MachineReport = {
   freeDiskMb: 812_000,
   slots: 8,
   isolation: "container",
-  harnesses: [
-    { id: "claude", version: "2.4.1" },
-    { id: "codex", version: "0.92.0" },
-    { id: "opencode", version: "1.8.3" },
-  ],
+  harnesses: [],
 };
 const [main] = await hub.db.select().from(pool);
 await createPool(hub, olivia, { name: "Production access", projectIds: [infra.id] });
@@ -292,7 +298,7 @@ const vault = await join("vault-1", secure.id, {
   slots: 2,
   version: "0.2.9",
   updateFailed: "0.3.0",
-  harnesses: machine.harnesses.slice(0, 1),
+  harnesses: [{ id: "claude", version: "2.1.340" }],
 });
 const waiting = await join("vault-2", secure.id, { slots: 2, version: "0.2.9" });
 const old = await join("mac-mini-office", main!.id, {
@@ -305,6 +311,77 @@ const old = await join("mac-mini-office", main!.id, {
   harnesses: [],
 });
 await setNode(hub, olivia, old.row.id, "drain");
+
+// Claude Code moves, Codex stopped at the first machine, Copilot went back, Pi is off.
+const releasesOf = (versions: Record<string, number>): KnownRelease[] =>
+  Object.entries(versions).map(([version, days]) => ({
+    version,
+    integrity: `sha512-${"A".repeat(86)}==`,
+    publishedAt: new Date(Date.now() - days * 86_400_000).toISOString(),
+    parts: [],
+  }));
+const versions: Record<
+  CodingTool,
+  Omit<typeof agentVersions.$inferInsert, "tool" | "organizationId">
+> = {
+  claude: {
+    releases: releasesOf({ "2.1.357": 1, "2.1.354": 4, "2.1.352": 9 }),
+    stable: "2.1.354",
+    newest: "2.1.357",
+  },
+  codex: {
+    releases: releasesOf({ "0.181.0": 3, "0.180.0": 8 }),
+    newest: "0.181.0",
+    stopped: {
+      "0.181.0": {
+        nodeId: third.row.id,
+        machine: "builder-3",
+        reason: "It does not start: missing shared library libssl.so.4",
+        at: new Date(Date.now() - 3_600_000).toISOString(),
+      },
+    },
+  },
+  copilot: {
+    mode: "held",
+    version: "1.0.127",
+    releases: releasesOf({ "1.0.129": 5, "1.0.127": 11 }),
+    newest: "1.0.129",
+  },
+  opencode: { releases: releasesOf({ "2.6.7": 6 }), newest: "2.6.7" },
+  pi: { mode: "off", releases: releasesOf({ "1.11.0": 4 }), newest: "1.11.0" },
+};
+await hub.db.insert(agentVersions).values(
+  (Object.keys(versions) as CodingTool[]).map((tool) => ({
+    organizationId: main!.organizationId,
+    tool,
+    ...versions[tool],
+    checkedAt: new Date(Date.now() - 2 * 3_600_000),
+    nextCheckAt: new Date(Date.now() + 86_400_000),
+  })),
+);
+for (const { row, report } of [builder, second, third, waiting]) {
+  const has = (use: string, previous: string | null = null, proven = true) => ({
+    use,
+    previous,
+    proven,
+    next: null,
+    since: new Date().toISOString(),
+  });
+  const first = row.id === builder.row.id;
+  const agents = {
+    claude: first ? has("2.1.354", "2.1.352", false) : has("2.1.352"),
+    codex: has("0.180.0"),
+    copilot: has("1.0.127"),
+    opencode: has("2.6.7"),
+  };
+  report.agents = Object.entries(agents).flatMap(([id, { use, previous }]) =>
+    [use, previous]
+      .filter((v) => v !== null)
+      .map((version) => ({ id: id as CodingTool, version, state: "ready" as const })),
+  );
+  await sql`update machine set agents = ${JSON.stringify(agents)}::jsonb where id = ${row.id}`;
+  await heartbeat(hub, row, { machine: report, attempts: [], lastError: null, signIns: [] });
+}
 
 // ---------------------------------------------------------------------- jobs
 

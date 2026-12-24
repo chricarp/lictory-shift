@@ -320,4 +320,14 @@ test("machines drain and resume use only the management scope and the machine id
     );
   }
   expect((await cli(["machines", "remove", node.id], { SHIFT_TOKEN: value })).code).toBe(64);
+
+  const env = { SHIFT_TOKEN: value };
+  expect((await cli(["machines", "off", "pi"], env)).code).toBe(0);
+  const [row] =
+    await sql`select mode from agent_versions where tool='pi' and organization_id=${org.organizationId}`;
+  expect(row).toEqual({ mode: "off" });
+  for (const wrong of [["off", "nothing"], ["fix", "pi"], ["fix", "pi", "latest"], ["off"]])
+    expect((await cli(["machines", ...wrong], env)).code).toBe(64);
+  const listed = await cli(["machines", "agents"], { SHIFT_TOKEN: full });
+  expect(listed.out).toMatch(/pi +off/);
 });

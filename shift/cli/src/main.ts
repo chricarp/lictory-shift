@@ -3,6 +3,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { agentStep } from "@lictory/shift-contracts/agent-versions";
+import { codingTool } from "@lictory/shift-contracts/profiles";
 import type { UsageGroup } from "@lictory/shift-contracts/usage";
 import { jobRow, plain, table } from "./print.ts";
 import { connect, forget, read, save, UserError } from "./session.ts";
@@ -12,6 +14,8 @@ import { question, timeout, watch } from "./watch.ts";
 const help = `Lictory Shift
   login <hub> | logout
   projects | agents | machines [drain|resume <id>]
+  machines agents                 Versions of the coding agents
+  machines update|back|automatic|off <agent> | fix <agent> <version> | check
   start [title] <task|->          Use - to read stdin (50,000 characters)
       -p, --project <key>  --agent <name>  --base <branch>
       --pull <number>             Repair that pull request on its branch. Title and task optional
@@ -223,10 +227,52 @@ async function main() {
       break;
     }
     case "machines": {
+      const [step, id, version] = args;
+      if (step === "agents" || step === "check") {
+        if (args.length > 1) throw new UserError(`Use machines ${step}.`, 64);
+        if (step === "check") await read(api.machines.agents.check.$post());
+        const { agents, machines } = await read(api.machines.$get());
+        show(
+          { agents, machines: machines.map(({ id, name, agents }) => ({ id, name, agents })) },
+          table([
+            ["AGENT", "MODE", "VERSION", "NEWEST", "MACHINES", "PROBLEM"],
+            ...agents.map((a) => {
+              const its = machines.flatMap((m) => m.agents.filter((x) => x.id === a.id));
+              const failed = a.stopped && `${a.stopped.version} failed on ${a.stopped.machine}`;
+              return [
+                a.id,
+                a.mode,
+                a.version ?? "-",
+                a.newest ?? "-",
+                `${its.filter((x) => x.version && x.version === a.version).length}/${its.length}`,
+                failed ?? a.problem ?? "",
+              ];
+            }),
+          ]),
+        );
+        break;
+      }
+      const known = agentStep.safeParse({ step, version });
+      if (known.success) {
+        const tool = codingTool.safeParse(id);
+        if (!tool.success || args.length !== (step === "fix" ? 3 : 2))
+          throw new UserError(`Name one agent: ${codingTool.options.join(", ")}.`, 64);
+        show(
+          await read(
+            api.machines.agents[":tool"].$post({ param: { tool: tool.data }, json: known.data }),
+          ),
+          tool.data,
+        );
+        break;
+      }
       if (args.length) {
-        const [step, id] = args;
         if (args.length !== 2 || !id || (step !== "drain" && step !== "resume"))
-          throw new UserError("Use machines drain <id> or machines resume <id>.", 64);
+          throw new UserError(
+            step === "fix"
+              ? "Use machines fix <agent> <version>, with a version such as 1.2.3."
+              : "Use machines drain <id>, or see machines in --help.",
+            64,
+          );
         show(await read(api.machines[":id"].steps.$post({ param: { id }, json: { step } })), id);
         break;
       }
@@ -240,7 +286,7 @@ async function main() {
             n.name,
             n.online ? n.state : "offline",
             n.running + "/" + n.machine.slots,
-            n.machine.codingTools.map((h) => h.id).join(" "),
+            n.machine.codingTools.map((h) => `${h.id} ${h.version}`).join(", "),
           ]),
         ]),
       );

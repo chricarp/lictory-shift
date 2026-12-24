@@ -1,3 +1,6 @@
+import { compareVersions } from "@lictory/shift-contracts/agent-versions";
+import type { AgentVersionsView } from "@lictory/shift-contracts/api";
+import type { CodingTool } from "@lictory/shift-contracts/profiles";
 import type { Node } from "./fleet.tsx";
 
 /** Where a node is on its way to the hub's version. Null: it runs that one, or this hub has none to give. */
@@ -14,3 +17,16 @@ const installer = (hub: string) => `curl -fsSL ${hub.replace(/\/+$/, "")}/instal
 export const joinCommand = (hub: string, token: string) => `${installer(hub)} -s -- ${token}`;
 /** On a machine that is a node already it needs no token: it updates or repairs that node. */
 export const repairCommand = installer;
+
+/** A newer version than the organization wants, which somebody can take now. */
+export const due = ({ mode, version, newest }: AgentVersionsView): string | null =>
+  mode !== "off" && newest && (!version || compareVersions(newest, version) > 0) ? newest : null;
+
+const counted = ["current", "installing", "waiting", "failed"];
+/** How many of the machines that install it have the version the organization wants. */
+export function rollout(machines: readonly Node[], tool: CodingTool, version: string | null) {
+  const all = machines
+    .flatMap((n) => n.agents)
+    .filter((a) => a.id === tool && counted.includes(a.state));
+  return { have: all.filter((a) => a.version === version).length, of: all.length };
+}

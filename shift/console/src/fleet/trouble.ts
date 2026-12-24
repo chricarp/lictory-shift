@@ -1,4 +1,5 @@
 import { since } from "../lib/format.ts";
+import { codingToolLabel } from "../lib/labels.ts";
 import type { Node } from "./fleet.tsx";
 import { versionState } from "./versions.ts";
 
@@ -48,11 +49,21 @@ export function troubles(node: Node, release: string | null): Trouble[] {
       fix: "update",
       tone: "neutral",
     });
-  if (node.online && !node.machine.codingTools.length)
+  for (const { id, state, version, next, error } of node.agents)
+    if (state === "failed")
+      all.push({
+        text: `${codingToolLabel[id]} ${next ?? version} failed here. ${error ?? ""}`
+          .trim()
+          .replace(/([^.])$/, "$1."),
+        todo: version && version !== next ? `${version} goes on.` : "",
+        fix: null,
+        tone: "danger",
+      });
+  if (node.online && node.agents.every((a) => a.state === "none" || a.state === "off"))
     all.push({
-      text: "No coding agent was found on it.",
-      todo: "Install one, then restart the service.",
-      fix: "restart",
+      text: "It has no coding agent.",
+      todo: "Its versions are under Agents.",
+      fix: null,
       tone: "danger",
     });
   if (node.online && !node.refusing && said)
