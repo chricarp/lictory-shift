@@ -6,22 +6,28 @@ name: Shift engine
 on:
   pull_request:
     paths: &paths
-      - "deploy/engine/**"
-      - "docs/brand/**"
-      - "docs/notices.md"
-      - "e2e/{agent.mjs,provider.mjs,world.ts,drills.ts}"
-      - "e2e/{container,contents,environment,harnesses}.test.ts"
-      - "hub/src/domain/{agent-versions,registry}.ts"
-      - "node/src/agents.ts"
-      - "node/src/config.ts"
-      - "node/src/egress.ts"
-      - "node/src/engine/**"
-      - "node/src/sandbox/**"
-      - "node/src/setup.ts"
-      - "node/src/sign-ins.ts"
+      - "apps/server/**"
+      - "apps/web/**"
+      - "packages/**"
+      - "patches/**"
+      - "pnpm-workspace.yaml"
+      - "shift/deploy/engine/**"
+      - "shift/docs/brand/**"
+      - "shift/docs/notices.md"
+      - "shift/e2e/{agent.mjs,provider.mjs,world.ts,drills.ts}"
+      - "shift/e2e/{container,contents,environment,harnesses}.test.ts"
+      - "shift/hub/src/domain/{agent-versions,registry}.ts"
+      - "shift/node/src/agents.ts"
+      - "shift/node/src/config.ts"
+      - "shift/node/src/egress.ts"
+      - "shift/node/src/engine/**"
+      - "shift/node/src/sandbox/**"
+      - "shift/node/src/setup.ts"
+      - "shift/node/src/sign-ins.ts"
+      - "shift/seams.json"
       - ".github/workflows/shift-engine.yml"
   push:
-    branches: [main]
+    branches: [shift/main]
     paths: *paths
   schedule:
     - cron: "17 5 * * *"
@@ -41,7 +47,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
-      contents: read
       packages: read
     strategy:
       fail-fast: false
@@ -49,20 +54,13 @@ jobs:
         image: [lictory-shift, lictory-shift-engine]
         platform: [linux/amd64, linux/arm64]
     steps:
-      # Before the first release there is no image to look up.
-      - id: released
-        run: echo "tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --limit 1 --json tagName --jq '.[].tagName')" >> "$GITHUB_OUTPUT"
-        env:
-          GH_TOKEN: ${{ github.token }}
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: steps.released.outputs.tag
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       # The release put a list of its contents into each image. A fix that exists for a serious one is ours to take.
-      - if: steps.released.outputs.tag
-        run: |
+      - run: |
           docker buildx imagetools inspect "$IMAGE" --format "{{ json (index .SBOM \"$PLATFORM\").SPDX }}" > sbom.json
           docker run --rm --volume "$PWD:/in:ro" \
             anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 \
@@ -84,6 +82,9 @@ jobs:
         ports: ["127.0.0.1:5544:5432"]
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
+    defaults:
+      run:
+        working-directory: shift
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -97,8 +98,12 @@ jobs:
           node-version: 26.14.0
       - run: npm install --global pnpm@12.26.0
       - run: pnpm install --frozen-lockfile
-      - run: pnpm engine
-      - name: Build the image, our changes to the engine included
+      - name: Build T3 Code
+        working-directory: .
+        run: |
+          pnpm install --frozen-lockfile
+          node_modules/.bin/vp run --filter t3 build
+      - name: Build the image, our changes to T3 Code included
         run: node deploy/engine/build.ts lictory-shift-engine:ci
       - name: Try the agents, the sandbox and a project's own environment in it
         env:

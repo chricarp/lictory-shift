@@ -3,7 +3,7 @@ name: Shift CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [shift/main]
   workflow_dispatch:
 
 permissions:
@@ -18,15 +18,22 @@ jobs:
     name: Shift check
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: shift
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
+          # The seams check compares with the upstream release we build on.
+          fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 26.14.0
       - run: npm install --global pnpm@12.26.0
       - run: pnpm install --frozen-lockfile
+      - run: pnpm seams
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm --filter @lictory/shift-console build
@@ -44,6 +51,9 @@ jobs:
         ports: ["127.0.0.1:5544:5432"]
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
+    defaults:
+      run:
+        working-directory: shift
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -54,7 +64,11 @@ jobs:
       - run: npm install --global pnpm@12.26.0
       - run: pnpm install --frozen-lockfile
       # The e2e tests run real engines.
-      - run: pnpm engine
+      - name: Build the engine
+        working-directory: .
+        run: |
+          pnpm install --frozen-lockfile --filter "t3..." --filter "@t3tools/monorepo" --filter "@t3tools/scripts..."
+          node_modules/.bin/vp run --filter t3 build
       - run: pnpm test
 
   deploy:
@@ -63,6 +77,9 @@ jobs:
     timeout-minutes: 20
     services:
       postgres: *postgres
+    defaults:
+      run:
+        working-directory: shift
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
