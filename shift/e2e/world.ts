@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { agent } from "@lictory/shift-hub/db/schema";
+import { codingTool } from "@lictory/shift-contracts/profiles";
+import { agent, agentVersions } from "@lictory/shift-hub/db/schema";
 import { createEnrollment } from "@lictory/shift-hub/domain/fleet";
 import { startJob } from "@lictory/shift-hub/domain/jobs";
 import { readJob, readJobEvents } from "@lictory/shift-hub/domain/views";
@@ -164,6 +165,17 @@ export async function openFactory(
     },
   });
   await hub.db.update(agent).set({ codingTool: "copilot" }).where(eq(agent.id, org.agentId));
+  // The agent here is a script. Nothing asks npm for the vendors' own, and no machine installs them.
+  const nextCheckAt = new Date(Date.now() + 86_400_000);
+  await hub.db
+    .insert(agentVersions)
+    .values(
+      codingTool.options.map((tool) => ({ organizationId: org.organizationId, tool, nextCheckAt })),
+    )
+    .onConflictDoUpdate({
+      target: [agentVersions.organizationId, agentVersions.tool],
+      set: { nextCheckAt, releases: [] },
+    });
 
   return {
     hub,
