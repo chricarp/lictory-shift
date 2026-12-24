@@ -72,6 +72,11 @@ Jobs reach the internet and none of your private networks. To change that on a m
 - `SHIFT_NODE_EGRESS=allowlist` and `SHIFT_NODE_EGRESS_ALLOW=registries,git.example.com`: only these.
 - A private host, such as your package registry, always has to be named in full.
 
+- Jobs on a [plan](security.md#subscriptions) call the vendor themselves, so name its hosts. Signing in reaches them anyway.
+  - Claude: `claude.ai,claude.com,platform.claude.com,api.anthropic.com`
+  - ChatGPT: `auth.openai.com,chatgpt.com,api.openai.com`
+  - Copilot: `github.com,api.github.com,*.githubcopilot.com`
+
 [What each setting lets through](../node/README.md#network).
 
 ## Without the internet

@@ -90,6 +90,15 @@ which one each machine has. A machine installs them from the vendor's npm packag
 `lictory-shift machines agents` does the same from a terminal, and `machines check`, `update`, `back`, `fix`, `automatic`
 and `off` with the name of an agent.
 
+### Plans
+
+The same page shows where each [plan](security.md#subscriptions) is signed in. On the machine itself:
+
+```sh
+sudo lictory-shift-node sign-in            # lists the plans
+sudo lictory-shift-node sign-in "Claude plan"
+```
+
 ## Your own PostgreSQL
 
 Shift runs on PostgreSQL 17 of your own, a managed one included, in place of the one it brings. It needs a database for

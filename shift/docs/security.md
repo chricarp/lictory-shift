@@ -26,7 +26,7 @@ machine is trusted with the code of every job that runs there.
 
 ## What does not
 
-- **A subscription is readable by its job.** The sign-in of an agent, such as a personal Claude plan, goes into
+- **A subscription is readable by its job.** The login of a plan, or the token of a coding agent, goes into
   the job as it is, because only that agent can use it. A hostile repository can take it. Use API keys for code you do
   not trust, and turn off personal connections under **Settings, Rules**. [What its vendor allows](#subscriptions).
 - **A project's secrets for the agent are readable by its jobs** too. Give them only what a test needs. Those for
@@ -57,19 +57,54 @@ machine is trusted with the code of every job that runs there.
 
 ## Subscriptions
 
-An API key is made for software that works alone. A subscription is one person's, and its vendor says what for. Read on
-2026-12-23:
+A Claude, ChatGPT or Copilot plan is connected without a secret. Each machine signs in to it by itself, with the
+vendor's own unmodified program.
 
-- **Claude.** `claude setup-token` prints a token for a year, which Anthropic
-  [offers for scripts and CI](https://code.claude.com/docs/en/authentication#generate-a-long-lived-token). But
-  [plan limits assume “ordinary, individual usage”](https://code.claude.com/docs/en/legal-and-compliance), products must
-  not “collect, store, or intermediate” such tokens, and the
-  [consumer terms](https://www.anthropic.com/legal/consumer-terms) forbid automated access without an API key unless
-  Anthropic permits it. For unattended work, use an API key. If you want to use a plan, ask Anthropic first.
-- **Codex.** OpenAI [recommends API keys](https://developers.openai.com/codex/auth) for programmatic work, and has access
-  tokens for trusted automation of ChatGPT workspaces.
+**Signing in.** Under **Machines, Agents**, or from the connection, choose a machine and press **Sign in**. The program
+runs there in a container that has nothing of a job, and the dialog is a terminal to it. It ends after 15 minutes. What
+it prints and what you type passes through the hub, which does not store, log or read it. To keep it off the hub, sign
+in on the machine: `sudo lictory-shift-node sign-in "Claude plan"`. Only the owner of a plan can sign in; for a plan of
+the company, whoever manages connections.
 
-A sign-in that belongs to one person serves only jobs that person starts: no schedules, no issues, no colleagues.
+**Where the login is.** In a file on that machine, `sign-ins/` in the folder of its service, which only that user can
+read. The hub knows whether it works, as whom and until when. A backup of the hub has no login in it.
+
+**What a job can read.** The login, while it runs. A hostile repository can take it. When the job ends, the machine
+takes back only the tokens the program renewed, only in the shape it writes and only for the same account. Nothing else
+a job leaves there reaches the next one. One job at a time has a sign-in on a machine; the next waits, or runs where
+another machine is signed in.
+
+**How long.** The machine asks the program after each sign-in and job and every six hours, without using a model. A week
+before a login ends, and when it ended, its owner hears of it.
+
+**Signing out** ends it on one machine or on all, as does removing the connection or the machine, or somebody leaving.
+A machine that is offline does it when it is back. Two things remain:
+
+- A job that runs keeps its copy until it ends.
+- Copilot's program has no way to sign out without a person. Shift deletes the login; to end it at GitHub too, revoke
+  it in your GitHub account under **Settings, Applications**.
+
+If a machine dies during a job, what the program renewed since the last save is lost with it, and somebody may have to
+sign in again.
+
+### What each vendor allows
+
+Read on 2026-12-24. This is not legal advice, and terms change: read them yourself, and ask the vendor when in doubt.
+
+- **Claude.** [Anthropic](https://code.claude.com/docs/en/legal-and-compliance) lets each person sign in with their own
+  account to the unmodified program, also where a product runs it for them. Products must not “collect, store, or
+  intermediate” its credentials, and plan limits assume “ordinary, individual usage”. So a Claude plan is always one
+  person's. For unattended work use an API key.
+- **ChatGPT.** [OpenAI](https://learn.chatgpt.com/docs/auth/ci-cd-auth) says one login per machine or per line of jobs
+  that follow each other, never the same for jobs at once. That is how Shift uses it. For automation it
+  [recommends API keys](https://developers.openai.com/codex/auth), and has access tokens for Business and Enterprise.
+- **Copilot.** [GitHub](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features)
+  gives it to a personal account, so such a plan is always one person's.
+
+A plan that belongs to one person serves only jobs that person starts: no schedules, no issues, no colleagues.
+
+What a vendor makes for automation is entered once instead, and the hub keeps it encrypted for every machine: a Codex
+access token, a fine-grained Copilot token, an OpenCode key. Its jobs can read it too.
 
 ## What the model gateway lets through
 

@@ -77,7 +77,9 @@ runs it and reports. `lictory/` is that side of the hub. A worker holds both lea
 `waits.ts` decides when a job that cannot go on gives Lictory's claim back.
 
 **People's subscriptions stay theirs.** A `person` credential serves only work its owner starts.
-Schedules, issues and shared work need `workload` or `private` ones.
+Schedules, issues and shared work need `workload` or `private` ones. The login of a plan never reaches the hub: each
+machine signs in with the vendor's program (`node/src/sign-ins.ts`) and lends the file to one job at a time. The hub
+carries the terminal without looking and keeps the state (`domain/machine-sign-ins.ts`).
 
 ## Hub
 
