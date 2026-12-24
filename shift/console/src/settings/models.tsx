@@ -457,7 +457,9 @@ function ConnectionForm({
       )}
       {plan && (
         <p className="text-xs leading-4 text-muted-foreground">
-          {!plan.shared && "It is for one person's ordinary use, not for unattended work. "}
+          {plan.shared
+            ? "Its vendor says what it may be used for. "
+            : "It is for one person's ordinary use, not for unattended work. "}
           <a
             href={plan.terms}
             target="_blank"

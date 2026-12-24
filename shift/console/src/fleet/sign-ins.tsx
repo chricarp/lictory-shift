@@ -31,6 +31,11 @@ export const lacks = (m: MachineSignIn) =>
   !m.leaving && (m.state === "none" || m.state === "ended" || m.soon);
 export const works = (m: MachineSignIn) =>
   !m.leaving && (m.state === "signed_in" || m.state === "checking");
+/** Where to sign in first: a job counted on a machine that lost it. */
+const firstLacking = (machines: readonly MachineSignIn[]) =>
+  machines.find((m) => m.state === "ended" && lacks(m)) ??
+  machines.find((m) => m.soon && lacks(m)) ??
+  machines.find(lacks);
 const daysLeft = (until: string) =>
   Math.max(1, Math.ceil((Date.parse(until) - Date.now()) / 86_400_000));
 
@@ -71,14 +76,13 @@ export function SignIns({ node, tool }: { node: Node; tool: CodingTool }) {
   const { data: plans } = usePlans();
   if (!plans) return null;
   const all = signInsAt(plans, tool, node.id);
+  const mine = all.filter(({ plan }) => plan.yours);
   const theirs = all.filter(({ plan }) => !plan.yours);
   return (
     <>
-      {all
-        .filter(({ plan }) => plan.yours)
-        .map(({ plan, at }) => (
-          <SignInLine key={plan.id} plan={plan} at={at} />
-        ))}
+      {mine.map(({ plan, at }) => (
+        <SignInLine key={plan.id} plan={plan} at={at} named={mine.length > 1} />
+      ))}
       {theirs.length > 0 && (
         <p className="mt-1 text-xs text-muted-foreground max-md:text-right">
           {theirs.length === 1 ? theirs[0]!.plan.name : `${theirs.length} other plans`}
@@ -87,7 +91,7 @@ export function SignIns({ node, tool }: { node: Node; tool: CodingTool }) {
     </>
   );
 }
-function SignInLine({ plan, at }: At) {
+function SignInLine({ plan, at, named }: At & { named: boolean }) {
   const open = useOpen();
   const [leaving, setLeaving] = useState<"here" | "all" | null>(null);
   const { state, soon, until } = at;
@@ -109,7 +113,7 @@ function SignInLine({ plan, at }: At) {
             aria-label={`Sign in to ${plan.name} on ${at.name}`}
             onClick={() => open(plan.id, at.id)}
           >
-            Sign in
+            {named && !said ? `Sign in to ${plan.name}` : "Sign in"}
           </Button>
         )}
       </div>
@@ -209,7 +213,7 @@ export function SignInSummary() {
     return (
       <p className="text-muted-foreground">Signed in to {mine.map((p) => p.name).join(", ")}</p>
     );
-  return troubled.slice(0, 3).map((plan) => {
+  const lines = troubled.slice(0, 3).map((plan) => {
     const over = plan.machines.filter((m) => m.state === "ended").length;
     const soon = plan.machines.filter((m) => m.soon).length;
     const said = over
@@ -228,6 +232,7 @@ export function SignInSummary() {
       </p>
     );
   });
+  return <div className="basis-full space-y-2">{lines}</div>;
 }
 /** Where a plan is signed in, in a few words. */
 export const whereSignedIn = ({ machines }: PlanView) => {
@@ -272,7 +277,7 @@ export function SignInDialog({
     const open = machines.filter((m) => m.online);
     const at = machines.find((m) => m.id === (begun ?? (machines.length === 1 && machines[0]!.id)));
     if (!at) {
-      const first = chosen ?? (open.find(lacks) ?? open[0])?.id ?? null;
+      const first = chosen ?? (firstLacking(open) ?? open[0])?.id ?? null;
       return (
         <form
           className="space-y-4"
@@ -306,7 +311,7 @@ export function SignInDialog({
       );
     }
     if (result) {
-      const next = open.find((m) => m.id !== at.id && lacks(m));
+      const next = firstLacking(open.filter((m) => m.id !== at.id));
       return (
         <div className="space-y-4">
           {result.account ? (

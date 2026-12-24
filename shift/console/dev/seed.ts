@@ -48,6 +48,7 @@ import {
   messageJob,
   startJob,
 } from "../../hub/src/domain/jobs.ts";
+import type { SignInReport } from "../../contracts/src/sign-ins.ts";
 import { appendEvents, claim, finished, heartbeat, started } from "../../hub/src/domain/leases.ts";
 import { createConnection, createAgent } from "../../hub/src/domain/models.ts";
 import {
@@ -154,7 +155,7 @@ const mine = await createConnection(hub, olivia, {
   credentialKind: "person",
 });
 // One sign-in of the company: every job that uses it can read it.
-await createConnection(hub, olivia, {
+const seat = await createConnection(hub, olivia, {
   name: "Company Codex seat",
   provider: "plan",
   codingTool: "codex",
@@ -382,6 +383,34 @@ for (const { row, report } of [builder, second, third, waiting]) {
   await sql`update machine set agents = ${JSON.stringify(agents)}::jsonb where id = ${row.id}`;
   await heartbeat(hub, row, { machine: report, attempts: [], lastError: null, signIns: [] });
 }
+// Good on one machine; on the second one plan is about to end and the other did.
+const days = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString();
+const signedIn = (connectionId: string, over: Partial<SignInReport> = {}): SignInReport => ({
+  connectionId,
+  serial: `seed-${connectionId}`,
+  state: "signed_in",
+  account: "olivia@example.test",
+  until: days(24),
+  problem: null,
+  checkedAt: new Date().toISOString(),
+  ...over,
+});
+for (const [node, signIns] of [
+  [builder, [signedIn(mine), signedIn(seat, { account: "shift@example.test", until: null })]],
+  [
+    second,
+    [
+      signedIn(mine, { until: days(3) }),
+      signedIn(seat, { state: "ended", until: null, problem: "OpenAI ended this sign-in." }),
+    ],
+  ],
+] as const)
+  await heartbeat(hub, node.row, {
+    machine: node.report,
+    attempts: [],
+    lastError: null,
+    signIns: [...signIns],
+  });
 
 // ---------------------------------------------------------------------- jobs
 
