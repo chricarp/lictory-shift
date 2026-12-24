@@ -867,7 +867,14 @@ export async function endAttempt(
     .update(attempt)
     .set({ state, error, cause, endedAt: sql`now()` })
     .where(liveOf(w, row))
-    .returning({ generation: attempt.generation, acked: attempt.inputAcked });
+    .returning({
+      generation: attempt.generation,
+      acked: attempt.inputAcked,
+      nodeId: attempt.nodeId,
+      plans: attempt.plans,
+    });
+  // Another job there may wait for the sign-in that this one used.
+  if (ended?.nodeId && ended.plans.length) await w.notify("node", ended.nodeId);
   // An answer crossed a machine loss or a park. Only an identical request can consume it.
   if (ended && (state === "lost" || state === "released")) await carry(w, row, ended, true);
   if (!keepRequests) await expireRequests(w, row);

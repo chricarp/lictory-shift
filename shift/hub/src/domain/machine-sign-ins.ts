@@ -179,14 +179,13 @@ export async function reportSignIns(
       await tx.delete(machineSignIn).where(signInOf(organizationId, connectionId, by.id));
       changed.add(connectionId);
     }
-  for (const id of changed) await told(w, id);
+  for (const id of changed) await told(w, id, by.id);
   return forget;
 }
-/** Clients read again, and jobs that wait for a sign-in are looked at again. */
-async function told(w: Write, connectionId: string) {
+/** Clients read again, and the machine itself looks for jobs that waited: "work" may wake another one. */
+async function told(w: Write, connectionId: string, nodeId: string) {
   await w.notify("settings", connectionId);
-  await w.notify("node", connectionId);
-  await w.notify("work", connectionId);
+  await w.notify("node", nodeId);
 }
 /** Its vendor refused it in a job. Only a person can sign in again. */
 export async function endSignIn(w: Write, nodeId: string, connectionId: string, problem: string) {
@@ -195,7 +194,7 @@ export async function endSignIn(w: Write, nodeId: string, connectionId: string, 
     .set({ state: "ended", problem: problem.slice(0, 300), checkedAt: sql`now()` })
     .where(and(signInOf(w.organizationId, connectionId, nodeId), ne(machineSignIn.state, "ended")))
     .returning({ id: machineSignIn.connectionId });
-  if (ended) await told(w, connectionId);
+  if (ended) await told(w, connectionId, nodeId);
 }
 /** For the command on the machine itself. */
 export async function plansFor(hub: Hub, by: NodeRow) {
@@ -380,6 +379,6 @@ export async function signOutEverywhere(w: Write, connectionId: string, nodeId?:
     .set({ leaving: true })
     .where(and(signInOf(w.organizationId, connectionId, nodeId), eq(machineSignIn.leaving, false)))
     .returning({ id: machineSignIn.nodeId });
-  if (left.length) await told(w, connectionId);
+  for (const { id } of left) await told(w, connectionId, id);
   return left.length;
 }

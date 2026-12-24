@@ -26,13 +26,14 @@ const named = (name: string | undefined) => (name ? { name } : {});
 const words = (value: unknown): string =>
   typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value, null, 2);
 
+export const signInRefusal = {
+  message: "The agent's sign-in was refused. Check its models in Settings, then try again.",
+  signInRefused: true,
+};
 /** What the engine says of a refused sign-in tells people to use its own app. */
 const ours = (text: string) =>
   /could not authenticate|not signed in|auth login/i.test(text)
-    ? {
-        message: "The agent's sign-in was refused. Check its models in Settings, then try again.",
-        signInRefused: true,
-      }
+    ? signInRefusal
     : { message: text.slice(0, 4000) };
 /** Room for a diff beside the list of files in one event. A file whose diff does not fit has only its counts. */
 const MAX_DIFF = 10_000;

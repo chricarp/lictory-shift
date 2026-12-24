@@ -64,6 +64,11 @@ export type Loan = {
   tokens: string[];
   /** Keeps what the program renewed meanwhile, so that a crash does not cost it. Returns new tokens. */
   keep(text: string | null): Promise<string[]>;
+  /**
+   * Whether its vendor ended it, for when a turn failed and nobody said why. Only for a login that no
+   * program renews: asking about another would cost the job its copy.
+   */
+  ended(): Promise<boolean>;
   /** The job is over. `refused`: the vendor did not take it. */
   back(text: string | null, refused: boolean): Promise<void>;
 };
@@ -373,6 +378,12 @@ export class SignIns {
       login: given,
       tokens: logins[tool].tokens(given),
       keep,
+      ended: async () => {
+        const { renews, look } = logins[tool];
+        if (renews) return false;
+        const seen = await this.#within(tool, (sandbox) => look(sandbox, given, false));
+        return seen.state === "ended";
+      },
       back: async (text, refused) => {
         await keep(text);
         if (!(await this.#still(e))) {

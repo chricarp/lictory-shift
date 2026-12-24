@@ -409,6 +409,8 @@ export class Supervisor {
   async #beat() {
     while (!this.#stopped) {
       const sent = performance.now();
+      // From before the report is written: what changes while it is on its way goes with the next at once.
+      const sleeper = (this.#sleeper = new AbortController());
       try {
         this.#freeDisk = await this.#state.freeDiskMb(this.#host);
         const running = [...this.#attempts.values()].map((a) => a.attempt);
@@ -478,10 +480,9 @@ export class Supervisor {
         this.#hubAway(true, error);
       }
       this.#guardDisk();
-      this.#sleeper = new AbortController();
       const interval = Math.min(this.#away ? 3000 : HEARTBEAT_SECONDS * 1000, this.#leaseMs / 6);
       await sleep(Math.max(0, interval - (performance.now() - sent)), undefined, {
-        signal: this.#sleeper.signal,
+        signal: sleeper.signal,
       }).catch(() => {});
     }
   }

@@ -16,6 +16,7 @@ import { Clock } from "./clock.ts";
 import type { Config } from "./config.ts";
 import { Egress } from "./egress.ts";
 import { Engine, EngineKilled, type Result } from "./engine/engine.ts";
+import { signInRefusal } from "./engine/transcript.ts";
 import type { About } from "./engine/session.ts";
 import {
   authorization,
@@ -568,6 +569,15 @@ export class Attempt {
       await loan.back(this.#lent ? text : loan.login, this.#refused.has(loan.connectionId));
     }
   }
+  /** Not every program says that a turn failed because of its sign-in. */
+  async #askVendor() {
+    const id = this.#in.assignment.profile.signIn?.connectionId;
+    const loan = this.#loans.find((l) => l.connectionId === id);
+    if (!loan || this.#refused.has(loan.connectionId)) return;
+    if (!(await loan.ended().catch(() => false))) return;
+    this.#refused.add(loan.connectionId);
+    this.#outbox.add("error", signInRefusal);
+  }
   #handOver(workspace: Workspace): Handed {
     const { hub } = this.#in;
     return (this.#handed = new Handed({
@@ -1059,6 +1069,7 @@ export class Attempt {
       const starved = this.#starved();
       if (this.#hubWasAway)
         return this.#end({ kind: "release", reason: "The hub was away.", cause: "hub" });
+      await this.#askVendor();
       const unproven = this.agents.some((a) => a.unproven) && this.#neverBegan;
       if (!this.#open || unproven || (await starved))
         return this.#end({ kind: "failed", error: result.error ?? "The agent failed." });

@@ -397,7 +397,7 @@ describe("a machine's own sign-in", () => {
       claudeAiOauth: { accessToken: `${token}-a`, refreshToken: `${token}-r`, expiresAt: 1 },
     });
   const signIn = { connectionId: "con1", serial: "s1" };
-  const lender = () => {
+  const lender = (ended = async () => false) => {
     const back = vi.fn<Loan["back"]>(async () => {});
     const loan: Loan = {
       connectionId: "con1",
@@ -405,6 +405,7 @@ describe("a machine's own sign-in", () => {
       login: login("sk-lent-0123456789"),
       tokens: ["sk-lent-0123456789-a", "sk-lent-0123456789-r"],
       keep: async (text) => (text?.includes("renewed") ? ["sk-renewed-0123456789-r"] : []),
+      ended,
       back,
     };
     let lent = false;
@@ -445,6 +446,19 @@ describe("a machine's own sign-in", () => {
     });
     await attempt({ profile, signIns }).running.run();
     expect(back.mock.calls).toEqual([[login("sk-lent-0123456789"), true]]);
+  });
+
+  test("is asked about when a turn fails and the program does not say why", async () => {
+    const { back, signIns } = lender(async () => true);
+    quietAgent().mockImplementation(async function (this: Engine) {
+      setTimeout(() => this.onIdle({ outcome: "failed", error: "It did not start." }));
+    });
+    const a = attempt({ profile, signIns });
+    await a.running.run();
+    expect(back.mock.calls).toEqual([[login("sk-lent-0123456789"), true]]);
+    expect(a.said).toContainEqual(
+      expect.objectContaining({ data: expect.objectContaining({ signInRefused: true }) }),
+    );
   });
 
   test("that is gone sends the job to another machine", async () => {

@@ -183,6 +183,20 @@ describe("jobs", () => {
     expect(await claim(hub, shop.node)).toBeNull();
     expect((await claim(hub, second))!.job.id).toBe(row.id);
   });
+  // "work" wakes one machine that waits, and that may be one without the sign-in.
+  test("the machine that is signed in is told itself, then and when a job gives the login back", async () => {
+    const { connectionId, agentId } = await plan();
+    const woken = () => hub.bus.wait((n) => n.topic === "node" && n.id === shop.node.id, 3000);
+    const signed = woken();
+    await beat(shop.node, [signedIn(connectionId)]);
+    expect(await signed).toBe(true);
+    await start(agentId);
+    const given = (await claim(hub, shop.node))!;
+    await begin(shop.node, given);
+    const free = woken();
+    await finish(shop.node, given);
+    expect(await free).toBe(true);
+  });
   test("a helper without its own sign-in here is missing, and one plan of a tool serves a job", async () => {
     const [lead, helper, other] = [
       await plan(),
