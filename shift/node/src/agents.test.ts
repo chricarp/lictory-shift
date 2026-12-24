@@ -88,8 +88,17 @@ test("a broken version is said to be so once, and one that was not reached is tr
     { version: "1.1.0", state: "failed", error: "No route.", unreached: true },
   ]);
   expect(m.agents.report[0]!.unreached).toBeUndefined();
+  // Soon after the first time, then with longer breaks.
+  const clock = vi.spyOn(performance, "now");
+  const at = performance.now();
+  clock.mockReturnValue(at + 61_000);
+  await m.told("1.0.0", "1.1.0");
+  expect(m.installs).toHaveLength(3);
+  clock.mockReturnValue(at + 5 * 60_000);
+  await m.told("1.0.0", "1.1.0");
+  expect(m.installs).toHaveLength(3);
   m.fails.clear();
-  vi.spyOn(performance, "now").mockReturnValue(performance.now() + 11 * 60_000);
+  clock.mockReturnValue(at + 12 * 60_000);
   expect(await m.told("1.0.0", "1.1.0")).toEqual({ "1.0.0": "failed", "1.1.0": "ready" });
   vi.restoreAllMocks();
 });

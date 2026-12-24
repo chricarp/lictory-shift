@@ -34,7 +34,7 @@ if (ca) writeFileSync("/tmp/ca.pem", ca);
 const dependencies = { [name]: version };
 const env = { ...process.env, HOME: "/tmp", npm_config_userconfig: "/tmp/npmrc", npm_config_cache: process.cwd() + "/.npm", npm_config_update_notifier: "false", ...(ca && { NODE_EXTRA_CA_CERTS: "/tmp/ca.pem" }) };
 const unreached = (registry, why) => {
-  console.error("This machine does not reach " + registry + ": " + why + ". Open the way there, or name another npm registry under Machines, Agents. It tries again every ten minutes.");
+  console.error("This machine does not reach " + registry + ": " + why + ". Open the way there, or name another npm registry under Machines, Agents. It tries again by itself.");
   process.exit(1);
 };
 const npm = (minutes, ...args) => {
@@ -100,8 +100,12 @@ else { chmodSync(file, 0o755); symlinkSync(file, "bin/" + program); }
 
 /** A dependency published right with its agent counts, and nothing that came later. */
 const WITHIN_MS = 3600_000;
-const said = ({ stderr, stdout }: RunResult) =>
-  (stderr.trim() || stdout.trim()).split("\n").slice(-6).join("\n").slice(-600);
+const said = ({ stderr, stdout, code }: RunResult) =>
+  (stderr.trim() || stdout.trim() || `It ended with ${code} and said nothing.`)
+    .split("\n")
+    .slice(-6)
+    .join("\n")
+    .slice(-600);
 
 /** One volume for each version, so a job keeps what it began with whatever is installed meanwhile. */
 export function agentVolumes(input: {
@@ -174,7 +178,7 @@ export function agentVolumes(input: {
           [program, "--version"],
           { timeoutMs: 60_000 },
         );
-        if ([125, 137].includes(starts.code)) throw new Error(said(starts) || "It was killed.");
+        if ([125, 137].includes(starts.code)) throw new Error(said(starts));
         if (starts.code !== 0) throw new Broken(`It does not start. ${said(starts)}`);
       } catch (error) {
         await run(["volume", "rm", "--force", volume], 1).catch(() => {});

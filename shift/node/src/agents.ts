@@ -4,8 +4,9 @@ import type { CodingTool } from "@lictory/shift-contracts/profiles";
 import { info, reason, warn } from "./log.ts";
 import { Broken, nameOf, type AgentStore } from "./sandbox/agent-volumes.ts";
 
-/** What could not be downloaded is tried again after this long. */
-const AGAIN_MS = 10 * 60_000;
+/** What could not be downloaded is tried again: soon after the first time, then after this long. */
+const SOON_MS = 60_000;
+const AGAIN_MS = 10 * SOON_MS;
 
 /**
  * Keeps the versions of coding agents on this machine that the hub names, and no others. The hub decides
@@ -121,6 +122,7 @@ export class Agents {
       });
       if (!next || !this.#room) break;
       const name = nameOf(next);
+      const again = this.#copies.get(name)?.unreached;
       this.#note(name, "installing");
       this.#changed();
       const since = performance.now();
@@ -140,7 +142,7 @@ export class Agents {
           error: reason(error).slice(0, 1000),
           ...(!(error instanceof Broken) && {
             unreached: true,
-            notBefore: performance.now() + AGAIN_MS,
+            notBefore: performance.now() + (again ? AGAIN_MS : SOON_MS),
           }),
         });
         warn("Could not install a coding agent", { agent: name, error: reason(error) });
