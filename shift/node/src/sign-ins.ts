@@ -134,6 +134,7 @@ export class SignIns {
   /** Takes over what the command on this machine wrote, and drops what somebody removed. */
   async #read() {
     const found = new Set<string>();
+    let changed = false;
     for (const name of await readdir(this.#in.dir).catch((): string[] => [])) {
       const id = /^([A-Za-z0-9_-]{1,100})\.json$/.exec(name)?.[1];
       if (!id) continue;
@@ -147,9 +148,12 @@ export class SignIns {
         continue;
       }
       found.add(id);
-      if (this.#entries.get(id)?.serial !== read.serial) this.#take(read);
+      if (this.#entries.get(id)?.serial === read.serial) continue;
+      this.#take(read);
+      changed = true;
     }
-    for (const id of this.#entries.keys()) if (!found.has(id)) this.#entries.delete(id);
+    for (const id of this.#entries.keys()) if (!found.has(id)) changed = this.#entries.delete(id);
+    if (changed) this.#in.changed?.();
   }
   #take(read: z.infer<typeof entry>): Entry {
     const e: Entry = {
@@ -481,6 +485,7 @@ export class SignIns {
       // The job that has a copy goes on with it.
       if (e.lentTo) this.#leaving.add(e.serial);
       else void this.#track(this.#signOut(e.tool, e.login));
+      this.#in.changed?.();
     }
   }
   async #signOut(tool: PlanTool, login: string) {
