@@ -24,6 +24,7 @@ import {
   pool,
   usageRecord,
   type KnownRelease,
+  type MachineAgent,
 } from "../../hub/src/db/schema.ts";
 import { createToken } from "../../hub/src/auth/tokens.ts";
 import { loadPerson, type Person } from "../../hub/src/domain/access.ts";
@@ -361,16 +362,20 @@ await hub.db.insert(agentVersions).values(
   })),
 );
 for (const { row, report } of [builder, second, third, waiting]) {
-  const has = (use: string, previous: string | null = null, proven = true) => ({
+  const has = (
+    use: string,
+    previous: string | null = null,
+    ran: string[] = [use],
+  ): MachineAgent => ({
     use,
     previous,
-    proven,
+    ran,
     next: null,
     since: new Date().toISOString(),
   });
   const first = row.id === builder.row.id;
   const agents = {
-    claude: first ? has("2.1.354", "2.1.352", false) : has("2.1.352"),
+    claude: first ? has("2.1.354", "2.1.352", ["2.1.352"]) : has("2.1.352"),
     codex: has("0.180.0"),
     copilot: has("1.0.127"),
     opencode: has("2.6.7"),

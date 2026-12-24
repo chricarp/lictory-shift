@@ -192,14 +192,14 @@ function Summary({ agents, machines }: Pick<Fleet, "agents" | "machines">) {
   const all = machines.flatMap((n) => n.agents);
   const failed = agents.filter((a) => a.stopped).length;
   const updates = agents.filter((a) => due(a) && !a.stopped).length;
-  const moving = machines.filter((n) =>
-    n.agents.some((a) => a.state === "installing" || a.state === "waiting"),
-  ).length;
+  const moving = machines.filter((n) => n.agents.some((a) => a.state === "installing")).length;
+  const waiting = machines.filter((n) => n.agents.some((a) => a.state === "waiting")).length;
   const checked = agents.map((a) => a.checkedAt).filter((at) => at !== null);
   const problem = agents.find((a) => a.problem)?.problem;
   const parts = [
     failed > 0 && `${plural(failed, "update")} failed`,
     moving > 0 && `${plural(moving, "machine")} updating`,
+    waiting > 0 && `${plural(waiting, "machine")} waiting`,
     updates > 0 && `${plural(updates, "newer version")}`,
   ].filter(Boolean);
   return (
