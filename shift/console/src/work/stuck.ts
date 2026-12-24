@@ -44,8 +44,15 @@ export const remedy: Partial<
 
 type Outage = NonNullable<Attention["outages"]>[number];
 /** The page an outage is ended on. */
-export const placeOf = ({ kind, id }: Pick<Outage, "kind" | "id">) =>
-  ({
+export function placeOf({ kind, id }: Pick<Outage, "kind" | "id">): {
+  to: string;
+  search?: { plan: string; machine: string };
+} {
+  if (kind === "sign-in") {
+    const [plan, machine] = id.split(":") as [string, string];
+    return { to: "/machines/agents", search: { plan, machine } };
+  }
+  const to = {
     hub: "/",
     model: "/settings/agents",
     host: "/settings/code-hosts",
@@ -57,4 +64,6 @@ export const placeOf = ({ kind, id }: Pick<Outage, "kind" | "id">) =>
     "own-channel": "/settings/notifications",
     audit: "/settings/audit",
     deliveries: "/settings/deliveries",
-  })[kind];
+  }[kind];
+  return { to };
+}

@@ -2,6 +2,7 @@ import { createRootRoute, createRoute, createRouter, redirect } from "@tanstack/
 import { lazy } from "./lib/code.ts";
 import { client, queries } from "./lib/queries.ts";
 import { Root } from "./shell/root.tsx";
+import type { SignInSearch } from "./fleet/sign-ins.tsx";
 import { NotFound, PageFailed, PageLoading } from "./shell/page.tsx";
 import { Work } from "./work/work.tsx";
 
@@ -83,6 +84,10 @@ const agents = createRoute({
   getParentRoute: () => root,
   path: "/machines/agents",
   component: lazy(() => import("./fleet/agents.tsx"), "AgentsPage"),
+  validateSearch: (search: Record<string, unknown>): SignInSearch => {
+    const [plan, machine] = [text(search.plan), text(search.machine)];
+    return { ...(plan && { plan }), ...(machine && { machine }) };
+  },
 });
 const machine = createRoute({
   getParentRoute: () => root,

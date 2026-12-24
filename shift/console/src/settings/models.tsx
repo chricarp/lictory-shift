@@ -1,19 +1,19 @@
 import {
   codingTools,
-  codingToolIds,
+  pastGateway,
   providerFacts,
-  type CodingTool,
   type ModelConnectionInput,
   type ModelEntry,
   type ModelProvider,
   type ModelWire,
-  type SignIn,
 } from "@lictory/shift-contracts/profiles";
 import { priceList, priceOf } from "@lictory/shift-contracts/prices";
 import { useQuery } from "@tanstack/react-query";
 import {
   Cpu,
   Ellipsis,
+  KeyRound,
+  LogOut,
   Pencil,
   Plus,
   PlugZap,
@@ -24,6 +24,14 @@ import {
   X,
 } from "lucide-react";
 import { useId, useState } from "react";
+import {
+  lacks,
+  SignInDialog,
+  SignOut,
+  usePlans,
+  whereSignedIn,
+  works,
+} from "../fleet/sign-ins.tsx";
 import { api, Failure, read } from "../lib/api.ts";
 import { plural } from "../lib/format.ts";
 import { wireLabel } from "../lib/labels.ts";
@@ -57,6 +65,7 @@ import {
   useCredential,
   type ModelDraft,
 } from "./model-form.ts";
+import { nameOf, Providers, worksIn, type Choice } from "./providers.tsx";
 
 export type Connection = Awaited<
   ReturnType<NonNullable<ReturnType<typeof queries.models>["queryFn"]>>
@@ -64,6 +73,9 @@ export type Connection = Awaited<
 
 export default function Models() {
   const query = useQuery(queries.models());
+  const { data: plans } = usePlans();
+  const [signingIn, setSigningIn] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState<string | null>(null);
   const [editing, setEditing] = useState<Connection | "new" | null>(null);
   const [removing, setRemoving] = useState<Connection | null>(null);
   const add = (
@@ -94,12 +106,18 @@ export default function Models() {
           query={query}
           empty={
             <Empty icon={<Cpu />} title="No models yet" action={add}>
-              Connect a provider or a server of your own.
+              Connect a plan, a provider or a server of your own.
             </Empty>
           }
         >
           {(c) => {
             const has = (step: Connection["steps"][number]) => c.steps.includes(step);
+            const plan = plans?.find((p) => p.id === c.id);
+            const lost =
+              plan?.yours &&
+              c.enabled &&
+              (!plan.machines.some(works) ||
+                plan.machines.some((m) => m.state !== "none" && lacks(m)));
             const unpriced =
               c.settings?.models.filter((m) => !priceOf(c.settings!, m.id)).length ?? 0;
             return (
@@ -111,8 +129,12 @@ export default function Models() {
                   c.settings ? (
                     <>
                       {c.settings.codingTool
-                        ? `${codingTools[c.settings.codingTool].label} sign-in`
+                        ? codingTools[c.settings.codingTool].label
                         : `${providerFacts[c.settings.provider].label} · ${plural(c.settings.models.length, "model")}`}
+                      {" · "}
+                      {c.settings.provider !== "plan"
+                        ? "Every machine"
+                        : plan && whereSignedIn(plan)}
                       {c.owner && " · Only you"}
                       {unpriced > 0 && ` · ${unpriced} without a price`}
                       {c.checkedAt && !c.problem && (
@@ -136,6 +158,15 @@ export default function Models() {
                   </Tooltip>
                 )}
                 {!c.enabled && <Chip>Off</Chip>}
+                {lost && (
+                  <Button
+                    size="sm"
+                    aria-label={`Sign in to ${c.name}`}
+                    onClick={() => setSigningIn(c.id)}
+                  >
+                    Sign in
+                  </Button>
+                )}
                 {c.steps.length > 0 && (
                   <Menu
                     trigger={
@@ -144,6 +175,16 @@ export default function Models() {
                       </IconButton>
                     }
                   >
+                    {plan?.yours && c.enabled && !lost && (
+                      <MenuItem icon={<KeyRound aria-hidden />} onSelect={() => setSigningIn(c.id)}>
+                        Sign in
+                      </MenuItem>
+                    )}
+                    {plan?.machines.some((m) => m.state !== "none" && !m.leaving) && (
+                      <MenuItem icon={<LogOut aria-hidden />} onSelect={() => setLeaving(c.id)}>
+                        Sign out everywhere
+                      </MenuItem>
+                    )}
                     {has("test") && (
                       <MenuItem icon={<PlugZap aria-hidden />} onSelect={() => check(c)}>
                         Check now
@@ -199,24 +240,23 @@ export default function Models() {
           await refreshSettings();
         }}
       >
-        Shift forgets its credential.
+        {removing?.settings?.provider === "plan"
+          ? "Every machine signs out of it."
+          : "Shift forgets its credential."}
       </Confirm>
+      {signingIn && <SignInDialog planId={signingIn} onClose={() => setSigningIn(null)} />}
+      <SignOut
+        plan={plans?.find((p) => p.id === leaving) ?? null}
+        machine={null}
+        onClose={() => setLeaving(null)}
+      />
     </>
   );
 }
 
-/** A sign-in goes into the job itself, unlike a provider's key, which stays at the hub. */
+/** A login goes into the job itself, unlike a provider's key, which stays at the hub. */
 const readable = (c: Connection) => Boolean(c.settings?.codingTool) && c.owner === null;
-const readableNote = "Every job that uses it can read this sign-in";
-
-const providers = (Object.keys(providerFacts) as ModelProvider[]).map((value) => ({
-  value,
-  label: providerFacts[value].label,
-  ...(value === "coding-tool-login" && { note: "A subscription or key the tool signs in with" }),
-}));
-const signIns = codingToolIds
-  .filter((h) => codingTools[h].signIn)
-  .map((value) => ({ value, label: codingTools[value].label }));
+const readableNote = "Every job that uses it can read this login";
 
 /** Connects models, or changes a connection. The hub asks the provider before it answers. */
 export function EditConnection({
@@ -226,24 +266,53 @@ export function EditConnection({
   connection: Connection | null;
   onClose: () => void;
 }) {
+  const [choice, setChoice] = useState<Choice | null>(connection && connection.settings);
+  const [signingIn, setSigningIn] = useState<string | null>(null);
+  if (signingIn) return <SignInDialog planId={signingIn} onClose={onClose} />;
+  if (!choice) return <Providers onChoose={setChoice} onClose={onClose} />;
+  return (
+    <ConnectionForm
+      connection={connection}
+      choice={choice}
+      onClose={onClose}
+      onBack={() => setChoice(null)}
+      onPlan={setSigningIn}
+    />
+  );
+}
+
+function ConnectionForm({
+  connection,
+  choice,
+  onClose,
+  onBack,
+  onPlan,
+}: {
+  connection: Connection | null;
+  choice: Choice;
+  onClose: () => void;
+  onBack: () => void;
+  /** A new plan is connected. Nobody is signed in to it yet. */
+  onPlan: (id: string) => void;
+}) {
   const { can } = useMe();
   const shares = can("manageConnections");
   const { data: others = [] } = useQuery(queries.models());
   const stored = connection?.settings;
-  const [provider, setProvider] = useState<ModelProvider>(stored?.provider ?? "anthropic");
+  const { provider, codingTool } = choice;
   const facts = providerFacts[provider];
+  const tool = codingTool && codingTools[codingTool];
+  const plan = provider === "plan" ? tool?.plan : null;
+  const token = provider === "tool-token" ? tool?.token : null;
   const [name, setName] = useState(connection?.name ?? "");
-  const [codingTool, setCodingTool] = useState<CodingTool>(stored?.codingTool ?? "claude");
   const [own, setOwn] = useState(connection ? connection.owner !== null : !shares);
   const [baseUrl, setBaseUrl] = useState(stored?.baseUrl ?? "");
   const [wires, setWires] = useState<readonly ModelWire[]>(stored?.wires ?? []);
   const target = [provider, codingTool, baseUrl.trim()].join(" ");
   const [secret, setSecret] = useCredential(target);
   const [models, setModels] = useState<readonly ModelDraft[]>(stored?.models.map(draftOf) ?? []);
-  const signIn: SignIn | null =
-    provider === "coding-tool-login" ? codingTools[codingTool].signIn : null;
   // A subscription belongs to one person, whoever adds it.
-  const mustOwn = !shares || signIn?.shared === false;
+  const mustOwn = !shares || (plan ?? token)?.shared === false;
   const secretKept = Boolean(stored?.hasSecret) && baseUrl.trim() === (stored?.baseUrl ?? "");
   const secretField = (wiring: Wiring) => {
     const props = {
@@ -268,20 +337,19 @@ export function EditConnection({
   const run = async () => {
     const half = models.find(halfPriced);
     if (half) throw new Failure("invalid", `Enter the input and output price of ${half.id}.`);
-    const base = signIn ? codingTools[codingTool].label : facts.label;
     const json: ModelConnectionInput = {
       provider,
       credentialKind:
         connection?.credentialKind ??
         (mustOwn || own ? "person" : provider === "self-hosted" ? "private" : "workload"),
-      codingTool: signIn ? codingTool : null,
+      codingTool,
       wires: [...wires],
       baseUrl: baseUrl.trim() || null,
       ...(secret.trim() && { secret: secret.trim() }),
       name: connection
         ? name
         : freeName(
-            base,
+            nameOf(choice),
             others.map((c) => c.name),
           ),
       models: models.map(entryOf),
@@ -293,11 +361,12 @@ export function EditConnection({
     );
     await refreshSettings();
     if (saved.problem) throw new Failure("invalid", saved.problem);
-    onClose();
+    if (plan && !connection) onPlan(saved.id);
+    else onClose();
   };
   return (
     <FormDialog
-      title={connection ? `Edit ${connection.name}` : "Connect a model"}
+      title={connection ? `Edit ${connection.name}` : `Connect ${nameOf(choice)}`}
       action={connection ? "Save" : "Connect"}
       width={connection ? "max-w-xl" : "max-w-md"}
       onClose={onClose}
@@ -306,26 +375,12 @@ export function EditConnection({
     >
       {connection?.problem && <Problem>{connection.problem}</Problem>}
       {!connection && (
-        <Field label="Provider">
-          {({ id }) => (
-            <Select
-              id={id}
-              value={provider}
-              onChange={(next) => {
-                setProvider(next);
-                setBaseUrl("");
-              }}
-              options={providers}
-            />
-          )}
-        </Field>
-      )}
-      {signIn && !connection && (
-        <Field label="Coding tool">
-          {({ id }) => (
-            <Select id={id} value={codingTool} onChange={setCodingTool} options={signIns} />
-          )}
-        </Field>
+        <p className="flex items-baseline justify-between gap-3 text-muted-foreground">
+          <span>For {worksIn(choice)}</span>
+          <Button variant="ghost" size="sm" className="-my-1 -mr-2.5 shrink-0" onClick={onBack}>
+            Change
+          </Button>
+        </p>
       )}
       {connection && (
         <Field label="Name">
@@ -340,7 +395,7 @@ export function EditConnection({
           )}
         </Field>
       )}
-      {provider !== "coding-tool-login" && (connection || facts.baseUrl === null) && (
+      {!pastGateway(provider) && (connection || facts.baseUrl === null) && (
         <Field
           label="Address"
           optional={facts.baseUrl !== null}
@@ -372,30 +427,27 @@ export function EditConnection({
           onChange={(id, on) => setWires(flip(wires, id, on))}
         />
       )}
-      <Field
-        label={signIn ? `${codingTools[codingTool].label} token` : facts.secretHint}
-        optional={facts.secret === "optional"}
-        hint={
-          !signIn ? undefined : signIn.get ? (
-            <>
-              Run <code className="font-mono select-all">{signIn.get}</code> on your computer and
-              paste what it prints.
-            </>
-          ) : (
-            <>
-              The agent reads it as <code className="font-mono">{signIn.variable}</code>
-            </>
-          )
-        }
-      >
-        {secretField}
-      </Field>
+      {!plan && (
+        <Field
+          label={token ? token.label : facts.secretHint}
+          optional={facts.secret === "optional"}
+          hint={
+            token && (
+              <>
+                The agent reads it as <code className="font-mono">{token.variable}</code>
+              </>
+            )
+          }
+        >
+          {secretField}
+        </Field>
+      )}
       {!connection && (
         <Toggle
           label="Only for my own work"
           hint={
             mustOwn && shares
-              ? "This sign-in belongs to one person."
+              ? "It belongs to one person."
               : "Colleagues, schedules and issues cannot use it."
           }
           checked={mustOwn || own}
@@ -403,11 +455,11 @@ export function EditConnection({
           onChange={setOwn}
         />
       )}
-      {signIn?.terms && (
+      {plan && (
         <p className="text-xs leading-4 text-muted-foreground">
-          Its plan is for one person's ordinary use, not for unattended work.{" "}
+          {!plan.shared && "It is for one person's ordinary use, not for unattended work. "}
           <a
-            href={signIn.terms}
+            href={plan.terms}
             target="_blank"
             rel="noreferrer"
             className="underline underline-offset-2 hover:text-foreground"
@@ -416,13 +468,13 @@ export function EditConnection({
           </a>
         </p>
       )}
-      {signIn && (connection ? readable(connection) : !mustOwn && !own) && (
+      {tool && (connection ? readable(connection) : !mustOwn && !own) && (
         <p className="flex gap-2 text-xs leading-4 font-medium">
           <TriangleAlert className="size-3.5 shrink-0" aria-hidden />
-          Every job that uses it can read this token, and so can anyone who starts one.
+          Every job that uses it can read this login, and so can anyone who starts one.
         </p>
       )}
-      {connection && !signIn && (
+      {connection && !tool && (
         <ModelList
           provider={provider}
           models={models}

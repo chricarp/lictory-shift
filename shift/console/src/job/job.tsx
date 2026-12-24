@@ -19,6 +19,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { SignInLink } from "../fleet/sign-in-link.tsx";
 import { api, Failure, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { cost, duration, fullTime, plural, visibleText, webLink } from "../lib/format.ts";
@@ -241,6 +242,7 @@ function Job({ job, person }: { job: JobDetail; person: string }) {
               visibleText(standing.text) || jobStateLabel[job.state]
             )}
           </p>
+          <SignInLink wait={job.wait} />
           {actions.length > 0 && <div className="flex gap-2">{actions.map(button)}</div>}
         </div>
       )}

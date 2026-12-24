@@ -129,6 +129,13 @@ export const queries = {
       queryFn: ({ signal }) =>
         read(api["model-connections"].$get({}, { init: { signal } })).then((r) => r.connections),
     }),
+  /** The subscriptions this person may see, and the machines that are signed in to them. */
+  plans: () =>
+    queryOptions({
+      queryKey: ["settings", "plans"],
+      queryFn: ({ signal }) =>
+        read(api["sign-ins"].$get({}, { init: { signal } })).then((r) => r.plans),
+    }),
   budgets: () =>
     queryOptions({
       queryKey: ["usage", "budgets"],

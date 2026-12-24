@@ -10,6 +10,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { Archive, ArchiveRestore, Bot, Ellipsis, Pencil, Plus } from "lucide-react";
 import { useState } from "react";
+import { SignInLink } from "../fleet/sign-in-link.tsx";
 import { api, read } from "../lib/api.ts";
 import { plural } from "../lib/format.ts";
 import { runtimeModeLabel } from "../lib/labels.ts";
@@ -109,6 +110,7 @@ export default function Agents() {
                 </>
               }
             >
+              {!p.archived && <SignInLink wait={p.wait} />}
               {p.steps.length > 0 && (
                 <Menu
                   trigger={

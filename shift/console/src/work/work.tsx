@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { SignInLink } from "../fleet/sign-in-link.tsx";
 import { api, read } from "../lib/api.ts";
 import { cn } from "../lib/cn.ts";
 import { plural, triesAgain, visibleText } from "../lib/format.ts";
@@ -438,7 +439,7 @@ const Outages = ({ all }: { all: NonNullable<Attention["outages"]> }) => (
           <strong className="text-destructive">{name}</strong>
         ) : (
           <Link
-            to={placeOf({ kind, id })}
+            {...placeOf({ kind, id })}
             className="rounded-sm font-semibold text-destructive underline underline-offset-3"
           >
             {name}
@@ -605,12 +606,15 @@ function Stuck({ group: { on: cause, wait, jobs } }: { group: Held }) {
             Try now
           </Button>
         ) : (
-          link && (
-            <Link to={link.to} className={buttonClass("ghost", "sm", "-mr-2")}>
-              {link.label}
-              <ArrowRight aria-hidden />
-            </Link>
-          )
+          <>
+            <SignInLink wait={wait} />
+            {link && (
+              <Link to={link.to} className={buttonClass("ghost", "sm", "-mr-2")}>
+                {link.label}
+                <ArrowRight aria-hidden />
+              </Link>
+            )}
+          </>
         )}
       </div>
       <List jobs={shown} quiet={!said} action={cause === "held" ? resume : undefined} />

@@ -21,7 +21,7 @@ import { Empty, Failed, RowsLoading } from "../ui/states.tsx";
 import { act } from "../ui/toast.tsx";
 import { refreshFleet, useFleet, type Node } from "./fleet.tsx";
 import { Dot, FleetTabs } from "./parts.tsx";
-import { SignIns } from "./sign-ins.tsx";
+import { SignInFromLink, SignIns, SignInSummary } from "./sign-ins.tsx";
 import { due, rollout } from "./versions.ts";
 
 const PAGE = 25;
@@ -94,6 +94,7 @@ export function AgentsPage() {
         <Column wide="all">
           <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
             <Summary agents={data.agents} machines={data.machines} />
+            <SignInSummary />
             {data.machines.length > MANY && (
               <Find label="Find a machine" value={term} onChange={setTerm} />
             )}
@@ -178,6 +179,7 @@ export function AgentsPage() {
           )}
         </Column>
       )}
+      <SignInFromLink />
       {registry && data && <Registry address={data.registry} onClose={() => setRegistry(false)} />}
     </Page>
   );
