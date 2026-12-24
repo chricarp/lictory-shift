@@ -133,8 +133,14 @@ describe.skipIf(!image)(
       await expect(install(pack("1.2.0", "process.exit(1);"))).rejects.toThrow(Broken);
       const release = pack("1.3.0", prints("1.3.0"));
       const failed = agents.install({ id: "pi", ...release }, "http://127.0.0.1:9", "");
-      await expect(failed).rejects.toThrow();
+      await expect(failed).rejects.toThrow(
+        /^This machine does not reach http:\/\/127\.0\.0\.1:9: connect ECONNREFUSED 127\.0\.0\.1:9\. /,
+      );
       await expect(failed).rejects.not.toBeInstanceOf(Broken);
+      const refused = agents.install({ id: "pi", ...release }, `${registry}/not/here/`, "");
+      docker("exec", "--user=root", server, "rm", "/tmp/served/pi-coding-agent.json");
+      await expect(refused).rejects.toThrow(/^404 Not Found - GET http/);
+      serve();
       // The machine's own settings win.
       await agents.install({ id: "pi", ...release }, "http://127.0.0.1:9", `registry=${registry}`);
       expect(await agents.list()).toEqual(["pi@1.3.0"]);

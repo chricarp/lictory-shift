@@ -33,12 +33,22 @@ writeFileSync("/tmp/npmrc", npmrc, { mode: 0o600 });
 if (ca) writeFileSync("/tmp/ca.pem", ca);
 const dependencies = { [name]: version };
 const env = { ...process.env, HOME: "/tmp", npm_config_userconfig: "/tmp/npmrc", npm_config_cache: process.cwd() + "/.npm", npm_config_update_notifier: "false", ...(ca && { NODE_EXTRA_CA_CERTS: "/tmp/ca.pem" }) };
-const npm = (...args) => {
-  const { status, stderr } = spawnSync("npm", [...args, "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], { env, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+const unreached = (registry, why) => {
+  console.error("This machine does not reach " + registry + ": " + why + ". Open the way there, or name another npm registry under Machines, Agents. It tries again every ten minutes.");
+  process.exit(1);
+};
+const npm = (minutes, ...args) => {
+  const { status, stderr, error } = spawnSync("npm", [...args, "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"], { env, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8", timeout: minutes * 60_000 });
   if (status === 0) return;
+  // A firewall that drops everything says nothing, and npm would wait for it three times.
+  if (error?.code === "ETIMEDOUT") unreached([...npmrc.matchAll(/^registry *= *(.*)$/gm)].at(-1)[1], "no answer in " + minutes + " minutes");
+  const away = /request to (https?:[/][/][^/ ]+)\\S* failed, reason: (.+)/.exec(stderr);
+  if (away) unreached(away[1], away[2]);
   // A damaged archive may fail to unpack before its checksum is known.
   if (!/EINTEGRITY|Z_DATA_ERROR/.test(stderr)) {
-    console.error(stderr);
+    // Its first lines say what is wrong, the others where npm keeps its log.
+    const lines = stderr.split("\\n").map((line) => line.replace(/^npm (error|ERR!) ?/, "").trim());
+    console.error(lines.filter((line) => line && !/^(code|errno|syscall|\\d+$|at |A complete log)/.test(line)).slice(0, 3).join("\\n"));
     process.exit(1);
   }
   console.error("What the registry sent for " + version + " is not what its checksum says.");
@@ -46,7 +56,7 @@ const npm = (...args) => {
 };
 const resolve = () => {
   writeFileSync("package.json", JSON.stringify({ private: true, dependencies }));
-  npm("install", "--package-lock-only", "--before=" + before);
+  npm(3, "install", "--package-lock-only", "--before=" + before);
   const { packages } = JSON.parse(readFileSync("package-lock.json", "utf8"));
   for (const part of want)
     if (packages["node_modules/" + part.name]?.integrity !== part.integrity) {
@@ -67,7 +77,7 @@ if (options.length) {
   Object.assign(dependencies, Object.fromEntries(options));
   resolve();
 }
-npm("ci");
+npm(14, "ci");
 rmSync(".npm", { recursive: true, force: true });
 `;
 /** The package's own scripts, without a network, and one name to start it by. */
