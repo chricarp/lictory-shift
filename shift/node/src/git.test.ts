@@ -106,9 +106,10 @@ test("a host that takes a request and never answers is the host's failure, and s
 test("a host that works on a transfer without a word gets time for it, unless something else can take it", async () => {
   const repo = repository();
   git(repo.bare, "config", "http.receivepack", "true");
-  writeFileSync(join(repo.bare, "hooks/pre-receive"), "#!/bin/sh\nsleep 4\n", { mode: 0o755 });
+  // Curl looks at the last seconds, so on a busy machine it takes up to 7 s more to find a host silent.
+  writeFileSync(join(repo.bare, "hooks/pre-receive"), "#!/bin/sh\nsleep 12\n", { mode: 0o755 });
   const host = await serve(repo.dir, credential);
-  const mirror = new Mirror(join(folder(), "copy.git"), { silenceSeconds: 1 });
+  const mirror = new Mirror(join(folder(), "copy.git"), { silenceSeconds: 3 });
   const base = repo.has("refs/heads/main");
   await mirror.fetch(host, main, base, signal);
   const push = (name: string, hasty: boolean) =>
@@ -116,7 +117,7 @@ test("a host that works on a transfer without a word gets time for it, unless so
   const [last, checkpoint] = await Promise.allSettled([push("last", false), push("early", true)]);
   expect(last).toMatchObject({ status: "fulfilled", value: true });
   expect(checkpoint).toMatchObject({ status: "rejected", reason: { silent: true } });
-}, 15_000);
+}, 40_000);
 
 test("a damaged copy is made again, and copies nobody uses give way", async () => {
   const repo = repository();
