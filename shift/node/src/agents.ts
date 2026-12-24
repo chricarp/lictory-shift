@@ -68,7 +68,13 @@ export class Agents {
     return version ? { id, version } : null;
   }
   get report(): AgentCopy[] {
-    return [...this.#copies.values()].map(({ notBefore: _, ...copy }) => copy);
+    return [...this.#copies.values()].map(({ id, version, state, error, unreached }) => ({
+      id,
+      version,
+      state,
+      ...(error !== undefined && { error }),
+      ...(unreached && { unreached }),
+    }));
   }
 
   /** Takes the hub's list. `room`: installing may take disk now. */

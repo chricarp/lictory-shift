@@ -397,12 +397,13 @@ export async function readFleet(hub: Hub, principal: Principal) {
       isDefault,
       projectIds,
     })),
-    machines: nodes.map(({ agents: _, ...n }, i) => {
+    machines: nodes.map((row) => {
+      const { agents: _, ...n } = row;
       const { harnesses, agents: __, ...machine } = n.machine;
       return {
         ...n,
         machine: { ...machine, codingTools: harnesses.map(({ id, version }) => ({ id, version })) },
-        agents: versions.of(nodes[i]!),
+        agents: versions.of(row),
         steps: nodeMachine.available(n.state),
       };
     }),

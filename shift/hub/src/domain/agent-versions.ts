@@ -13,14 +13,7 @@ import {
 import type { AgentVersionsView, MachineAgentView } from "@lictory/shift-contracts/api";
 import { and, asc, eq, isNull, ne, notInArray, sql } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
-import {
-  agent,
-  agentVersions,
-  attempt,
-  node,
-  type KnownRelease,
-  type MachineAgent,
-} from "../db/schema.ts";
+import { agent, agentVersions, attempt, node, type MachineAgent } from "../db/schema.ts";
 import { can, refresh, requireCan, actor, type Principal } from "./access.ts";
 import { logError, own, ShiftError, write, type Hub, type Write } from "./core.ts";
 import { listVersions, readVersion } from "./registry.ts";
@@ -332,7 +325,10 @@ export async function orderFor(
       });
     })
     .toSorted((a, b) => a.urgency - b.urgency)
-    .map(({ urgency: _, ...release }) => release);
+    .map((v) => {
+      const { urgency: _, ...release } = v;
+      return release;
+    });
   const unique = versions.filter(
     (v, i) => versions.findIndex((o) => o.id === v.id && o.version === v.version) === i,
   );
