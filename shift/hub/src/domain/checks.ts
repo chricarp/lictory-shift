@@ -1,5 +1,6 @@
 import {
   codingTools,
+  pastGateway,
   type CodingTool,
   type ModelEntry,
   type ModelWire,
@@ -89,7 +90,7 @@ async function ask(
 
 /** Asks the provider now. `thorough` also has a model answer one word, which it may bill. */
 async function checkModels(hub: Hub, row: Models, thorough: boolean): Promise<void> {
-  if (row.provider === "coding-tool-login") return;
+  if (pastGateway(row.provider)) return;
   const next = await ask(hub, row, thorough);
   await write(hub, row.organizationId, async (w) => {
     await lockModelSettings(w);

@@ -12,8 +12,10 @@ import {
   project,
 } from "../db/schema.ts";
 import { can, readableProjects, type Principal } from "./access.ts";
+import { stoppedVersions } from "./agent-versions.ts";
 import { openBreakers } from "./breaker.ts";
 import { own, type Hub } from "./core.ts";
+import { theirs, troubledSignIns, troubleText } from "./machine-sign-ins.ts";
 import { hubTrouble, hubWasAway } from "./recovery.ts";
 import { branchTroubles } from "./repairs.ts";
 import { load } from "./views.ts";
@@ -159,6 +161,13 @@ export async function outages(
         });
     }
   }
+  for (const s of await troubledSignIns(hub.db, org, theirs(p)))
+    lines.push({
+      kind: "sign-in",
+      id: `${s.connectionId}:${s.nodeId}`,
+      name: s.name,
+      text: `${troubleText(s)} on ${s.machine}.`,
+    });
   for (const row of projects) {
     if (row.connectionId) continue;
     const wait = down(null, { id: row.id, connectionId: null });
@@ -214,6 +223,13 @@ export async function outages(
       other.poolId === m.poolId &&
       nodeReaches.indexOf(other.reach) >= nodeReaches.indexOf(m.reach) &&
       tools(m).every((t) => tools(other).includes(t));
+    for (const s of await stoppedVersions(hub.db, org))
+      lines.push({
+        kind: "agent-version",
+        id: s.tool,
+        name: `${s.label} ${s.version}`,
+        text: `Failed on ${s.machine}. ${s.reason.split("\n")[0]!.slice(0, 200)}`,
+      });
     // Right after a restart no machine had the time to say that it is here.
     const early = machines.some((m) => m.offline) && (await hubWasAway(hub));
     for (const m of machines)

@@ -484,7 +484,7 @@ describe("providers", () => {
     const { agentId } = await addModel(hub, shop, provider.url, {
       wire: "openai-responses",
       connection: {
-        provider: "coding-tool-login",
+        provider: "tool-token",
         codingTool: "codex",
         baseUrl: null,
         wires: [],
@@ -495,7 +495,7 @@ describe("providers", () => {
     const { assignment } = await runJob(hub, shop, agentId);
     expect(assignment!.profile).toMatchObject({
       gateway: null,
-      environment: { [codingTools.codex.signIn.variable]: SECRET },
+      environment: { [codingTools.codex.token.variable]: SECRET },
     });
   });
   test("a changed key serves the next call of a running attempt", async () => {

@@ -33,6 +33,8 @@ export const waitsOn = [
   "person",
   "slot",
   "machine",
+  /** Somebody has to sign in to a plan on a machine. `connectionId` says to which. */
+  "sign_in",
   "project_limit",
   "paused",
   "held",

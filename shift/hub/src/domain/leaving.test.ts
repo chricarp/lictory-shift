@@ -48,11 +48,10 @@ async function setup() {
   });
   const own = await apiOf(hub, admin)("POST", "/model-connections", {
     name: "Ada's own",
-    provider: "coding-tool-login",
+    provider: "plan",
     baseUrl: null,
     codingTool: "claude",
     credentialKind: "person",
-    secret: "synthetic",
     models: [],
   });
   expect(own.status).toBe(201);

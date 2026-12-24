@@ -1,8 +1,9 @@
-import type { AssignedAgent, CodingTool } from "@lictory/shift-contracts";
+import { codingTools, type AssignedAgent, type CodingTool } from "@lictory/shift-contracts";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
 import { modelConnection, agent, type AttemptReason } from "../db/schema.ts";
 import { notFound, ShiftError, type Hub, type Write } from "./core.ts";
+import { usable, type SignIns } from "./machine-sign-ins.ts";
 import { grantModelAccess } from "./model-access.ts";
 
 // Agents an agent may hand parts of its job to. Each reaches its own model through its own key, and
@@ -59,15 +60,32 @@ export async function grantHelpers(
     /** The agents the machine has. */
     installed: readonly CodingTool[];
     problem: (helper: Chosen) => string | null;
+    signIns: SignIns;
+    /** The plan its lead uses. */
+    plan: Chosen["connection"];
   },
-): Promise<{ helpers: Helper[]; missing: { name: string; why: string }[] }> {
+): Promise<{ helpers: Helper[]; missing: { name: string; why: string }[]; plans: string[] }> {
   const helpers: Helper[] = [];
   const missing: { name: string; why: string }[] = [];
+  // A coding tool reads one login, so everybody in a job who uses it shares that one.
+  const plans = new Map(input.plan ? [[input.plan.codingTool, input.plan.id]] : []);
+  const signInProblem = ({ agent: { codingTool }, connection }: Chosen) => {
+    if (connection?.provider !== "plan") return null;
+    const taken = plans.get(codingTool);
+    if (taken === connection.id) return null;
+    if (taken) return `This job already uses another ${codingTools[codingTool].plan!.label}.`;
+    const signIn = input.signIns.find((s) => s.connectionId === connection.id);
+    if (!usable(signIn)) return `This machine is not signed in to ${connection.name}.`;
+    if (signIn!.busy) return `Another job on this machine uses ${connection.name}.`;
+    plans.set(codingTool, connection.id);
+    return null;
+  };
   for (const chosen of await named(w.tx, w.organizationId, input.ids)) {
     const { id, name, codingTool, model, options } = chosen.agent;
     const why =
       input.problem(chosen) ??
-      (input.installed.includes(codingTool) ? null : "This machine does not have its agent.");
+      (input.installed.includes(codingTool) ? null : "This machine does not have its agent.") ??
+      signInProblem(chosen);
     if (why) missing.push({ name, why });
     else
       helpers.push({
@@ -79,5 +97,5 @@ export async function grantHelpers(
         ...(await grantModelAccess(hub, w, { ...input, ...chosen })),
       });
   }
-  return { helpers, missing };
+  return { helpers, missing, plans: [...plans.values()] };
 }

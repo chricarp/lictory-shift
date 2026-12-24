@@ -1,5 +1,5 @@
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
-import { ONLINE_SECONDS } from "@lictory/shift-contracts";
+import { ONLINE_SECONDS, signInLink } from "@lictory/shift-contracts";
 import { deeds, events, methods, type EventKind } from "@lictory/shift-contracts/notifications";
 import {
   auditWebhook,
@@ -14,10 +14,12 @@ import {
   schedule,
 } from "../db/schema.ts";
 import { attention, summary } from "../domain/attention.ts";
+import { stoppedVersions } from "../domain/agent-versions.ts";
 import { availability, queued } from "../domain/eligibility.ts";
 import { listBudgets } from "../domain/budgets.ts";
 import { can, readableProjects, type Person } from "../domain/access.ts";
 import { branchTroubles } from "../domain/repairs.ts";
+import { theirs, troubledSignIns, troubleText } from "../domain/machine-sign-ins.ts";
 import { hubTrouble } from "../domain/recovery.ts";
 import { failedOutside, failingChannels } from "../domain/outages.ts";
 import { own, type Hub } from "../domain/core.ts";
@@ -205,6 +207,14 @@ export async function current(hub: Hub, p: Person, c: Channel) {
             n.id,
           );
     }
+    if (wants("machine") && can(p, "readFleet"))
+      for (const s of await stoppedVersions(hub.db, org))
+        status(
+          "machine",
+          `agent:${s.tool}:${s.version}`,
+          `${s.label} ${s.version} · Update failed on ${s.machine}`,
+          "/machines/agents",
+        );
     if (wants("delivery") && can(p, "manageOrganization")) {
       looked.add("delivery");
       for (const line of await hubTrouble(hub)) status("delivery", line.id, line.text, "/");
@@ -310,7 +320,19 @@ export async function current(hub: Hub, p: Person, c: Channel) {
           ),
         ),
       ))
-      check(r, "/settings/models");
+      check(r, "/settings/agents");
+    // A plan in a channel for many says that somebody lets their own run out. Only the company's does.
+    const reader = personal(c.method) ? p : { ...p, userId: "" };
+    for (const s of await troubledSignIns(hub.db, org, theirs(reader))) {
+      const at = s.connectionId + ":" + s.nodeId;
+      status(
+        "connection",
+        at + ":" + s.ended,
+        `${s.name} · ${troubleText(s)} · ${s.machine}`,
+        signInLink(s.connectionId, s.nodeId),
+        at,
+      );
+    }
   }
   return { alerts, count, looked };
 }

@@ -33,7 +33,7 @@ import { addMember, openWorld } from "../test/world.ts";
 import type { Person } from "./access.ts";
 import { hash, newId } from "./core.ts";
 import { cancelJob, messageJob, retryJob, startJob } from "./jobs.ts";
-import { claim, released } from "./leases.ts";
+import { claim, heartbeat, released } from "./leases.ts";
 import { createBudget } from "./budgets.ts";
 import { createAgent, removeConnection } from "./models.ts";
 import { readJob } from "./views.ts";
@@ -99,7 +99,8 @@ const mine: ModelConnectionInput = {
   ...company,
   name: "Mika's own",
   credentialKind: "person",
-  provider: "coding-tool-login",
+  provider: "plan",
+  secret: undefined,
   baseUrl: null,
   codingTool: "claude",
   models: [],
@@ -204,8 +205,16 @@ describe("connections", () => {
     ["no address where one is needed", { provider: "azure", baseUrl: null }],
     ["a Google token sent elsewhere", { provider: "vertex", baseUrl: "https://example.test" }],
     [
-      "a personal sign-in shared",
-      { provider: "coding-tool-login", baseUrl: null, codingTool: "claude" },
+      "a personal plan shared",
+      { provider: "plan", secret: undefined, baseUrl: null, codingTool: "claude" },
+    ],
+    [
+      "a pasted login of a plan",
+      { provider: "plan", credentialKind: "person", baseUrl: null, codingTool: "claude" },
+    ],
+    [
+      "a Claude token",
+      { provider: "tool-token", credentialKind: "person", baseUrl: null, codingTool: "claude" },
     ],
     ["a model twice", { models: [{ id: "a" }, { id: "a" }] }],
   ])("refuses %s", async (_, over) => {
@@ -279,6 +288,22 @@ describe("a person's own connection", () => {
     expect(connection.status).toBe(201);
     const agent = await api("POST", "/agents", use(connection.body.id, own));
     expect(agent.status).toBe(201);
+    await heartbeat(hub, shop.node, {
+      machine: shop.node.machine,
+      attempts: [],
+      lastError: null,
+      signIns: [
+        {
+          connectionId: connection.body.id,
+          serial: "one",
+          state: "signed_in",
+          account: null,
+          until: null,
+          problem: null,
+          checkedAt: null,
+        },
+      ],
+    });
     return { connectionId: connection.body.id as string, agentId: agent.body.id as string };
   };
   const startAs = (person: Person, agentId: string) =>
@@ -318,9 +343,9 @@ describe("a person's own connection", () => {
     expect((await api("DELETE", `/model-connections/${connectionId}`)).status).toBe(404);
   });
   test("runs what its owner starts, and nobody else's work", async () => {
-    const { agentId } = await addOwn();
+    const { agentId, connectionId } = await addOwn();
     const { assignment } = await runJob(hub, shop, agentId, member);
-    expect(assignment!.profile.environment).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: SECRET });
+    expect(assignment!.profile.signIn).toEqual({ connectionId, serial: "one" });
     for (const person of [admin, await token(member)])
       await expect(startAs(person, agentId)).rejects.toMatchObject({ kind: "invalid" });
   });

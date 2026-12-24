@@ -38,6 +38,7 @@ import {
   started,
   withLease,
 } from "../domain/leases.ts";
+import { plansFor } from "../domain/machine-sign-ins.ts";
 import { keepSession, readSession } from "../domain/sessions.ts";
 import { endedJobs, keepWork, readWork, saveDiff } from "../domain/work.ts";
 import { ticket } from "../lictory/git.ts";
@@ -74,6 +75,7 @@ export const nodeRoutes = router()
   .post("/heartbeat", body(heartbeatRequest), async (c) =>
     c.json(await heartbeat(c.var.hub, c.var.node, c.req.valid("json"))),
   )
+  .post("/plans", async (c) => c.json({ plans: await plansFor(c.var.hub, c.var.node) }))
   .post("/claim", body(claimRequest), async (c) => {
     const { wait, freeSlots, shared } = c.req.valid("json");
     const { hub, node } = c.var;

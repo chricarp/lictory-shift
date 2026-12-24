@@ -10,10 +10,12 @@ import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
 import { job, node, pool, modelConnection, agent, project } from "../db/schema.ts";
 import { own } from "./core.ts";
+import { agentModesOf } from "./agent-versions.ts";
 import { openBreakers } from "./breaker.ts";
 import { budgetCheck } from "./budgets.ts";
 import type { JobRow } from "./jobs.ts";
 import { credentialProblem } from "./model-access.ts";
+import { signInAt, signInsOf, signInWait, usable, type SignIns } from "./machine-sign-ins.ts";
 import { organizationRules, type Rules } from "./settings.ts";
 
 type Target = typeof project.$inferSelect;
@@ -91,7 +93,7 @@ export function queued(tx: Executor, org: string, where: SQL | undefined) {
 }
 
 export async function availability(tx: Executor, org: string, projects: string[]) {
-  const [machines, running, budget, down, { floor }] = await Promise.all([
+  const [machines, running, budget, down, { floor }, signIns, modes] = await Promise.all([
     tx
       .select({
         pool,
@@ -111,13 +113,15 @@ export async function availability(tx: Executor, org: string, projects: string[]
     budgetCheck(tx, org, projects),
     openBreakers(tx, org),
     organizationRules(tx, org),
+    signInsOf(tx, org),
+    agentModesOf(tx, org),
   ]);
   const counts = new Map(running.map((r) => [r.id, r.n]));
   return (
     p: Target | null,
     chosen: Choice,
     by: Requester,
-    release?: { nodeId: string; projectId: string },
+    release?: { nodeId: string; projectId: string; plans: string[] },
   ) =>
     eligibility(p, chosen, by, {
       machines: release
@@ -128,7 +132,15 @@ export async function availability(tx: Executor, org: string, projects: string[]
       down,
       running: (counts.get(p?.id ?? "") ?? 0) - Number(!!release && release.projectId === p?.id),
       budget,
+      modes,
       floor,
+      signIns: release
+        ? signIns.map((s) =>
+            s.nodeId === release.nodeId && release.plans.includes(s.connectionId)
+              ? { ...s, busy: false }
+              : s,
+          )
+        : signIns,
     });
 }
 
@@ -142,7 +154,11 @@ export function eligibility(
     budget,
     down,
     floor,
+    signIns,
+    modes,
   }: {
+    modes?: Awaited<ReturnType<typeof agentModesOf>>;
+    signIns: SignIns;
     floor: Rules["floor"];
     down?: Awaited<ReturnType<typeof openBreakers>>;
     machines: Placement[];
@@ -151,9 +167,9 @@ export function eligibility(
   },
 ): Eligibility {
   const cannot = (problem: string) => ({ problem, wait: null });
-  const waits = (on: Wait["on"], text: string, until?: string) => ({
+  const waits = (on: Wait["on"], text: string, more: Partial<Wait> = {}) => ({
     problem: null,
-    wait: { on, text, ...(until && { until }) },
+    wait: { on, text, ...more },
   });
   const { agent: f, connection } = chosen;
   // What only has to be published needs no model.
@@ -166,7 +182,7 @@ export function eligibility(
   const limit = free ? null : budget(p?.id ?? null, chosen);
   if (limit)
     return limit.until
-      ? waits("budget", limit.text, limit.until)
+      ? waits("budget", limit.text, { until: limit.until })
       : cannot(limit.text + " Ask an administrator to set the price.");
   const outage = down?.(free ? null : f.connectionId, p);
   if (outage) return { problem: null, wait: outage };
@@ -193,7 +209,24 @@ export function eligibility(
       n && n.state !== "removed" && n.machine.harnesses.some((h) => h.id === f.codingTool),
   );
   const label = codingTools[f.codingTool].label;
-  if (!installed.length)
+  if (!installed.length) {
+    const policy = modes?.get(f.codingTool);
+    if (policy?.mode === "off")
+      return waits(
+        "machine",
+        `${label} is turned off. An administrator turns it on under Machines.`,
+      );
+    const coming = pools.flatMap(({ node: n }) => {
+      const { use, next } = n?.agents[f.codingTool] ?? {};
+      const version = next ?? use;
+      return version && n!.state === "active"
+        ? [n!.machine.agents?.find((c) => c.id === f.codingTool && c.version === version)]
+        : [];
+    });
+    if (coming.some((c) => c?.state !== "failed")) return waits("slot", `Installing ${label}.`);
+    const why = coming[0] ? "No machine can install" : policy?.problem && "The hub cannot look up";
+    if (why)
+      return waits("machine", `${why} ${label}. An administrator looks under Machines, Agents.`);
     return {
       missingTool: true,
       ...waits(
@@ -201,6 +234,7 @@ export function eligibility(
         `${p ? "This project" : "It"} needs a machine with ${label}. An administrator adds one under Machines.`,
       ),
     };
+  }
   // A machine holds only code that whoever let it in may read.
   const needed = nodeReaches.indexOf(p?.visibility ?? "organization");
   const admitted = installed.filter(({ node: n }) => nodeReaches.indexOf(n!.reach) >= needed);
@@ -209,13 +243,31 @@ export function eligibility(
       "machine",
       `Ask an owner to let a machine with ${label} into private projects under Machines.`,
     );
-  const online = admitted.filter(
+  const plan = !free && connection?.provider === "plan" ? connection : null;
+  const signIn = (m: Placement) => plan && signInAt(signIns, plan, m.node?.id);
+  const signedIn = plan ? admitted.filter((m) => usable(signIn(m)!)) : admitted;
+  if (!signedIn.length)
+    return {
+      problem: null,
+      wait: signInWait(
+        signIns,
+        plan!,
+        admitted.map((m) => m.node!.id),
+      ),
+    };
+  const online = signedIn.filter(
     ({ node: n }) =>
       n &&
       nodeMachine.allows(n.state, "drain") &&
       Date.now() - n.lastSeenAt.getTime() < ONLINE_SECONDS * 1000,
   );
-  if (!online.length) return waits("machine", `Waiting for an online machine with ${label}.`);
+  if (!online.length)
+    return waits(
+      "machine",
+      plan
+        ? `Waiting for a machine that is signed in to ${plan.name} to come online.`
+        : `Waiting for an online machine with ${label}.`,
+    );
   const accepting = online.filter((m) => !m.node!.refusing && !m.node!.machine.updating);
   if (!accepting.length && online.some((m) => m.node!.machine.updating))
     return waits("slot", "Waiting for a machine to finish updating.");
@@ -224,7 +276,13 @@ export function eligibility(
       "machine",
       "Machines for this project are refusing work. Ask an administrator to check Machines.",
     );
-  if (accepting.every((m) => m.running >= m.node!.machine.slots))
-    return waits("slot", "Every available machine is busy.");
+  const room = accepting.filter((m) => m.running < m.node!.machine.slots);
+  if (!room.length) return waits("slot", "Every available machine is busy.");
+  if (plan && room.every((m) => signIn(m)!.busy))
+    return waits(
+      "slot",
+      `Another job uses ${plan.name}. A sign-in serves one job at a time on each machine.`,
+      { connectionId: plan.id },
+    );
   return { problem: null, wait: null };
 }

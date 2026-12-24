@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { codingTool as harness, modelWires, runtimeModes } from "./profiles.ts";
+import { agentCopy, agentOrder } from "./agent-versions.ts";
 import { causes } from "./causes.ts";
 import { assignedEnvironment } from "./environment.ts";
 import { nodeEvent, eventLimits, storable, usage } from "./events.ts";
+import { signInReport } from "./sign-ins.ts";
 import { jobDiff, publications } from "./work.ts";
 
 // The node protocol. Outbound from the node only: HTTPS requests with its credential, long polls
@@ -38,7 +40,20 @@ export const machineReport = z.object({
   isolation: z.enum(isolations),
   /** Jobs here reach only the hosts somebody named. */
   hostsLimited: z.boolean().optional(),
-  harnesses: z.array(z.object({ id: harness, version: z.string().max(80).nullable() })).max(20),
+  /**
+   * What jobs can use. A node names what its image brings. The hub adds (`installed`) which of the
+   * versions in `agents` the next job gets.
+   */
+  harnesses: z
+    .array(
+      z.object({
+        id: harness,
+        version: z.string().max(80).nullable(),
+        installed: z.literal(true).optional(),
+      }),
+    )
+    .max(20),
+  agents: z.array(agentCopy).max(50).optional(),
   /** The node may be told to take the hub's version. */
   updates: z.boolean().optional(),
   /** The version it is on its way to. The hub writes it too, when it gives the node its turn. */
@@ -68,6 +83,8 @@ export const heartbeatRequest = z.object({
     .object({ message: said(1000), at: z.iso.datetime() })
     .nullable()
     .default(null),
+  /** Every plan this machine is signed in to. Absent: it has not looked yet. */
+  signIns: z.array(signInReport).max(1000).optional(),
 });
 export const heartbeatResponse = z.object({
   /** False: finish what runs and take nothing new. */
@@ -79,6 +96,14 @@ export const heartbeatResponse = z.object({
   ),
   /** It is this node's turn to take the hub's version. */
   update: z.object({ version: z.string(), sha256: z.string() }).optional(),
+  /** Absent: it installs none. */
+  agents: agentOrder.optional(),
+  /** Serials of the sign-ins that ended: the machine signs out and forgets them. */
+  signedOut: z.array(z.string()).optional(),
+});
+/** The plans somebody can sign in to on a machine itself. */
+export const plansResponse = z.object({
+  plans: z.array(z.object({ id: z.string(), name: z.string(), tool: harness })),
 });
 
 export const claimRequest = z.object({
@@ -103,6 +128,8 @@ const assignedAgent = z.object({
     .nullable(),
   /** What the harness itself needs to sign in without the gateway. Reaches the engine, so never anything else. */
   environment: z.record(z.string(), z.string()),
+  /** The machine's own sign-in to a plan that it uses. */
+  signIn: z.object({ connectionId: z.string(), serial: z.string() }).optional(),
 });
 export type AssignedAgent = z.infer<typeof assignedAgent>;
 
@@ -168,6 +195,17 @@ export const assignment = z.object({
     /** Agents it may hand parts of the job to, each with its own way to its model. */
     helpers: z.array(assignedAgent.extend({ id: z.string(), name: z.string() })).default([]),
   }),
+  /** Which of the machine's versions the job gets. Those its image brings are not among them. */
+  agents: z
+    .array(
+      z.object({
+        id: harness,
+        version: z.string(),
+        /** No job ended well with it here yet: an agent that cannot even begin ends the job at once. */
+        unproven: z.boolean().optional(),
+      }),
+    )
+    .default([]),
   /** What the project puts around its repository. Its secrets reach the setup command or the agent, never a log. */
   environment: assignedEnvironment.prefault({}),
   /** Names the values among its secrets and sign-ins, so that a node knows later whether it is given the same ones. */
@@ -253,6 +291,8 @@ export const finishRequest = leased.extend({
   error: said(4000).nullable(),
   /** With `failed`. Absent: `agent`. */
   cause: z.enum(causes).optional(),
+  /** With `failed`: the agent did nothing at all, although it was started. */
+  neverBegan: z.literal(true).optional(),
   /** With `failed`: others pushed to the branch meanwhile. The work is saved beside it. */
   moved: z.literal(true).optional(),
   /** What the supervisor pushed, or left with the hub (`kept`). Null: the agent changed nothing. */
@@ -308,6 +348,8 @@ export const releaseRequest = leased.extend({
   reason: said(400),
   /** What this node knows about the reason. Absent: nobody knows, and the job counts it as a loss. */
   cause: z.enum(causes).optional(),
+  /** The agent did nothing at all, although it was started. */
+  neverBegan: z.literal(true).optional(),
   /** The agent was done, and this is what it said: only publishing is left. */
   done: z
     .object({ summary: said(eventLimits.text).nullable(), title: said(200).nullish() })
@@ -341,6 +383,8 @@ export const tunnelFrames = {
   reset: 6,
   ack: 7,
   ready: 8,
+  /** Opens a terminal to a coding tool's own sign-in: `signInOpen`. */
+  signIn: 9,
 } as const;
 export const tunnelOpen = z.object({
   browser: z.string().length(64),

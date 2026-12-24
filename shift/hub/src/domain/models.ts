@@ -2,6 +2,7 @@ import {
   codingTools,
   codingToolOptions,
   agentInput,
+  pastGateway,
   providerFacts,
   modelConnectionInput,
   type ModelConnectionView,
@@ -36,6 +37,7 @@ import { closeBreaker, openBreakers } from "./breaker.ts";
 import { lockModelSettings, requirePrices } from "./budgets.ts";
 import { newId, notFound, ShiftError, write, type Actor, type Hub, type Write } from "./core.ts";
 import { checkHelpers } from "./helpers.ts";
+import { signOutEverywhere } from "./machine-sign-ins.ts";
 import { MODEL_SECRET, agentProblem } from "./model-access.ts";
 import { deleteSecret, storeSecret } from "./secrets.ts";
 import { organizationRules } from "./settings.ts";
@@ -63,7 +65,7 @@ function connectionSteps(p: Principal, row: Connection): ConnectionStep[] {
   return [
     "update",
     // Only the coding tool itself can say whether its own sign-in works.
-    ...(row.provider === "coding-tool-login" ? [] : (["test"] as const)),
+    ...(pastGateway(row.provider) ? [] : (["test"] as const)),
     row.enabled ? "disable" : "enable",
     "remove",
   ];
@@ -89,11 +91,8 @@ export async function requireConnection(
   if (!row || !steps.length) throw notFound("model connection");
   if (steps.includes(step)) return row;
   if ((step === "enable" || step === "disable") && steps.includes("update")) return row;
-  throw step === "test" && row.provider === "coding-tool-login"
-    ? new ShiftError(
-        "invalid",
-        "Only the agent itself can check this sign-in. Start a job with it.",
-      )
+  throw step === "test" && pastGateway(row.provider)
+    ? new ShiftError("invalid", "Only the agent itself can check this. Start a job with it.")
     : new ShiftError("forbidden", "Only its owner can do this. You can remove it.");
 }
 function requireKind(p: Principal, kind: Connection["credentialKind"]): void {
@@ -109,19 +108,27 @@ function checkConnection(hub: Hub, input: ConnectionInput): ConnectionInput {
   if (input.secret !== undefined) invalid(secretProblem(provider, input.secret));
   if (new Set(input.models.map((m) => m.id)).size < input.models.length)
     invalid("A model is listed twice. Remove one of them.");
-  if (provider === "coding-tool-login") {
-    if (!input.codingTool)
-      throw new ShiftError("invalid", "Choose the agent this sign-in belongs to.");
-    const { label, signIn } = codingTools[input.codingTool];
-    if (!signIn) throw new ShiftError("invalid", `${label} takes no sign-in from outside.`);
-    if (!signIn.shared && kind !== "person")
+  if (provider === "plan" || provider === "tool-token") {
+    if (!input.codingTool) throw new ShiftError("invalid", "Choose the agent this belongs to.");
+    const { label, plan, token } = codingTools[input.codingTool];
+    const way = provider === "plan" ? plan : token;
+    if (!way)
+      throw new ShiftError(
+        "invalid",
+        provider === "tool-token" && plan
+          ? `${label} takes no token. Connect a ${plan.label} and sign in on a machine, or use an API key.`
+          : `${label} has no such sign-in. Use an API key.`,
+      );
+    if (provider === "plan" && input.secret !== undefined)
+      invalid(`A ${way.label} has no credential to enter. Sign in on a machine.`);
+    if (!way.shared && kind !== "person")
       invalid(
-        `A ${label} sign-in belongs to one person. Add it as your own, or use an API key for shared work.`,
+        `A ${way.label} belongs to one person. Add it as your own, or use an API key for shared work.`,
       );
     return { ...input, wires: [], baseUrl: null };
   }
   const baseUrl = fromContainer(hub, provider, input.baseUrl);
-  if (input.codingTool) invalid("Only a coding tool's own sign-in belongs to one tool.");
+  if (input.codingTool) invalid("Only a plan or a tool's own token belongs to one agent.");
   if (baseUrl) invalid(urlProblem(baseUrl, kind === "person"));
   invalid(hostProblem(provider, baseUrl));
   const other = input.wires.find((w) => !facts.wires.includes(w));
@@ -327,6 +334,7 @@ async function drop(w: Write, by: Actor, row: Connection, used: { name: string }
     .set({ removedAt: new Date(), enabled: false, secretId: null })
     .where(eq(modelConnection.id, row.id));
   if (row.secretId) await deleteSecret(w.tx, w.organizationId, row.secretId);
+  await signOutEverywhere(w, row.id);
   await w.audit(by, "model_connection.remove", target(row), {
     archivedAgents: used.map((p) => p.name),
   });

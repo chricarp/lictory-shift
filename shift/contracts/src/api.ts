@@ -1,8 +1,10 @@
 import { z } from "zod";
+import type { AgentMode } from "./agent-versions.ts";
 import { changeStates, jobStates, requestStates } from "./machines.ts";
 import { agentRun } from "./evidence.ts";
 import { usage } from "./events.ts";
 import { causes, waitView } from "./causes.ts";
+import type { CodingTool } from "./profiles.ts";
 import { mergePolicy } from "./projects.ts";
 import { publications } from "./work.ts";
 
@@ -302,7 +304,11 @@ export type Attention = {
       | "channel"
       | "own-channel"
       | "audit"
-      | "deliveries";
+      | "deliveries"
+      /** A version of a coding agent that failed on the machine that tried it. */
+      | "agent-version"
+      /** Of a plan on a machine: `<connection>:<machine>`. */
+      | "sign-in";
     id: string;
     name: string;
     text: string;
@@ -331,4 +337,33 @@ export type Summary = {
   failed: Record<string, number>;
   costMicroUsd: number | null;
   unpriced: number;
+};
+
+/** One coding agent, for the whole organization. */
+export type AgentVersionsView = {
+  id: CodingTool;
+  mode: AgentMode;
+  /** What every machine is to have. */
+  version: string | null;
+  newest: string | null;
+  publishedAt: string | null;
+  /** When `automatic` takes the newest. */
+  due: string | null;
+  /** What `back` leads to. */
+  back: string | null;
+  /** A machine tried this one, and it did not work. */
+  stopped: { version: string; nodeId: string; machine: string; reason: string; at: string } | null;
+  checkedAt: string | null;
+  /** Why the hub cannot ask the registry. */
+  problem: string | null;
+  choices: string[];
+};
+export type MachineAgentView = {
+  id: CodingTool;
+  /** What the next job gets. */
+  version: string | null;
+  /** `waiting`: another machine of its pool goes first. `image`: its image brings it. */
+  state: "current" | "installing" | "waiting" | "failed" | "image" | "off" | "none";
+  next?: string | null;
+  error?: string | null;
 };

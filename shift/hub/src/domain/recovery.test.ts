@@ -359,14 +359,20 @@ describe("a connection that is down", () => {
     expect((await status(row.id)).wait).toMatchObject({ connectionId: connection.id });
   });
 
-  test("a sign-in its vendor refuses is known to everyone who would use it, until it works", async () => {
+  test("a token its vendor refuses is known to everyone who would use it, until it works", async () => {
     const { id } = await connect();
     const secretId = await storeSecret(hub.db, hub.config, org.organizationId, MODEL_SECRET, "x");
     await hub.db
       .update(modelConnection)
-      .set({ provider: "coding-tool-login", codingTool: "claude", wires: [], models: [], secretId })
+      .set({ provider: "tool-token", codingTool: "codex", wires: [], models: [], secretId })
       .where(eq(modelConnection.id, id));
-    await hub.db.update(agent).set({ model: null }).where(eq(agent.id, org.agentId));
+    await hub.db
+      .update(agent)
+      .set({ model: null, codingTool: "codex" })
+      .where(eq(agent.id, org.agentId));
+    await hub.db.execute(
+      sql`update machine set machine = jsonb_set(machine, '{harnesses}', '[{"id":"codex","version":"1"}]')`,
+    );
     const offered = async () =>
       (await listAgents(hub, org.owner)).find((a) => a.id === org.agentId)!.wait;
     const refused = { message: "The sign-in was refused.", signInRefused: true };

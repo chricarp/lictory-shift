@@ -16,6 +16,7 @@ import {
   updateConnection,
   updateAgent,
 } from "../domain/models.ts";
+import { listPlans, signOut } from "../domain/machine-sign-ins.ts";
 import { body, done, query, router } from "./kit.ts";
 
 export const models = router()
@@ -55,6 +56,17 @@ export const models = router()
     async (c) => {
       const enabled = c.req.valid("json").step === "enable";
       await setConnectionEnabled(c.var.hub, c.var.principal, c.req.param("id"), enabled);
+      return c.json(done);
+    },
+  )
+  .get("/sign-ins", async (c) => c.json({ plans: await listPlans(c.var.hub, c.var.principal) }))
+  .post(
+    "/sign-ins/:id/sign-out",
+    // Without a machine: everywhere.
+    body(z.object({ machineId: z.string().optional() })),
+    async (c) => {
+      const { hub, principal } = c.var;
+      await signOut(hub, principal, c.req.param("id"), c.req.valid("json").machineId);
       return c.json(done);
     },
   )

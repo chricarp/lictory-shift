@@ -124,17 +124,10 @@ describe("starting", () => {
       id: connectionId,
       organizationId: org.organizationId,
       name: "Anna's plan",
-      provider: "coding-tool-login",
+      provider: "plan",
       credentialKind: "person",
       ownerUserId: anna.userId,
       codingTool: "claude",
-      secretId: await storeSecret(
-        hub.db,
-        hub.config,
-        org.organizationId,
-        "model-connection",
-        "anna-token",
-      ),
       wires: [],
       models: [],
     });

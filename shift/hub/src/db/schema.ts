@@ -1,5 +1,7 @@
 import type { Method, Preferences, Seen } from "@lictory/shift-contracts/notifications";
 import type {
+  AgentMode,
+  AgentRelease,
   AttemptState,
   BranchRun,
   Cause,
@@ -26,6 +28,7 @@ import type {
   TokenScope,
   CredentialKind,
   ModelProvider,
+  SignInState,
   JobSourceKind,
   DiffFile,
   Publication,
@@ -48,6 +51,27 @@ import {
 import { organization, user } from "./auth-schema.ts";
 
 // Every table an organization owns carries `organization_id`, and every query names it.
+
+/** Its parts are looked up when machines may need it. */
+export type KnownRelease = Omit<AgentRelease, "parts"> & { parts?: AgentRelease["parts"] };
+/** A machine it failed on. No machine is offered it any more. */
+export type StoppedVersion = {
+  nodeId: string;
+  machine: string;
+  reason: string;
+  at: string;
+  /** Its agent did not begin this job. */
+  jobId?: string;
+};
+export type MachineAgent = {
+  use: string | null;
+  since: string;
+  /** A job ended well with it on this machine. */
+  proven: boolean;
+  previous: string | null;
+  /** What it is on its way to. */
+  next: string | null;
+};
 
 const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 const at = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
@@ -233,9 +257,42 @@ export const node = pgTable(
     lastSeenAt: at("last_seen_at").notNull(),
     refusing: boolean("refusing").notNull().default(false),
     lastError: jsonb("last_error").$type<{ message: string; at: string } | null>(),
+    /** Which version of each coding agent its jobs get. Those its image brings are not here. */
+    agents: jsonb("agents")
+      .$type<Partial<Record<CodingTool, MachineAgent>>>()
+      .notNull()
+      .default({}),
     createdAt: created(),
   },
   (t) => [index("machine_org").on(t.organizationId)],
+);
+
+/** What an organization wants of each coding agent, and what the registry has. */
+export const agentVersions = pgTable(
+  "agent_versions",
+  {
+    organizationId: org(),
+    tool: text("tool").$type<CodingTool>().notNull(),
+    mode: text("mode").$type<AgentMode>().notNull().default("automatic"),
+    /** With `held` and `fixed`. */
+    version: text("version"),
+    /** With `automatic`: somebody took this one before it was due. */
+    taken: text("taken"),
+    /** What the vendor calls stable, where it does. */
+    stable: text("stable"),
+    newest: text("newest"),
+    /** The newest first. */
+    releases: jsonb("releases").$type<KnownRelease[]>().notNull().default([]),
+    stopped: jsonb("stopped").$type<Record<string, StoppedVersion>>().notNull().default({}),
+    checkedAt: at("checked_at"),
+    nextCheckAt: at("next_check_at").notNull().defaultNow(),
+    /** Why the last look at the registry failed. */
+    problem: text("problem"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.organizationId, t.tool] }),
+    index("agent_versions_due").on(t.nextCheckAt),
+  ],
 );
 
 /** When a machine in service was silent. The worker notes it, so it is right to a few seconds. */
@@ -273,7 +330,7 @@ export const modelConnection = pgTable(
     wires: jsonb("wires").$type<ModelWire[]>().notNull(),
     baseUrl: text("base_url"),
     secretId: text("secret_id").references(() => secret.id, { onDelete: "set null" }),
-    /** Set for `coding-tool-login`: whose sign-in the secret is. */
+    /** Set for `plan` and `tool-token`: which tool signs in with it. */
     codingTool: text("coding_tool").$type<CodingTool>(),
     models: jsonb("models").$type<ModelEntry[]>().notNull(),
     enabled: boolean("enabled").notNull().default(true),
@@ -288,6 +345,36 @@ export const modelConnection = pgTable(
     uniqueIndex("model_connection_name")
       .on(t.organizationId, t.name)
       .where(sql`${t.removedAt} is null`),
+  ],
+);
+
+/**
+ * Where a plan is signed in, as each machine reports it. The login itself never leaves the machine.
+ * One that ended stays, so that its owner sees where to sign in again.
+ */
+export const machineSignIn = pgTable(
+  "machine_sign_in",
+  {
+    organizationId: org(),
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => modelConnection.id, { onDelete: "cascade" }),
+    nodeId: text("machine_id")
+      .notNull()
+      .references(() => node.id, { onDelete: "cascade" }),
+    serial: text("serial").notNull(),
+    state: text("state").$type<SignInState>().notNull(),
+    account: text("account"),
+    until: at("until"),
+    problem: text("problem"),
+    checkedAt: at("checked_at"),
+    /** Somebody signed out. The machine forgets this one as soon as it hears of it. */
+    leaving: boolean("leaving").notNull().default(false),
+    createdAt: created(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.connectionId, t.nodeId] }),
+    index("machine_sign_in_machine").on(t.organizationId, t.nodeId),
   ],
 );
 
@@ -709,6 +796,10 @@ export const attempt = pgTable(
       .references(() => node.id),
     state: text("state").$type<AttemptState>().notNull().default("assigned"),
     reason: text("reason").$type<AttemptReason>().notNull(),
+    /** The versions of the coding agents it runs with. */
+    agents: jsonb("agents").$type<Partial<Record<CodingTool, string>>>().notNull().default({}),
+    /** The plans it uses through its machine's own sign-ins. One attempt at a time has each. */
+    plans: jsonb("plans").$type<string[]>().notNull().default([]),
     leaseHash: text("lease_hash").notNull(),
     leaseExpiresAt: at("lease_expires_at").notNull(),
     deadline: at("deadline").notNull(),
@@ -747,6 +838,7 @@ export const attempt = pgTable(
     index("attempt_machine_live")
       .on(t.nodeId)
       .where(sql`${t.state} in ('assigned','running','waiting')`),
+    index("attempt_machine_ended").on(t.nodeId, t.endedAt),
   ],
 );
 

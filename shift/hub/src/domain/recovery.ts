@@ -45,6 +45,8 @@ export type GivenBack = {
   connectionId?: string;
   /** The agent was. Only publishing is left. */
   done?: boolean;
+  /** Somewhere else it can go on at once. */
+  elsewhere?: boolean;
 };
 
 /**
@@ -103,7 +105,7 @@ export async function giveBack(
         ),
       );
     // Another node takes over at once, and the queue itself knows when a budget has room again.
-    const pause = !["node", "hub", "budget"].includes(cause);
+    const pause = !how.elsewhere && !["node", "hub", "budget"].includes(cause);
     const until =
       how.until ??
       (pause

@@ -197,7 +197,7 @@ async function givenTo(tx: Executor, row: ProjectRow, agentId: string) {
       and(
         eq(modelConnection.id, agent.connectionId),
         eq(modelConnection.organizationId, organizationId),
-        eq(modelConnection.provider, "coding-tool-login"),
+        eq(modelConnection.provider, "tool-token"),
       ),
     )
     .where(

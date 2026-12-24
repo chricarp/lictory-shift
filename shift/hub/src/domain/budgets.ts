@@ -1,4 +1,4 @@
-import { budgetInput } from "@lictory/shift-contracts";
+import { budgetInput, pastGateway } from "@lictory/shift-contracts";
 import { priceOf } from "@lictory/shift-contracts/prices";
 import type { BudgetView } from "@lictory/shift-contracts/usage";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
@@ -121,7 +121,7 @@ function spentText({ budget: b, tokens }: Spend): string {
 
 /** Why nobody can say what this agent's work costs, or null. */
 export function priceProblem({ agent: p, connection }: Chosen): string | null {
-  if (!connection || connection.provider === "coding-tool-login")
+  if (!connection || pastGateway(connection.provider))
     return `${p.name} uses its coding tool's own sign-in, so its cost is unknown.`;
   if (p.model !== null && !priceOf(connection, p.model))
     return `The price of ${p.model} is unknown. Set it on ${connection.name}.`;

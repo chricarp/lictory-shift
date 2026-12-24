@@ -1,6 +1,7 @@
 import {
   connectionAllowed,
   codingTools,
+  pastGateway,
   providerFacts,
   type ModelWire,
   type ProjectPolicy,
@@ -9,6 +10,7 @@ import { and, eq } from "drizzle-orm";
 import type { Executor } from "../db/client.ts";
 import { gatewayKey, job, modelConnection, agent, type AttemptReason } from "../db/schema.ts";
 import { hash, newSecret, ShiftError, type Actor, type Hub, type Write } from "./core.ts";
+import type { SignIns } from "./machine-sign-ins.ts";
 import { readSecret } from "./secrets.ts";
 
 type Job = typeof job.$inferSelect;
@@ -27,7 +29,7 @@ export function agentProblem(
   agent: Pick<Agent, "name" | "codingTool" | "model" | "archivedAt">,
   connection: Connection | null,
 ): string | null {
-  const { label, signIn } = codingTools[agent.codingTool];
+  const { label } = codingTools[agent.codingTool];
   if (agent.archivedAt) return `The agent ${agent.name} is archived. Choose another.`;
   if (!connection) return null;
   if (connection.removedAt)
@@ -35,8 +37,8 @@ export function agentProblem(
   if (!connection.enabled) return `The model connection ${connection.name} is turned off.`;
   if (providerFacts[connection.provider].secret === "required" && !connection.secretId)
     return `The model connection ${connection.name} has no credential. Add it again.`;
-  if (connection.provider === "coding-tool-login")
-    return signIn && connection.codingTool === agent.codingTool
+  if (pastGateway(connection.provider))
+    return connection.codingTool === agent.codingTool
       ? null
       : `${connection.name} signs in another agent than ${label}. Choose another connection.`;
   if (!sharedWires(agent, connection.wires).length)
@@ -107,6 +109,7 @@ export type ModelAccess = {
     hostsLimited: boolean;
   } | null;
   environment: Record<string, string>;
+  signIn?: { connectionId: string; serial: string };
 };
 /**
  * Creates the attempt's way to its model. Runs in the claiming transaction, after `credentialProblem`
@@ -122,11 +125,17 @@ export async function grantModelAccess(
     hostsLimited: boolean;
     agent: Agent;
     connection: Connection | null;
+    /** Those of the machine, which has the one of this plan. */
+    signIns: SignIns;
   },
 ): Promise<ModelAccess> {
   const { agent, connection } = input;
   if (!connection) return { gateway: null, environment: {} };
-  if (connection.provider === "coding-tool-login") {
+  if (connection.provider === "plan") {
+    const { serial } = input.signIns.find((s) => s.connectionId === connection.id)!;
+    return { gateway: null, environment: {}, signIn: { connectionId: connection.id, serial } };
+  }
+  if (connection.provider === "tool-token") {
     const secret = await readSecret(
       w.tx,
       hub.config,
@@ -136,7 +145,7 @@ export async function grantModelAccess(
     );
     return {
       gateway: null,
-      environment: { [codingTools[agent.codingTool].signIn!.variable]: secret },
+      environment: { [codingTools[agent.codingTool].token!.variable]: secret },
     };
   }
   const key = newSecret(GATEWAY_KEY);

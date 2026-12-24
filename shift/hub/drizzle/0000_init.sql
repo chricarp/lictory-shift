@@ -106,6 +106,22 @@ CREATE TABLE "agent" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "agent_versions" (
+	"organization_id" text NOT NULL,
+	"tool" text NOT NULL,
+	"mode" text DEFAULT 'automatic' NOT NULL,
+	"version" text,
+	"taken" text,
+	"stable" text,
+	"newest" text,
+	"releases" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"stopped" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"checked_at" timestamp with time zone,
+	"next_check_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"problem" text,
+	CONSTRAINT "agent_versions_organization_id_tool_pk" PRIMARY KEY("organization_id","tool")
+);
+--> statement-breakpoint
 CREATE TABLE "api_token" (
 	"id" text PRIMARY KEY NOT NULL,
 	"organization_id" text NOT NULL,
@@ -130,6 +146,8 @@ CREATE TABLE "attempt" (
 	"machine_id" text NOT NULL,
 	"state" text DEFAULT 'assigned' NOT NULL,
 	"reason" text NOT NULL,
+	"agents" jsonb DEFAULT '{}'::jsonb NOT NULL,
+	"plans" jsonb DEFAULT '[]'::jsonb NOT NULL,
 	"lease_hash" text NOT NULL,
 	"lease_expires_at" timestamp with time zone NOT NULL,
 	"deadline" timestamp with time zone NOT NULL,
@@ -479,6 +497,21 @@ CREATE TABLE "machine_outage" (
 	CONSTRAINT "machine_outage_machine_id_from_pk" PRIMARY KEY("machine_id","from")
 );
 --> statement-breakpoint
+CREATE TABLE "machine_sign_in" (
+	"organization_id" text NOT NULL,
+	"connection_id" text NOT NULL,
+	"machine_id" text NOT NULL,
+	"serial" text NOT NULL,
+	"state" text NOT NULL,
+	"account" text,
+	"until" timestamp with time zone,
+	"problem" text,
+	"checked_at" timestamp with time zone,
+	"leaving" boolean DEFAULT false NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "machine_sign_in_connection_id_machine_id_pk" PRIMARY KEY("connection_id","machine_id")
+);
+--> statement-breakpoint
 CREATE TABLE "message_receipt" (
 	"organization_id" text NOT NULL,
 	"job_id" text NOT NULL,
@@ -529,6 +562,7 @@ CREATE TABLE "machine" (
 	"last_seen_at" timestamp with time zone NOT NULL,
 	"refusing" boolean DEFAULT false NOT NULL,
 	"last_error" jsonb,
+	"agents" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "machine_credential_hash_unique" UNIQUE("credential_hash")
 );
@@ -738,6 +772,7 @@ ALTER TABLE "access_link" ADD CONSTRAINT "access_link_organization_id_organizati
 ALTER TABLE "access_link" ADD CONSTRAINT "access_link_created_by_user_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."user"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "agent" ADD CONSTRAINT "agent_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "agent" ADD CONSTRAINT "agent_connection_id_model_connection_id_fk" FOREIGN KEY ("connection_id") REFERENCES "public"."model_connection"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "agent_versions" ADD CONSTRAINT "agent_versions_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "api_token" ADD CONSTRAINT "api_token_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "api_token" ADD CONSTRAINT "api_token_user_id_user_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."user"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "api_token" ADD CONSTRAINT "api_token_created_by_user_id_fk" FOREIGN KEY ("created_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
@@ -796,6 +831,9 @@ ALTER TABLE "lictory_session" ADD CONSTRAINT "lictory_session_lease_id_secret_id
 ALTER TABLE "lictory_session" ADD CONSTRAINT "lictory_session_git_id_secret_id_fk" FOREIGN KEY ("git_id") REFERENCES "public"."secret"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "machine_outage" ADD CONSTRAINT "machine_outage_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "machine_outage" ADD CONSTRAINT "machine_outage_machine_id_machine_id_fk" FOREIGN KEY ("machine_id") REFERENCES "public"."machine"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "machine_sign_in" ADD CONSTRAINT "machine_sign_in_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "machine_sign_in" ADD CONSTRAINT "machine_sign_in_connection_id_model_connection_id_fk" FOREIGN KEY ("connection_id") REFERENCES "public"."model_connection"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "machine_sign_in" ADD CONSTRAINT "machine_sign_in_machine_id_machine_id_fk" FOREIGN KEY ("machine_id") REFERENCES "public"."machine"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "message_receipt" ADD CONSTRAINT "message_receipt_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "message_receipt" ADD CONSTRAINT "message_receipt_job_id_job_id_fk" FOREIGN KEY ("job_id") REFERENCES "public"."job"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "model_call" ADD CONSTRAINT "model_call_organization_id_organization_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organization"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -844,11 +882,13 @@ CREATE INDEX "twoFactor_userId_idx" ON "two_factor" USING btree ("user_id");--> 
 CREATE INDEX "verification_identifier_idx" ON "verification" USING btree ("identifier");--> statement-breakpoint
 CREATE INDEX "access_link_org" ON "access_link" USING btree ("organization_id","email");--> statement-breakpoint
 CREATE UNIQUE INDEX "agent_name" ON "agent" USING btree ("organization_id","name") WHERE "agent"."archived_at" is null;--> statement-breakpoint
+CREATE INDEX "agent_versions_due" ON "agent_versions" USING btree ("next_check_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "attempt_generation" ON "attempt" USING btree ("job_id","generation");--> statement-breakpoint
 CREATE INDEX "attempt_ended" ON "attempt" USING btree ("organization_id","ended_at");--> statement-breakpoint
 CREATE INDEX "attempt_kept" ON "attempt" USING btree ("organization_id","job_id") WHERE "attempt"."publication"='kept';--> statement-breakpoint
 CREATE UNIQUE INDEX "attempt_live" ON "attempt" USING btree ("job_id") WHERE "attempt"."state" in ('assigned','running','waiting');--> statement-breakpoint
 CREATE INDEX "attempt_machine_live" ON "attempt" USING btree ("machine_id") WHERE "attempt"."state" in ('assigned','running','waiting');--> statement-breakpoint
+CREATE INDEX "attempt_machine_ended" ON "attempt" USING btree ("machine_id","ended_at");--> statement-breakpoint
 CREATE INDEX "audit_org" ON "audit_entry" USING btree ("organization_id","id");--> statement-breakpoint
 CREATE INDEX "audit_target" ON "audit_entry" USING btree ("organization_id",("target"->>'id'));--> statement-breakpoint
 CREATE INDEX "auth_limit_expiry" ON "auth_limit" USING btree ("expires_at");--> statement-breakpoint
@@ -875,6 +915,7 @@ CREATE UNIQUE INDEX "job_request_external" ON "job_request" USING btree ("job_id
 CREATE INDEX "job_request_open" ON "job_request" USING btree ("organization_id") WHERE "job_request"."state" = 'open';--> statement-breakpoint
 CREATE UNIQUE INDEX "lictory_job" ON "lictory_session" USING btree ("job_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "machine_outage_open" ON "machine_outage" USING btree ("machine_id") WHERE "machine_outage"."to" is null;--> statement-breakpoint
+CREATE INDEX "machine_sign_in_machine" ON "machine_sign_in" USING btree ("organization_id","machine_id");--> statement-breakpoint
 CREATE INDEX "model_call_org" ON "model_call" USING btree ("organization_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "model_connection_name" ON "model_connection" USING btree ("organization_id","name") WHERE "model_connection"."removed_at" is null;--> statement-breakpoint
 CREATE INDEX "machine_org" ON "machine" USING btree ("organization_id");--> statement-breakpoint

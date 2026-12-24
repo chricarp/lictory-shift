@@ -29,6 +29,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, asc, count, eq, gt, inArray, isNull, lt, not, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { user } from "../db/auth-schema.ts";
+import type { Executor } from "../db/client.ts";
 import {
   attempt,
   gatewayKey,
@@ -44,6 +45,7 @@ import {
   usageRecord,
 } from "../db/schema.ts";
 import { actor, loadPerson, requireProject } from "./access.ts";
+import { assignedVersions, blameVersion, orderFor, settle, settleNow } from "./agent-versions.ts";
 import { closeBreaker, hostKey, servicesUp, takeProbe } from "./breaker.ts";
 import { availability, eligibility, executing, queued } from "./eligibility.ts";
 import { budgetCheck } from "./budgets.ts";
@@ -85,6 +87,7 @@ import { credentialProblem, grantModelAccess } from "./model-access.ts";
 import { organizationRules } from "./settings.ts";
 import { sessionKnows } from "./sessions.ts";
 import { signInRefused, signInWorked } from "./sign-in.ts";
+import { reportSignIns, signInsOf, type SignIns } from "./machine-sign-ins.ts";
 import { continuation, firstPrompt, sinceCheckpoint, type Answered } from "./prompt.ts";
 import { giveBack, park, reconcile, stopped } from "./recovery.ts";
 import { bundleIn, offerUpdate } from "./releases.ts";
@@ -128,15 +131,18 @@ export async function heartbeat(
   const held = new Set<string>();
   let yields = new Set<string>();
   const answer = await write(hub, by.organizationId, async (w) => {
+    const mine = own(node, w.organizationId, by.id);
+    const [before] = await w.tx.select().from(node).where(mine).for("update");
+    const settled = await settle(w, { ...before!, machine: input.machine });
     const [row] = await w.tx
       .update(node)
       .set({
-        machine: input.machine,
+        ...settled,
         refusing: input.refusing ?? false,
         lastError: input.lastError,
         lastSeenAt: sql`now()`,
       })
-      .where(and(eq(node.id, by.id), eq(node.organizationId, w.organizationId)))
+      .where(mine)
       .returning();
     // An attempt is this node's until someone declared it lost, however long the hub or the node was away.
     // A quarantined node's leases were ended on purpose.
@@ -179,6 +185,7 @@ export async function heartbeat(
       const waiting = rows.filter((r) => r.state === "waiting").map((r) => r.id);
       if (waiting.length) yields = await yielding(hub, w, waiting);
     }
+    const signedOut = input.signIns ? await reportSignIns(w, row!, input.signIns) : [];
     const update = await offerUpdate(w, bundleIn(hub.config.SHIFT_NODE_BUNDLE), row!);
     // Clients hear about a node when what they show of it changed, not at every beat.
     if (
@@ -188,14 +195,18 @@ export async function heartbeat(
       by.machine.slots !== input.machine.slots ||
       by.machine.version !== input.machine.version ||
       by.machine.updating !== input.machine.updating ||
-      JSON.stringify(by.machine.harnesses.map((h) => [h.id, h.version])) !==
-        JSON.stringify(input.machine.harnesses.map((h) => [h.id, h.version]))
+      !isDeepStrictEqual(
+        [by.agents, by.machine.harnesses, by.machine.agents],
+        [row!.agents, row!.machine.harnesses, row!.machine.agents],
+      )
     )
       await w.notify("node", by.id);
     return {
       acceptsWork: nodeMachine.allows(row!.state, "drain"),
       leaseSeconds: hub.config.SHIFT_LEASE_SECONDS,
       ...(update && { update }),
+      agents: await orderFor(w, row!),
+      ...(signedOut.length && { signedOut }),
     };
   });
   for (const id of await reconcile(hub, by, input.attempts, held)) held.add(id);
@@ -222,7 +233,12 @@ const begun = sql`${job.generation} = 0`;
 async function yielding(hub: Hub, w: Write, mine: string[]) {
   const org = w.organizationId;
   const waits = await w.tx
-    .select({ id: attempt.id, nodeId: node.id, projectId: job.projectId })
+    .select({
+      id: attempt.id,
+      nodeId: node.id,
+      projectId: job.projectId,
+      plans: attempt.plans,
+    })
     .from(attempt)
     .innerJoin(job, own(job, org, attempt.jobId))
     .innerJoin(node, own(node, org, attempt.nodeId))
@@ -395,15 +411,21 @@ export function claim(hub: Hub, by: NodeRow, shared = false): Promise<Assignment
         .where(and(eq(node.id, by.id), eq(node.organizationId, by.organizationId)))
         .for("update", { of: node });
       if (!current) return null;
+      current.node = await settleNow(w, current.node);
       const [used] = await tx
         .select({ n: count() })
         .from(attempt)
         .where(and(eq(attempt.nodeId, by.id), eq(attempt.organizationId, by.organizationId), live));
-      const check = eligibility(target, chosen!, row, {
+      const told = await heard(tx, row);
+      const signIns = await signInsOf(tx, by.organizationId, by.id);
+      // A message that came meanwhile is work for the agent after all.
+      const news = row.nextReason === "publish" && (await messagesAfter(tx, row, told)).length > 0;
+      const check = eligibility(target, chosen!, news ? { ...row, nextReason: "answer" } : row, {
         machines: [{ ...current, running: used!.n }],
         running: now!.n,
         budget,
         floor,
+        signIns,
       });
       if (check.problem) {
         if (!budget(row.projectId, chosen!))
@@ -425,19 +447,40 @@ export function claim(hub: Hub, by: NodeRow, shared = false): Promise<Assignment
         { ...target, policy: applyFloor(target.policy, floor) },
         row,
         chosen!,
-        (helper) =>
-          credentialProblem(
-            helper.agent,
-            helper.connection,
-            row,
-            applyFloor(target.policy, floor),
-          ) ??
-          budget(row.projectId, helper)?.text ??
-          null,
+        {
+          told,
+          signIns,
+          publishOnly: row.nextReason === "publish" && !news,
+          helperProblem: (helper) =>
+            credentialProblem(
+              helper.agent,
+              helper.connection,
+              row,
+              applyFloor(target.policy, floor),
+            ) ??
+            budget(row.projectId, helper)?.text ??
+            null,
+        },
       );
     }
     return null;
   });
+}
+
+/** People's input up to here has reached an agent of this job. */
+async function heard(tx: Executor, row: JobRow): Promise<number> {
+  if (!row.generation) return 0;
+  const [last] = await tx
+    .select({ acked: attempt.inputAcked })
+    .from(attempt)
+    .where(
+      and(
+        eq(attempt.organizationId, row.organizationId),
+        eq(attempt.jobId, row.id),
+        eq(attempt.generation, row.generation),
+      ),
+    );
+  return last?.acked ?? 0;
 }
 
 async function assign(
@@ -450,7 +493,18 @@ async function assign(
     agent: typeof agent.$inferSelect;
     connection: typeof modelConnection.$inferSelect | null;
   },
-  helperProblem: Parameters<typeof grantHelpers>[2]["problem"],
+  {
+    told,
+    signIns,
+    publishOnly,
+    helperProblem,
+  }: {
+    told: number;
+    /** Those of this machine. */
+    signIns: SignIns;
+    publishOnly: boolean;
+    helperProblem: Parameters<typeof grantHelpers>[2]["problem"];
+  },
 ): Promise<Assignment> {
   const leaseToken = newSecret("lease");
   const attemptId = newId("att");
@@ -466,20 +520,6 @@ async function assign(
   });
   const inputCursor = overflow < 0 ? row.lastInputSeq : messages[overflow]!.seq - 1;
   if (overflow >= 0) messages.length = overflow;
-  const [last] =
-    generation > 1
-      ? await w.tx
-          .select({ acked: attempt.inputAcked })
-          .from(attempt)
-          .where(
-            and(
-              eq(attempt.organizationId, row.organizationId),
-              eq(attempt.jobId, row.id),
-              eq(attempt.generation, row.generation),
-            ),
-          )
-      : [];
-  const told = last?.acked ?? 0;
   // What an agent heard after its conversation was last saved it has to hear again.
   const known = Math.min(told, (generation > 1 ? await sessionKnows(w, row) : null) ?? told);
   const activity = await sinceCheckpoint(w, row);
@@ -505,19 +545,38 @@ async function assign(
     jobId: row.id,
     reason: row.nextReason,
     hostsLimited: target.policy.allowedHosts != null || by.machine.hostsLimited === true,
+    signIns,
   };
-  // A message that came meanwhile is work for the agent after all.
-  const publishOnly = row.nextReason === "publish" && !messages.some((m) => m.seq > told);
   const access = publishOnly
-    ? { gateway: null, environment: {} }
+    ? { gateway: null, environment: {}, signIn: undefined }
     : await grantModelAccess(hub, w, { ...to, ...chosen });
-  const { helpers, missing } = await grantHelpers(hub, w, {
+  const { helpers, missing, plans } = await grantHelpers(hub, w, {
     ...to,
     // A reviewer judges by itself.
     ids: row.sourceKind === "review" || publishOnly ? [] : chosen.agent.helpers,
     installed: by.machine.harnesses.map((h) => h.id),
     problem: helperProblem,
+    plan: access.signIn ? chosen.connection : null,
   });
+  if (plans.length)
+    await w.tx
+      .update(attempt)
+      .set({ plans })
+      .where(own(attempt, w.organizationId, attemptId));
+  const { harnesses } = by.machine;
+  const agents = publishOnly
+    ? []
+    : assignedVersions(
+        by,
+        [chosen.agent.codingTool, ...helpers.map((h) => h.harness)].filter(
+          (id) => !harnesses.some((h) => h.id === id && !h.installed),
+        ),
+      );
+  if (agents.length)
+    await w.tx
+      .update(attempt)
+      .set({ agents: Object.fromEntries(agents.map((a) => [a.id, a.version])) })
+      .where(own(attempt, w.organizationId, attemptId));
   await log(w, saved, [
     {
       type: "assigned",
@@ -527,6 +586,7 @@ async function assign(
         attemptId,
         reason: row.nextReason,
         ...(missing.length && { missingHelpers: missing }),
+        ...(agents.length && { agents: agents.map(({ id, version }) => ({ id, version })) }),
       },
     },
   ]);
@@ -597,6 +657,7 @@ async function assign(
       attemptId,
       await assignEnvironment(w.tx, hub.config, target),
     ),
+    agents,
     secretIds: await secretIdsFor(w.tx, target, chosen.agent.id),
     allowedHosts: target.policy.allowedHosts ?? null,
     inputCursor,
@@ -845,7 +906,7 @@ async function followEvents(
       stopped = ["publishing", "saving", "preparing", "setup"].includes(phase);
     }
     if (event.type === "error" && event.data.signInRefused && !event.data.agent)
-      held.trouble = await signInRefused(hub, w, held.id, row.agentId, String(event.data.message));
+      held.trouble = await signInRefused(hub, w, held, row.agentId, String(event.data.message));
     if (event.type === "undelivered") await undelivered(w, row, held, Number(event.data.input));
     // The engine no longer wants an answer. Never infer approval from a node event.
     if (event.type === "request_withdrawn") {
@@ -951,7 +1012,8 @@ const clockStops = {
   clockStoppedAt: sql`coalesce(${attempt.clockStoppedAt}, clock_timestamp())`,
 };
 const because = ({ on, text, until, connectionId }: Wait) => ({
-  cause: on as Cause,
+  // Another machine may be signed in.
+  ...(on === "sign_in" ? { cause: "provider" as const, elsewhere: true } : { cause: on as Cause }),
   text,
   ...(until && { until }),
   ...(connectionId && { connectionId }),
@@ -1166,6 +1228,14 @@ export const readInputs = (
     };
   });
 
+async function blame(w: Write, row: JobRow, held: AttemptRow) {
+  const [lead] = await w.tx
+    .select({ tool: agent.codingTool })
+    .from(agent)
+    .where(own(agent, w.organizationId, row.agentId));
+  return blameVersion(w, held, lead!.tool);
+}
+
 export const finished = (
   hub: Hub,
   by: NodeRow,
@@ -1193,6 +1263,9 @@ export const finished = (
         return giveBack(hub, w, row, held, { state: "released", ...because(held.trouble) });
       if (input.outcome === "completed" && held.reason !== "publish")
         await signInWorked(w, held.id, row.agentId);
+      const blamed = input.neverBegan && (await blame(w, row, held));
+      if (blamed)
+        return giveBack(hub, w, row, held, { state: "released", cause: "node", text: blamed });
       await endAttempt(w, row, input.outcome, input.error, { cause });
       // A message that arrived while the agent was finishing is not lost: the agent goes back for it.
       const unread =
@@ -1283,6 +1356,13 @@ export const released = (
           summary: input.done.summary ?? row.summary,
         });
       }
+      const blamed =
+        input.neverBegan &&
+        !held.trouble &&
+        !(input.cause && passes(input.cause)) &&
+        (await blame(w, row, held));
+      if (blamed)
+        return giveBack(hub, w, row, held, { state: "released", cause: "node", text: blamed });
       await giveBack(hub, w, row, held, {
         state: "released",
         cause: input.cause ?? null,

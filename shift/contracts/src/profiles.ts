@@ -2,51 +2,75 @@ import { z } from "zod";
 
 // An agent joins a coding tool, a model, where its calls go and what it may do alone.
 
-export type SignIn = {
-  variable: string;
+/** A subscription. Each machine signs in to it by itself, with the vendor's own program. */
+export type Plan = {
+  label: string;
+  /** False: it is one person's, never a company credential. */
   shared: boolean;
-  /** The command that prints such a token. */
-  get?: string;
-  /** Where the vendor says what a sign-in may be used for, if that is less than any work. */
-  terms?: string;
+  /** Where the vendor says what it may be used for. docs/security.md quotes what matters here. */
+  terms: string;
+  /** Where the link that the program prints leads. */
+  page: readonly string[];
+  /** What the program reaches to sign in, renew and look. */
+  hosts: readonly string[];
 };
+/** What a vendor makes for automation. The hub keeps it, and every machine can use it. */
+export type ToolToken = { label: string; variable: string; shared: boolean };
 export const codingTools = {
   claude: {
     label: "Claude Code",
     driver: "claudeAgent",
     wires: ["anthropic-messages"],
-    signIn: {
-      variable: "CLAUDE_CODE_OAUTH_TOKEN",
+    plan: {
+      label: "Claude plan",
       shared: false,
-      get: "claude setup-token",
-      // Read on 2026-12-23. docs/security.md quotes what matters here.
       terms: "https://code.claude.com/docs/en/legal-and-compliance",
+      page: ["claude.ai", "claude.com", "platform.claude.com"],
+      hosts: ["claude.ai", "claude.com", "platform.claude.com", "api.anthropic.com"],
     },
+    token: null,
   },
   codex: {
     label: "Codex",
     driver: "codex",
     wires: ["openai-responses"],
-    signIn: { variable: "CODEX_ACCESS_TOKEN", shared: true },
+    plan: {
+      label: "ChatGPT plan",
+      shared: true,
+      terms: "https://learn.chatgpt.com/docs/auth/ci-cd-auth",
+      page: ["auth.openai.com", "chatgpt.com"],
+      hosts: ["auth.openai.com", "chatgpt.com", "api.openai.com"],
+    },
+    token: { label: "Codex access token", variable: "CODEX_ACCESS_TOKEN", shared: true },
   },
   copilot: {
     label: "GitHub Copilot",
     driver: "acpRegistry",
     wires: ["openai-chat", "openai-responses", "anthropic-messages"],
-    // GitHub issues Copilot tokens to personal accounts only.
-    signIn: { variable: "COPILOT_GITHUB_TOKEN", shared: false },
+    // GitHub gives Copilot to personal accounts only.
+    plan: {
+      label: "Copilot plan",
+      shared: false,
+      terms:
+        "https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features",
+      page: ["github.com"],
+      hosts: ["github.com", "api.github.com", "*.githubcopilot.com"],
+    },
+    token: { label: "Copilot token", variable: "COPILOT_GITHUB_TOKEN", shared: false },
   },
   opencode: {
     label: "OpenCode",
     driver: "opencode",
     wires: ["openai-chat", "openai-responses", "anthropic-messages"],
-    signIn: { variable: "OPENCODE_API_KEY", shared: true },
+    plan: null,
+    token: { label: "OpenCode key", variable: "OPENCODE_API_KEY", shared: true },
   },
   pi: {
     label: "Pi",
     driver: "pi",
     wires: ["openai-chat", "openai-responses", "anthropic-messages"],
-    signIn: null,
+    plan: null,
+    token: null,
   },
 } as const satisfies Record<
   string,
@@ -54,11 +78,10 @@ export const codingTools = {
     label: string;
     driver: string;
     wires: readonly ModelWire[];
-    /**
-     * The environment variable the coding tool reads its own sign-in from, for a `coding-tool-login`
-     * connection. `shared: false`: the token is one person's subscription, never a company credential.
-     */
-    signIn: SignIn | null;
+    /** For a connection with the provider `plan`. */
+    plan: Plan | null;
+    /** For one with the provider `tool-token`. */
+    token: ToolToken | null;
   }
 >;
 export type CodingTool = keyof typeof codingTools;
@@ -113,9 +136,13 @@ export const modelProviders = [
   "vertex",
   "openrouter",
   "self-hosted",
-  "coding-tool-login",
+  "plan",
+  "tool-token",
 ] as const;
 export type ModelProvider = (typeof modelProviders)[number];
+/** The coding tool signs in by itself, past the gateway: the hub sees no call, no model and no price. */
+export const pastGateway = (provider: ModelProvider) =>
+  provider === "plan" || provider === "tool-token";
 
 type ProviderFacts = {
   label: string;
@@ -124,7 +151,7 @@ type ProviderFacts = {
   /** Used when the connection names none. Null: the connection must. */
   baseUrl: string | null;
   baseUrlHint: string | null;
-  secret: "required" | "optional";
+  secret: "required" | "optional" | "none";
   secretHint: string;
 };
 export const providerFacts: Record<ModelProvider, ProviderFacts> = {
@@ -144,13 +171,21 @@ export const providerFacts: Record<ModelProvider, ProviderFacts> = {
     secret: "required",
     secretHint: "Project API key",
   },
-  "coding-tool-login": {
-    label: "Claude, ChatGPT or Copilot plan",
+  plan: {
+    label: "Plan",
+    wires: [],
+    baseUrl: null,
+    baseUrlHint: null,
+    secret: "none",
+    secretHint: "",
+  },
+  "tool-token": {
+    label: "Token of a coding tool",
     wires: [],
     baseUrl: null,
     baseUrlHint: null,
     secret: "required",
-    secretHint: "Token of the coding tool's own sign-in",
+    secretHint: "Token",
   },
   google: {
     label: "Google Gemini",
@@ -237,7 +272,7 @@ export const modelConnectionInput = z.object({
   /** The provider, the kind and the coding tool of a connection never change: add another connection. */
   provider: z.enum(modelProviders),
   credentialKind: z.enum(credentialKinds),
-  /** For `coding-tool-login`: the coding tool this sign-in belongs to. */
+  /** For `plan` and `tool-token`: the coding tool it belongs to. */
   codingTool: codingTool.nullable().default(null),
   /** Which protocols the endpoint itself speaks. The gateway never translates between them. Empty: all the provider has, or for a server of one's own, what it turns out to speak. */
   wires: z.array(z.enum(modelWires)).max(3).default([]),

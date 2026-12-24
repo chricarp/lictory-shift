@@ -23,6 +23,7 @@ import { nodeByCredential } from "../domain/fleet.ts";
 import { authorize, exchange, origin } from "./access.ts";
 import { gate } from "./events.ts";
 import { mayRequest, pass } from "./policy.ts";
+import { carrySignIn, terminalAt } from "./sign-in.ts";
 
 const blocked = "Open this workspace again from the job.";
 const offline = "The engine is not connected. Wait a moment and reload.";
@@ -73,7 +74,7 @@ function page(res: ServerResponse, script: string, destination: string) {
 
 type Upgrade = { socket: Duplex; head: Buffer };
 type Stream = { read: (type: number, data: Buffer) => void; reset: () => void };
-type Tunnel = {
+export type Tunnel = {
   socket: WebSocket;
   streams: Map<number, Stream>;
   organizationId: string;
@@ -182,8 +183,6 @@ export function workspaceServer(hub: Hub, auth: Auth, listener: RequestListener)
     const { socket, head } = u;
     if (req.url === NODE_API + "/tunnel" && !req.headers.origin) {
       const credential = req.headers.authorization?.match(/^Bearer (shiftnode_\S+)$/)?.[1];
-      if (!hub.config.SHIFT_WORKSPACE_DOMAIN)
-        return socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
       if (!credential) return socket.destroy();
       const node = await nodeByCredential(hub, credential);
       nodes.handleUpgrade(req, socket, head, (ws) => {
@@ -219,6 +218,9 @@ export function workspaceServer(hub: Hub, auth: Auth, listener: RequestListener)
       return;
     }
     const job = workspace(req);
+    const terminal = job ? null : terminalAt(req.url!);
+    if (terminal && req.headers.origin === consoleUrl.origin)
+      return carrySignIn(hub, auth, tunnels, browsers, req, u, terminal);
     if (!job || req.headers.origin !== origin(hub, job)) return socket.destroy();
     await proxy(req, job, undefined, u);
   }
