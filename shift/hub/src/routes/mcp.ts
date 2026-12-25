@@ -11,6 +11,7 @@ import { listProjects } from "../domain/projects.ts";
 import { listAgents } from "../domain/models.ts";
 import { readDiff } from "../domain/work.ts";
 import { listRequests, listJobs, readJob, readJobEvents, runningStates } from "../domain/views.ts";
+import packageInfo from "../../package.json" with { type: "json" };
 import { router } from "./kit.ts";
 
 // Lets any agent hand work to the factory: the Model Context Protocol over plain HTTP requests,
@@ -221,7 +222,7 @@ async function answer(
       return {
         protocolVersion: versions.find((v) => v === params.protocolVersion) ?? versions[0],
         capabilities: { tools: {} },
-        serverInfo: { name: "lictory-shift", title: "Lictory Shift", version: "0.0.0" },
+        serverInfo: { name: "lictory-shift", title: "Lictory Shift", version: packageInfo.version },
       };
     case "ping":
       return {};

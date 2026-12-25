@@ -83,7 +83,9 @@ case "$does" in
     before=$(beat)
     [ -n "$before" ] || exit 0
     sleep 9
-    [ "$(beat)" = "$before" ] ||
+    after=$(beat)
+    # Empty when the last beat has become too old by now: nobody beats any more either.
+    [ -z "$after" ] || [ "$after" = "$before" ] ||
       fail "Another hub uses this database. Stop it first, in its folder: docker compose down" ;;
   sql)
     if own .; then client sql "$1" </dev/null

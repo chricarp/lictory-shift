@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import { desktop } from "../lib/desktop.ts";
+import { useMe } from "../lib/session.ts";
 import { useNeedsYou } from "../work/needs.ts";
 
 let count = 0;
@@ -15,11 +17,14 @@ function badge(n: number) {
     icon.type = n ? "image/png" : "image/svg+xml";
     icon.href = n ? "/attention.png" : "/favicon.svg";
   }
-  void navigator.setAppBadge?.(n).catch(() => {});
+  if (desktop) desktop.setBadge(n);
+  else void navigator.setAppBadge?.(n).catch(() => {});
 }
 export function useBadge() {
-  const { count } = useNeedsYou();
-  useEffect(() => badge(count), [count]);
+  const { count: waiting } = useNeedsYou();
+  const organization = useMe().me?.organization.name;
+  useEffect(() => badge(waiting), [waiting]);
+  useEffect(() => desktop?.setOrganizationName?.(organization ?? null), [organization]);
   useEffect(
     () => () => {
       name = "";

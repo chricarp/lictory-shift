@@ -7,7 +7,7 @@ import type { ModelEntry, ModelPrice, ModelProvider } from "./profiles.ts";
  * Cloud resellers are not here: they add regional premiums and discounts of their own.
  */
 export const priceList = {
-  date: "2026-12-22",
+  date: "2026-12-25",
   sources: {
     anthropic: "https://platform.claude.com/docs/en/about-claude/pricing",
     openai: "https://developers.openai.com/api/docs/pricing",

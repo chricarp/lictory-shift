@@ -1,5 +1,6 @@
 import type { JobView } from "@lictory/shift-contracts/api";
 import { api, read } from "../lib/api.ts";
+import { desktop, needsBrowser } from "../lib/desktop.ts";
 import { act, toast } from "../ui/toast.tsx";
 
 /** The agent stands still until a person says something. */
@@ -11,6 +12,7 @@ export const waitsForPerson = (job: JobView) => job.state === "waiting" || job.o
  * controls what runs there: the tab must not reach back to the console.
  */
 export async function openWorkspace(id: string): Promise<void> {
+  if (desktop) return toast(needsBrowser, true);
   const tab = window.open("about:blank", "_blank");
   if (!tab)
     return toast("The browser blocked the new tab. Allow pop-ups for this site and retry.", true);

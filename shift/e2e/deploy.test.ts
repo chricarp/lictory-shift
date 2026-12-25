@@ -85,7 +85,7 @@ process.exit(1);`,
 beforeAll(() => {
   if (!image) return;
   execFileSync("tar", ["-xzf", archive("1.0.0"), "-C", root]);
-  writeFileSync(join(home, ".env"), `SHIFT_IMAGE=${image}\n`);
+  writeFileSync(join(home, ".env"), `SHIFT_IMAGE=${image}\nSHIFT_WORKSPACE_DOMAIN=jobs.test\n`);
 });
 afterAll(() => {
   if (image)

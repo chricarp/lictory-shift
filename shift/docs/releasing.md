@@ -1,6 +1,7 @@
 # Releasing
 
-1. Set the same `version` in `hub/package.json` and `node/package.json`, and merge.
+1. Set the same `version` in `hub/package.json` and `node/package.json`, merge, and wait until both workflows are green on
+   that commit: the release does not look. A bigger one goes out as `<version>-rc.1` first.
 2. Push the tag `shift-v<version>`. `shift-release.yml` builds the engine and hub images for both architectures, ties
    the hub to that engine by digest, signs both and makes the GitHub release: `lictory-shift.tar.gz`, what an installation
    needs, `try.sh`, their checksums and attestation, and what is in the images. Both name exactly these images. A version with a `-` is a prerelease and
@@ -26,7 +27,7 @@ look at a live workspace. `deploy/engine/brand` fails the build when upstream ch
 
 ## The repository on GitHub
 
-Upstream's workflows come along but need its secrets and runners, so only `shift-ci.yml` and `shift-release.yml` are
+Upstream's workflows come along but need its secrets and runners, so only the three `shift-` ones are
 enabled. After an upstream merge that adds workflows, disable the new ones:
 
 ```sh

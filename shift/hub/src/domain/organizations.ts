@@ -107,6 +107,8 @@ export async function instance(hub: Hub) {
     .from(signInProvider)
     .innerJoin(organization, eq(organization.id, signInProvider.organizationId));
   return {
+    /** Lictory's desktop app tells its servers apart by this. */
+    product: "shift" as const,
     name: "Lictory Shift",
     version: packageInfo.version,
     /** The only address it takes a change from. */

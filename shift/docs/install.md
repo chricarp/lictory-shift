@@ -40,7 +40,8 @@ gh attestation verify lictory-shift.tar.gz --bundle attestation.json --repo chri
   sudo sh setup.sh https://shift.example.com --proxy
 ```
 
-`gh` needs no account for this. It confirms that our release workflow built the file; if it does not, nothing is installed.
+`gh` needs no account for this, but version 2.49 or newer: Ubuntu 24.04 has an older one, so take it from
+[cli.github.com](https://cli.github.com). It confirms that our release workflow built the file; if it does not, nothing is installed.
 [With `cosign` instead](security.md#what-a-release-is-made-of).
 
 `/opt/lictory-shift` stays the folder of the hub. The script writes `.env` with new keys there, starts the hub, PostgreSQL and a proxy that gets its own certificate, and prints a link

@@ -114,7 +114,10 @@ export function workspaceServer(hub: Hub, auth: Auth, listener: RequestListener)
 
   async function request(req: IncomingMessage, res: ServerResponse) {
     const url = req.url!;
-    if ((url === "/readyz" || url === "/healthz") && req.headers.host?.startsWith("127.0.0.1:"))
+    if (
+      ["/readyz", "/healthz", "/api/v1/instance"].includes(url) &&
+      req.headers.host?.startsWith("127.0.0.1:")
+    )
       return listener(req, res);
     const job = workspace(req);
     if (!job) {

@@ -10,6 +10,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { Mail, MessagesSquare, Plus, Smartphone, Webhook } from "lucide-react";
 import { useState } from "react";
+import { desktop } from "../lib/desktop.ts";
 import { api, Failure, read } from "../lib/api.ts";
 import { fullTime, plural } from "../lib/format.ts";
 import { queries, useProjects } from "../lib/queries.ts";
@@ -118,7 +119,7 @@ function Destinations({ shared }: { shared: boolean }) {
         <Panel>
           <ul>
             {chosen.map(show)}
-            {!channels.some((c) => c.id === localStorage.getItem(device)) && (
+            {!desktop && !channels.some((c) => c.id === localStorage.getItem(device)) && (
               <Row
                 icon={<Smartphone />}
                 title="Push on this device"

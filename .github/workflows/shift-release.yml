@@ -104,6 +104,8 @@ jobs:
           subject-name: ${{ env.ENGINE }}
           subject-digest: ${{ steps.join.outputs.digest }}
           push-to-registry: true
+          # Only organizations have these.
+          create-storage-record: false
 
   hub:
     needs: [version, engine-image]
@@ -168,6 +170,8 @@ jobs:
           subject-name: ${{ env.HUB }}
           subject-digest: ${{ steps.join.outputs.digest }}
           push-to-registry: true
+          # Only organizations have these.
+          create-storage-record: false
       # What people download: the files of an installation and the trial, which name both images by digest,
       # and what is in those.
       - run: |
