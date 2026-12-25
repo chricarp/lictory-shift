@@ -6,8 +6,8 @@
    the hub to that engine by digest, signs both and makes the GitHub release: `lictory-shift.tar.gz`, what an installation
    needs, `try.sh`, their checksums and attestation, and what is in the images. Both name exactly these images. A version with a `-` is a prerelease and
    does not move `latest`, neither the images nor the links in [Install](install.md).
-3. Try it as a stranger would, on a machine that has none of it: the commands in [Install](install.md), and
-   `sh update.sh` on an installation of the version before.
+3. Try it as a stranger would, on a machine that has none of it: the commands in [Install](install.md), `try.sh` up to
+   the merge of its first job, and `sh update.sh` on an installation of the version before.
 
 Before each release look at the vendors' prices again: `contracts/src/prices.ts` names the pages and the day they were
 read.

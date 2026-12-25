@@ -338,7 +338,8 @@ export async function serveSample(root: string, port: number, check: Check | nul
     }
     response.end(said.subarray(end + 4));
   });
-  await new Promise<void>((resolve) => server.listen(port, "localhost", resolve));
+  // Not "localhost": without IPv6, as in most containers, Node listens on ::1 for it and connects to 127.0.0.1.
+  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   return server;
 }
 
