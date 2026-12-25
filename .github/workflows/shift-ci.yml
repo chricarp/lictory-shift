@@ -30,7 +30,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.1
       - run: npm install --global pnpm@12.26.0
       - run: pnpm install --frozen-lockfile
       - run: pnpm seams
@@ -60,7 +60,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.1
       - run: npm install --global pnpm@12.26.0
       - run: pnpm install --frozen-lockfile
       # The e2e tests run real engines.
@@ -86,7 +86,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.1
       - run: npm install --global pnpm@12.26.0
       - run: pnpm install --frozen-lockfile
       - run: docker build --file deploy/hub/Dockerfile --tag lictory-shift:ci .

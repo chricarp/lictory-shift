@@ -1,0 +1,8 @@
+# Serious findings with a fix that we cannot take. Each names the exact version, so that the next one is looked at again.
+ignore:
+  # npm and pnpm bring it, and their newest versions still need tar 7. The engine's server uses it only to move a thread
+  # to another engine, which no job can. Either way it runs only inside a job's sandbox.
+  - package: { name: tar, version: 7.5.22, type: npm }
+  - package: { name: tar, version: 7.5.24, type: npm }
+  # The Go that Debian built git-lfs with. Debian fixes git-lfs itself. It runs only inside a job's sandbox.
+  - package: { name: stdlib, version: go1.24.4, type: go-module }

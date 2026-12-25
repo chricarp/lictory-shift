@@ -119,8 +119,10 @@ image() { sed -n 's/^SHIFT_IMAGE=//p' .env; }
   # Whoever can replace a release can replace its checksums too. Only the attestation says who built it.
   if [ -n "$unverified" ]; then by=unverified
   elif command -v cosign >/dev/null; then by=cosign
-  elif gh attestation verify --help >/dev/null 2>&1; then by=gh
-  else fail "Install cosign or gh 2.49 or newer, which check who built a release. Or go on without: --unverified"; fi
+  # Before 2.67 it can end well without having confirmed anything: CVE-2025-25204.
+  elif gh=$(gh --version 2>/dev/null | sed -n 's/^gh version \([0-9.]*\).*/\1/p') &&
+    [ "$(printf '%s\n' 2.67.0 "$gh" | sort -V | head -1)" = 2.67.0 ]; then by=gh
+  else fail "Install cosign or gh 2.67 or newer, which check who built a release. Or go on without: --unverified"; fi
   case "${1:-}" in
     *.tar.gz)
       cp "$1" "$work/release.tar.gz"

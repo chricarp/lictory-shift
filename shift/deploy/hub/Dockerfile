@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Build from shift/: docker build -f deploy/hub/Dockerfile -t lictory-shift .
-FROM node:26.14-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389 AS base
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS base
 WORKDIR /app
 RUN npm install --global pnpm@12.26.0
 
@@ -42,7 +42,9 @@ COPY deploy/node deploy/node
 ARG ENGINE_IMAGE=ghcr.io/chricarp/lictory-shift-engine:latest
 RUN node deploy/node/bundle.ts /install "$ENGINE_IMAGE"
 
-FROM node:26.14-trixie-slim@sha256:0266f6c9d930c7e62881a56f737231ea23fc02b0e96703da0784a09032f71389
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e
+# The hub starts Node alone. What is not there needs no fixes.
+RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx
 WORKDIR /app
 ENV NODE_ENV=production SHIFT_HOST=0.0.0.0
 COPY --from=packages /app ./

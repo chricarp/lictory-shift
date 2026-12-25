@@ -2,7 +2,7 @@
 # The machine an agent works on: the engine and common build tools. `build.ts` makes the
 # context. A project adds what it needs in an image of its own: FROM this one, or any other, which
 # then gets /opt/shift beside its own files.
-FROM node:26.14-bookworm@sha256:9f86aa4ebc43c4d83c6c53ed61ec5b969a5204c6c59af9ff36a1d566b9b6218f AS packages
+FROM node:26.15.1-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be AS packages
 WORKDIR /opt/shift/engine
 RUN npm install --global pnpm@12.26.0
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml ./

@@ -100,7 +100,7 @@ catalog:
   undici: 8.12.4
   vite: npm:@voidzero-dev/vite-plus-core@8.4.0
   vite-plus: 1.9.0
-  ws: 8.22.0
+  ws: 8.23.4
   yaml: ^2.9.0
   # Markdown pipeline: the server counts find matches with the same parser the
   # web renders with, so both must resolve to one version.
@@ -120,6 +120,13 @@ catalog:
   unified: 11.0.5
 
 overrides:
+  # Fixes of advisories that upstream does not have yet. Remove what its own versions reach.
+  "cross-spawn@7": ^7.1.1
+  "dompurify@3": ^3.5.0
+  "parse5@8": ^8.1.1
+  "hast-util-raw>parse5": ^8.1.1
+  # tar 8 has another way to extract, which HandoffScratch.ts does not know.
+  "t3>tar": ^7.5.24
   # Pin every patched package, including transitive dependencies, so lockfile-free
   # release installs cannot drift past the patch. Update these with patchedDependencies.
   react-native-image-viewing: 0.2.2

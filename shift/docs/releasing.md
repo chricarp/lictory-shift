@@ -18,7 +18,10 @@ Never push upstream's tags: they would start upstream's workflows. Push `main` a
 
 Base images by digest in `deploy/`, the engine's own packages in `deploy/engine/pnpm-lock.yaml`
 (`node deploy/engine/build.ts --lock` writes it). The coding agents are not in it: machines install them.
-When the daily check of `shift-engine.yml` fails, move the one that has the fix and release.
+Packages in the engine's bundle come
+from the root `pnpm-lock.yaml`; a fix that upstream does not have yet is an override in `pnpm-workspace.yaml`. When the
+daily check of `shift-engine.yml` fails, move the one that has the fix and release. What cannot be moved is in
+`deploy/grype.yaml`, with the reason.
 
 ## A new upstream version
 
@@ -38,4 +41,4 @@ gh workflow list --all --limit 200 --json id,path,state \
 `shift-engine.yml` also tries the agents every morning, in the versions Automatic would take. When one fails, the engine or our start of it needs
 a fix; until then people fix the version before.
 
-Before the repository goes public: make both packages on GHCR public after the first release, and turn on private vulnerability reporting.
+Both packages on GHCR are public, as the repository is. A new package may not be: pull it once without signing in.

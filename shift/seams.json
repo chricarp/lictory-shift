@@ -10,6 +10,14 @@
       "why": "Keeps upstream's Effect lint rules out of shift/, which has its own."
     },
     {
+      "path": "pnpm-workspace.yaml",
+      "why": "Overrides with fixes of advisories that upstream does not have yet."
+    },
+    {
+      "path": "pnpm-lock.yaml",
+      "why": "Those overrides."
+    },
+    {
       "path": ".env.example",
       "why": "Shift uses no hosted relay, so it names none."
     },

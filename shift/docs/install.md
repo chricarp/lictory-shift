@@ -32,16 +32,16 @@ Point a name such as `shift.example.com` at the server and open ports 80 and 443
 
 ```sh
 from=https://github.com/chricarp/lictory-shift/releases/latest/download
-curl -fsSL --remote-name-all "$from/lictory-shift.tar.gz" "$from/attestation.json"
-gh attestation verify lictory-shift.tar.gz --bundle attestation.json --repo chricarp/lictory-shift \
-  --signer-workflow chricarp/lictory-shift/.github/workflows/shift-release.yml &&
+curl -fsSL --fail-early --remote-name-all "$from/lictory-shift.tar.gz" "$from/attestation.json" &&
+  gh attestation verify lictory-shift.tar.gz --bundle attestation.json --repo chricarp/lictory-shift \
+    --signer-workflow chricarp/lictory-shift/.github/workflows/shift-release.yml &&
   sudo tar xzf lictory-shift.tar.gz -C /opt &&
   cd /opt/lictory-shift &&
   sudo sh setup.sh https://shift.example.com --proxy
 ```
 
-`gh` needs no account for this, but version 2.49 or newer: Ubuntu 24.04 has an older one, so take it from
-[cli.github.com](https://cli.github.com). It confirms that our release workflow built the file; if it does not, nothing is installed.
+`gh` needs no account for this, but version 2.67 or newer: older ones can say yes without having checked. Ubuntu
+24.04 has an older one, so take it from [cli.github.com](https://cli.github.com). It confirms that our release workflow built the file; if it does not, nothing is installed.
 [With `cosign` instead](security.md#what-a-release-is-made-of).
 
 `/opt/lictory-shift` stays the folder of the hub. The script writes `.env` with new keys there, starts the hub, PostgreSQL and a proxy that gets its own certificate, and prints a link
